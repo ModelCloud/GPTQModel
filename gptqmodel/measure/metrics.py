@@ -1,0 +1,453 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Divergence metrics between a quantized model and its reference.
+
+Everything here operates on tensors: next-token logits and token ids. No model,
+tokenizer or dataset is involved, which is what makes the arithmetic testable on
+its own - the identity case (a model compared with itself) must produce exact
+zeros, and a test that cannot express that is not measuring what it claims.
+
+The four metrics answer "did quantization change the computation", not "is the
+model good". End-to-end quality is a benchmark's job (Evalution); these are the
+fast numbers that catch a kernel or packing change moving the math.
+
+Input contract: every public entry point requires a non-empty batch. The
+next-token likelihood needs at least two token positions (one transition).
+The distribution metrics need at least one scored position; a one-token
+sequence has no next-token position, so it is rejected like an empty sequence.
+Invalid inputs raise ``ValueError`` with a documented message instead of
+returning ``NaN`` or ``inf``.
+"""
+
+import math
+from typing import Iterator, Optional, Tuple
+
+import torch
+import torch.nn.functional as F
+
+
+__all__ = [
+    "mean_negative_log_likelihood",
+    "kl_divergence",
+    "kl_divergence_sum",
+    "topk_overlap",
+    "topk_overlap_sum",
+    "logit_rmse",
+    "logit_rmse_sums",
+]
+
+
+#: A one-token sequence has no next-token position, so distribution metrics
+#: require one scored position and the NLL requires two token positions.
+_MIN_SCORED_POSITIONS = 1
+_MIN_NLL_POSITIONS = 2
+_SCORED_INPUT_MESSAGE = (
+    "measurement metrics need a non-empty batch and at least 1 scored position, "
+    "got batch={batch}, positions={positions}"
+)
+_NLL_INPUT_MESSAGE = (
+    "mean_negative_log_likelihood needs a non-empty batch and at least 2 token "
+    "positions (one next-token transition), got batch={batch}, positions={positions}"
+)
+
+
+def _require_metric_extent(
+    batch: int, positions: int, *, minimum: int, message: str
+) -> None:
+    if batch < 1 or positions < minimum:
+        raise ValueError(message.format(batch=batch, positions=positions))
+
+
+def _require_logits(tensor: torch.Tensor, name: str) -> None:
+    if tensor.dim() != 3:
+        raise ValueError(f"{name} must be [batch, sequence, vocab], got {tuple(tensor.shape)}")
+    _require_metric_extent(
+        tensor.shape[0],
+        tensor.shape[1],
+        minimum=_MIN_SCORED_POSITIONS,
+        message=_SCORED_INPUT_MESSAGE,
+    )
+
+
+def _shifted(logits: torch.Tensor, input_ids: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Align next-token logits with the tokens they predict.
+
+    ``logits[:, i]`` predicts ``input_ids[:, i + 1]``, so both sides drop one
+    position. Doing the shift here means every metric compares the same pairs.
+    """
+
+    if logits.dim() != 3:
+        raise ValueError(f"logits must be [batch, sequence, vocab], got {tuple(logits.shape)}")
+    if input_ids.dim() != 2:
+        raise ValueError(f"input_ids must be [batch, sequence], got {tuple(input_ids.shape)}")
+    if logits.shape[:2] != input_ids.shape:
+        raise ValueError(
+            f"logits {tuple(logits.shape[:2])} and input_ids {tuple(input_ids.shape)} disagree"
+        )
+    _require_metric_extent(
+        logits.shape[0],
+        logits.shape[1],
+        minimum=_MIN_NLL_POSITIONS,
+        message=_NLL_INPUT_MESSAGE,
+    )
+
+    return logits[:, :-1, :], input_ids[:, 1:]
+
+
+# Two FP32 tensors exist per NLL tile: the cast logits and their log-softmax.
+# The full-vocabulary copies used to scale with batch size and sequence length,
+# including padded positions, so one long row could add hundreds of MiB of
+# scratch for a single scalar per target. Bound the pair by a byte budget and
+# accumulate the sums on the logits' device instead.
+_NLL_FP32_TILE_BYTES = 32 * 1024 * 1024
+
+
+def _nll_tile_rows(vocab: int) -> int:
+    """Rows per NLL tile, bounded by the two FP32 temporaries it creates."""
+
+    return max(1, _NLL_FP32_TILE_BYTES // (2 * vocab * 4))
+
+
+def mean_negative_log_likelihood(
+    logits: torch.Tensor,
+    input_ids: torch.Tensor,
+    *,
+    ignore_index: Optional[int] = None,
+    attention_mask: Optional[torch.Tensor] = None,
+    score_mask: Optional[torch.Tensor] = None,
+) -> Tuple[float, int]:
+    """``(sum of -log p(token), number of scored tokens)`` over next-token pairs.
+
+    Returned as a sum and a count rather than a mean so several batches can be
+    accumulated without weighting mistakes.
+
+    ``attention_mask`` marks real tokens so padding is not scored. ``score_mask``
+    is the window's own coverage mask: position ``j`` is True when ``j`` is a
+    target this window is responsible for. Overlapping windows pass their mask
+    so a target shared as context by a later window is not counted twice.
+
+    The FP32 work runs in row tiles, so a long sequence or a large batch cannot
+    allocate a full-vocabulary copy of every logit at once. Per-tile sums and
+    valid-token counts accumulate on the logits' device and are copied back once.
+    """
+
+    shifted_logits, targets = _shifted(logits, input_ids)
+    if attention_mask is not None and attention_mask.shape != input_ids.shape:
+        raise ValueError(
+            f"attention_mask {tuple(attention_mask.shape)} does not match "
+            f"input_ids {tuple(input_ids.shape)}"
+        )
+    if score_mask is not None and score_mask.shape != input_ids.shape:
+        raise ValueError(
+            f"score_mask {tuple(score_mask.shape)} does not match "
+            f"input_ids {tuple(input_ids.shape)}"
+        )
+
+    batch, sequence, vocab = shifted_logits.shape
+    row_budget = _nll_tile_rows(vocab)
+    # Split the row budget across the batch so one tile never exceeds it.
+    batch_step = min(batch, row_budget)
+    sequence_step = max(1, row_budget // batch_step)
+
+    total = torch.zeros((), dtype=torch.float32, device=shifted_logits.device)
+    count = torch.zeros((), dtype=torch.long, device=shifted_logits.device)
+
+    for batch_start in range(0, batch, batch_step):
+        batch_end = min(batch_start + batch_step, batch)
+        for sequence_start in range(0, sequence, sequence_step):
+            sequence_end = min(sequence_start + sequence_step, sequence)
+            tile_logits = shifted_logits[
+                batch_start:batch_end, sequence_start:sequence_end, :
+            ].float()
+            tile_targets = targets[batch_start:batch_end, sequence_start:sequence_end]
+
+            keep = torch.ones_like(tile_targets, dtype=torch.bool)
+            if ignore_index is not None:
+                keep &= tile_targets != ignore_index
+            if attention_mask is not None:
+                # A transition is scored only when both its source and its target
+                # are real tokens. Checking the target alone still scores the
+                # padding-to-first-token step of a left-padded row (#7816).
+                keep &= attention_mask[
+                    batch_start:batch_end, sequence_start:sequence_end
+                ].bool()
+                keep &= attention_mask[
+                    batch_start:batch_end, 1 + sequence_start:1 + sequence_end
+                ].bool()
+            if score_mask is not None:
+                # A target belongs to exactly one window. Windows overlap for
+                # context, not to score the same transition again.
+                keep &= score_mask[
+                    batch_start:batch_end, 1 + sequence_start:1 + sequence_end
+                ].bool()
+
+            # `cross_entropy` takes classes from dim 1, so flatten the tile's
+            # batch and sequence rows. Ignored and padded positions share one
+            # sentinel and contribute neither a loss nor a count.
+            sentinel = ignore_index if ignore_index is not None else -1
+            total += F.cross_entropy(
+                tile_logits.reshape(-1, vocab),
+                tile_targets.masked_fill(~keep, sentinel).reshape(-1),
+                reduction="sum",
+                ignore_index=sentinel,
+            )
+            count += keep.sum()
+
+    if count == 0:
+        return 0.0, 0
+    return float(total), int(count)
+
+
+def _kl_per_position(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    temperature: float,
+) -> torch.Tensor:
+    _require_logits(reference_logits, "reference_logits")
+    _require_logits(candidate_logits, "candidate_logits")
+    if reference_logits.shape != candidate_logits.shape:
+        raise ValueError(
+            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
+            f"{tuple(candidate_logits.shape)}"
+        )
+    if temperature <= 0:
+        raise ValueError(f"temperature must be positive, got {temperature}")
+
+    reference = F.log_softmax(reference_logits.float() / temperature, dim=-1)
+    candidate = F.log_softmax(candidate_logits.float() / temperature, dim=-1)
+
+    # A reference entry has strictly positive probability iff its log
+    # probability is finite. ``exp(reference) > 0`` is not a valid test: it
+    # underflows to zero for finite log probabilities (e.g. -110 in FP32) and
+    # is false for NaN, which silently dropped invalid distributions.
+    reference_positive = torch.isfinite(reference)
+    candidate_zero = candidate == -torch.inf
+    terms = reference.exp() * (reference - candidate)
+    # A positive reference mass against zero candidate mass diverges to +inf
+    # even when the reference mass underflowed to zero in FP32.
+    terms = torch.where(
+        reference_positive & candidate_zero,
+        torch.full_like(terms, math.inf),
+        terms,
+    )
+    # An exact-zero reference entry (log probability -inf) contributes zero
+    # even when the candidate is also -inf; leave NaN entries in place so an
+    # invalid distribution does not disappear.
+    terms = torch.where(reference == -torch.inf, torch.zeros_like(terms), terms)
+    return terms.sum(dim=-1)
+
+
+def kl_divergence(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    temperature: float = 1.0,
+) -> float:
+    """Mean ``KL(reference ‖ candidate)`` over the leading positions.
+
+    Both sides are already aligned (same token stream), so this is a pure
+    distribution comparison. ``log_softmax`` on both sides keeps it finite when
+    a candidate probability underflows.
+    """
+
+    return float(_kl_per_position(reference_logits, candidate_logits, temperature=temperature).mean())
+
+
+def kl_divergence_sum(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    temperature: float = 1.0,
+) -> Tuple[float, int]:
+    """``(sum of per-position KL, position count)`` for pooling batches.
+
+    Summing and counting lets the runner weight every sampled position once,
+    however the rows were split into batches, instead of averaging per-batch
+    means that each carried a different number of positions.
+    """
+
+    per_position = _kl_per_position(reference_logits, candidate_logits, temperature=temperature)
+    return float(per_position.sum()), int(per_position.numel())
+
+
+def topk_overlap(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    k: int,
+) -> float:
+    """Mean ``|topk(reference) ∩ topk(candidate)| / k`` over positions.
+
+    Set overlap rather than ordered equality: near-tied logits flip ordering
+    under a rounding change that does not move the model, and for ``k=1`` this
+    is exactly top-1 accuracy.
+    """
+
+    _require_logits(reference_logits, "reference_logits")
+    _require_logits(candidate_logits, "candidate_logits")
+    if k <= 0:
+        raise ValueError(f"k must be positive, got {k}")
+    vocab = reference_logits.shape[-1]
+    if k > vocab:
+        raise ValueError(f"k={k} exceeds the vocabulary size {vocab}")
+    if reference_logits.shape != candidate_logits.shape:
+        raise ValueError(
+            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
+            f"{tuple(candidate_logits.shape)}"
+        )
+
+    return float(_topk_overlap_per_position(reference_logits, candidate_logits, k=k).mean())
+
+
+def _topk_overlap_per_position(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    k: int,
+) -> torch.Tensor:
+    reference_top = reference_logits.topk(k, dim=-1).indices
+    candidate_top = candidate_logits.topk(k, dim=-1).indices
+    vocab = reference_logits.shape[-1]
+    # For small k a k x k pairwise comparison is cheaper than a full
+    # vocabulary membership mask. The default k=1 (top-1 accuracy) is just an
+    # index equality, so it never allocates a [..., vocab] tensor (#7893).
+    if k == 1:
+        matches = reference_top == candidate_top
+    elif k * k <= vocab:
+        matches = (reference_top.unsqueeze(-1) == candidate_top.unsqueeze(-2)).any(-1)
+    else:
+        # Membership mask instead of a positions x k x k broadcast (#7815): the
+        # workspace is one bool per vocabulary entry, not one per index pair.
+        membership = torch.zeros(
+            (*reference_top.shape[:-1], vocab), dtype=torch.bool, device=reference_top.device,
+        )
+        membership.scatter_(-1, reference_top, True)
+        matches = membership.gather(-1, candidate_top)
+    return matches.sum(dim=-1).to(torch.float32).div(k)
+
+
+def topk_overlap_sum(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    k: int,
+) -> Tuple[float, int]:
+    """``(sum of per-position overlap, position count)`` for pooling batches."""
+
+    _require_logits(reference_logits, "reference_logits")
+    _require_logits(candidate_logits, "candidate_logits")
+    if k <= 0:
+        raise ValueError(f"k must be positive, got {k}")
+    vocab = reference_logits.shape[-1]
+    if k > vocab:
+        raise ValueError(f"k={k} exceeds the vocabulary size {vocab}")
+    if reference_logits.shape != candidate_logits.shape:
+        raise ValueError(
+            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
+            f"{tuple(candidate_logits.shape)}"
+        )
+
+    per_position = _topk_overlap_per_position(reference_logits, candidate_logits, k=k)
+    return float(per_position.sum()), int(per_position.numel())
+
+
+#: Elements per FP64 temporary while accumulating squared logit errors. A
+#: bounded chunk keeps the widened difference and square independent of the
+#: full logit tensor size.
+_RMSE_FP64_CHUNK_ELEMENTS = 1 << 18
+
+
+def _logit_rmse_chunks(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+    """Yield matching slices of at most the RMSE FP64 chunk budget."""
+
+    batch, sequence, vocab = reference_logits.shape
+    vocab_step = min(max(1, vocab), _RMSE_FP64_CHUNK_ELEMENTS)
+    rows_per_chunk = max(1, _RMSE_FP64_CHUNK_ELEMENTS // vocab_step)
+    sequence_step = min(sequence, rows_per_chunk)
+    batch_step = max(1, rows_per_chunk // sequence_step)
+    for batch_start in range(0, batch, batch_step):
+        batch_end = min(batch_start + batch_step, batch)
+        for sequence_start in range(0, sequence, sequence_step):
+            sequence_end = min(sequence_start + sequence_step, sequence)
+            for vocab_start in range(0, vocab, vocab_step):
+                vocab_end = min(vocab_start + vocab_step, vocab)
+                yield (
+                    reference_logits[
+                        batch_start:batch_end,
+                        sequence_start:sequence_end,
+                        vocab_start:vocab_end,
+                    ],
+                    candidate_logits[
+                        batch_start:batch_end,
+                        sequence_start:sequence_end,
+                        vocab_start:vocab_end,
+                    ],
+                )
+
+
+def logit_rmse_sums(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    normalize: bool = False,
+) -> Tuple[float, float, int]:
+    """``(squared error, squared reference, element count)`` for pooling batches.
+
+    Accumulating the squared errors and the element count lets the caller take
+    one square root over the whole sample. Averaging per-batch RMSE values would
+    weight a short final batch as heavily as a full one. ``squared reference``
+    is zero unless ``normalize`` is set, so the reference RMS is only
+    materialised when it is actually needed.
+
+    Squared sums are accumulated in FP64 over bounded chunks. Squaring finite
+    FP32 logits in FP32 can overflow a large error to infinity or underflow a
+    small nonzero error to zero; every finite FP32 square fits in FP64.
+    """
+
+    _require_logits(reference_logits, "reference_logits")
+    _require_logits(candidate_logits, "candidate_logits")
+    if reference_logits.shape != candidate_logits.shape:
+        raise ValueError(
+            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
+            f"{tuple(candidate_logits.shape)}"
+        )
+
+    squared_error = 0.0
+    squared_reference = 0.0
+    count = int(reference_logits.numel())
+    for reference_chunk, candidate_chunk in _logit_rmse_chunks(
+        reference_logits, candidate_logits
+    ):
+        # Widen before subtracting and squaring. Never mutate the caller's
+        # tensors: a view cast returns a new tensor.
+        reference = reference_chunk.to(torch.float64)
+        if normalize:
+            squared_reference += float((reference * reference).sum())
+        difference = reference - candidate_chunk.to(torch.float64)
+        squared_error += float((difference * difference).sum())
+    return squared_error, squared_reference, count
+
+
+def logit_rmse(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    normalize: bool = False,
+) -> float:
+    """Root-mean-square logit difference, optionally normalised by the reference RMS."""
+
+    squared_error, squared_reference, count = logit_rmse_sums(
+        reference_logits, candidate_logits, normalize=normalize
+    )
+    difference = math.sqrt(squared_error / count)
+    if not normalize:
+        return difference
+
+    reference_scale = math.sqrt(squared_reference / count)
+    if reference_scale == 0:
+        raise ValueError("cannot normalise by a reference logit RMS of zero")
+    return difference / reference_scale

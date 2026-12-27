@@ -1,0 +1,4 @@
+Google DeepMind's RecurrentGemma uses the Griffin architecture by De et al.
+Architecture: https://arxiv.org/abs/2402.19427 and https://arxiv.org/abs/2404.07839.
+The port derives the recurrent gate from the published formula and reuses
+GPT-QModel's local Gemma norms, convolution cache and partial rotary attention.

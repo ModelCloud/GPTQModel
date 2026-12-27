@@ -1,0 +1,195 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Native construction scopes protect process state during concurrent loads."""
+
+from __future__ import annotations
+
+import ast
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from gptqmodel.models import loader as loader_module
+from gptqmodel.models.ports.runtime.checkpoint_io import _construction_context
+from gptqmodel.utils import torch as torch_utils
+
+
+HELPER = "_load_dense_model"
+
+
+class _FakeLoader:
+    """Stand-in for ``transformers.AutoModelForCausalLM``."""
+
+    def __init__(self, *, fail_first=False, error=None, body_seconds=0.0):
+        self.fail_first = fail_first
+        self.error = error
+        self.body_seconds = body_seconds
+        self.calls = []
+
+    def load(self, path, **kwargs):
+        lock = loader_module.model_global_state_lock()
+        self.calls.append(
+            {
+                "path": path,
+                "writer": lock._writer,
+                "ident": threading.get_ident(),
+            }
+        )
+        if self.body_seconds:
+            # Stands in for weight I/O: the process-global state is untouched.
+            time.sleep(self.body_seconds)
+            self.calls[-1]["writer_after_body"] = lock._writer
+        if self.fail_first and len(self.calls) == 1:
+            raise self.error
+        return "model"
+
+
+def test_helper_does_not_hold_the_writer_for_the_load_body():
+    """The weight I/O around construction must stay concurrent (#5304)."""
+
+    loader = _FakeLoader(body_seconds=0.2)
+
+    assert loader_module._load_dense_model(
+        loader, "/tmp/model"
+    ) == "model"
+
+    assert len(loader.calls) == 1
+    assert loader.calls[0]["writer"] is None, (
+        "the helper widened the writer to the whole from_pretrained call; a "
+        "compiled forward would stall for the load's weight I/O (#5304)"
+    )
+    assert loader.calls[0]["writer_after_body"] is None
+    assert loader_module.model_global_state_lock()._writer is None
+
+
+def test_helper_releases_the_writer_when_the_load_fails():
+    lock = loader_module.model_global_state_lock()
+    loader = _FakeLoader(fail_first=True, error=RuntimeError("boom"))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        loader_module._load_dense_model(
+            loader, "/tmp/model"
+        )
+
+    assert lock._writer is None
+    assert len(loader.calls) == 1
+
+
+def test_dtype_window_takes_the_writer_and_nothing_else_does():
+    """Inside the window the writer is held; after it exits nothing is."""
+
+
+    lock = loader_module.model_global_state_lock()
+    observed = {}
+
+    with _construction_context(torch_utils.torch.bfloat16):
+        observed["in_window_writer"] = lock._writer
+        observed["in_window_dtype"] = torch_utils.torch.get_default_dtype()
+        observed["in_window_ident"] = threading.get_ident()
+
+    observed["after_writer"] = lock._writer
+    observed["after_dtype"] = torch_utils.torch.get_default_dtype()
+
+    assert observed["in_window_writer"] == observed["in_window_ident"], (
+        "native construction opened its default-dtype window without the writer"
+    )
+    assert observed["in_window_dtype"] is torch_utils.torch.bfloat16
+    assert observed["after_writer"] is None
+    assert observed["after_dtype"] is torch_utils.torch.float32
+
+
+def test_dtype_window_excludes_a_reader():
+    """A compiled forward must still wait for the dtype window (not the load)."""
+
+
+    lock = loader_module.model_global_state_lock()
+    in_window = threading.Event()
+    release = threading.Event()
+    reader_done = threading.Event()
+    reader_errors = []
+
+    def holder():
+        with _construction_context(torch_utils.torch.bfloat16):
+            in_window.set()
+            release.wait(timeout=30)
+
+    def reader():
+        try:
+            with lock.reader():
+                reader_done.set()
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            reader_errors.append(exc)
+
+    holder_thread = threading.Thread(target=holder, daemon=True)
+    holder_thread.start()
+    assert in_window.wait(timeout=30), "the dtype window never opened"
+
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
+    try:
+        assert not reader_done.wait(timeout=0.3), (
+            "a compiled call overlapped the native default-dtype window"
+        )
+    finally:
+        release.set()
+        holder_thread.join(timeout=30)
+        reader_thread.join(timeout=30)
+
+    assert reader_done.is_set(), "the reader never resumed after the window closed"
+    assert not reader_errors, f"reader failed: {reader_errors!r}"
+
+
+@contextmanager
+def _empty_mapping():
+    yield
+
+
+def test_every_construction_site_uses_the_guarded_window():
+    """No construction site may re-widen the writer around the load body."""
+
+    path = Path(loader_module.__file__)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+
+    ranges = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            call = item.context_expr
+            if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "model_global_state_lock":
+                ranges.append((node.lineno, node.end_lineno))
+
+    def _inside(line: int) -> bool:
+        return any(start <= line <= end for start, end in ranges)
+
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not isinstance(func, ast.Attribute) or func.attr not in (
+            "load",
+            "build",
+        ):
+            continue
+        receiver = ast.unparse(func.value)
+        if receiver != "loader" and not receiver.endswith(".loader"):
+            continue
+        if _inside(node.lineno):
+            offenders.append((node.lineno, receiver, func.attr))
+
+    assert not offenders, (
+        "these construction sites still hold the global-state writer around the "
+        f"whole load instead of the native dtype window (#5304): {offenders}"
+    )
+
+    def _calls(name: str) -> int:
+        return sum(isinstance(node, ast.Call) and getattr(node.func, "id", None) == name for node in ast.walk(tree))
+
+    # The dense load and `_direct_cpu_build` call the helper; the quantize
+    # path's no-offload load and meta-shell fallback both build through the latter.
+    assert _calls(HELPER) >= 2
+    assert _calls("_direct_cpu_build") >= 2

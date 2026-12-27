@@ -1,0 +1,255 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Phi3 decoder and task heads implemented for GPTQModel."""
+
+import torch
+from torch import nn
+from ...runtime import DynamicCache
+from ...runtime import GenerationMixin
+from ...runtime import create_causal_mask, create_sliding_window_causal_mask
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
+
+from ...rotary import RotaryEmbedding
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+    capture_outputs,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
+from ..auto import NativeModelBase
+from ..causal_lm_forward import SlicedCausalLMForward
+from .configuration_phi3 import Phi3Config
+
+
+class Phi3RotaryEmbedding(RotaryEmbedding):
+    pass
+
+
+class Phi3Attention(nn.Module):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        width = config.hidden_size
+        self.head_dim = config.head_dim
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.scaling = self.head_dim**-0.5
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+        q_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
+        self.num_key_value_heads = config.key_value_heads
+        self.out = nn.Linear(q_width, width, bias=False)
+        self.fused_qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
+
+    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
+        batch, length = hidden_states.shape[:2]
+        qkv = self.fused_qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+        query, key, value = qkv.split(
+            [self.config.attention_heads, self.num_key_value_heads, self.num_key_value_heads], dim=1
+        )
+        query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        context, weights = attention(
+            self,
+            query,
+            key,
+            value,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0.0,
+            sliding_window=self.config.sliding_window,
+            **kwargs,
+        )
+        output = self.out(context.reshape(batch, length, -1))
+        return output, weights
+
+
+class Phi3MLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.activation_fn = ACT2FN[config.hidden_act]
+
+    def forward(self, hidden_states):
+        gate, up = self.gate_up_proj(hidden_states).chunk(2, dim=-1)
+        return self.down(self.activation_fn(gate) * up)
+
+
+class Phi3RMSNorm(LlamaRMSNorm):
+    pass
+
+
+class Phi3DecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.hidden_size = config.hidden_size
+        self.self_attn = Phi3Attention(config, layer_idx)
+        self.mlp = Phi3MLP(config)
+        self.input_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attention_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.resid_attn_dropout = nn.Dropout(config.resid_pdrop)
+        self.resid_mlp_dropout = nn.Dropout(config.resid_pdrop)
+
+    def forward(
+        self,
+        hidden_states,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        use_cache=False,
+        position_embeddings=None,
+        **kwargs,
+    ):
+        attended, _ = self.self_attn(
+            self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache=cache, **kwargs
+        )
+        hidden_states = hidden_states + self.resid_attn_dropout(attended)
+        return hidden_states + self.resid_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+
+
+class Phi3ModelBase(NativeModelBase):
+    _version = "0.0.5"
+    config_class = Phi3Config
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["Phi3DecoderLayer"]
+    _supports_flash_attn = True
+    _supports_sdpa = True
+    _supports_flex_attn = True
+    _can_compile_fullgraph = True
+    _supports_attention_backend = True
+    _can_record_outputs = {"hidden_states": Phi3DecoderLayer, "attentions": Phi3Attention}
+
+
+class Phi3Model(Phi3ModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.vocab_size = config.vocab
+        self.padding_idx = config.pad_token_id
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(Phi3DecoderLayer(config, i) for i in range(config.layers_hidden))
+        self.norm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.rotary_emb = Phi3RotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        if position_ids is None:
+            offset = cache.get_seq_length() if cache is not None else 0
+            position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + offset).unsqueeze(0)
+        build_mask = create_causal_mask if self.config.sliding_window is None else create_sliding_window_causal_mask
+        mask = build_mask(self.config, inputs_embeds, attention_mask, cache, position_ids)
+        hidden = inputs_embeds
+        rotations = self.rotary_emb(hidden, position_ids)
+        for layer in self.layers:
+            hidden = layer(
+                hidden,
+                attention_mask=mask,
+                position_ids=position_ids,
+                cache=cache,
+                use_cache=use_cache,
+                position_embeddings=rotations,
+                **kwargs,
+            )
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
+
+
+class Phi3ForCausalLM(SlicedCausalLMForward, Phi3ModelBase, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _tp_plan = {"lm_head": "colwise_gather_output"}
+    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    _fsdp_plan = {"lm_head": "keep_full_weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Phi3Model(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+    def prepare_inputs_for_generation(
+        self,
+        input_ids,
+        cache=None,
+        attention_mask=None,
+        inputs_embeds=None,
+        position_ids=None,
+        use_cache=True,
+        logits_to_keep=0,
+        **kwargs,
+    ):
+        # Rebuild the prefix when decoding first crosses the original rotary context length.
+        boundary = self.config.original_max_position_embeddings
+        if cache is not None and cache.get_seq_length() <= boundary < input_ids.shape[1]:
+            cache = None
+            kwargs["next_sequence_length"] = None
+        return super().prepare_inputs_for_generation(
+            input_ids=input_ids,
+            cache=cache,
+            attention_mask=attention_mask,
+            inputs_embeds=inputs_embeds,
+            position_ids=position_ids,
+            use_cache=use_cache,
+            logits_to_keep=logits_to_keep,
+            **kwargs,
+        )
+
+
+class Phi3ForSequenceClassification(GenericForSequenceClassification, Phi3ModelBase):
+    def __init__(self, config):
+        Phi3ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Phi3Model(config)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
+        self.post_init()
+
+
+class Phi3ForTokenClassification(GenericForTokenClassification, Phi3ModelBase):
+    def __init__(self, config):
+        Phi3ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Phi3Model(config)
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.score = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+
+__all__ = [
+    "Phi3ForCausalLM",
+    "Phi3Model",
+    "Phi3ModelBase",
+    "Phi3ForSequenceClassification",
+    "Phi3ForTokenClassification",
+]

@@ -5,23 +5,25 @@ admits explicit model types and sibling role groups. Projection paths, live
 parents and roles come exclusively from `model.module_plan()`; matching a name,
 shape, or inheritance chain does not grant eligibility.
 
+<!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **205 registered model types**: **102 qualified** and **103 not
+accounts for all **362 registered model types**: **75 qualified** and **287 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
 paths remain excluded, and a model with an attention-only profile has no MoE
 expert fusion.
 
-The native numerical matrix covers **117 distinct parent/family pairs**, each
-with GPTQ and AWQ, FP16 and BF16: **468 cases** using symmetric INT4,
+The native numerical matrix covers **96 qualified model/parent/family groups**, each
+with GPTQ and AWQ, FP16 and BF16: **384 cases** using symmetric INT4,
 `group_size=128`, `desc_act=False`, and Marlin on NVIDIA CUDA. All use separate
 native-forward baselines plus an independent integer-code weight oracle with
-`rtol=atol=2e-3`. Together with one registry contract and 102 real-model topology
-checks, the qualification suite has **571 passing cases** in the tested
-Transformers 5.22.2 / Torch 2.15.0+cu132 environment. The full-model generation,
+`rtol=atol=2e-3`. Together with one registry contract and 75 real-model topology
+checks, the qualification suite has **460 passing cases** in the tested
+Transformers 5.26 / Torch 2.15.0+cu132 environment. The full-model generation,
 accuracy and performance results in the [fusion planner guide](fusion-planner.md)
 are measured on Llama 3.2 1B; they are not measurements for every architecture.
+<!-- END GENERATED: fusion-summary -->
 
 ## Declaration and consumption
 
@@ -91,92 +93,67 @@ The table lists eligibility contracts. Runtime skip reasons still apply for
 unsupported layouts, dtypes, hooks, effective config mismatches or excluded
 leaves. Multimodal profiles cover only the declared decoder text stack.
 
+<!-- BEGIN GENERATED: fusion-qualified -->
 | Model type | Definition | Profiles | Observed runtime parents (test evidence) |
 | --- | --- | --- | --- |
 | `afmoe` | `AfMoeQModel` | `qkv` | `AfmoeAttention` |
-| `apertus` | `ApertusQModel` | `qkv` | `ApertusAttention` |
 | `cohere` | `LlamaQModel` | `qkv`, `gate_up` | `CohereAttention`, `CohereMLP` |
-| `cohere2` | `LlamaQModel` | `qkv`, `gate_up` | `Cohere2Attention`, `Cohere2MLP` |
-| `cohere2_moe` | `Cohere2MoeQModel` | `qkv` | `Cohere2MoeAttention` |
-| `cohere_compass` | `CohereCompassQModel` | `qkv`, `gate_up` | `CohereCompassAttention`, `CohereCompassMLP` |
-| `deepseek_ocr2` | `DeepSeekOCR2QModel` | `qkv` | `DeepseekOcr2TextAttention` |
+| `cohere2` | `LlamaQModel` | `gate_up` | `Cohere2MLP` |
+| `cohere_compass` | `CohereCompassQModel` | `gate_up` | `CohereCompassMLP` |
+| `deepseek_ocr2` | `DeepSeekOCR2QModel` | `qkv` | `LlamaAttention` |
 | `deepseek_vl` | `DeepSeekVLQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
-| `diffusion_gemma` | `DiffusionGemmaQModel` | `gate_up` | `DiffusionGemmaText4MLP` |
+| `diffusion_gemma` | `DiffusionGemmaQModel` | `gate_up` | `Gemma4UnifiedTextMLP` |
 | `dots1` | `Dots1QModel` | `qkv` | `Dots1Attention` |
 | `ernie4_5` | `Ernie4_5QModel` | `qkv`, `gate_up` | `Ernie4_5Attention`, `Ernie4_5MLP` |
 | `ernie4_5_moe` | `Ernie4_5_MoeQModel` | `qkv` | `Ernie4_5_MoeAttention` |
 | `ernie4_5_vl_moe` | `Ernie4_5_VLMoeQModel` | `qkv` | `Ernie4_5_VLMoeTextAttention` |
-| `exaone4` | `Exaone4QModel` | `qkv`, `gate_up` | `Exaone4Attention`, `Exaone4MLP` |
-| `exaone4_5` | `Exaone4_5QModel` | `qkv`, `gate_up` | `Exaone4Attention`, `Exaone4MLP` |
-| `falcon_h1` | `FalconH1QModel` | `qkv`, `gate_up` | `FalconH1Attention`, `FalconH1MLP` |
+| `exaone4` | `Exaone4QModel` | `gate_up` | `Exaone4MLP` |
+| `exaone4_5` | `Exaone4_5QModel` | `gate_up` | `Exaone4MLP` |
+| `falcon_h1` | `FalconH1QModel` | `gate_up` | `FalconH1MLP` |
 | `flint` | `FlintQModel` | `qkv` | `FlintAttention` |
-| `gemma` | `LlamaQModel` | `qkv`, `gate_up` | `GemmaAttention`, `GemmaMLP` |
-| `gemma2` | `Gemma2QModel` | `qkv`, `gate_up` | `Gemma2Attention`, `Gemma2MLP` |
-| `gemma3` | `Gemma3ForConditionalGenerationGPTQ` | `qkv`, `gate_up` | `Gemma3Attention`, `Gemma3MLP` |
-| `gemma3_text` | `Gemma3QModel` | `qkv`, `gate_up` | `Gemma3Attention`, `Gemma3MLP` |
+| `gemma` | `LlamaQModel` | `gate_up` | `GemmaMLP` |
+| `gemma2` | `Gemma2QModel` | `gate_up` | `Gemma2MLP` |
+| `gemma3` | `Gemma3ForConditionalGenerationGPTQ` | `gate_up` | `Gemma3MLP` |
+| `gemma3_text` | `Gemma3QModel` | `gate_up` | `Gemma3MLP` |
 | `gemma3n_text` | `Gemma3nTextQModel` | `gate_up` | `Gemma3nTextMLP` |
-| `gemma4` | `Gemma4ForConditionalGenerationGPTQ` | `gate_up` | `Gemma4TextMLP` |
-| `gemma4_text` | `Gemma4TextQModel` | `gate_up` | `Gemma4TextMLP` |
+| `gemma4` | `Gemma4ForConditionalGenerationGPTQ` | `gate_up` | `Gemma4UnifiedTextMLP` |
+| `gemma4_text` | `Gemma4TextQModel` | `gate_up` | `Gemma4UnifiedTextMLP` |
 | `gemma4_unified` | `Gemma4UnifiedForConditionalGenerationGPTQ` | `gate_up` | `Gemma4UnifiedTextMLP` |
 | `gemma4_unified_text` | `Gemma4UnifiedTextQModel` | `gate_up` | `Gemma4UnifiedTextMLP` |
-| `glm` | `GlmQModel` | `qkv` | `GlmAttention` |
-| `glm4` | `GlmQModel` | `qkv` | `Glm4Attention` |
-| `glm4_moe` | `GLM4MoEGPTQ` | `qkv` | `Glm4MoeAttention` |
-| `glm4v` | `Glm4vGPTQ` | `qkv` | `Glm4vTextAttention` |
-| `glm4v_moe` | `Glm4vMoeQModel` | `qkv` | `Glm4vMoeTextAttention` |
-| `glm4v_moe_text` | `Glm4vMoeTextQModel` | `qkv` | `Glm4vMoeTextAttention` |
-| `glm_ocr` | `GlmOCRGPTQ` | `qkv` | `GlmOcrTextAttention` |
-| `gpt_neo` | `GptNeoQModel` | `qkv` | `GPTNeoSelfAttention` |
-| `gpt_oss` | `GPTOSSGPTQ` | `qkv` | `GptOssAttention` |
-| `gptj` | `GptJQModel` | `qkv` | `GPTJAttention` |
-| `granite` | `LlamaQModel` | `qkv`, `gate_up` | `GraniteAttention`, `GraniteMLP` |
-| `granitemoe` | `GraniteMoeQModel` | `qkv` | `GraniteMoeAttention` |
-| `granitemoehybrid` | `GraniteMoeHybridQModel` | `qkv` | `GraniteMoeHybridAttention` |
-| `helium` | `LlamaQModel` | `qkv`, `gate_up` | `HeliumAttention`, `HeliumMLP` |
-| `hrm_text` | `HrmTextQModel` | `qkv`, `gate_up` | `HrmTextAttention`, `HrmTextMLP` |
-| `hunyuan_v1_dense` | `HunYuanDenseV1QModel` | `qkv`, `gate_up` | `HunYuanDenseV1Attention`, `HunYuanDenseV1MLP` |
-| `hunyuan_v1_moe` | `HunYuanMoEV1QModel` | `qkv` | `HunYuanMoEV1Attention` |
-| `hunyuan_vl` | `HunYuanVLQModel` | `qkv`, `gate_up` | `HunYuanVLDenseV1Attention`, `HunYuanVLMLP` |
+| `granite` | `LlamaQModel` | `gate_up` | `GraniteMLP` |
+| `helium` | `LlamaQModel` | `gate_up` | `HeliumMLP` |
+| `hrm_text` | `HrmTextQModel` | `gate_up` | `HrmTextMLP` |
+| `hunyuan_v1_dense` | `HunYuanDenseV1QModel` | `gate_up` | `HunYuanDenseV1MLP` |
+| `hunyuan_vl` | `HunYuanVLQModel` | `gate_up` | `HunYuanVLMLP` |
 | `hy_v3` | `HYV3QModel` | `qkv` | `HYV3Attention` |
 | `inkling_mm_model` | `InklingMMQModel` | `qkv` | `InklingAttention` |
 | `internvl` | `InternVLQModel` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
-| `jamba` | `JambaQModel` | `qkv` | `JambaAttention` |
-| `laguna` | `LagunaQModel` | `qkv` | `LagunaAttention` |
-| `lfm2` | `LFM2QModel` | `qkv`, `gate_up` | `Lfm2Attention`, `Lfm2MLP` |
-| `lfm2_moe` | `LFM2MoeQModel` | `qkv` | `Lfm2MoeAttention` |
-| `lfm2_vl` | `LFM2VLQModel` | `qkv`, `gate_up` | `Lfm2Attention`, `Lfm2MLP` |
+| `lfm2` | `LFM2QModel` | `gate_up` | `Lfm2MLP` |
+| `lfm2_vl` | `LFM2VLQModel` | `gate_up` | `Lfm2MLP` |
 | `llama` | `LlamaQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
-| `llama4` | `Llama4QModel` | `qkv` | `Llama4TextAttention` |
-| `llama4_text` | `Llama4TextQModel` | `qkv` | `Llama4TextAttention` |
 | `llava` | `LlavaQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
 | `longcat_flash` | `LongCatFlashQModel` | `gate_up` | `LongcatFlashMLP` |
 | `minicpm3` | `MiniCpm3QModel` | `gate_up` | `MiniCPM3MLP` |
 | `minicpmv4_6` | `MiniCPMV4_6QModel` | `qkv`, `gate_up` | `Qwen3_5Attention`, `Qwen3_5MLP` |
-| `minimax` | `MiniMaxQModel` | `qkv` | `MiniMaxAttention` |
-| `minimax_m2` | `MiniMaxM2GPTQ` | `qkv` | `MiniMaxM2Attention` |
 | `minimax_m3_vl` | `MiniMaxM3VLGPTQ` | `qkv` | `MiniMaxM3VLAttention` |
-| `ministral3` | `Ministral3GPTQ` | `qkv`, `gate_up` | `Ministral3Attention`, `Ministral3MLP` |
-| `mistral` | `LlamaQModel` | `qkv`, `gate_up` | `MistralAttention`, `MistralMLP` |
-| `mistral3` | `Mistral3GPTQ` | `qkv`, `gate_up` | `MistralAttention`, `MistralMLP` |
-| `mixtral` | `MixtralQModel` | `qkv` | `MixtralAttention` |
+| `ministral3` | `Ministral3GPTQ` | `gate_up` | `Ministral3MLP` |
+| `mistral` | `LlamaQModel` | `gate_up` | `MistralMLP` |
+| `mistral3` | `Mistral3GPTQ` | `gate_up` | `MistralMLP` |
 | `mllama` | `MLlamaQModel` | `qkv`, `gate_up` | `MllamaTextSelfAttention`, `MllamaTextMLP` |
 | `mllama_text_model` | `MLlamaTextQModel` | `qkv`, `gate_up` | `MllamaTextSelfAttention`, `MllamaTextMLP` |
-| `muse_glimmer` | `MuseGlimmerQModel` | `qkv`, `gate_up` | `MuseGlimmerTextAttention`, `MuseGlimmerTextMLP` |
-| `olmo` | `LlamaQModel` | `qkv`, `gate_up` | `OlmoAttention`, `OlmoMLP` |
+| `muse_glimmer` | `MuseGlimmerQModel` | `gate_up` | `MuseGlimmerTextMLP` |
+| `olmo` | `LlamaQModel` | `gate_up` | `OlmoMLP` |
 | `olmo2` | `Olmo2QModel` | `qkv`, `gate_up` | `Olmo2Attention`, `Olmo2MLP` |
 | `olmo3` | `Olmo3QModel` | `qkv`, `gate_up` | `Olmo3Attention`, `Olmo3MLP` |
 | `olmo_hybrid` | `OlmoHybridQModel` | `qkv`, `gate_up` | `OlmoHybridAttention`, `OlmoHybridMLP` |
-| `olmoe` | `OlmoeQModel` | `qkv` | `OlmoeAttention` |
-| `opt` | `OptQModel` | `qkv` | `OPTAttention` |
 | `ovis2` | `Ovis2QModel` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
-| `phi` | `PhiQModel` | `qkv` | `PhiAttention` |
 | `phimoe` | `PhiMoEGPTQForCausalLM` | `qkv` | `PhimoeAttention` |
 | `qwen2` | `Qwen2QModel` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
-| `qwen2_5_omni` | `Qwen2_5_OmniGPTQ` | `qkv`, `gate_up` | `Qwen2_5OmniAttention`, `Qwen2MLP` |
-| `qwen2_5_vl` | `Qwen2_5_VLQModel` | `qkv`, `gate_up` | `Qwen2_5_VLAttention`, `Qwen2MLP` |
+| `qwen2_5_omni` | `Qwen2_5_OmniGPTQ` | `gate_up` | `Qwen2MLP` |
+| `qwen2_5_vl` | `Qwen2_5_VLQModel` | `gate_up` | `Qwen2MLP` |
 | `qwen2_audio` | `Qwen2AudioGPTQ` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
 | `qwen2_moe` | `Qwen2MoeQModel` | `qkv` | `Qwen2MoeAttention` |
-| `qwen2_vl` | `Qwen2VLQModel` | `qkv`, `gate_up` | `Qwen2VLAttention`, `Qwen2MLP` |
+| `qwen2_vl` | `Qwen2VLQModel` | `gate_up` | `Qwen2MLP` |
 | `qwen3` | `Qwen3QModel` | `qkv`, `gate_up` | `Qwen3Attention`, `Qwen3MLP` |
 | `qwen3_5` | `Qwen3_5QModel` | `qkv`, `gate_up` | `Qwen3_5Attention`, `Qwen3_5MLP` |
 | `qwen3_5_moe` | `Qwen3_5_MoeQModel` | `qkv` | `Qwen3_5MoeAttention` |
@@ -184,17 +161,17 @@ leaves. Multimodal profiles cover only the declared decoder text stack.
 | `qwen3_5_text` | `Qwen3_5TextQModel` | `qkv`, `gate_up` | `Qwen3_5Attention`, `Qwen3_5MLP` |
 | `qwen3_moe` | `Qwen3MoeQModel` | `qkv` | `Qwen3MoeAttention` |
 | `qwen3_next` | `Qwen3NextGPTQ` | `qkv` | `Qwen3NextAttention` |
-| `qwen3_omni_moe` | `Qwen3OmniMoeGPTQ` | `qkv` | `Qwen3OmniMoeThinkerTextAttention` |
-| `qwen3_vl` | `Qwen3_VLQModel` | `qkv`, `gate_up` | `Qwen3VLTextAttention`, `Qwen3VLTextMLP` |
-| `qwen3_vl_moe` | `Qwen3_VL_MoeQModel` | `qkv` | `Qwen3VLMoeTextAttention` |
+| `qwen3_omni_moe` | `Qwen3OmniMoeGPTQ` | `qkv` | `Qwen3VLTextAttention` |
+| `qwen3_vl` | `Qwen3_VLQModel` | `qkv`, `gate_up` | `Qwen3VLTextAttention`, `Qwen3MLP` |
+| `qwen3_vl_moe` | `Qwen3_VL_MoeQModel` | `qkv` | `Qwen3VLTextAttention` |
 | `qwen4_exp` | `Qwen4ExpQModel` | `qkv` | `Qwen4ExpTextAttention` |
 | `qwen4_exp_text` | `Qwen4ExpTextQModel` | `qkv` | `Qwen4ExpTextAttention` |
-| `seed_oss` | `LlamaQModel` | `qkv`, `gate_up` | `SeedOssAttention`, `SeedOssMLP` |
-| `smollm3` | `LlamaQModel` | `qkv`, `gate_up` | `SmolLM3Attention`, `SmolLM3MLP` |
+| `seed_oss` | `LlamaQModel` | `gate_up` | `LlamaMLP` |
+| `smollm3` | `LlamaQModel` | `gate_up` | `LlamaMLP` |
 | `smolvlm` | `SmolVLMQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
 | `solar_open` | `SolarOpenQModel` | `qkv` | `SolarOpenAttention` |
-| `stablelm` | `LlamaQModel` | `qkv`, `gate_up` | `StableLmAttention`, `StableLmMLP` |
-| `starcoder2` | `Starcoder2QModel` | `qkv` | `Starcoder2Attention` |
+| `stablelm` | `LlamaQModel` | `gate_up` | `StableLmMLP` |
+<!-- END GENERATED: fusion-qualified -->
 
 ## Types without a qualified executor
 
@@ -204,107 +181,297 @@ Already combined projections need no QKV/gate-up concatenation. Remote code
 requires its own actual-parent and numerical validation; an inherited Llama
 layout alone does not authorize it.
 
+<!-- BEGIN GENERATED: fusion-unqualified -->
 | Model type | Definition | Reason |
 | --- | --- | --- |
-| `agnes` | `AgnesQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `apertus1p5` | `Apertus1p5QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `apertus1p5_text` | `Apertus1p5TextQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `Emu3` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `agnes` | `AgnesQModel` | Package-owned hybrid multimodal implementation; fusion executor and recurrent replay remain unqualified. |
+| `apertus` | `ApertusQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `apertus1p5` | `Apertus1p5QModel` | Package-owned multimodal implementation; fusion executor remains unqualified. |
+| `apertus1p5_text` | `Apertus1p5TextQModel` | Package-owned Apertus 1.5 text implementation; fusion executor remains unqualified. |
+| `arcee` | `ArceeQModel` | Definition does not opt this model type into projection fusion. |
+| `aria` | `AriaQModel` | Definition does not opt this model type into projection fusion. |
+| `aria_text` | `AriaTextQModel` | Definition does not opt this model type into projection fusion. |
+| `axk1` | `AXK1QModel` | Definition does not opt this model type into projection fusion. |
 | `axk2` | `AXK2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `baichuan` | `BaiChuanQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `bailing_hybrid` | `BailingMoeQModel` | No compatible native projection forward: projections already combined, conditional, or preprocessed. |
-| `bailing_moe` | `BailingMoeQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `baichuan` | `BaiChuanQModel` | Package-owned fused-QKV Baichuan implementation; fusion executor remains unqualified. |
+| `bailing_hybrid` | `BailingMoeQModel` | Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor. |
+| `bailing_moe` | `BailingMoeQModel` | Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor. |
+| `bamba` | `BambaQModel` | Definition does not opt this model type into projection fusion. |
+| `bart` | `BartQModel` | Definition does not opt this model type into projection fusion. |
+| `beam` | `BeamQModel` | Definition does not opt this model type into projection fusion. |
+| `bert` | `BertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `bert-generation` | `BertGenerationQModel` | Definition does not opt this model type into projection fusion. |
+| `big_bird` | `BigBirdDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `bigbird_pegasus` | `BigBirdPegasusQModel` | Definition does not opt this model type into projection fusion. |
+| `biogpt` | `BioGptQModel` | Definition does not opt this model type into projection fusion. |
+| `bitnet` | `BitNetQModel` | Definition does not opt this model type into projection fusion. |
+| `blenderbot` | `BlenderbotQModel` | Definition does not opt this model type into projection fusion. |
+| `blenderbot-small` | `BlenderbotSmallQModel` | Definition does not opt this model type into projection fusion. |
 | `bloom` | `BloomQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `brumby` | `BrumbyQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `blt` | `BltQModel` | Definition does not opt this model type into projection fusion. |
+| `brumby` | `BrumbyQModel` | Package-owned power-retention implementation; fusion executor and retention replay remain unqualified. |
+| `camembert` | `CamembertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `chatglm` | `ChatGLMQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `clover_moe` | `CloverMoeQModel` | Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified. |
 | `codegen` | `CodeGenQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `cohere2_moe` | `Cohere2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `cohere_asr_v2` | `CohereAsrV2QModel` | Cross-attention keys and values consume speech encoder features. |
+| `cohere_compass_text` | `CohereCompassTextQModel` | Definition does not opt this model type into projection fusion. |
+| `cpmant` | `CpmAntQModel` | Definition does not opt this model type into projection fusion. |
+| `ctrl` | `CTRLQModel` | Definition does not opt this model type into projection fusion. |
+| `cwm` | `CwmQModel` | Definition does not opt this model type into projection fusion. |
+| `data2vec-text` | `Data2VecTextDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `dbrx` | `DbrxQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `dbrx_converted` | `DbrxConvertedQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `deci` | `DeciLMQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `deepseek_v2` | `DeepSeekV2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `deepseek_v3` | `DeepSeekV3QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `dbrx_converted` | `DbrxConvertedQModel` | Fused projection execution has not been qualified for package-owned converted DBRX. |
+| `deci` | `DeciLMQModel` | Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor. |
+| `decision_transformer` | `DecisionTransformerQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `deepseek_v2` | `DeepSeekV2QModel` | MLA has normalized low-rank Q/KV stages; no dense or expert projection fusion is qualified. |
+| `deepseek_v3` | `DeepSeekV3QModel` | Native MLA low-rank attention and routed/shared experts have no independently qualified fused executor. |
 | `deepseek_v32` | `DeepSeekV32QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `deepseek_v4` | `DeepSeekV4QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `deepseek_vl_v2` | `DeepSeekVLV2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `dream` | `DreamQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `ernie4_5_moe_vl` | `Ernie4_5_VLMoeQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `deepseek_v4` | `DeepSeekV4QModel` | Native sliding/compressed attention and hash/routed experts have no independently qualified fused executor. |
+| `deepseek_v41` | `DeepSeekV41FlashQModel` | The published FP8 and FP4 weights use dedicated projection modules. |
+| `deepseek_vl_v2` | `DeepSeekVLV2QModel` | Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled. |
+| `diffllama` | `DiffLlamaQModel` | Definition does not opt this model type into projection fusion. |
+| `doge` | `DogeQModel` | Definition does not opt this model type into projection fusion. |
+| `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |
+| `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
+| `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
+| `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
+| `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
+| `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `ergo` | `ErgoQModel` | Definition does not opt this model type into projection fusion. |
+| `ernie` | `ErnieDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `ernie4_5_moe_vl` | `Ernie4_5_VLMoeQModel` | Package-owned native ERNIE VL legacy alias; QKV executor admission has not been qualified for this alias. |
+| `ernie5_5_moe` | `Ernie5_5QModel` | Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor. |
 | `exaone` | `ExaOneQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
 | `exaone4_5_text` | `Exaone4QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `falcon` | `RwgQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `exaone_moe` | `ExaoneMoeQModel` | Definition does not opt this model type into projection fusion. |
+| `falcon` | `FalconQModel` | Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified. |
 | `falcon_mamba` | `FalconMambaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
+| `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |
 | `gemma3n` | `Gemma3nForConditionalGenerationGPTQ` | Multimodal constructor needs optional timm/torchvision; text-only MLP is qualified separately. |
+| `gemma4_assistant` | `Gemma4AssistantQModel` | The assistant consumes shared keys and values from the parent model. |
+| `gemma4_unified_assistant` | `Gemma4UnifiedAssistantQModel` | The assistant consumes shared keys and values from the parent model. |
+| `gigachat3_5` | `GigaChat35QModel` | Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
+| `gigachat4` | `GigaChat4QModel` | Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
+| `git` | `GitQModel` | Definition does not opt this model type into projection fusion. |
+| `glm` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `glm4` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `glm4_moe` | `GLM4MoEGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glm4_moe_lite` | `Glm4MoeLiteQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `glm4v` | `Glm4vGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `glm4v_moe` | `Glm4vMoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `glm4v_moe_text` | `Glm4vMoeTextQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glm5_next` | `Glm5NextQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `glm_moe_dsa` | `GlmMoeDsaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `glm_ocr` | `GlmOCRGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glmasr` | `GlmASRGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
-| `granite_swa` | `GraniteSWAQModel` | Per-layer sliding-window attention dispatch and post-attention attention-sink scaling are not modeled by the current fused qkv/gate_up executor. |
-| `granitemoe_swa` | `GraniteMoeSWAQModel` | Per-layer sliding-window attention dispatch and post-attention attention-sink scaling are not modeled by the current fused qkv/gate_up executor. |
+| `got_ocr2` | `GotOcr2QModel` | Definition does not opt this model type into projection fusion. |
+| `gpt-sw3` | `GPT2QModel` | Definition does not opt this model type into projection fusion. |
 | `gpt2` | `GPT2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `gpt_bigcode` | `GptBigCodeQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `gpt_neo` | `GptNeoQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `gpt_neox` | `GPTNeoXQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `gpt_pangu` | `PanguAlphaQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `grinmoe` | `GrinMoeQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `gpt_neox_japanese` | `GPTNeoXJapaneseQModel` | Definition does not opt this model type into projection fusion. |
+| `gpt_oss` | `GPTOSSGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `gpt_pangu` | `PanguAlphaQModel` | Package-owned PanGu-alpha top-query decoder; fusion executor has not been qualified. |
+| `gptj` | `GptJQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `granite_docling` | `GraniteDoclingQModel` | Definition does not opt this model type into projection fusion. |
+| `granite_speech` | `GraniteSpeechQModel` | Projection fusion has not been qualified for the conditional speech adapter. |
+| `granite_speech_plus` | `GraniteSpeechPlusQModel` | Projection fusion has not been qualified for Granite Speech Plus. |
+| `granite_swa` | `GraniteSWAQModel` | Per-layer sliding-window attention dispatch and post-attention attention-sink scaling are not modeled by the current fused qkv/gate_up executor. |
+| `granitemoe` | `GraniteMoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `granitemoe_swa` | `GraniteMoeSWAQModel` | Per-layer sliding-window attention dispatch and post-attention attention-sink scaling are not modeled by the current fused qkv/gate_up executor. |
+| `granitemoehybrid` | `GraniteMoeHybridQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `granitemoeshared` | `GraniteMoeSharedQModel` | Definition does not opt this model type into projection fusion. |
+| `grinmoe` | `GrinMoeQModel` | Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified. |
+| `hunyuan_v1_moe` | `HunYuanMoEV1QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `hy_v4` | `HYV4QModel` | Definition does not opt this model type into projection fusion. |
+| `hy_v4_vl` | `HYV4VLQModel` | Definition does not opt this model type into projection fusion. |
 | `hymba` | `HymbaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `instella` | `InstellaQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `intern_s2_preview` | `InternS2PreviewQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `internlm` | `InternLMQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `internlm2` | `InternLM2QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `interns1` | `InternS1QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `internvl_chat` | `InternVLChatQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `k2_horizon` | `K2HorizonQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `hyperclovax` | `HyperCLOVAXQModel` | Definition does not opt this model type into projection fusion. |
+| `idefics3` | `Idefics3QModel` | Projection fusion has not been qualified for the Idefics3 decoder. |
+| `inkling2` | `Inkling2QModel` | Definition does not opt this model type into projection fusion. |
+| `inkling2_loop` | `Inkling2LoopQModel` | Package-owned looped hybrid-attention decoder. QKV and gate/up fusion remain unqualified. |
+| `inkling2_loop_text` | `Inkling2LoopTextQModel` | Definition does not opt this model type into projection fusion. |
+| `inkling2_text` | `Inkling2TextQModel` | Definition does not opt this model type into projection fusion. |
+| `inkling_text` | `InklingTextQModel` | Definition does not opt this model type into projection fusion. |
+| `instella` | `InstellaQModel` | Package-owned Instella implementation; full-width Q/K normalization and projection fusion have not been qualified. |
+| `intern_s2_preview` | `InternS2PreviewQModel` | Package-owned Intern-S2 Preview hybrid attention/MoE port; fusion executor has not been qualified. |
+| `internlm` | `InternLMQModel` | Package-owned InternLM 1 port; fusion executor has not been qualified. |
+| `internlm2` | `InternLM2QModel` | Package-owned InternLM2/2.5 packed KV-group-interleaved QKV; fusion executor has not been qualified. |
+| `internlm3` | `InternLM3QModel` | Definition does not opt this model type into projection fusion. |
+| `interns1` | `InternS1QModel` | Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified. |
+| `interns2_mobius` | `InternS2MobiusQModel` | Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts. |
+| `internvl_chat` | `InternVLChatQModel` | Package-owned legacy wrapper; decoder-specific fusion execution is unqualified. |
+| `iquestcoder` | `IQuestCoderQModel` | Definition does not opt this model type into projection fusion. |
+| `iquestloopcoder` | `IQuestLoopCoderQModel` | Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified. |
+| `jais2` | `Jais2QModel` | Definition does not opt this model type into projection fusion. |
+| `jamba` | `JambaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `jetmoe` | `JetMoeQModel` | Definition does not opt this model type into projection fusion. |
+| `jev` | `JevQModel` | Definition does not opt this model type into projection fusion. |
+| `k2_horizon` | `K2HorizonQModel` | Package-owned K2-Horizon dense/MoVA implementation; fusion executor has not been qualified. |
 | `kimi_k2` | `DeepSeekV3QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `kimi_k25` | `KimiK25QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `klear` | `KlearQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `lfm3` | `LFM3QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `lfm3_omni` | `LFM3OmniQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `lfm3_vl` | `LFM3VLQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `llada2_moe` | `LLaDA2MoeQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `llava_qwen2` | `LlavaQwen2QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `locateanything` | `LocateAnythingQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `longllama` | `LlamaQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `mage_vl` | `MageVLQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `marin` | `Qwen3QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `mimo` | `MimoQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `mimo_v2` | `MimoV2QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `minicpm` | `MiniCPMGPTQ` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `minicpmo` | `MiniCPMOQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `minicpmv` | `MiniCPMVQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `mobilellm` | `MobileLLMQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `moss` | `MossQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `kimi_k25` | `KimiK25QModel` | Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified. |
+| `kimi_k3` | `KimiK3QModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
+| `kimi_linear` | `KimiLinearQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
+| `kimi_vl` | `KimiVLQModel` | Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified. |
+| `klear` | `KlearQModel` | Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified. |
+| `kolibri1` | `Kolibri1QModel` | Definition does not opt this model type into projection fusion. |
+| `kolibri1_1` | `Kolibri1_1QModel` | Definition does not opt this model type into projection fusion. |
+| `laguna` | `LagunaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `lara_mini` | `LaraMiniQModel` | Definition does not opt this model type into projection fusion. |
+| `lfm2_moe` | `LFM2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `lfm3` | `LFM3QModel` | Native Transformers 5 LFM3 hybrid short-convolution/gated-attention; fusion executor has not been qualified. |
+| `lfm3_omni` | `LFM3OmniQModel` | Package-owned LFM3 Omni hybrid multimodal wrapper; fusion executor has not been qualified. |
+| `lfm3_vl` | `LFM3VLQModel` | Native Transformers LFM3-VL hybrid conv/attention decoder; fusion executor has not been qualified. |
+| `lighton_ocr` | `LightOnOcrQModel` | Qwen3 decoder with Pixtral OCR conditioning. Projection fusion has not been qualified for this wrapper. |
+| `llada2_moe` | `LLaDA2MoeQModel` | Package-owned LLaDA2 packed-QKV diffusion MoE with versioned block masking, routing and edit decoding; fusion executor has not been qualified. |
+| `llama4` | `Llama4QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `llama4_text` | `Llama4TextQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `llava_next` | `LlavaNextQModel` | Projection fusion has not been qualified for LLaVA-NeXT. |
+| `llava_next_video` | `LlavaNextVideoQModel` | Projection fusion has not been qualified for the LLaVA-NeXT-Video decoder. |
+| `llava_onevision` | `LlavaOnevisionQModel` | Projection fusion has not been qualified for LLaVA-OneVision. |
+| `llava_onevision1_5` | `LlavaOnevision15QModel` | Definition does not opt this model type into projection fusion. |
+| `llava_qwen2` | `LlavaQwen2QModel` | Package-owned flat LLaVA-Qwen2 multimodal decoder with MobileCLIP/CLIP vision tower; fusion executor has not been qualified. |
+| `locateanything` | `LocateAnythingQModel` | Package-owned LocateAnything block-diffusion/MoonViT/localization wrapper; fusion executor has not been qualified. |
+| `longllama` | `LlamaQModel` | Package-owned LongLLaMA memory/cache port; fusion executor has not been qualified. |
+| `mage_vl` | `MageVLQModel` | Package-owned Mage-VL custom vision/Qwen3 multimodal binding; fusion executor has not been qualified. |
+| `mamba` | `MambaQModel` | Definition does not opt this model type into projection fusion. |
+| `mamba2` | `Mamba2QModel` | Definition does not opt this model type into projection fusion. |
+| `marian` | `MarianQModel` | Definition does not opt this model type into projection fusion. |
+| `marin` | `Qwen3QModel` | Raw marin metadata is unqualified; supported Marin-32B releases serialize native qwen3 and use its existing fusion contract. |
+| `mbart` | `MBartQModel` | Definition does not opt this model type into projection fusion. |
+| `megatron-bert` | `MegatronBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `mellum` | `MellumQModel` | Definition does not opt this model type into projection fusion. |
+| `mimo` | `MimoQModel` | Package-owned MiMo-7B Qwen2 extension with full-precision auxiliary MTP; fusion executor has not been qualified. |
+| `mimo_v2` | `MimoV2QModel` | Package-owned MiMo-V2 hybrid full/SWA attention, MoE and media encoders; fusion executor has not been qualified. |
+| `mimo_v2_flash` | `MimoV2FlashQModel` | Native Transformers implementation; fusion executor is not qualified for its fused 3-D routed-expert layout. |
+| `minicpm` | `MiniCPMGPTQ` | Package-owned original MiniCPM scaled decoder and w1/w3/w2 MoE; fusion executor has not been qualified. |
+| `minicpm5_moe` | `MiniCPM5MoeQModel` | Definition does not opt this model type into projection fusion. |
+| `minicpm_sala` | `MiniCPMSALAQModel` | Package-owned MiniCPM-SALA hybrid full/Lightning decoder with sparse block selection; fusion executor has not been qualified. |
+| `minicpmo` | `MiniCPMOQModel` | Package-owned MiniCPM-o multimodal Qwen/vision/audio/TTS binding; fusion executor has not been qualified. |
+| `minicpmv` | `MiniCPMVQModel` | Package-owned legacy MiniCPM-V wrapper with versioned decoder/vision/resampler layouts; fusion executor has not been qualified. |
+| `minimax` | `MiniMaxQModel` | Package-owned original MiniMax-Text-01 partial-RoPE/hybrid-cache adapter; fusion executor has not been qualified. |
+| `minimax_m2` | `MiniMaxM2GPTQ` | Native Transformers 5 MiniMax-M2 attention/MoE; fusion executor has not been qualified. |
+| `minimax_m3_vl_text` | `MiniMaxM3VLTextQModel` | Definition does not opt this model type into projection fusion. |
+| `ministral` | `MinistralQModel` | Definition does not opt this model type into projection fusion. |
+| `mistral_large4` | `MistralLarge4QModel` | Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified. |
+| `mixtral` | `MixtralQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
+| `modernbert-decoder` | `ModernBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `molmo3` | `Molmo3QModel` | Molmo3 decoder and multimodal replay lack native fused-parent qualification. |
+| `moonshine` | `MoonshineQModel` | Projection fusion has not been qualified for the Moonshine cross-attention decoder. |
+| `moonshine_streaming` | `MoonshineStreamingQModel` | Projection fusion has not been qualified for the Moonshine Streaming cross-attention decoder. |
+| `moshi` | `MoshiQModel` | Definition does not opt this model type into projection fusion. |
+| `moss` | `MossQModel` | Package-owned MOSS Moon-003 four-way packed Q/V/K and parallel attention/MLP; fusion executor has not been qualified. |
+| `moss_transcribe_diarize` | `MossTranscribeDiarizeQModel` | Definition does not opt this model type into projection fusion. |
 | `mpt` | `MptQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `nanbeige` | `NanbeigeQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `musicgen` | `MusicgenCompositeQModel` | Composite multi-codebook audio generator. Fused projection execution has not been qualified. |
+| `musicgen_decoder` | `MusicgenQModel` | Definition does not opt this model type into projection fusion. |
+| `musicgen_melody` | `MusicgenMelodyCompositeQModel` | Composite multi-codebook audio generator. Fused projection execution has not been qualified. |
+| `musicgen_melody_decoder` | `MusicgenMelodyQModel` | Definition does not opt this model type into projection fusion. |
+| `mvp` | `MvpQModel` | Definition does not opt this model type into projection fusion. |
+| `nanbeige` | `NanbeigeQModel` | Package-owned Nanbeige looped decoder with per-execution KV slots; fusion executor has not been qualified. |
+| `nanochat` | `NanoChatQModel` | Definition does not opt this model type into projection fusion. |
+| `nemotron` | `NemotronQModel` | Definition does not opt this model type into projection fusion. |
 | `nemotron-nas` | `DeciLMQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `nemotron_h` | `NemotronHQModel` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
-| `nemotron_h_puzzle` | `NemotronHPuzzleQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `nemotron_labs_diffusion` | `NemotronLabsDiffusionQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `nemotronh_nano_omni_reasoning_v3` | `NemotronOmniQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `openvla` | `OpenVLAQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `ouro` | `OuroQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `ovis` | `OvisQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `ovis2_5` | `Ovis2_5QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `ovis2_6_moe` | `Ovis2_6_MoeQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `ovis2_6_next` | `Ovis2_6_NextQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `nemotron_h` | `NemotronHQModel` | Native Transformers 5 Nemotron-H hybrid Mamba/attention/dense or routed/shared latent MoE; fusion executor has not been qualified. |
+| `nemotron_h_puzzle` | `NemotronHPuzzleQModel` | Package-owned Nemotron-H Puzzle heterogeneous Mamba/attention/latent-MoE decoder; fusion executor has not been qualified. |
+| `nemotron_labs_diffusion` | `NemotronLabsDiffusionQModel` | Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified. |
+| `nemotron_parse` | `NemotronParseQModel` | Cross-attention keys and values use the document encoder while queries use decoder states. |
+| `nemotronh_nano_omni_reasoning_v3` | `NemotronOmniQModel` | Native Transformers 5 Nemotron-H/RADIO/Parakeet with package-owned legacy Omni binding and temporal media merge; fusion executor has not been qualified. |
+| `olmoe` | `OlmoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `omniasr` | `OmniASRQModel` | Definition does not opt this model type into projection fusion. |
+| `openai-gpt` | `OpenAIGPTQModel` | Definition does not opt this model type into projection fusion. |
+| `openvla` | `OpenVLAQModel` | Package-owned OpenVLA Prismatic vision-language-action wrapper; fusion executor has not been qualified. |
+| `opt` | `OptQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `ouro` | `OuroQModel` | Package-owned Ouro recurrent shared decoder with sandwich norms and token-wise exit selection; fusion executor has not been qualified. |
+| `ovis` | `OvisQModel` | Package-owned Ovis 1.x visual-vocabulary wrapper with native Llama/Qwen2/Gemma2 decoder; fusion executor has not been qualified. |
+| `ovis2_5` | `Ovis2_5QModel` | Package-owned Ovis2.5 Qwen3/Siglip2 NaViT multimodal binding; fusion executor has not been qualified. |
+| `ovis2_6_moe` | `Ovis2_6_MoeQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 MoE; fusion executor has not been qualified. |
+| `ovis2_6_next` | `Ovis2_6_NextQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified. |
+| `paddleocr_vl` | `PaddleOCRVLQModel` | Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified. |
+| `paligemma` | `PaliGemmaQModel` | Image-prefix decoder. Fused projection execution has not been qualified. |
+| `param2moe` | `Param2MoeQModel` | Definition does not opt this model type into projection fusion. |
+| `pegasus` | `PegasusQModel` | Definition does not opt this model type into projection fusion. |
+| `persimmon` | `PersimmonQModel` | Definition does not opt this model type into projection fusion. |
+| `phi` | `PhiQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `phi3` | `Phi3QModel` | No compatible native projection forward: projections already combined, conditional, or preprocessed. |
-| `phi4mm` | `Phi4MMGPTQ` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `qwen` | `QwenQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `qwen2_5_vl_text` | `Qwen2_5_VLQModel` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
-| `qwen2_vl_text` | `Qwen2VLQModel` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
-| `qwen_drive` | `QwenDriveQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `raon1_mini` | `Raon1MiniQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `refinedWeb` | `RwgQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `refinedWebModel` | `RwgQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `ricursive` | `RicursiveQModel` | Remote Ripple forward preprocesses value residuals and chunks MLP calls through helpers; direct-forward executor is not applicable. |
-| `solar_open2` | `SolarOpen2QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `spark2_5` | `Spark2_5QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `stablelm_epoch` | `LlamaQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `telechat` | `TeleChat2QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `unlimited-ocr` | `UnlimitedOCRQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `phi3_v` | `Phi3VQModel` | No compatible native projection forward: projections already combined, conditional, or preprocessed. |
+| `phi3small` | `Phi3SmallQModel` | Per-KV-group QKV layout and interleaved gate/up activation are not qualified for the projection fusion executor. |
+| `phi4_multimodal` | `Phi4MultimodalQModel` | Definition does not opt this model type into projection fusion. |
+| `phi4mm` | `Phi4MMGPTQ` | Package-owned legacy Phi-4 multimodal LoRA/vision/audio binding with packed QKV and gate-up; fusion executor has not been qualified. |
+| `plamo3` | `Plamo3QModel` | Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified. |
+| `plbart` | `PLBartQModel` | Definition does not opt this model type into projection fusion. |
+| `prophetnet` | `ProphetNetQModel` | Definition does not opt this model type into projection fusion. |
+| `qwen` | `QwenQModel` | Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified. |
+| `qwen2_5_vl_text` | `Qwen2_5_VLTextQModel` | Native Transformers 5 Qwen2.5-VL headless text backbone; generation is unsupported and fusion executor has not been qualified. |
+| `qwen2_vl_text` | `Qwen2VLTextQModel` | Native Transformers 5 headless Qwen2VLTextModel feature extraction; generation is unsupported and fusion executor has not been qualified. |
+| `qwen3_asr` | `Qwen3ASRQModel` | Audio-conditioned language decoder. Fused projection execution has not been qualified. |
+| `qwen4` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_dense` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_dense_text` | `Qwen4TextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_moe` | `Qwen4MoeQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_moe_text` | `Qwen4MoeTextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_text` | `Qwen4TextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4dense` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4moe` | `Qwen4MoeQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen_drive` | `QwenDriveQModel` | Package-owned Qwen-Drive root VLM wrapper with native Qwen3.5 hybrid recurrent/full attention; fusion executor has not been qualified. |
+| `raon1_mini` | `Raon1MiniQModel` | Package-owned Raon RDA/MLA, four-stream mHC and SiTU-MoE with persistent MXFP8 experts; fusion executor has not been qualified. |
+| `recurrent_gemma` | `RecurrentGemmaQModel` | Definition does not opt this model type into projection fusion. |
+| `refinedWeb` | `RwgQModel` | Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified. |
+| `refinedWebModel` | `RwgQModel` | Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified. |
+| `reformer` | `ReformerQModel` | Definition does not opt this model type into projection fusion. |
+| `rembert` | `RemBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `ricursive` | `RicursiveQModel` | Package-owned Ricursive hybrid sliding/full attention with value residuals, gated attention and PeriNorm; fusion executor has not been qualified. |
+| `roberta` | `RobertaDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `roberta-prelayernorm` | `RobertaPreLayerNormDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `roc_bert` | `RoCBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `roformer` | `RoFormerDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
+| `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
+| `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
+| `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |
+| `sensenova_loop` | `SenseNovaLoopQModel` | Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification. |
+| `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
+| `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |
+| `speech_to_text` | `Speech2TextQModel` | Projection fusion has not been qualified for the Speech2Text cross-attention decoder. |
+| `stablelm_epoch` | `LlamaQModel` | Source-matched native Transformers 5 StableLM Epoch adapter; fusion executor has not been qualified. |
+| `starcoder2` | `Starcoder2QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `step3p5` | `Step3p5QModel` | Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified. |
+| `step3p7` | `Step3p7QModel` | Package-owned Step-3.7-Flash multimodal hybrid attention/MoE decoder; fusion executor has not been qualified. |
+| `step5` | `Step5TextQModel` | Step-5 sparse-indexed MoE decoder has not been qualified for projection fusion. |
+| `step5_vl` | `Step5VLQModel` | Step-5 multimodal sparse-indexed MoE decoder has not been qualified for projection fusion. |
+| `step_robotics` | `StepRoboticsQModel` | Step3-VL-10B multimodal decoder has not been qualified for projection fusion. |
+| `telechat` | `TeleChat2QModel` | Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified. |
+| `trocr` | `TrOCRQModel` | Definition does not opt this model type into projection fusion. |
+| `unlimited-ocr` | `UnlimitedOCRQModel` | Native Transformers 5 Unlimited-OCR conditional generation with SAM/vision encoder and dense or routed/shared MoE decoder; fusion executor has not been qualified. |
+| `unlimited_ocr` | `UnlimitedOCRQModel` | Native Transformers 5 Unlimited-OCR conditional generation with SAM/vision encoder and dense or routed/shared MoE decoder; fusion executor has not been qualified. |
+| `vaultgemma` | `VaultGemmaQModel` | Definition does not opt this model type into projection fusion. |
+| `video_llava` | `VideoLlavaQModel` | Projection fusion has not been qualified for the Video-LLaVA decoder. |
+| `vipllava` | `VipLlavaQModel` | Projection fusion has not been qualified for ViP-LLaVA. |
 | `voxtral` | `VoxtralGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
-| `xing4_0` | `Xing4_0QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `xverse` | `XverseQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
-| `yi` | `LlamaQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `whisper` | `WhisperDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `xglm` | `XGLMQModel` | Definition does not opt this model type into projection fusion. |
+| `xing4_0` | `Xing4_0QModel` | Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified. |
+| `xlm` | `XLMDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `xlm-roberta` | `XLMRobertaDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `xlm-roberta-xl` | `XLMRobertaXLDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `xlnet` | `XLNetDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `xlstm` | `xLSTMQModel` | Definition does not opt this model type into projection fusion. |
+| `xmod` | `XmodDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `xverse` | `XverseQModel` | Package-owned XVERSE dense/256K and routed/shared MoE decoder; fusion executor has not been qualified. |
+| `yi` | `LlamaQModel` | Native Transformers 5 Llama-backed Yi legacy alias; fusion executor has not been qualified. |
+| `youtu` | `YoutuQModel` | Definition does not opt this model type into projection fusion. |
 | `zamba` | `ZambaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `zamba2` | `Zamba2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `zdtaichu5_0` | `ZDTaichu5QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `zaya` | `ZayaQModel` | Definition does not opt this model type into projection fusion. |
+| `zdtaichu5_0` | `ZDTaichu5QModel` | Package-owned ZDTaichu5 C-RADIO/native Qwen3.5 hybrid multimodal binding; fusion executor has not been qualified. |
+<!-- END GENERATED: fusion-unqualified -->
 
 ## Adding or extending a qualification
 
@@ -314,7 +481,9 @@ layout alone does not authorize it.
    eligible families. Concrete module paths and parents must resolve from the
    definition tree; do not add HF class import paths or runtime name heuristics.
 3. Add an inventory entry with a tiny real-model config, its concrete loader,
-   and independently inspected parent paths/types. Update this coverage table.
+   and independently inspected parent paths/types, then regenerate this page
+   with `python scripts/generate_fusion_coverage.py`. The coverage-doc test
+   fails when the checked-in page is stale.
 4. Run `tests/module_tree/test_fusable_models.py` and the config/consumer suites.
    The registry contract must run on CPU. Native qualification additionally
    requires the GPU matrix in both methods and dtypes; skips do not establish

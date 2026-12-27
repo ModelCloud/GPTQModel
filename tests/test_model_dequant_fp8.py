@@ -501,7 +501,7 @@ def test_finalize_for_save_converts_channels_last_to_default_contiguous():
     assert out.is_contiguous()
 
 
-def test_ignored_layers_are_honored_by_non_fp8_converters(tmp_path):
+def _write_ignored_layer_shard(tmp_path):
     ignored_weight = torch.randn(2, 2, dtype=torch.bfloat16)
     shard_path = tmp_path / "ignored.safetensors"
     save_file(
@@ -520,15 +520,17 @@ def test_ignored_layers_are_honored_by_non_fp8_converters(tmp_path):
         },
         str(shard_path),
     )
+    return shard_path, ignored_weight
+
+
+def test_ignored_layers_are_honored_by_non_fp8_converters(tmp_path):
+    shard_path, ignored_weight = _write_ignored_layer_shard(tmp_path)
 
     with safe_open(shard_path, framework="pt", device="cpu") as reader:
         nvfp4_out = convert_nvfp4_shard(reader, torch.bfloat16, ignored_layers={"ignored"})
-    with safe_open(shard_path, framework="pt", device="cpu") as reader:
-        bnb_out = convert_bitsandbytes_shard(reader, torch.bfloat16, quant_cfg={}, ignored_layers={"ignored"})
 
     converter_outputs = [
         nvfp4_out,
-        bnb_out,
         convert_awq_file(shard_path, torch.bfloat16, "cpu", ignored_layers={"ignored"}),
         convert_gptq_file(shard_path, torch.bfloat16, {}, "cpu", ignored_layers={"ignored"}),
         convert_compressed_pack_file(
@@ -544,6 +546,19 @@ def test_ignored_layers_are_honored_by_non_fp8_converters(tmp_path):
     for tensors in converter_outputs:
         assert set(tensors) == {"ignored.weight"}
         torch.testing.assert_close(tensors["ignored.weight"], ignored_weight)
+
+
+def test_ignored_layers_are_honored_by_bitsandbytes_converter(tmp_path):
+    # ``convert_bitsandbytes_shard`` resolves the optional bitsandbytes runtime
+    # up front, so this converter is checked only where the package exists.
+    pytest.importorskip("bitsandbytes")
+    shard_path, ignored_weight = _write_ignored_layer_shard(tmp_path)
+
+    with safe_open(shard_path, framework="pt", device="cpu") as reader:
+        tensors = convert_bitsandbytes_shard(reader, torch.bfloat16, quant_cfg={}, ignored_layers={"ignored"})
+
+    assert set(tensors) == {"ignored.weight"}
+    torch.testing.assert_close(tensors["ignored.weight"], ignored_weight)
 
 
 @pytest.mark.skipif(not hasattr(torch, "float8_e4m3fn"), reason="float8 dtype not available")
@@ -770,6 +785,164 @@ def test_detect_format_modelopt_nvfp4_uses_quant_algo_config(tmp_path):
     save_file({"dense.weight": torch.ones(2, 2, dtype=torch.bfloat16)}, str(model_dir / "model.safetensors"))
 
     assert detect_format(model_dir, config) == "nvfp4"
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("encoding", ["nvfp4", "modelopt"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "packed_byte, nibble_value, scale_code, scale_value, global_value",
+    [(0x91, 0.5, 126, 448.0, 2.0**120), (0xF7, 6.0, 1, 2.0**-9, 2.0**-142)],
+    ids=["overflow", "underflow"],
+)
+def test_dequantize_model_nvfp4_keeps_finite_two_scale_product(
+    tmp_path, encoding, dtype, packed_byte, nibble_value, scale_code, scale_value, global_value, device,
+):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "dense"
+    raw_codes = encoding == "nvfp4"
+    quantization = {"quant_method": encoding}
+    quantization.update({"format": "nvfp4"} if raw_codes else {"quant_algo": "NVFP4"})
+    (source / "config.json").write_text(json.dumps({"quantization_config": quantization}), encoding="utf-8")
+    weight_shard = "model-00001-of-00002.safetensors"
+    scale_shard = "model-00002-of-00002.safetensors"
+    save_file({"proj.weight": torch.full((1, 8), packed_byte, dtype=torch.uint8)}, source / weight_shard)
+    local_scale = (
+        torch.tensor([[scale_code]], dtype=torch.uint8) if raw_codes
+        else torch.tensor([[scale_value]], dtype=torch.float8_e4m3fn)
+    )
+    save_file(
+        {"proj.weight_scale": local_scale, "proj.weight_scale_2": torch.tensor(global_value, dtype=torch.float32)},
+        source / scale_shard,
+    )
+    index = {
+        "weight_map": {
+            "proj.weight": weight_shard, "proj.weight_scale": scale_shard, "proj.weight_scale_2": scale_shard,
+        },
+    }
+    (source / "model.safetensors.index.json").write_text(json.dumps(index), encoding="utf-8")
+
+    dequantize_model(source, output, target_dtype=dtype, device=device)
+
+    # Decode the literal nibbles and scale code independently in FP64.
+    magnitude = nibble_value * scale_value * global_value
+    expected = torch.tensor([[magnitude, -magnitude] * 8], dtype=dtype)
+    with safe_open(output / weight_shard, framework="pt", device="cpu") as reader:
+        assert set(reader.keys()) == {"proj.weight"}
+        torch.testing.assert_close(reader.get_tensor("proj.weight"), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "scale, scale_2, raw_codes",
+    [
+        (torch.tensor([[127]], dtype=torch.uint8), torch.tensor(1.0), True),
+        (torch.tensor([[float("nan")]], dtype=torch.float32), torch.tensor(1.0), False),
+        (torch.tensor([[float("inf")]], dtype=torch.float32), torch.tensor(1.0), False),
+        (torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn), torch.tensor(float("nan")), False),
+        (torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn), torch.tensor(float("inf")), False),
+        (torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn), torch.tensor(float("-inf")), False),
+    ],
+    ids=[
+        "e4m3_nan_code",
+        "block_nan",
+        "block_inf",
+        "global_nan",
+        "global_pos_inf",
+        "global_neg_inf",
+    ],
+)
+def test_convert_nvfp4_shard_rejects_non_finite_scales(tmp_path, scale, scale_2, raw_codes):
+    path = tmp_path / "corrupt.safetensors"
+    save_file(
+        {
+            "proj.weight": torch.full((1, 8), 0x22, dtype=torch.uint8),
+            "proj.weight_scale": scale,
+            "proj.weight_scale_2": scale_2,
+        },
+        str(path),
+    )
+
+    with safe_open(path, framework="pt", device="cpu") as reader:
+        with pytest.raises(ValueError, match="proj.weight"):
+            convert_nvfp4_shard(reader, torch.bfloat16, raw_e4m3_scales=raw_codes)
+
+
+@pytest.mark.parametrize("encoding", ["nvfp4", "modelopt"])
+@pytest.mark.parametrize("corruption", ["block_scale", "global_scale"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_dequantize_model_nvfp4_rejects_non_finite_scales(tmp_path, encoding, corruption, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "dense"
+    raw_codes = encoding == "nvfp4"
+    quantization = {"quant_method": encoding}
+    quantization.update({"format": "nvfp4"} if raw_codes else {"quant_algo": "NVFP4"})
+    (source / "config.json").write_text(json.dumps({"quantization_config": quantization}), encoding="utf-8")
+
+    if corruption == "block_scale":
+        scale = (
+            torch.tensor([[127]], dtype=torch.uint8)
+            if raw_codes
+            else torch.tensor([[float("nan")]], dtype=torch.float32).to(torch.float8_e4m3fn)
+        )
+        scale_2 = torch.tensor(1.0, dtype=torch.float32)
+    else:
+        scale = (
+            torch.tensor([[126]], dtype=torch.uint8)
+            if raw_codes
+            else torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn)
+        )
+        scale_2 = torch.tensor(float("nan"), dtype=torch.float32)
+
+    save_file(
+        {
+            "proj.weight": torch.full((1, 8), 0x22, dtype=torch.uint8),
+            "proj.weight_scale": scale,
+            "proj.weight_scale_2": scale_2,
+        },
+        source / "model.safetensors",
+    )
+
+    with pytest.raises(ValueError, match="proj.weight"):
+        dequantize_model(source, output, target_dtype=torch.bfloat16, device=device)
+    assert not list(output.glob("*.safetensors"))
+
+
+def test_dequantize_model_reads_gptqmodel_nvfp4_e4m3_code_bytes(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "dense"
+    config = {"quantization_config": {"quant_method": "nvfp4", "format": "nvfp4"}}
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    save_file(
+        {
+            "linear.weight": torch.tensor([[0xE2] * 8 + [0x47] * 8], dtype=torch.uint8),
+            "linear.weight_scale": torch.tensor([[0x38, 0x40]], dtype=torch.uint8),
+            "linear.weight_scale_2": torch.tensor(0.25),
+        },
+        source / "model.safetensors",
+    )
+
+    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+
+    # An export made before the E4M3 decoding fix could have the same source
+    # and dtype in its manifest. Resume must rebuild that shard.
+    manifest_path = output / "gptqmodel_dequant_resume.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["source"].pop("nvfp4_scale_encoding", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    save_file({"linear.weight": torch.zeros(1, 32)}, output / "model.safetensors")
+    dequantize_model(source, output, target_dtype=torch.float32, device="cpu", resume=True)
+
+    with safe_open(output / "model.safetensors", framework="pt", device="cpu") as reader:
+        assert set(reader.keys()) == {"linear.weight"}
+        expected = torch.tensor([[0.25, -1.0] * 8 + [3.0, 1.0] * 8])
+        torch.testing.assert_close(reader.get_tensor("linear.weight"), expected, atol=0, rtol=0)
 
 
 @pytest.mark.skipif(nvfp4_quantize is None, reason="torchao NVFP4 support required")

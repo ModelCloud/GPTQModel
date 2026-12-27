@@ -18,7 +18,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.utils.backend import BACKEND
 
 # AUTO selects Marlin for the symmetric INT4/group-128/no-act-order case.
-model = GPTQModel.load("/path/to/quantized-llama", backend=BACKEND.AUTO)
+model = GPTQModel.load(src="/path/to/quantized-llama", backend=BACKEND.AUTO)
 plan = model.fuse()                        # Apply fusion and return its plan
 plan.print()
 decisions = plan.to_dict()
@@ -29,8 +29,8 @@ plan = model.fuse(overrides={"qkv": False}) # Fuse only gate/up
 plan = model.fuse(overrides={"model.layers.0.mlp": False})
 
 # Optional opt-in at loading or quantization finalization.
-model = GPTQModel.load("/path/to/quantized-llama", fuse=True)
-# source_model.quantize(calibration, fuse=True)
+model = GPTQModel.load(src="/path/to/quantized-llama", fuse=True)
+# source_model.quantize(CalibrationConfig(dataset=calibration), fuse=True)
 # plan = model.fuse()                      # Reapply and receive the current plan
 ```
 
@@ -65,12 +65,13 @@ flowchart TD
     POLICY -->|"no"| SKIP["Decision records skip reason"]
     POLICY -->|"yes"| CONFIG{"All effective configs and packed operands compatible?"}
     CONFIG -->|"no"| SKIP
-    CONFIG -->|"yes"| TEMPLATE{"_parent_template validates native forward?"}
+    CONFIG -->|"yes"| TEMPLATE{"_parent_template recognizes wrappers and validates projection calls?"}
     TEMPLATE -->|"no"| SKIP
     TEMPLATE -->|"yes"| UNIQUE{"Only one eligible profile per parent?"}
     UNIQUE -->|"no"| ERROR
     UNIQUE -->|"yes"| INSTALL["_FusionGroup.install<br/>compile direct parent forward"]
-    INSTALL --> PREPARE["_refresh before serving tokens<br/>one packed allocation, source views, executor and guard"]
+    INSTALL --> WRAP["Reuse recognized wrappers around the rewritten body"]
+    WRAP --> PREPARE["_refresh before serving tokens<br/>one packed allocation, source views, executor and guard"]
     SKIP --> RETURN["BaseQModel.fuse returns the applied FusionPlanner<br/>including an empty plan when no groups qualify"]
     PREPARE --> RETURN
     RETURN --> INSPECT["Caller retains plan<br/>plan.print / render / to_dict"]
@@ -113,12 +114,21 @@ the computation boundary shown in the comparison above.
 The compiler reads the actual parent `forward` resolved from the compiled
 tree. Profiles declare sibling roles, with no Python class import paths. Each
 declared projection must occur exactly once and take the same
-parent input without extra arguments; extra weight/metadata references,
-decorated functions, instance forward overrides, unavailable source, and
+parent input without extra arguments. Extra weight or metadata references,
+unfamiliar wrappers, instance forward overrides, unavailable source, and
 unsupported call shapes reject the group. Conditional projection calls and
-reassigned or in-place-mutated input arguments also reject the group. It substitutes tuple selections for
-those calls and retains upstream RoPE, cache updates, attention dispatch,
-activation, multiplication, output projection, and the public forward signature.
+reassigned or in-place-mutated input arguments also reject the group.
+
+`_parent_template` recognizes the runtime wrappers from Transformers
+`use_kernelized_func` and `deprecate_kwarg` and checks that they dispatch to
+the advertised underlying function. `_FusionGroup.install` keeps their
+kernel routing, keyword translation and deprecation warnings by rebinding
+copies of the wrappers to the rewritten body. These copies preserve the
+original forward signature and leave each class-level wrapper intact.
+
+The rewritten body substitutes tuple selections for the declared projection
+calls and retains upstream RoPE, cache updates, attention dispatch,
+activation, multiplication and output projection.
 The original preamble runs once before the first projection, including any
 indexer/cache updates. The compiler branches into the original continuation on
 fallback or the projection-substituted continuation on success; it does not
@@ -131,7 +141,8 @@ The generated forward has one shared preamble and two continuations:
 
 ```mermaid
 flowchart TD
-    ENTER["Installed parent forward"] --> OVERRIDE{"Original parent_forward replaced?"}
+    ENTER["Installed parent forward"] --> WRAPPERS["Run supported kernel routing and keyword deprecation wrappers"]
+    WRAPPERS --> OVERRIDE{"Original parent_forward replaced?"}
     OVERRIDE -->|"yes"| FULL["Call replacement before running any preamble"]
     OVERRIDE -->|"no"| PREAMBLE["Run original native preamble once<br/>indexer, cache and shape work"]
     PREAMBLE --> EXECUTE["_FusionGroup.execute at first declared projection"]
@@ -311,6 +322,7 @@ variants from `model_profiles`. An explicit source alias selects that alias's
 role policy for every target:
 
 ```python
+from gptqmodel import FusableConfig, LlamaFusableConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 
@@ -415,14 +427,14 @@ forward must pass source validation; custom forwards require dedicated tests.
 flowchart LR
     SOURCE["Original checkpoint-owned projections"] --> REFRESH["_refresh validates configuration and live tensors"]
     REFRESH --> BUILD["Packed concatenation and separate Marlin workspace"] --> VIEWS["_share_operands rebinds source weights to disjoint views<br/>release separate allocations"]
-    VIEWS --> DESCRIPTOR["Cached bound executor, widths, dtype/device, mutation guard"]
-    DESCRIPTOR --> VALID{"execute: guard valid?"}
+    VIEWS --> DESCRIPTOR["Published record: bound executor, widths, dtype/device, mutation guard"]
+    DESCRIPTOR --> VALID{"execute: lease record, guard valid?"}
     VALID -->|"yes"| USE["One existing native kernel call"]
     VALID -->|"no"| REFRESH
     REFRESH -->|"incompatible"| FALLBACK["Original continuation; native preamble is not repeated"]
     USE --> OUT["Split outputs: forward locals only"]
     OUT --> RELEASE["Return or exception releases activations"]
-    MUTATE["clear_weight_cache / load_state_dict / device or dtype move"] --> INVALID["invalidate: retire guard and clear its bindings<br/>release operands and descriptor"]
+    MUTATE["clear_weight_cache / load_state_dict / device or dtype move"] --> INVALID["invalidate: retire published record<br/>release storage when its last lease returns"]
     INVALID --> REFRESH
     DIRECT["Direct projection API or fallback parent"] --> LEAF["Original source kernel<br/>temporary contiguous packed copies when needed"]
     OFF["fuse(False)"] --> RESTORE["Clone source views to independent contiguous tensors<br/>release fused executor and workspace"]
@@ -435,6 +447,13 @@ to disjoint views into that allocation. Their checkpoint names, shapes, and
 values remain intact; their former separate allocations are released. The wider
 native kernel consumes the contiguous fused tensors directly, so source views
 add no projection work to the normal fused token path.
+
+`_FusionGroup.execute()` leases the published record for the whole forward. A
+`clear_weight_cache()` or a sibling's refresh retires that record, but
+`_retire()` clears the guard globals and releases the packed storage only after
+the last lease returns, so an in-flight executor never loses its operands. A
+cold caller that lost the refresh race reuses the record published while it
+waited instead of rebuilding the same operands.
 
 A kernel that caches a change detector over its bound operands must also drop
 that cache when its storage is replaced. `FusionKernelSpec.release_operand_snapshots()`
@@ -511,9 +530,9 @@ execution performs neither collection nor compiler-cache resets.
 | Execution concern | Fusion disabled | Fusion enabled | Implementation |
 | --- | --- | --- | --- |
 | Projection launches | Original separate calls | One native packed call; split outputs feed the original continuation | `gptqmodel/models/fusion.py:58` (`_parent_template`) |
-| Persistent packed operands | Independent source allocations | One contiguous fused allocation with disjoint source views | `gptqmodel/models/fusion.py:435` (`_share_operands`) |
-| Group selection | No fusion execution installed | Validated definition policy plus compiled-tree roles and live parents | `gptqmodel/models/fusion.py:637` (`FusionPlanner`) |
-| Model lifecycle | Ordinary model execution | Explicit apply/remove; failed admission preserves the installed plan | `gptqmodel/models/base.py:683` (`BaseQModel.fuse`) |
+| Persistent packed operands | Independent source allocations | One contiguous fused allocation with disjoint source views | `gptqmodel/models/fusion.py::_share_operands` |
+| Group selection | No fusion execution installed | Validated definition policy plus compiled-tree roles and live parents | `gptqmodel/models/fusion.py:711` (`FusionPlanner`) |
+| Model lifecycle | Ordinary model execution | Explicit apply/remove; failed admission preserves the installed plan | `gptqmodel/models/base.py:1173` (`BaseQModel.fuse`) |
 
 Fusion preserves registered state-dict keys and tensor values. Saving serializes
 each projection view under its checkpoint key; loading rebuilds the ordinary modules and
@@ -739,17 +758,17 @@ calibration fixture for comparing execution, not a model-quality claim:
 
 ```python
 import torch
-from gptqmodel import GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization import AWQConfig
 from gptqmodel.utils.backend import BACKEND
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
                  offload_to_disk=False)
-model = GPTQModel.load("/path/to/Llama-3.2-1B-Instruct", qcfg, device="cuda:0",
+model = GPTQModel.load(src="/path/to/Llama-3.2-1B-Instruct", quantize_config=qcfg, device="cuda:0",
                        dtype=torch.float16, fuse=False, attn_implementation="eager")
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
-model.quantize([text * 12 for _ in range(16)], batch_size=1,
+model.quantize(CalibrationConfig(dataset=[text * 12 for _ in range(16)], batch_size=1),
                backend=BACKEND.AWQ_TORCH)
-model.save("/path/to/symmetric-llama32-awq")
+model.save(dst="/path/to/symmetric-llama32-awq")
 ```

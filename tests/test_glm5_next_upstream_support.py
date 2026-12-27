@@ -3,19 +3,31 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from defuser.model_registry import MODEL_CONFIG
 from torch import nn
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.glm5_next import Glm5NextQModel, _attach_glm5_next_mtp
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.model import find_modules
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
+from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
+
+
+def _vendored_glm5_next():
+    from gptqmodel.models.ports.native.glm5_next import configuration_glm5_next, modeling_glm5_next
+
+    return SimpleNamespace(
+        Glm5NextConfig=configuration_glm5_next.Glm5NextConfig,
+        Glm5NextTextConfig=configuration_glm5_next.Glm5NextTextConfig,
+        Glm5NextTextModel=modeling_glm5_next.Glm5NextTextModel,
+        Glm5NextForConditionalGeneration=modeling_glm5_next.Glm5NextForConditionalGeneration,
+    )
 
 
 def _tiny_text_config():
-    glm5_next = pytest.importorskip("transformers.models.glm5_next")
+    glm5_next = _vendored_glm5_next()
     return glm5_next.Glm5NextTextConfig(
         vocab_size=64,
         hidden_size=32,
@@ -46,12 +58,26 @@ def _tiny_text_config():
     )
 
 
-def test_glm5_next_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="glm5_next")
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+def test_glm5_next_schedule_normalizes_checkpoint_prefix_before_modeling(tmp_path):
+    config_class = _vendored_glm5_next().Glm5NextTextConfig
+    config = config_class(num_hidden_layers=4, first_k_dense_replace=1)
+    assert config.mlp_layer_types == ["dense", "sparse", "sparse", "sparse"]
+    config.save(tmp_path)
+    assert config_class.load(tmp_path).mlp_layer_types == config.mlp_layer_types
+    schedule = ["sparse", "dense", "sparse", "dense"]
+    assert config_class(num_hidden_layers=4, first_k_dense_replace=1, mlp_layer_types=schedule).mlp_layer_types == schedule
 
-    assert auto.check_and_get_model_definition("glm-5.3-flash-fixture") is Glm5NextQModel
+
+@pytest.mark.parametrize("schedule", [["dense"], ["dense", "hybrid"]])
+def test_glm5_next_rejects_invalid_schedule_before_modeling(schedule):
+    with pytest.raises(ValueError, match="GLM-5.3 MLP layer schedule is invalid"):
+        _vendored_glm5_next().Glm5NextTextConfig(num_hidden_layers=2, mlp_layer_types=schedule)
+
+
+def test_glm5_next_model_type_selects_definition(tmp_path):
+    CONFIG_MAPPING["glm5_next"]().save(tmp_path)
+
+    assert auto.check_and_get_model_definition(str(tmp_path)) is Glm5NextQModel
 
 
 def test_glm5_next_module_tree_preserves_upstream_quantization_boundary():
@@ -63,15 +89,15 @@ def test_glm5_next_module_tree_preserves_upstream_quantization_boundary():
     flat = {name for block in layer_modules for name in block}
 
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
         "self_attn.q_b_proj",
         "self_attn.kv_b_proj",
-        "self_attn.o_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.experts.1.down_proj",
+        "self_attn.out",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.up",
+        "mlp.experts.1.down",
     } <= flat
     assert {
         "self_attn.indexer.wq_b",
@@ -87,7 +113,7 @@ def test_glm5_next_module_tree_preserves_upstream_quantization_boundary():
     assert flat <= full
     # Keep upstream low-rank and shared-expert policy; add integrated MTP.
     assert {"self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"}.isdisjoint(flat)
-    assert "mlp.shared_experts.gate_proj" not in flat
+    assert "mlp.shared_experts.gate" not in flat
     assert not Glm5NextQModel.out_of_model_tensors
 
 
@@ -106,7 +132,7 @@ def test_glm5_next_quantizes_every_loaded_decoder_layer():
 
 
 def test_glm5_next_defuser_registry_preserves_expert_forward():
-    glm5_next = pytest.importorskip("transformers.models.glm5_next")
+    glm5_next = _vendored_glm5_next()
     assert "glm5_next" in MODEL_CONFIG
     text_model = glm5_next.Glm5NextTextModel(_tiny_text_config()).eval()
 
@@ -137,12 +163,12 @@ def test_glm5_next_defuser_registry_preserves_expert_forward():
     torch.testing.assert_close(actual, expected)
 
     modules = find_modules(model)
-    assert "model.language_model.layers.0.self_attn.q_proj" in modules
+    assert "model.language_model.layers.0.self_attn.q" in modules
     assert "model.language_model.layers.3.self_attn.q_b_proj" in modules
     assert "model.language_model.layers.3.self_attn.kv_b_proj" in modules
-    assert "model.language_model.layers.3.mlp.experts.0.gate_proj" in modules
-    assert "model.language_model.layers.3.mlp.experts.0.up_proj" in modules
-    assert "model.language_model.layers.3.mlp.experts.0.down_proj" in modules
+    assert "model.language_model.layers.3.mlp.experts.0.gate" in modules
+    assert "model.language_model.layers.3.mlp.experts.0.up" in modules
+    assert "model.language_model.layers.3.mlp.experts.0.down" in modules
 
     layer_modules = Glm5NextQModel.simple_layer_modules(
         model_config=SimpleNamespace(text_config=text_model.config),
@@ -150,14 +176,14 @@ def test_glm5_next_defuser_registry_preserves_expert_forward():
     )
     suffixes = {name for block in layer_modules for name in block}
     matched = {name for name in modules if any(name.endswith(suffix) for suffix in suffixes)}
-    assert "model.language_model.layers.0.self_attn.q_proj" in matched
+    assert "model.language_model.layers.0.self_attn.q" in matched
     assert "model.language_model.layers.3.self_attn.q_b_proj" in matched
-    assert "model.language_model.layers.3.mlp.experts.0.gate_proj" in matched
+    assert "model.language_model.layers.3.mlp.experts.0.gate" in matched
     assert not any(name.endswith("self_attn.indexer.weights_proj") for name in matched)
 
 
 def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
-    glm5_next = pytest.importorskip("transformers.models.glm5_next")
+    glm5_next = _vendored_glm5_next()
     config = glm5_next.Glm5NextConfig(
         text_config=_tiny_text_config().to_dict(),
         vision_config={
@@ -184,16 +210,16 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
     packed_experts = source.model.language_model.layers[3].mlp.experts
     expected_gate, expected_up = packed_experts.gate_up_proj[0].detach().chunk(2, dim=0)
     expected_down = packed_experts.down_proj[0].detach().clone()
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
 
     with torch.device("meta"):
-        shell = Glm5NextQModel.loader.from_config(config).eval()
+        shell = Glm5NextQModel.loader.build(config).eval()
     assert _convert_model_with_defuser(Glm5NextQModel, shell, cleanup_original=False) is True
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=Glm5NextQModel.module_tree,
         hf_conversion_map_reversed=Glm5NextQModel.resolve_hf_conversion_map_reversed(
             target_model=shell
@@ -212,9 +238,9 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
     )
 
     expert0 = layer.mlp.experts.get_submodule("0")
-    torch.testing.assert_close(expert0.gate_proj.weight, expected_gate)
-    torch.testing.assert_close(expert0.up_proj.weight, expected_up)
-    torch.testing.assert_close(expert0.down_proj.weight, expected_down)
+    torch.testing.assert_close(expert0.gate.weight, expected_gate)
+    torch.testing.assert_close(expert0.up.weight, expected_up)
+    torch.testing.assert_close(expert0.down.weight, expected_down)
 
 
 def test_glm5_next_replay_propagates_dsa_topk_indices():

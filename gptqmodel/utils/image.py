@@ -3,27 +3,29 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import base64
 import ipaddress
 import json
-import os
 import socket
 import subprocess
 import sys
 import time
-import warnings
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import TYPE_CHECKING, Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
-import requests
-from PIL import Image
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 # Bounds for fetching remote images (multimodal calibration data).  Without
 # them a broken/hostile URL can hang a quantization run forever or exhaust
-# memory.  The byte and pixel limits can also be tuned from the environment.
+# memory.  The byte and pixel limits can also be tuned through
+# ``KernelConfig.image_fetch_max_bytes`` / ``image_fetch_max_pixels``.
 DEFAULT_IMAGE_FETCH_CONNECT_TIMEOUT = 5.0
 DEFAULT_IMAGE_FETCH_READ_TIMEOUT = 30.0
 DEFAULT_IMAGE_FETCH_MAX_BYTES = 32 * 1024 * 1024
@@ -33,28 +35,18 @@ DEFAULT_IMAGE_FETCH_ATTEMPTS = 3
 DEFAULT_IMAGE_FETCH_BACKOFF_SECONDS = 0.5
 DEFAULT_IMAGE_FETCH_MAX_REDIRECTS = 5
 
-_IMAGE_FETCH_MAX_BYTES_ENV = "GPTQMODEL_IMAGE_FETCH_MAX_BYTES"
-_IMAGE_FETCH_MAX_PIXELS_ENV = "GPTQMODEL_IMAGE_FETCH_MAX_PIXELS"
-
 # HTTP statuses that are worth retrying: rate limiting and server-side errors.
 _RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
-# requests exceptions caused by the URL itself; retrying cannot help.
-_PERMANENT_REQUEST_ERRORS = tuple(
-    exc
-    for exc in (
-        getattr(requests.exceptions, name, None)
-        for name in (
-            "MissingSchema",
-            "InvalidSchema",
-            "InvalidURL",
-            "URLRequired",
-            "InvalidHeader",
-            "TooManyRedirects",
-        )
-    )
-    if exc is not None
-)
+
+def _require_pillow():
+    try:
+        from PIL import Image
+    except ModuleNotFoundError as exc:
+        if exc.name != "PIL":
+            raise
+        raise ImportError("Image decoding requires Pillow. Install it with pip install 'gptqmodel[media]'.") from exc
+    return Image
 
 
 class ImageFetchError(RuntimeError):
@@ -79,33 +71,25 @@ class _FetchFailure(Exception):
         super().__init__(reason)
 
 
-def _resolve_limit(value: Optional[int], env_name: str, default: int) -> int:
+def _resolve_limit(value: Optional[int], field: str, default: int) -> int:
     if value is None:
-        raw = os.getenv(env_name)
-        if raw is not None:
-            try:
-                value = int(raw)
-            except ValueError:
-                warnings.warn(
-                    f"{env_name}={raw!r} is not an integer; using the default of {default}.",
-                    RuntimeWarning,
-                    stacklevel=3,
-                )
-                value = None
+        from .kernel import get_kernel_config
+
+        value = getattr(get_kernel_config(), field)
     if value is None:
         return default
     value = int(value)
     if value <= 0:
-        raise ValueError(f"{env_name} must be positive, got {value}")
+        raise ValueError(f"KernelConfig.{field} must be positive, got {value}")
     return value
 
 
 def _resolve_max_bytes(max_bytes: Optional[int]) -> int:
-    return _resolve_limit(max_bytes, _IMAGE_FETCH_MAX_BYTES_ENV, DEFAULT_IMAGE_FETCH_MAX_BYTES)
+    return _resolve_limit(max_bytes, "image_fetch_max_bytes", DEFAULT_IMAGE_FETCH_MAX_BYTES)
 
 
 def _resolve_max_pixels(max_pixels: Optional[int]) -> int:
-    return _resolve_limit(max_pixels, _IMAGE_FETCH_MAX_PIXELS_ENV, DEFAULT_IMAGE_FETCH_MAX_PIXELS)
+    return _resolve_limit(max_pixels, "image_fetch_max_pixels", DEFAULT_IMAGE_FETCH_MAX_PIXELS)
 
 
 def _resolve_timeout(
@@ -203,6 +187,21 @@ def _download_image_bytes_in_worker(
     allow_private_addresses: bool = False,
     max_redirects: int = DEFAULT_IMAGE_FETCH_MAX_REDIRECTS,
 ) -> bytes:
+    try:
+        import requests
+    except ModuleNotFoundError as exc:
+        if exc.name != "requests":
+            raise
+        raise _FetchFailure(
+            "Remote media downloads require requests. Install it with pip install 'gptqmodel[media]'.",
+            retryable=False,
+        ) from exc
+
+    errors = requests.exceptions
+    permanent_errors = (
+        errors.MissingSchema, errors.InvalidSchema, errors.InvalidURL,
+        errors.URLRequired, errors.InvalidHeader, errors.TooManyRedirects,
+    )
     current_url = url
     redirects = 0
     while True:
@@ -234,7 +233,7 @@ def _download_image_bytes_in_worker(
             # A stall on one attempt usually means the origin is unreachable; do
             # not multiply the wall-clock cost by retrying it.
             raise _FetchFailure(f"timed out after {timeout} seconds ({exc})", retryable=False) from exc
-        except _PERMANENT_REQUEST_ERRORS as exc:
+        except permanent_errors as exc:
             raise _FetchFailure(f"request failed ({exc})", retryable=False) from exc
         except requests.RequestException as exc:
             raise _FetchFailure(f"request failed ({exc})", retryable=True) from exc
@@ -563,6 +562,7 @@ def load_image_from_url(
     if not isinstance(url, str) or not url:
         raise ImageFetchError(str(url), "image URL must be a non-empty string")
 
+    Image = _require_pillow()
     max_pixels = _resolve_max_pixels(max_pixels)
     options = _resolve_fetch_options(
         timeout=timeout,
@@ -629,6 +629,7 @@ def extract_vision_info(conversations: list[dict] | list[list[dict]]) -> list[di
 def _open_local_image(source, *, label: str, max_pixels: int) -> Image.Image:
     """Open a local/data image and reject it before a huge bitmap is allocated."""
 
+    Image = _require_pillow()
     try:
         image = Image.open(source)
     except Image.DecompressionBombError as exc:
@@ -652,6 +653,7 @@ def fetch_image(
     # Some multimodal model adapters forward image-related kwargs here even
     # though local image loading does not need them.
     del image_patch_size
+    Image = _require_pillow()
     if "image" in ele:
         image = ele["image"]
     else:

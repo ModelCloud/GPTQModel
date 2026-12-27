@@ -1,0 +1,9 @@
+GPT-QModel's OmniASR port was written from the published Omnilingual ASR
+architecture (https://arxiv.org/abs/2511.09690), the Transformers 5.25.1
+public model API, and hf-audio checkpoint configurations and tensor layouts:
+
+  hf-audio/omniasr-ctc-300m-v2@fb9c4942543c9f3dbfa09df7d448618dd47cd1b5
+  hf-audio/omniasr-llm-300m-v2@5f8ae505a4872fdea051017b8d15ba35adefe353
+
+Meta FAIR developed the original architecture. The speech-language decoder
+reuses GPT-QModel's existing package-local Llama implementation.

@@ -1,0 +1,82 @@
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# Copyright 2026 the HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from huggingface_hub.dataclasses import strict
+
+from ...configuration import ModelingConfig
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
+
+
+@auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
+@strict
+class Kimi_K25VisionConfig(ModelingConfig):
+    r"""
+    pos_emb_height (`int`, *optional*):
+        Initial position embedding height.
+    pos_emb_width (`int`, *optional*):
+        Initial position embedding width.
+    pos_emb_time (`int`, *optional*):
+        Initial position embedding time dimension.
+    merge_kernel_size (`tuple[int] | list[int]`, *optional*):
+        Kernel size for patch merging.
+    """
+
+    model_type = "kimi_k25_vision"
+    default_rope_type = "axial"
+
+    patch_size: int = 14
+    pos_emb_height: int = 64
+    pos_emb_width: int = 64
+    pos_emb_time: int = 4
+    num_attention_heads: int = 16
+    num_hidden_layers: int = 27
+    hidden_size: int = 1152
+    intermediate_size: int = 4304
+    hidden_act: str = "gelu_pytorch_tanh"
+    merge_kernel_size: tuple[int, int] | list[int] = (2, 2)
+    rope_parameters: dict | None = None
+
+
+@auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
+@strict
+class Kimi_K25Config(ModelingConfig):
+    r"""
+    projection_hidden_size (`int`, *optional*, defaults to `1152`):
+        The output hidden size for multimodal projector.
+    projection_layer_norm_eps (`float`, *optional*, defaults to `1e-5`):
+        Layer norm epsilon for projector.
+    """
+
+    model_type = "kimi_k25"
+    _subconfig_type_aliases = {"text_config": {"kimi_k2": "deepseek_v3"}}
+    sub_configs_defaults = {
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="deepseek_v3"),
+        "vision_config": Kimi_K25VisionConfig,
+    }
+
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
+    projection_hidden_size: int | None = 1152
+    projection_layer_norm_eps: float = 1e-5
+    image_token_id: int = 163605
+    video_token_id: int = 163840
+    vision_start_token_id: int = 163602
+    vision_end_token_id: int = 163604
+    tie_word_embeddings: bool = True
+
+
+
+__all__ = ["Kimi_K25Config", "Kimi_K25VisionConfig"]

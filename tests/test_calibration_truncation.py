@@ -179,8 +179,8 @@ def test_truncation_side_left_keeps_the_real_tail():
     assert prepared[0]["input_ids"].tolist() == [[13, 14]]
 
 
-def test_ragged_rows_after_stripping_are_re_padded_for_the_unbatched_path():
-    """`support_batch_quantize=False` stacks an item, so rows must line up."""
+def test_rows_after_stripping_use_independent_unbatched_forwards():
+    """Separate token rows remain separate forwards even in one dataset item."""
     rows = [
         ([0, 0, 11, 12, 13, 14], [0, 0, 1, 1, 1, 1]),
         ([7, 8, 9, 10, 11, 12], [1, 1, 1, 1, 1, 1]),
@@ -188,8 +188,8 @@ def test_ragged_rows_after_stripping_are_re_padded_for_the_unbatched_path():
 
     prepared = _prepare_rows(rows, max_positions=4, batch=False)
 
-    assert prepared[0]["input_ids"].tolist() == [[11, 12, 13, 14], [7, 8, 9, 10]]
-    assert prepared[0]["attention_mask"].tolist() == [[1, 1, 1, 1], [1, 1, 1, 1]]
+    assert [batch["input_ids"].tolist() for batch in prepared] == [[[11, 12, 13, 14]], [[7, 8, 9, 10]]]
+    assert [batch["attention_mask"].tolist() for batch in prepared] == [[[1, 1, 1, 1]], [[1, 1, 1, 1]]]
 
 
 def test_all_padding_row_below_the_budget_is_dropped_too():
@@ -212,3 +212,43 @@ def test_padded_and_real_rows_in_one_item_keep_only_the_real_row():
 
     assert prepared[0]["input_ids"].tolist() == [[5, 6, 7]]
     assert prepared[0]["attention_mask"].tolist() == [[1, 1, 1]]
+
+
+@pytest.mark.parametrize(
+    "truncation_side, expected_ids, expected_keep",
+    [
+        ("right", [10, 11, 12, 13], [True, False, True, True]),
+        ("left", [11, 12, 13, 14], [False, True, True, True]),
+    ],
+)
+def test_truncation_preserves_positions_masked_inside_the_caller_row(
+    truncation_side, expected_ids, expected_keep
+):
+    qmodel = SimpleNamespace(
+        tokenizer=_Tokenizer("right", truncation_side),
+        model=SimpleNamespace(config=SimpleNamespace(max_position_embeddings=4)),
+    )
+    row = {"input_ids": [10, 11, 12, 13, 14], "attention_mask": [1, 0, 1, 1, 1]}
+    batch, = prepare_calibration_dataset(qmodel, [row], calibration_data_min_length=0)
+
+    assert batch["input_ids"].tolist() == [expected_ids]
+    assert batch["attention_mask"].tolist() == [expected_keep]
+
+
+@pytest.mark.parametrize("truncation_side", ["left", "right"])
+def test_composite_model_uses_native_text_position_budget(truncation_side):
+    from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3Config, Gemma3TextConfig
+
+    tokenizer = _Tokenizer("right", truncation_side)
+    text_config = Gemma3TextConfig(max_position_embeddings=4)
+    qmodel = SimpleNamespace(tokenizer=tokenizer, model=SimpleNamespace(
+        config=Gemma3Config(text_config=text_config),
+    ))
+    row = {"input_ids": [1, 2, 3, 4, 5, 6]}
+    batch, = prepare_calibration_dataset(qmodel, [row], calibration_data_min_length=0)
+
+    assert batch["input_ids"].tolist() == ([[3, 4, 5, 6]] if truncation_side == "left" else [[1, 2, 3, 4]])
+    with pytest.raises(ValueError, match="concat_size=5 exceeds"):
+        prepare_calibration_dataset(
+            qmodel, [row], calibration_dataset_concat_size=5, calibration_data_min_length=0,
+        )

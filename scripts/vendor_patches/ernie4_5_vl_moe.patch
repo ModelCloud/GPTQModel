@@ -1,0 +1,270 @@
+--- a/ernie4_5_vl_moe/configuration_ernie4_5_vl_moe.py
++++ b/ernie4_5_vl_moe/configuration_ernie4_5_vl_moe.py
+@@ -14,10 +14,13 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from ...runtime import ConfigBase
++from ...runtime import auto_docstring
++from ...runtime import logging
++
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring, logging
++from ..configuration_vision_geometry import AxialVisionConfig
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -25,7 +28,7 @@
+ 
+ @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
+ @strict
+-class Ernie4_5_VLMoeVisionConfig(ConfigBase):
++class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     temporal_merge_size (`int`, *optional*, defaults to 2):
+         The size used for merge along the temporal dimension.
+@@ -48,8 +51,8 @@
+     rope_parameters: dict | None = None
+ 
+     base_model_tp_plan = {
+-        "blocks.*.mlp.fc1": "colwise",
+-        "blocks.*.mlp.fc2": "rowwise",
++        "blocks.*.mlp.up": "colwise",
++        "blocks.*.mlp.down": "rowwise",
+     }
+     intermediate_size: int = 4 * 1280
+     temporal_merge_size: int = 2
+@@ -58,7 +61,7 @@
+ 
+ @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
+ @strict
+-class Ernie4_5_VLMoeTextConfig(ConfigBase):
++class Ernie4_5_VLMoeTextConfig(ModelingConfig):
+     r"""
+     use_bias (`bool`, *optional*, defaults to `False`):
+         Whether to use a bias in any of the projections including mlp and attention for example
+@@ -79,28 +82,28 @@
+     default_theta = 500000.0
+ 
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.shared_experts.gate_proj": "colwise",
+-        "layers.*.mlp.shared_experts.up_proj": "colwise",
+-        "layers.*.mlp.shared_experts.down_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.shared_experts.gate": "colwise",
++        "layers.*.mlp.shared_experts.up": "colwise",
++        "layers.*.mlp.shared_experts.down": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+     base_model_ep_plan = {
+         "layers.*.mlp.text_moe.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.text_moe.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.text_moe.experts.down": "grouped_gemm",
+         "layers.*.mlp.text_moe.experts": "ep_dispatch_experts",
+         "layers.*.mlp.vision_moe.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.vision_moe.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.vision_moe.experts.down": "grouped_gemm",
+         "layers.*.mlp.vision_moe.experts": "ep_dispatch_experts",
+     }
+ 
+@@ -145,7 +148,7 @@
+ 
+ @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
+ @strict
+-class Ernie4_5_VLMoeConfig(ConfigBase):
++class Ernie4_5_VLMoeConfig(ModelingConfig):
+     r"""
+     image_start_token_id (`int`, *optional*, defaults to 101304):
+         The image token index to encode the start of image.
+--- a/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
++++ b/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
+@@ -22,9 +22,14 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+--- a/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
++++ b/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
+@@ -19,9 +19,14 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+--- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
++++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
+@@ -20,13 +20,15 @@
+ import numpy as np
+ 
+ from ...runtime import ImageInput
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import TextInput
+-from transformers.utils import resolve_revision
++from .....utils.hub import resolve_revision
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ from ...runtime import VideoInput
+-from ..auto import AutoVideoProcessor
++from .video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
+ 
+ 
+ @auto_docstring
+@@ -53,7 +55,7 @@
+ 
+         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template)
+ 
+-    def save_pretrained(self, dst, push_to_hub: bool = False, **kwargs):
++    def save(self, dst, push_to_hub: bool = False, **kwargs):
+         """We additionally save a copy of the font to the `dst` (if we found a file there)"""
+         os.makedirs(dst, exist_ok=True)
+ 
+@@ -63,7 +65,7 @@
+             except SameFileError:  # already exists which we allow (copy if needed)
+                 pass
+ 
+-        return super().save_pretrained(dst, push_to_hub, **kwargs)
++        return super().save(dst, push_to_hub, **kwargs)
+ 
+     @auto_docstring
+     def __call__(
+@@ -171,7 +173,7 @@
+         return MultiModalData(**vision_data)
+ 
+     @classmethod
+-    def from_pretrained(
++    def load(
+         cls,
+         src: str | os.PathLike,
+         cache_dir: str | os.PathLike | None = None,
+@@ -203,7 +205,7 @@
+         if "video_processor" not in original_kwargs:
+             # `VideoProcessor.from_dict()`` doesn't work for this model
+             # so load it `from_pretrained` unless user passes their own video-processor
+-            processor_dict["video_processor"] = AutoVideoProcessor.from_pretrained(
++            processor_dict["video_processor"] = Ernie4_5_VLMoeVideoProcessor.load(
+                 src, **original_kwargs
+             )
+         processor_dict, kwargs = cls._resolve_subprocessors(
+--- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
++++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
+@@ -27,27 +27,19 @@
+ from torchvision.transforms.functional import pil_to_tensor, to_pil_image
+ 
+ from ...runtime import BatchFeature
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    PILImageResampling,
+-    SizeDict,
+-    get_image_size,
+-    validate_kwargs,
+-)
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import (
+-    IMAGE_PROCESSOR_NAME,
+-    PROCESSOR_NAME,
+-    VIDEO_PROCESSOR_NAME,
+-    TensorType,
+-    auto_docstring,
+-    logging,
+-    safe_load_json_file,
+-)
+-from transformers.utils.hub import cached_file, resolve_revision
+-from ...runtime import is_torchvision_available, is_tracing
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension
++from ...runtime import PILImageResampling, get_image_size, validate_kwargs
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
++from .....utils.hub import cached_file, resolve_revision
++from ...runtime import is_torchvision_available
++from ...runtime import is_tracing
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import (
+     VideoInput,
+@@ -149,12 +141,7 @@
+             cache_dir=cache_dir,
+         )
+ 
+-        from_pipeline = kwargs.pop("_from_pipeline", None)
+-        from_auto_class = kwargs.pop("_from_auto", False)
+-
+-        user_agent = {"file_type": "video processor", "from_auto_class": from_auto_class}
+-        if from_pipeline is not None:
+-            user_agent["using_pipeline"] = from_pipeline
++        user_agent = {"file_type": "video processor"}
+ 
+         if is_offline_mode() and not local_files_only:
+             logger.info("Offline mode: forcing local_files_only=True")
+@@ -291,7 +278,7 @@
+ 
+         return output
+ 
+-    def save_pretrained(self, dst: str | os.PathLike, push_to_hub: bool = False, **kwargs):
++    def save(self, dst: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+         """We additionally save a copy of the font to the `dst` (if we found a file there)"""
+         os.makedirs(dst, exist_ok=True)
+ 
+@@ -301,7 +288,7 @@
+             except SameFileError:  # already exists which we allow (copy if needed)
+                 pass
+ 
+-        return super().save_pretrained(dst, push_to_hub, **kwargs)
++        return super().save(dst, push_to_hub, **kwargs)
+ 
+     def _standardize_kwargs(
+         self,

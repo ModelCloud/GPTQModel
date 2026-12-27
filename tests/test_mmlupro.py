@@ -6,6 +6,12 @@
 import tempfile
 import unittest
 
+# Evaluation runs through the optional Evalution package (tests/eval.py).
+from tests.eval_stack import require_eval_stack
+
+
+require_eval_stack()
+
 from tests.eval import evaluate, get_eval_task_metrics
 
 

@@ -3,8 +3,27 @@
 import pytest
 import torch
 
+from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.torch_linalg import cholesky_upper
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
+
+def _dispatched_factor(hessian):
+    """Return the inverse-Cholesky factor through the same dispatched kernels.
+
+    ``hessian_inverse`` selects native CUDA/HIP kernels when the host is
+    supported. The reference must follow that dispatch; otherwise the
+    comparison pins Torch's rounding instead of the buffer-reuse behaviour
+    under test.
+    """
+
+    factor, info = linalg_dispatch("cholesky_ex", hessian, check_errors=False)
+    if int(info.item()) != 0:
+        raise torch._C._LinAlgError(f"cholesky_ex info={int(info.item())}")
+    linalg_dispatch("cholesky_inverse", factor, out=factor)
+    return cholesky_upper(factor)
 
 
 def _linear_grid_oracle(hessian, damp_percent, damp_auto_increment):
@@ -15,9 +34,7 @@ def _linear_grid_oracle(hessian, damp_percent, damp_auto_increment):
         candidate = hessian.clone()
         candidate.diagonal().add_(damp * hessian.diagonal().mean())
         try:
-            chol = torch.linalg.cholesky(candidate)
-            torch.cholesky_inverse(chol, out=chol)
-            return torch.linalg.cholesky(chol, upper=True), damp
+            return _dispatched_factor(candidate), damp
         except torch._C._LinAlgError:
             damp += damp_auto_increment
     return None, 1.0
@@ -41,8 +58,7 @@ def test_hessian_inverse_reuses_buffer_with_exact_factor(device_type, size):
     factor, used_damp = task.hessian_inverse(hessian)
     reference_hessian = original.clone()
     reference_hessian.diagonal().add_(used_damp * original.diagonal().mean())
-    chol = torch.linalg.cholesky(reference_hessian)
-    reference = torch.linalg.cholesky(torch.cholesky_inverse(chol), upper=True)
+    reference = _dispatched_factor(reference_hessian)
 
     assert used_damp == config.damp_percent
     torch.testing.assert_close(factor, reference, rtol=0, atol=0)
@@ -63,8 +79,7 @@ def test_hessian_inverse_retry_preserves_original_matrix(device_type):
     factor, used_damp = task.hessian_inverse(hessian)
     reference_hessian = original.clone()
     reference_hessian.diagonal().add_(used_damp * original.diagonal().mean())
-    chol = torch.linalg.cholesky(reference_hessian)
-    reference = torch.linalg.cholesky(torch.cholesky_inverse(chol), upper=True)
+    reference = _dispatched_factor(reference_hessian)
 
     assert used_damp == pytest.approx(0.55)
     torch.testing.assert_close(factor, reference, rtol=0, atol=0)
@@ -85,22 +100,25 @@ def test_hessian_inverse_binary_search_matches_default_linear_grid(device_type, 
         config.damp_auto_increment,
     )
 
-    real_cholesky_ex = torch.linalg.cholesky_ex
     cholesky_attempts = 0
+    real_dispatch = gptq_module.linalg_dispatch
 
-    def counted_cholesky_ex(*args, **kwargs):
+    def counted_dispatch(name, *args, **kwargs):
         nonlocal cholesky_attempts
-        cholesky_attempts += 1
-        return real_cholesky_ex(*args, **kwargs)
+        if name == "cholesky_ex":
+            cholesky_attempts += 1
+        return real_dispatch(name, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "cholesky_ex", counted_cholesky_ex)
+    monkeypatch.setattr(gptq_module, "linalg_dispatch", counted_dispatch)
     hessian = original.clone()
     task = GPTQ(torch.nn.Linear(2, 1, bias=False, device=device), qcfg=config)
 
     factor, used_damp = task.hessian_inverse(hessian)
 
     assert used_damp == reference_damp
-    assert cholesky_attempts <= 12
+    # ``> 0`` guards the counter itself: a native dispatch that bypasses
+    # ``torch.linalg.cholesky_ex`` must not turn the bound into a no-op.
+    assert 0 < cholesky_attempts <= 12
     torch.testing.assert_close(factor, reference, rtol=0, atol=0)
     torch.testing.assert_close(hessian, original, rtol=0, atol=0)
 

@@ -14,8 +14,15 @@ from ..utils.logger import setup_logger
 
 log = setup_logger()
 
+# The loader applies plain LoRA `lora_A`/`lora_B` tensors only. A config that
+# declares another PEFT type must be rejected instead of rewritten to LORA in
+# ``Lora.__post_init__``: an IA3/LoHa/LoKr artifact then matches no tensor and
+# the load returns the bare model without an error (#5425). Legacy configs
+# without a `peft_type` keep the historical LoRA assumption.
+SUPPORTED_PEFT_TYPES = frozenset({"LORA"})
+
 # PEFT config keys that this runtime does not implement and whose values change the
-# adapter math. `from_pretrained` must reject these instead of dropping them: a
+# adapter math. `load` must reject these instead of dropping them: a
 # DoRA/aLoRA/QALoRA/CORDA/trainable-token checkpoint loaded as plain LoRA still runs, but produces
 # silently wrong outputs. Keys that only carry metadata (for example `peft_version`
 # or `inference_mode`) are warned about instead, because rejecting them would make
@@ -241,7 +248,7 @@ class LoraConfig():
                 "these two functions being from Megatron."
                 "You need to specify this parameter when you want to apply LoRA to the ColumnParallelLinear and "
                 "RowParallelLinear layers of megatron."
-                "It should be noted that we may not be able to use the `save_pretrained` and `from_pretrained` "
+                "It should be noted that we may not be able to use the `save` and `load` "
                 "functions, because TransformerConfig may not necessarily be serialized."
                 "But when using megatron, we can use `get_peft_model_state_dict` function and "
                 "megatron's framework, they can also save and load models and configurations."
@@ -348,15 +355,15 @@ class LoraConfig():
 
         return kv
 
-    def save_pretrained(self, save_dir: str):
+    def save(self, dst: str):
         """Writes the LoRA config in PEFT-compatible JSON form."""
 
         from ..adapter.adapter import HF_ADAPTER_CONFIG_FILE_NAME
 
-        log.info(f"Adapter: Saving EoRA/Lora config to -> `{save_dir}`")
+        log.info(f"Adapter: Saving EoRA/Lora config to -> `{dst}`")
 
-        os.makedirs(save_dir, exist_ok=True)
-        with open(os.path.join(save_dir, HF_ADAPTER_CONFIG_FILE_NAME), "w", encoding="utf-8") as f:
+        os.makedirs(dst, exist_ok=True)
+        with open(os.path.join(dst, HF_ADAPTER_CONFIG_FILE_NAME), "w", encoding="utf-8") as f:
             d = self.to_dict()
             json_str = json.dumps(d, indent=2)
             log.info(f"Saved Adapter Config: \n{json_str}")
@@ -382,7 +389,7 @@ class LoraConfig():
             raise ValueError("Adapter: `layers_pattern` cannot be used when `target_modules` is a str.")
 
         # check for layers_to_transform and layers_pattern
-        if self.layers_pattern and not self.layers_to_transform:
+        if self.layers_pattern and self.layers_to_transform is None:
             raise ValueError("Adapter: When `layers_pattern` is specified, `layers_to_transform` must also be specified. ")
 
         # DoRA needs `lora_magnitude_vector` tensors and a magnitude-normalized
@@ -417,7 +424,7 @@ class LoraConfig():
 
         # Using post training conversion of modified base weights to restore their initial values (PiSSA, OLoRA) cannot
         # be correctly done when using rslora + rank_pattern/alpha_pattern. We can't really know if the user intends
-        # this when they'll eventually call save_pretrained (i.e. if they'll pass
+        # this when they'll eventually call save (i.e. if they'll pass
         # path_initial_model_for_weight_conversionl). Therefore, we only warn but don't raise an error here.
         if (
             self.use_rslora
@@ -430,9 +437,9 @@ class LoraConfig():
             raise ValueError("Adapter: RSLora is not supported")
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
-        path: str,
+        src: str,
         filename: str,
         *,
         allow_remote: bool = False,
@@ -441,13 +448,23 @@ class LoraConfig():
         """Loads a saved LoRA config and filters out unsupported empty fields."""
 
         resolved_path = resolve_path(
-            path=path,
+            path=src,
             filename=filename,
             allow_remote=allow_remote,
             revision=revision,
         )
         with open(resolved_path, "r") as file:
             config_dict = json.load(file)
+
+        declared_peft_type = config_dict.get("peft_type")
+        if (
+            declared_peft_type is not None
+            and str(declared_peft_type).strip().upper() not in SUPPORTED_PEFT_TYPES
+        ):
+            raise ValueError(
+                "Adapter: `peft_type` = "
+                f"`{declared_peft_type}` is not supported; only LoRA adapters can be loaded"
+            )
 
         valid_fields = {field.name for field in fields(cls)}
         unknown_keys = sorted(k for k in config_dict if k not in valid_fields)

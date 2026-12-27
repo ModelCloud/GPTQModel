@@ -9,6 +9,7 @@ from ...nn_modules.hooked_linear import StopForward
 from ...utils.device import get_device
 from ...utils.model import move_to
 from ..base import BaseQModel
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks, _get_module_by_relative_path
 
 
@@ -120,7 +121,10 @@ class K2HorizonMoELifecycleHooks(GateUpDownMoELifecycleHooks):
 class K2HorizonQModel(BaseQModel):
     """GPT-QModel definition for K2 Horizon dense and MoVA checkpoints."""
 
-    require_trust_remote_code = True
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.k2_horizon.configuration_k2_horizon.K2HorizonConfig",
+        model_class="gptqmodel.models.ports.k2_horizon.modeling_k2_horizon.K2HorizonForCausalLM",
+    )
     layer_modules_strict = False
     dynamic_expert_index = "num_experts"
     dynamic_expert_indices = {
@@ -131,6 +135,21 @@ class K2HorizonQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     moe_lifecycle_hooks = K2HorizonMoELifecycleHooks()
 
+    def awq_fold_declarations(self, layer):
+        """Leave a MoVA layer's attention input on plain quantization.
+
+        MoVA value experts and their router read ``input_layernorm``'s output.
+        The fold would be exact with them as compensated consumers, but the
+        router is applied as ``F.linear(x, v_router.weight)`` and never executes
+        as a module, so the AWQ replay cannot validate the group. The MLP groups
+        still scale.
+        """
+
+        folds = super().awq_fold_declarations(layer)
+        if getattr(layer.self_attn, "v_router", None) is None:
+            return folds
+        return [fold for fold in folds if fold.source != "input_layernorm"]
+
     module_tree = [
         "model",
         "layers",
@@ -138,22 +157,20 @@ class K2HorizonQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": {
-                "q_norm": ("q_norm:!",),
-                "k_norm": ("k_norm:!",),
-                # One flat group: q/k/v/gate/o all read the same attention
-                # input. Declaring each projection as its own node made AWQ
-                # fold `input_layernorm` into `q_proj` alone and then chain
-                # `q_proj -> k_proj -> ...` (PPL 1100 vs RTN 21.03). Dense
-                # layers expose v_proj; MoVA layers expose routed value experts
-                # instead. Strict=False makes this one tree valid for both.
-                # `gate_proj` is the attention gate: `o_proj` reads
-                # `attn * sigmoid(gate)`, which is not positively homogeneous.
+                # q_norm/k_norm normalize the q/k outputs; the projections read
+                # input_layernorm, so neither is a fold source (`postnorm`).
+                "q_norm": ("q_norm:!:postnorm",),
+                "k_norm": ("k_norm:!:postnorm",),
+                # Dense layers own v; MoVA layers own routed value experts.
+                # Strict=False allows both branches. The SiLU/softplus attention
+                # gate is not a valid linear source for scale folding, and
+                # out reads the gated attention output, not v's.
                 "": (
-                    "q_proj:0",
-                    "k_proj:0",
-                    "v_proj:0",
-                    "gate_proj:0:nosrc",
-                    "o_proj:1",
+                    "q:0",
+                    "k:0",
+                    "v:0:nosrc",
+                    "gate:0:nosrc",
+                    "out:1",
                 ),
                 "v_router": ("v_router:!",),
                 "v_experts": {
@@ -164,14 +181,14 @@ class K2HorizonQModel(BaseQModel):
             },
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
                 # Dense fallback used by K2-Horizon's first layers and the
                 # standalone 0.9B dense checkpoint.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

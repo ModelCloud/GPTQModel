@@ -116,20 +116,77 @@ every parameter it will touch. It then:
 2. **Refuses structurally** when a module that consumes the norm output has no
    2-D weight - a fused expert block, a router, a norm-to-norm chain.
 3. **Verifies numerically** by replaying the captured calibration call and
-   comparing the output with the pre-fold output. The bound is
-   `1e-3 + 8 * eps(dtype) * max|logits|`.
+   comparing the output with the pre-fold output. The strict bound is
+   `1e-3 + 8 * eps(dtype) * max|logits|`. A bf16 fold may exceed it only when
+   the drift is still noise-shaped: argmax agreement `>= 0.9`, relative RMS
+   diff `<= 5%`, `max |diff| <= 25%` of `max|logits|`, and no isolated outlier
+   (the mean row peak/RMS is `<= 8` and the worst row is `<= 16`). fp16 takes
+   the same path with a tighter window (agreement `>= 0.9`, RMS `<= 1.5%`,
+   max `<= 8%`) because it has 8x the mantissa precision. fp32 keeps the
+   strict bound.
 4. **Rolls back and raises** on any mismatch, naming the rule, the max
-   difference, and the argmax agreement.
+   difference, the argmax agreement, and (for bf16/fp16) the relative RMS diff
+   and, for bf16, the row peak/RMS.
 
 Step 3 is what catches a consumer no hook can see: a functional residual, a
 fused expert parameter, or a tensor that leaves the module graph. Without it the
 model silently returns different logits at argmax agreement 0.000.
 
-Measured fold drift, Qwen2.5-0.5B, `q_proj|k_proj|v_proj`, `alpha=0.5`, on the
-real checkpoint: fp32 `4.4e-5`, fp16 `8.6e-2`, bf16 `6.9e-1` absolute, which is
-`2e-6`, `3.9e-3` and `3.2e-2` of `max|logits|` - all inside `8 * eps`. The
-smallest observed corruption (a missed MoE router) is `1.6e-1` of
-`max|logits|`, outside it.
+Measured fold drift, `alpha=0.5`, wikitext-2, 4x512 tokens. The drift is a
+share of `max|logits|`; the two values are RTX 4090 / RTX 5090 where both were
+measured:
+
+| model, dtype | rule | max \|diff\| | RMS diff / RMS logits | argmax agreement |
+| --- | --- | --- | --- | --- |
+| 0.5B bf16 | `q|k|v` | 3.9% | 1.7% | 0.981 |
+| 1.5B bf16 | `q|gate` | 7.1% / 8.0% | 1.6-1.7% | 0.978 |
+| 7B bf16 | `q` | 3.6% / 11.7% | 1.7-2.3% | 0.985 |
+| 0.5B fp16 | `q|k|v` | - / 0.5% | 0.2% | 0.999 |
+| 1.5B fp16 | `q|gate` | - / 0.7% | 0.2% | 0.997 |
+| 7B fp16 | `q` | 1.3% / 0.7% | 0.2% | 0.998 |
+| 8B fp16 | `q` | 1.6% / 2.9% | 0.2% / 0.4% | 1.000 |
+| 1.5B fp32 | `q|gate` | 4e-6 | 2e-6 | 1.000 |
+
+The old `8 * eps` bound was calibrated on 0.5B bf16. On real bf16 checkpoints
+the rounding of the rescaled norm and consumer weights accumulates over layers,
+and the drift is kernel-dependent (7B `q` is 11.7% on RTX 5090, 3.6% on
+RTX 4090). What stays stable is its shape: the drift is spread over the
+vocabulary (RMS 1.7-2.3% of output RMS) and does not flip predictions
+(agreement 0.978-0.985).
+
+A missed consumer is a systematic rescaling, not noise. Dropping one consumer
+of a `q|k|v` group moves the output by 94% max / 122% RMS at agreement 0.017.
+A 30% functional-residual leak is 9.8% max / 12.8% RMS at agreement 0.938. A
+consumer that moves one logit instead keeps agreement and the global RMS small,
+so the window also measures the shape of the drift: a correct fold moves most
+logits in every row and its worst-row peak/RMS is 7.9-9.8, while a one-logit
+move is 32 at a 1024 vocabulary. The bf16 window keeps a 2.1x margin above the
+correct 7B GPU drift (2.3% RMS vs 5%, 11.7% max vs 25%). A CPU bf16 run of the
+same 7B `q` fold measured 14.1% max / 3.4% RMS (row peak/RMS 4.6), so the RMS
+headroom on that kernel is 1.5x, not 2.1x.
+
+The window is a bound on the observed drift, not a proof: a *dense* leak below
+the RMS bound still passes. A 10% functional-residual leak on Qwen2.5-1.5B is
+6.7% max / 4.8% RMS at agreement 0.999, inside the 5% RMS window, although the
+strict bound rejects it. The window trades that sensitivity for accepting
+correct bf16 folds; an isolated move, a larger leak, or a dropped consumer
+stays outside.
+
+fp16 has 8x the mantissa precision of bf16, so it gets a tighter window:
+agreement `>= 0.9`, RMS `<= 1.5%`, max `<= 8%`. The worst correct fp16 drift
+measured is Llama-3.1-8B `q` at 2.9% max / 0.37% RMS (RTX 5090), so the window
+keeps 2.7x max and 4.1x RMS headroom. The tightest wrong fold fp16 must reject
+is a 10% dense functional-residual leak: 10.2% max / 2.75% RMS on 1.5B (50% /
+39% on 8B), 1.3x / 1.8x outside the window. A 30% leak on 10% of tokens is
+7.6% max / 5.4% RMS and is rejected by the RMS bound. fp16 therefore rejects
+the 10% dense leak that bf16 accepts; a 5% dense leak (1.3% RMS on 1.5B) is
+the residual risk for both dtypes. fp32 folds are exact (4e-6 of
+`max|logits|`) and stay on the strict bound.
+
+The window is calibrated on wikitext-2. A highly repetitive calibration text
+can round differently: a repeated sentence on Llama-3.1-8B measured 21.6% max /
+3.6% RMS at agreement 1.000 and still rolls back. That drift is larger than the
+10% leak, so accepting it would also accept the leak.
 
 ## Failure contract
 
@@ -164,9 +221,16 @@ matched module or leaves a partly folded model.
 - Every consumer of the folded norm output must be a module with a 2-D weight.
   A functional consumer is caught by the numeric check, not by resolution, so it
   raises instead of folding.
-- The numeric bound scales with the storage dtype. In bf16 the fold itself moves
-  the logits by about 3% of their magnitude, so the gate is proportionally wider;
-  it is still an order of magnitude below a missed-consumer error.
+- The numeric bound scales with the storage dtype. fp32 folds are exact to
+  about `1e-5` and stay on the strict bound. bf16 folds on real checkpoints
+  drift by up to 14% of `max|logits|`, and fp16 by up to 2.9%, because the
+  rescaled tensors are rounded and the error accumulates over layers. A bf16
+  fold is accepted past the strict bound only when the drift is noise-shaped
+  (agreement `>= 0.9`, RMS `<= 5%`, max `<= 25%`, mean row peak/RMS `<= 8`,
+  worst row `<= 16`); an fp16 fold uses the same shape test with tighter
+  bounds (agreement `>= 0.9`, RMS `<= 1.5%`, max `<= 8%`). An isolated move, a
+  dropped consumer, or a leak larger than the RMS window stays outside; a
+  dense leak just under 5% RMS can still pass.
 - Verification replays the captured calibration call, so the model must run
   deterministically: put it in `eval()` mode. A training-mode model with dropout
   fails the determinism precondition and the fold is refused.

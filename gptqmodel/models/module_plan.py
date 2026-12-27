@@ -16,16 +16,17 @@ because it shares a prefix or suffix with a declared path.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import pcre
 
 from ..utils.colors import ANSIColor, color_text
 from ._const import EXPERT_INDEX_PLACEHOLDER as _EXPERT_PLACEHOLDER
 
 
-_PLACEHOLDER_RE = re.escape(_EXPERT_PLACEHOLDER)
+_PLACEHOLDER_RE = pcre.escape(_EXPERT_PLACEHOLDER)
 _NOT_QUANTIZE = "!"
 _CAPTURE_ONLY = "?"
 
@@ -40,6 +41,20 @@ PROJECTION_ROLE_FLAGS = {
 }
 
 PROJECTION_ROLE_NAMES = {
+    # Canonical runtime names (see MODELING_VOCABULARY.md).
+    "q": ("q",),
+    "k": ("k",),
+    "v": ("v",),
+    "out": ("o",),
+    "gate": ("gate",),
+    "up": ("up",),
+    "down": ("down",),
+    "fused_qkv": ("q", "k", "v"),
+    "fused_qk": ("q", "k"),
+    "fused_kv": ("k", "v"),
+    "fused_gate_up": ("gate", "up"),
+    # Checkpoint spellings that still appear in module trees whose runtime
+    # modules keep a released name.
     "q_proj": ("q",),
     "k_proj": ("k",),
     "v_proj": ("v",),
@@ -54,20 +69,37 @@ PROJECTION_ROLE_NAMES = {
 }
 
 
-def _split_spec(token: str) -> Tuple[str, List[str]]:
+# The ``module_tree`` token grammar. Every tree consumer parses through these
+# helpers so the definition DSL has exactly one reading.
+def split_aliases(token: str) -> Tuple[List[str], List[str]]:
+    """``"gate_proj|w1:0:in=x"`` -> ``(["gate_proj", "w1"], ["0", "in=x"])``.
+
+    The first alias is the runtime module name; later aliases are alternate
+    checkpoint names. Empty flags are dropped.
+    """
     parts = token.split(":")
     aliases = [alias for alias in parts[0].split("|") if alias]
-    name = aliases[0] if aliases else parts[0]
-    return name, [part for part in parts[1:] if part]
+    return aliases or [parts[0]], [part for part in parts[1:] if part]
 
 
-def _join(parent: str, child: str) -> str:
+def split_spec(token: str) -> Tuple[str, List[str]]:
+    """``"gate_proj|w1:0:in=x"`` -> ``("gate_proj", ["0", "in=x"])``."""
+    aliases, flags = split_aliases(token)
+    return aliases[0], flags
+
+
+def join_path(parent: str, child: str) -> str:
     if not child:
         return parent
     return f"{parent}.{child}" if parent else child
 
 
-def _iter_variants(module_tree: Any) -> List[List[Any]]:
+def iter_variants(module_tree: Any) -> List[List[Any]]:
+    """Normalize a single tree or a list of layout variants into variant lists.
+
+    Accepts the class-level list declaration and the deeply frozen tuple an
+    instance stores as its effective tree.
+    """
     if not isinstance(module_tree, (list, tuple)):
         return []
     if module_tree and all(isinstance(item, (list, tuple)) for item in module_tree):
@@ -118,9 +150,9 @@ class ModuleSpec:
         return PROJECTION_ROLE_NAMES.get(self.name, ())
 
     @property
-    def pattern(self) -> re.Pattern[str]:
-        escaped = re.escape(self.template)
-        return re.compile("^" + escaped.replace(_PLACEHOLDER_RE, r"\d+") + "$")
+    def pattern(self) -> pcre.Pattern:
+        escaped = pcre.escape(self.template)
+        return pcre.compile("^" + escaped.replace(_PLACEHOLDER_RE, r"\d+") + "$")
 
     def matches(self, path: str) -> bool:
         return bool(self.pattern.match(path))
@@ -149,8 +181,8 @@ def collect_module_specs(module_tree: Any) -> Dict[str, ModuleSpec]:
             for key, value in node.items():
                 if not isinstance(key, str):
                     continue
-                name, flags = _split_spec(key)
-                child = _join(parent, _EXPERT_PLACEHOLDER if name == "#" else name)
+                name, flags = split_spec(key)
+                child = join_path(parent, _EXPERT_PLACEHOLDER if name == "#" else name)
                 record(child, flags)
                 walk(value, child)
             return
@@ -161,11 +193,11 @@ def collect_module_specs(module_tree: Any) -> Dict[str, ModuleSpec]:
                     continue
                 if not isinstance(item, str):
                     continue
-                name, flags = _split_spec(item)
-                child = parent if name == "#" or parent == name or parent.endswith(f".{name}") else _join(parent, name)
+                name, flags = split_spec(item)
+                child = parent if name == "#" or parent == name or parent.endswith(f".{name}") else join_path(parent, name)
                 record(child, flags)
 
-    for variant in _iter_variants(module_tree):
+    for variant in iter_variants(module_tree):
         try:
             boundary = variant.index("#")
         except ValueError:
@@ -456,6 +488,15 @@ class ModulePlan:
     def moe_roots(self) -> Tuple[ModuleSpec, ...]:
         return tuple(spec for spec in self._specs.values() if spec.is_moe)
 
+    def flagged(self, flag: str) -> Tuple[str, ...]:
+        """Layer-relative templates tagged ``:<flag>``, in declaration order, excluding expert placeholders."""
+        name = flag.lstrip(":")
+        return tuple(
+            spec.template
+            for spec in self._specs.values()
+            if name in spec.flags and not spec.is_expert_placeholder
+        )
+
     def expert_containers(self) -> Tuple[str, ...]:
         containers = {
             spec.template.rsplit(f".{_EXPERT_PLACEHOLDER}", 1)[0]
@@ -521,7 +562,7 @@ class ModulePlan:
         paths = []
         for spec in self._by_parent.get(template_parent, ()):
             leaf = spec.template.rsplit(".", 1)[-1] if "." in spec.template else spec.template
-            paths.append(_join(concrete_parent, leaf))
+            paths.append(join_path(concrete_parent, leaf))
         return tuple(paths)
 
     def shared_container_leaf(self, moe_root: str) -> Optional[str]:
@@ -553,6 +594,23 @@ class ModulePlan:
             if parts and parts[0].isdigit():
                 return f"{prefix}.{parts[0]}"
         return None
+
+    def expert_index(self, path: str) -> Optional[int]:
+        """Return the routed-expert index for a concrete expert leaf."""
+
+        root = self.expert_root(path)
+        if root is None:
+            return None
+        leaf = root.rsplit(".", 1)[-1]
+        return int(leaf) if leaf.isdigit() else None
+
+    def expert_container(self, path: str) -> Optional[str]:
+        """Return the concrete container that owns a routed-expert leaf."""
+
+        root = self.expert_root(path)
+        if root is None:
+            return None
+        return root.rsplit(".", 1)[0] if "." in root else None
 
     def same_moe_family(self, left: str, right: str) -> bool:
         """Return whether two expert leaves belong to the same expanded expert."""

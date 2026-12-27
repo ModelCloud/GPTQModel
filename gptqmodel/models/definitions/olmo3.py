@@ -9,6 +9,7 @@ from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 
 
 def _prepare_olmo3_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -51,13 +52,18 @@ def _prepare_olmo3_replay_kwargs(model_def, layer, layer_input, additional_input
 
 
 class Olmo3QModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
     fusable = FusableConfig("olmo3").merge(LlamaFusableConfig())
 
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
 
     # The output projection only shares an AWQ scale when its input shape matches V.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     module_tree = [
         "model",
@@ -65,17 +71,17 @@ class Olmo3QModel(BaseQModel):
         "#",
         {
             "self_attn": (
-                "q_proj:0:q",
+                "q:0:q",
                 "q_norm:0:!",
-                "k_proj:0:k",
+                "k:0:k",
                 "k_norm:0:!",
-                "v_proj:0:v",
-                "o_proj:1",
+                "v:0:v",
+                "out:1",
             ),
             # OLMo 3 adds the normalized attention output to the residual, so
             # the norm does not feed the MLP directly.
             "post_attention_layernorm": ("post_attention_layernorm:!:postnorm",),
-            "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },
     ]

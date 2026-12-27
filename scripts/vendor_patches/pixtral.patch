@@ -1,0 +1,75 @@
+--- a/pixtral/configuration_pixtral.py
++++ b/pixtral/configuration_pixtral.py
+@@ -15,15 +15,15 @@
+ """Pixtral model configuration"""
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
+ 
+ 
+ @auto_docstring(checkpoint="mistral-labs/pixtral-12b")
+ @strict
+-class PixtralVisionConfig(ConfigBase):
++class PixtralVisionConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/pixtral/image_processing_pil_pixtral.py
++++ b/pixtral/image_processing_pil_pixtral.py
+@@ -22,9 +22,13 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature, get_size_dict
+ from ...runtime import PaddingMode, pad
+-from ...runtime import ChannelDimension, ImageInput, PILImageResampling, SizeDict, get_image_size
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension
++from ...runtime import ImageInput, PILImageResampling, get_image_size
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.pixtral.image_processing_pixtral.PixtralImageProcessorKwargs
+--- a/pixtral/image_processing_pixtral.py
++++ b/pixtral/image_processing_pixtral.py
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature, get_size_dict
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import ChannelDimension, ImageInput, PILImageResampling, SizeDict, get_image_size
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension
++from ...runtime import ImageInput, PILImageResampling, get_image_size
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def _num_image_tokens(image_size: tuple[int, int], patch_size: tuple[int, int]) -> int:
+--- a/pixtral/processing_pixtral.py
++++ b/pixtral/processing_pixtral.py
+@@ -19,8 +19,11 @@
+ 
+ import numpy as np
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, is_vision_available, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import is_vision_available
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ from ...runtime import requires
+ 

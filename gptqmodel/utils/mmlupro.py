@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pcre
 import torch
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from torch.utils.data import DataLoader
-from transformers import PreTrainedModel, PreTrainedTokenizerBase
 
+from ..models.ports.runtime import TokenizerBase
 from ..utils.logger import setup_logger
 
 
@@ -33,7 +33,7 @@ _FINAL_ANSWER_RE = pcre.compile(
 )
 
 def load_mmlu_pro():
-    dataset = load_dataset("TIGER-Lab/MMLU-Pro")
+    dataset = load_dataset("TIGER-Lab/MMLU-Pro", local_only=False)
     test_df, val_df = dataset["test"], dataset["validation"]
     test_df = preprocess(test_df)
     val_df = preprocess(val_df)
@@ -225,8 +225,8 @@ def eval_cot(subject, model, tokenizer, val_df, test_df, output_path, ntrain, ba
     return accu, corr, wrong
 
 
-def mmlupro(model: PreTrainedModel,
-            tokenizer: PreTrainedTokenizerBase,
+def mmlupro(model: torch.nn.Module,
+            tokenizer: TokenizerBase,
             ntrain: int = 5,
             selected_subjects: str = "all",
             save_dir: str = "results",

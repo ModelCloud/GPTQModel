@@ -1,0 +1,82 @@
+--- a/siglip2/configuration_siglip2.py
++++ b/siglip2/configuration_siglip2.py
+@@ -20,10 +20,12 @@
+ from ...runtime import ConfigBase
+ from ...runtime import auto_docstring
+ 
++from ...configuration import ModelingConfig
++
+ 
+ @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
+ @strict
+-class Siglip2TextConfig(ConfigBase):
++class Siglip2TextConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -66,7 +68,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
+ @strict
+-class Siglip2VisionConfig(ConfigBase):
++class Siglip2VisionConfig(ModelingConfig):
+     r"""
+     vision_use_head ('bool', *optional*):
+         Whether to use a vision head module or not.
+@@ -110,7 +112,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
+ @strict
+-class Siglip2Config(ConfigBase):
++class Siglip2Config(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/siglip2/image_processing_pil_siglip2.py
++++ b/siglip2/image_processing_pil_siglip2.py
+@@ -19,9 +19,12 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def convert_image_to_patches(image: np.ndarray, patch_size: int) -> np.ndarray:
+--- a/siglip2/image_processing_siglip2.py
++++ b/siglip2/image_processing_siglip2.py
+@@ -20,9 +20,12 @@
+ 
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+-from ...runtime import ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Siglip2ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/siglip2/processing_siglip2.py
++++ b/siglip2/processing_siglip2.py
+@@ -17,7 +17,8 @@
+ Image/Text processor class for SigLIP2.
+ """
+ 
+-from ...runtime import ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

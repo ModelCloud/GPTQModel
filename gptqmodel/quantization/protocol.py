@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import difflib
 import math
 import weakref
 from dataclasses import dataclass, field, is_dataclass
@@ -11,7 +12,22 @@ from typing import Any, Callable, Mapping, Optional
 
 import pcre
 
-from .config import FORMAT, METHOD, GGUFBits, GGUFConfig, QuantizeConfig, SmoothMAD
+from .config import (
+    FORMAT,
+    METHOD,
+    GGUFBits,
+    GGUFConfig,
+    QuantizeConfig,
+    SmoothMAD,
+    _gguf_bits_from_components,
+    _gguf_bits_spec_from_format_value,
+    _normalize_gguf_config,
+    _normalize_gguf_public_format,
+    _reject_unknown_payload_keys,
+    _require_bool_value,
+    _smooth_method_default,
+    _validate_smooth_method_payload,
+)
 from .norm_tuning import norm_type_of
 
 
@@ -265,11 +281,16 @@ def compile_plan_to_quantize_config(plan: ExecutionPlan):
                 # Validated, never dropped: an unknown method or a bad argument
                 # fails the plan before any model or calibration work starts.
                 compile_rule_actions(rule.actions)
+            unsupported_targets = [
+                name for name in ("input", "output", "kv_cache") if getattr(rule, name) is not None
+            ]
+            if unsupported_targets:
+                requested = ", ".join(f"`{name}`" for name in unsupported_targets)
+                raise NotImplementedError(
+                    "Initial protocol implementation only supports weight-target compilation; "
+                    f"this rule also requests {requested}."
+                )
             if rule.weight is None:
-                if rule.input is not None or rule.output is not None or rule.kv_cache is not None:
-                    raise NotImplementedError(
-                        "Initial protocol implementation only supports weight-target compilation."
-                    )
                 continue
             config_rules.append(rule)
 
@@ -398,11 +419,58 @@ _SMOOTHQUANT_DEFAULT_ALPHA = 0.5
 # ulp of the storage dtype is unavoidable, so a low-precision fold moves the
 # output by a few eps; a missed consumer moves it by a fraction of the norm
 # output, which is far larger. Measured on Qwen2.5-0.5B (q/k/v, alpha=0.5):
-# fp32 4.4e-5, fp16 8.6e-2, bf16 6.9e-1 absolute, i.e. 2e-6, 3.9e-3 and 3.2e-2
-# of max|logits| - all below 8*eps of their dtype. The smallest observed
-# corruption (a missed MoE router) is 1.6e-1 of max|logits|, above the bound.
+# fp32 4.4e-5, fp16 8.6e-2 absolute, i.e. 2e-6 and 3.9e-3 of max|logits|.
+# fp32 stays below it on every checkpoint; fp16 does on 0.5B/1.5B but not on
+# 7B/8B, so fp16 has its own noise-shaped window below.
 _FOLD_EPS_MULTIPLIER = 8.0
 _FOLD_ATOL = 1e-3
+
+# bf16 folds on real checkpoints drift past ``8 * eps * max|logits|``: the
+# rounding of the rescaled norm and consumer weights accumulates over layers,
+# and one outlier logit sets the bound while the drift is spread over the
+# vocabulary. Measured on Qwen2.5 bf16 (wikitext-2, 4x512 tokens, alpha=0.5):
+#   0.5B q|k|v   3.9% max, 1.7% rms, agreement 0.981  (RTX 4090)
+#   1.5B q|gate  8.0% max, 1.7% rms, agreement 0.978  (RTX 5090; 7.1% on 4090)
+#   7B   q      11.7% max, 2.3% rms, agreement 0.985  (RTX 5090; 3.6% on 4090)
+# The spread of the drift, not its largest single value, separates rounding from
+# a missed consumer: a dropped q|k|v consumer is 94% max / 122% rms at agreement
+# 0.017, and a 30% functional-residual leak is 9.8% max / 12.8% rms at 0.938.
+# So a bf16 fold may exceed the absolute bound only when it still looks like
+# rounding noise: high argmax agreement, small relative RMS, and a max diff that
+# is not an isolated outlier. fp32 stays on the strict absolute bound; fp16
+# has its own, tighter window below.
+#
+# "Not an isolated outlier" needs its own measurement: a consumer that moves a
+# single logit (a functional head bias, one expert channel) keeps argmax
+# agreement at 1.0 and the global RMS tiny while moving that logit by up to the
+# max-diff bound. Rounding drift is spread over the vocabulary, so compare each
+# row's largest move with that row's RMS move. Measured bf16 folds on Qwen2.5
+# 0.5B/1.5B/7B (CPU, 4x512 tokens): weighted row peak/RMS 4.5-4.8, worst row
+# 7.9-9.8. A one-logit consumer is 32 at a 1024 vocabulary (390 at 152k), so
+# the bounds below keep ~1.7x headroom above a correct fold and reject an
+# isolated move by a wide margin.
+_FOLD_BF16_RMS_RATIO = 0.05
+_FOLD_BF16_MAX_RATIO = 0.25
+_FOLD_BF16_ARGMAX_AGREEMENT = 0.9
+_FOLD_BF16_ROW_RMS_RATIO = 8.0
+_FOLD_BF16_ROW_MAX_RATIO = 16.0
+
+# fp16 has 8x the mantissa precision of bf16, so it needs a tighter window than
+# the bf16 one above. Measured fp16 folds (wikitext-2, 4x512 tokens, alpha=0.5):
+#   Llama-3.1-8B q      1.6% max / 0.21% rms on RTX 4090, 2.9% / 0.37% on 5090
+#   Qwen2.5-7B   q      1.3% max / 0.21% rms on 4090, 0.7% / 0.22% on 5090
+#   Qwen2.5-1.5B q|gate 0.7% max / 0.19% rms
+#   Qwen2.5-0.5B q|k|v  0.5% max / 0.21% rms
+# The tightest wrong fold measured is a 10% dense functional-residual leak:
+# 10.2% max / 2.75% rms on 1.5B and 50% / 39% on 8B, so fp16 can reject it
+# instead of inheriting the bf16 5% RMS window. 1.5% RMS keeps 4.1x margin above
+# the worst correct fold and 1.8x below that 10% leak; 8% max keeps 2.7x above
+# the correct fold. A 30% leak on 10% of tokens is 7.6% max / 5.4% rms and is
+# rejected by the RMS bound; a 5% dense leak (1.3% rms on 1.5B) is the residual
+# risk, as it is for bf16.
+_FOLD_FP16_RMS_RATIO = 0.015
+_FOLD_FP16_MAX_RATIO = 0.08
+_FOLD_FP16_ARGMAX_AGREEMENT = 0.9
 
 
 def smoothquant(alpha: float = _SMOOTHQUANT_DEFAULT_ALPHA) -> OperationSpec:
@@ -445,8 +513,10 @@ def _capture_smoothquant_statistics(model: Any, calibration: Callable[[], None])
     ``None`` once the tensor is gone, so a recycled address can never match, and
     no activation is pinned for the duration of the run.
 
-    Only ``[in_features]`` maxima are retained. No activation tensor survives the
-    call, so this creates no dense activation cache.
+    The calibration runs under ``torch.no_grad()`` and only a detached output
+    tensor is retained for the fold check. Keeping the live output would pin the
+    whole autograd graph, i.e. every layer's saved activations, for the rest of
+    the action.
     """
 
     import torch
@@ -475,17 +545,29 @@ def _capture_smoothquant_statistics(model: Any, calibration: Callable[[], None])
 
     def _root_pre_hook(module, args, kwargs):
         state["pass"] += 1
+        # Every pass carries its own 2-D padding mask. Keeping only the first
+        # pass's mask applies batch 0's padding to later batches and silently
+        # corrupts the channel maxima. Clear the holder when this pass has no
+        # usable mask so a stale mask can never leak forward.
+        mask = kwargs.get("attention_mask")
+        if mask is None and len(args) > 1:
+            # HF causal-LM signatures take `attention_mask` as the second
+            # positional argument after `input_ids`.
+            mask = args[1]
+        mask_holder["mask"] = (
+            mask if isinstance(mask, torch.Tensor) and mask.dim() == 2 else None
+        )
         if state["pass"] != 1:
             return None
         capture.call_args = (args, kwargs)
-        mask = kwargs.get("attention_mask")
-        if isinstance(mask, torch.Tensor) and mask.dim() == 2:
-            mask_holder["mask"] = mask
         return None
 
     def _root_post_hook(module, args, output):
         if state["pass"] == 1:
-            capture.call_output = output
+            # Retain values only: a ModelOutput can carry other tensors, and a
+            # calibration that re-enables grad must not pin its graph here.
+            captured = _output_tensor(output)
+            capture.call_output = None if captured is None else captured.detach()
         return None
 
     def _accumulate_max(name, activation):
@@ -549,7 +631,8 @@ def _capture_smoothquant_statistics(model: Any, calibration: Callable[[], None])
     for name, module in norms.items():
         handles.append(module.register_forward_hook(_output_hook(name)))
     try:
-        calibration()
+        with torch.no_grad():
+            calibration()
     finally:
         for handle in handles:
             handle.remove()
@@ -592,6 +675,127 @@ def _restore_parameters(snapshot: list[tuple[Any, Any]]) -> None:
             parameter.data.copy_(saved)
 
 
+# Fold verification compares a replayed [batch, seq, vocab] output with the
+# captured reference. Casting either to float64 at full size costs ~2.3 GiB per
+# copy at a 150k vocabulary and 2048 tokens, and the check runs twice per rule.
+# Chunking bounds every temporary while still reducing to the same max |diff|
+# and argmax agreement.
+_FOLD_COMPARE_CHUNK_ELEMENTS = 1 << 22
+
+
+def _iter_output_chunks(tensor: Any):
+    """Yield 2-D views of ``tensor``, keeping the last (vocabulary) axis intact."""
+
+    if tensor.numel() == 0:
+        return
+    if tensor.ndim <= 1:
+        yield tensor.reshape(1, -1)
+        return
+    per_leading = 1
+    for size in tensor.shape[1:]:
+        per_leading *= int(size)
+    step = max(1, _FOLD_COMPARE_CHUNK_ELEMENTS // max(1, per_leading))
+    for start in range(0, int(tensor.shape[0]), step):
+        yield tensor[start : start + step].reshape(-1, tensor.shape[-1])
+
+
+def _output_is_finite(tensor: Any) -> bool:
+    import torch
+
+    for chunk in _iter_output_chunks(tensor):
+        if not bool(torch.isfinite(chunk).all()):
+            return False
+    return True
+
+
+def _output_max_abs(tensor: Any) -> float:
+    if tensor.numel() == 0:
+        return 0.0
+    # max()/min() avoid materializing a full-size abs() copy.
+    return max(abs(float(tensor.max())), abs(float(tensor.min())))
+
+
+def _output_max_abs_diff(reference: Any, actual: Any) -> float:
+    """Largest absolute difference, reduced chunk by chunk."""
+
+    import torch
+
+    if reference.numel() == 0:
+        return 0.0
+    compute_dtype = torch.float64 if torch.float64 in (reference.dtype, actual.dtype) else torch.float32
+    largest = 0.0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        diff = (actual_chunk.to(compute_dtype) - reference_chunk.to(compute_dtype)).abs()
+        chunk_max = float(diff.max())
+        if math.isnan(chunk_max) or chunk_max > largest:
+            largest = chunk_max
+    return largest
+
+
+def _output_argmax_agreement(reference: Any, actual: Any) -> float:
+    """Fraction of positions whose last-axis argmax is unchanged, chunk by chunk."""
+
+    rows = 0
+    agreed = 0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        agreed += int((reference_chunk.argmax(dim=-1) == actual_chunk.argmax(dim=-1)).sum())
+        rows += int(reference_chunk.shape[0])
+    return 1.0 if rows == 0 else agreed / rows
+
+
+def _output_relative_rms_diff(reference: Any, actual: Any) -> float:
+    """``rms(reference - actual) / rms(reference)``, reduced chunk by chunk.
+
+    The max diff is set by the single worst logit; the RMS is what a missed
+    consumer moves systematically. Keeping the reduction chunked avoids a
+    float64 copy of the whole vocabulary (see ``_iter_output_chunks``).
+    """
+
+    import torch
+
+    diff_squares = 0.0
+    reference_squares = 0.0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        reference_chunk = reference_chunk.to(torch.float64)
+        diff = actual_chunk.to(torch.float64) - reference_chunk
+        diff_squares += float(diff.pow(2).sum())
+        reference_squares += float(reference_chunk.pow(2).sum())
+    if reference_squares == 0.0:
+        return 0.0 if diff_squares == 0.0 else math.inf
+    return math.sqrt(diff_squares / reference_squares)
+
+
+def _output_drift_row_ratios(reference: Any, actual: Any) -> tuple[float, float]:
+    """Peak-to-RMS ratio of the drift, per output row.
+
+    Returns ``(weighted, worst)``: ``sum(row_max) / sum(row_rms)`` and the
+    largest ``row_max / row_rms`` over rows that moved. A rounding drift moves
+    most logits in every row, so both stay near the Gaussian peak (~5). A
+    consumer the resolver cannot see can move a single logit far from the rest,
+    which shows up as a large ratio even when the global RMS is tiny. The
+    reduction is chunked like the other metrics, so no full-size float64 copy
+    is materialized.
+    """
+
+    import torch
+
+    weighted_max = 0.0
+    weighted_rms = 0.0
+    worst = 0.0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        diff = (actual_chunk.to(torch.float64) - reference_chunk.to(torch.float64)).abs()
+        row_rms = diff.pow(2).mean(dim=-1).sqrt()
+        row_max = diff.amax(dim=-1)
+        weighted_max += float(row_max.sum())
+        weighted_rms += float(row_rms.sum())
+        moved = row_rms > 0
+        if bool(moved.any()):
+            worst = max(worst, float((row_max[moved] / row_rms[moved]).max()))
+    if weighted_rms == 0.0:
+        return (0.0 if weighted_max == 0.0 else math.inf, worst)
+    return (weighted_max / weighted_rms, worst)
+
+
 def _assert_fold_preserves_output(
     model: Any,
     capture: _Capture,
@@ -606,6 +810,9 @@ def _assert_fold_preserves_output(
     the model computes the same function. Any consumer the resolver could not
     see - a functional residual, a fused expert parameter, a tied head - shows up
     here as an output change, and the caller then rolls the fold back.
+
+    The comparison is chunked over the batch/sequence rows, so verification
+    never allocates a float64 copy of the whole vocabulary.
     """
 
     import torch
@@ -620,7 +827,7 @@ def _assert_fold_preserves_output(
         raise ProtocolActionError(
             f"smoothquant rule {_rule_label(rule)} cannot verify the fold: the model output is not a tensor."
         )
-    if not bool(torch.isfinite(reference).all()):
+    if not _output_is_finite(reference):
         raise ProtocolActionError(
             f"smoothquant rule {_rule_label(rule)} cannot verify the fold: the reference output is not finite."
         )
@@ -634,29 +841,55 @@ def _assert_fold_preserves_output(
             f"smoothquant rule {_rule_label(rule)} cannot verify the fold: the replayed output shape changed."
         )
 
-    reference_f64 = reference.to(torch.float64)
-    actual_f64 = actual.to(torch.float64)
-    diff = (actual_f64 - reference_f64).abs()
     dtype = reference.dtype if dtype is None else dtype
     try:
         eps = float(torch.finfo(dtype).eps)
     except TypeError:  # non-floating output dtype: fall back to the output's own
         eps = float(torch.finfo(reference.dtype).eps)
-    tolerance = _FOLD_ATOL + _FOLD_EPS_MULTIPLIER * eps * reference_f64.abs().max()
-    excess = diff - tolerance
-    if not bool((excess > 0).any()):
+    output_max_abs = _output_max_abs(reference)
+    tolerance = _FOLD_ATOL + _FOLD_EPS_MULTIPLIER * eps * output_max_abs
+    max_diff = _output_max_abs_diff(reference, actual)
+    if max_diff <= tolerance:
         return
-    agreement = (reference_f64.argmax(dim=-1) == actual_f64.argmax(dim=-1)).to(torch.float64).mean()
+    agreement = _output_argmax_agreement(reference, actual)
     if folds is None:
         raise ProtocolActionError(
             f"smoothquant rule {_rule_label(rule)} cannot verify a fold: replaying the calibration call "
-            f"changed the output (max |diff| = {diff.max().item():.6g}). "
+            f"changed the output (max |diff| = {max_diff:.6g}). "
             "The forward pass is not deterministic; run the model in eval() mode."
         )
+    # A low-precision fold is exact up to the storage rounding of the rescaled
+    # tensors. That rounding accumulates across layers and is kernel-dependent,
+    # so on real checkpoints it can exceed 8*eps*max|logits| (11.7% on bf16 7B,
+    # 2.9% on fp16 8B) without any missed consumer. Accept it only when the
+    # drift is still noise-shaped: it does not flip predictions, it is small
+    # relative to the output as a whole, and its worst value is not an isolated
+    # outlier. fp16 is 8x more precise than bf16, so it gets a tighter window
+    # (1.5% RMS vs 5%); fp32 folds stay on the strict bound above.
+    max_ratio = max_diff / output_max_abs if output_max_abs else math.inf
+    rms_ratio = None
+    row_ratios = None
+    if dtype == torch.bfloat16 and max_ratio <= _FOLD_BF16_MAX_RATIO:
+        rms_ratio = _output_relative_rms_diff(reference, actual)
+        row_ratios = _output_drift_row_ratios(reference, actual)
+        if (
+            agreement >= _FOLD_BF16_ARGMAX_AGREEMENT
+            and rms_ratio <= _FOLD_BF16_RMS_RATIO
+            and row_ratios[0] <= _FOLD_BF16_ROW_RMS_RATIO
+            and row_ratios[1] <= _FOLD_BF16_ROW_MAX_RATIO
+        ):
+            return
+    elif dtype == torch.float16 and max_ratio <= _FOLD_FP16_MAX_RATIO:
+        rms_ratio = _output_relative_rms_diff(reference, actual)
+        if agreement >= _FOLD_FP16_ARGMAX_AGREEMENT and rms_ratio <= _FOLD_FP16_RMS_RATIO:
+            return
     raise ProtocolActionError(
         f"smoothquant rule {_rule_label(rule)} folded {sorted(folds)} but the model output changed: "
-        f"max |diff| = {diff.max().item():.6g} (limit {tolerance.item():.6g}), "
-        f"argmax agreement = {agreement.item():.3f}. "
+        f"max |diff| = {max_diff:.6g} ({max_ratio:.1%} of max|logits|, rounding limit {tolerance:.6g}), "
+        f"argmax agreement = {agreement:.3f}"
+        + ("" if rms_ratio is None else f", relative RMS diff = {rms_ratio:.1%}")
+        + ("" if row_ratios is None else f", row peak/RMS = {row_ratios[0]:.2f} (worst {row_ratios[1]:.2f})")
+        + ". "
         "A consumer of the folded norm output is not a module the resolver can see "
         "(functional residual, fused expert parameter, or a weight shared with a non-consumer); "
         "the fold was rolled back."
@@ -881,6 +1114,67 @@ def _smoothquant_scales(
 register_action(_SMOOTHQUANT_METHOD, _apply_smoothquant_action, validate=_validate_smoothquant_args)
 
 
+# Accepted keys per protocol level, taken from the dataclasses above. A key
+# outside its level used to be read with `data.get(...)` and silently dropped,
+# so a misspelled `export`/`variant`/`prepare`/`stop` compiled to the default
+# GPTQ v1 config instead of the plan the user wrote (#4939).
+_PROTOCOL_ROOT_KEYS = ("version", "stages")
+_PROTOCOL_STAGE_KEYS = ("name", "rules")
+_PROTOCOL_RULE_KEYS = (
+    "match",
+    "aliases",
+    "actions",
+    "stop",
+    "weight",
+    "input",
+    "output",
+    "kv_cache",
+)
+_PROTOCOL_TARGET_KEYS = ("mode", "prepare", "quantize", "export")
+_PROTOCOL_EXPORT_KEYS = ("format", "variant", "impl", "version", "options")
+
+
+def _reject_unknown_protocol_keys(
+    data: Mapping,
+    *,
+    context: str,
+    allowed: tuple[str, ...],
+) -> None:
+    """Reject a key this protocol level does not define, with a close match hint."""
+
+    unknown = sorted(str(key) for key in data if key not in allowed)
+    if not unknown:
+        return
+    details = []
+    for key in unknown:
+        matches = difflib.get_close_matches(key, sorted(allowed), n=1)
+        details.append(f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else ""))
+    accepted = ", ".join(f"`{key}`" for key in sorted(allowed))
+    raise ValueError(
+        f"Quantization protocol: unknown {context} key(s): "
+        + ", ".join(details)
+        + f". Accepted {context} keys: {accepted}."
+    )
+
+
+def _require_protocol_bool(value: Any, *, label: str) -> bool:
+    """Reject a non-bool, reusing the strict check from #4668.
+
+    YAML/JSON quote ``false`` into a string, and ``bool("false")`` is ``True``,
+    so the protocol compiler must not coerce. The hint names the quoting trap
+    because the value is otherwise a valid-looking bool.
+    """
+
+    try:
+        _require_bool_value("Quantization protocol", label, value)
+    except TypeError as exc:
+        raise TypeError(
+            f"{exc} Write a bare YAML/JSON boolean such as `{label}: false`; "
+            "a quoted or numeric value is not a bool."
+        ) from exc
+    return value
+
+
 def _normalize_root(source: Any) -> dict[str, Any]:
     if isinstance(source, ExecutionPlan):
         return {
@@ -888,12 +1182,13 @@ def _normalize_root(source: Any) -> dict[str, Any]:
             "stages": list(source.stages),
         }
     if isinstance(source, Mapping):
-        return dict(source)
+        data = dict(source)
+        _reject_unknown_protocol_keys(data, context="root", allowed=_PROTOCOL_ROOT_KEYS)
+        return data
     if is_dataclass(source):
-        return {
-            "version": getattr(source, "version"),
-            "stages": getattr(source, "stages"),
-        }
+        data = {field_name: getattr(source, field_name) for field_name in source.__dataclass_fields__}
+        _reject_unknown_protocol_keys(data, context="root", allowed=_PROTOCOL_ROOT_KEYS)
+        return data
     raise TypeError(
         "Quantization protocol root must be a mapping or dataclass-like object with `version` and `stages`."
     )
@@ -906,6 +1201,7 @@ def _normalize_stage(source: Any) -> Stage:
             rules=tuple(_normalize_rule(rule) for rule in source.rules),
         )
     data = _coerce_mapping(source, context="stage")
+    _reject_unknown_protocol_keys(data, context="stage", allowed=_PROTOCOL_STAGE_KEYS)
     name = data.get("name")
     if not name:
         raise ValueError("Stage requires a non-empty `name`.")
@@ -921,7 +1217,7 @@ def _normalize_rule(source: Any) -> Rule:
             match=_normalize_match(source.match),
             aliases=_copy_optional_mapping(source.aliases),
             actions=tuple(_normalize_operation(action) for action in source.actions),
-            stop=bool(source.stop),
+            stop=_require_protocol_bool(source.stop, label="stop"),
             weight=_normalize_target(source.weight),
             input=_normalize_target(source.input),
             output=_normalize_target(source.output),
@@ -929,6 +1225,7 @@ def _normalize_rule(source: Any) -> Rule:
         )
 
     data = _coerce_mapping(source, context="rule")
+    _reject_unknown_protocol_keys(data, context="rule", allowed=_PROTOCOL_RULE_KEYS)
     match = data.get("match")
     if not match:
         raise ValueError("Rule requires a non-empty `match`.")
@@ -937,7 +1234,7 @@ def _normalize_rule(source: Any) -> Rule:
         match=_normalize_match(match),
         aliases=_copy_optional_mapping(data.get("aliases")),
         actions=tuple(_normalize_operation(action) for action in data.get("actions", ())),
-        stop=bool(data.get("stop", False)),
+        stop=_require_protocol_bool(data.get("stop", False), label="stop"),
         weight=_normalize_target(data.get("weight")),
         input=_normalize_target(data.get("input")),
         output=_normalize_target(data.get("output")),
@@ -957,6 +1254,7 @@ def _normalize_target(source: Any) -> Optional[TargetSpec]:
         )
 
     data = _coerce_mapping(source, context="target")
+    _reject_unknown_protocol_keys(data, context="target", allowed=_PROTOCOL_TARGET_KEYS)
     return TargetSpec(
         mode=data.get("mode"),
         prepare=tuple(_normalize_operation(op) for op in data.get("prepare", ()) or ()),
@@ -1041,6 +1339,7 @@ def _normalize_export(source: Any) -> Optional[ExportSpec]:
     if isinstance(source, str):
         return ExportSpec(format=source)
     data = _coerce_mapping(source, context="export")
+    _reject_unknown_protocol_keys(data, context="export", allowed=_PROTOCOL_EXPORT_KEYS)
     options = dict(data.get("options", {}) or {})
     return ExportSpec(
         format=data.get("format"),
@@ -1085,6 +1384,56 @@ def _compile_weight_target(weight: TargetSpec, *, matchers: tuple[MatchSpec, ...
     )
 
 
+# `weight.quantize.args` keys the initial compiler actually honors. Anything
+# else (including the common `act_order` alias and `group-size`/`symmetric`
+# spellings) is rejected instead of silently dropped.
+_WEIGHT_QUANTIZE_ARGS = {
+    METHOD.GGUF: ("bits",),
+    METHOD.GPTQ: ("bits", "group_size", "sym", "desc_act", "act_group_aware"),
+    METHOD.AWQ: ("bits", "group_size", "sym", "desc_act"),
+}
+
+
+def _validate_weight_quantize_args(quantize: QuantizeSpec, method: METHOD) -> None:
+    supported = _WEIGHT_QUANTIZE_ARGS[method]
+    unknown = sorted(set(quantize.args) - set(supported))
+    if not unknown:
+        return
+    details = []
+    for key in unknown:
+        matches = difflib.get_close_matches(str(key), sorted(supported), n=1)
+        details.append(f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else ""))
+    allowed = ", ".join(f"`{key}`" for key in supported)
+    raise ValueError(
+        f"{method.value.upper()} weight target has unsupported `weight.quantize` argument(s): "
+        f"{', '.join(details)}. Supported keys: {allowed}."
+    )
+
+
+def _reject_unhonored_export(export: Optional[ExportSpec], *, method: METHOD) -> None:
+    """Refuse export fields no compiler reads, instead of dropping them (#4939).
+
+    ``impl`` is accepted: it names the load-time runtime implementation, which
+    is orthogonal to the encoded layout and selected later by the backend.
+    ``version`` and ``options`` describe the layout itself and have no consumer
+    yet, so a non-empty value would silently change nothing.
+    """
+
+    if export is None:
+        return
+    if export.options:
+        requested = ", ".join(f"`{key}`" for key in sorted(export.options))
+        raise NotImplementedError(
+            f"Initial {method.value.upper()} protocol compiler does not yet honor "
+            f"`weight.export.options` (got {requested}); it would be dropped, so it is rejected instead."
+        )
+    if export.version is not None:
+        raise NotImplementedError(
+            f"Initial {method.value.upper()} protocol compiler does not yet honor "
+            f"`weight.export.version` (got {export.version!r}); it would be dropped, so it is rejected instead."
+        )
+
+
 def _compile_gguf_weight_target(weight: TargetSpec, *, matchers: tuple[MatchSpec, ...]) -> GGUFConfig:
     if not _supports_initial_weight_match_compilation(matchers):
         raise NotImplementedError(
@@ -1098,12 +1447,14 @@ def _compile_gguf_weight_target(weight: TargetSpec, *, matchers: tuple[MatchSpec
         raise NotImplementedError(
             "Initial GGUF compiler supports only `weight.quantize.method = \"gguf\"`."
         )
+    _validate_weight_quantize_args(quantize, METHOD.GGUF)
 
     bits = quantize.args.get("bits")
     if bits is None:
         raise ValueError("GGUF weight target requires `weight.quantize.bits`.")
 
     export = weight.export
+    _reject_unhonored_export(export, method=METHOD.GGUF)
     if export is not None and export.format not in {None, "gguf"}:
         raise NotImplementedError("Initial GGUF compiler supports only `weight.export.format = \"gguf\"`.")
 
@@ -1130,15 +1481,17 @@ def _compile_quantize_config_weight_target(weight: TargetSpec, *, matchers: tupl
         raise NotImplementedError(
             f"Initial {method.value.upper()} compiler supports only `weight.quantize.method = \"{method.value}\"`."
         )
+    _validate_weight_quantize_args(quantize, method)
 
     bits = quantize.args.get("bits")
     if bits is None:
         raise ValueError(f"{method.value.upper()} weight target requires `weight.quantize.bits`.")
 
+    _reject_unhonored_export(weight.export, method=method)
     export_format = _resolve_export_format(method=method, export=weight.export)
     dynamic = _compile_negative_match_dynamic(matchers)
     group_size = quantize.args.get("group_size", 128)
-    sym = bool(quantize.args.get("sym", True))
+    sym = _require_protocol_bool(quantize.args.get("sym", True), label="weight.quantize.sym")
 
     kwargs = {
         "method": method,
@@ -1150,11 +1503,15 @@ def _compile_quantize_config_weight_target(weight: TargetSpec, *, matchers: tupl
     }
 
     if "desc_act" in quantize.args or method == METHOD.GPTQ:
-        kwargs["desc_act"] = bool(quantize.args.get("desc_act", False))
+        kwargs["desc_act"] = _require_protocol_bool(
+            quantize.args.get("desc_act", False), label="weight.quantize.desc_act"
+        )
 
     if method == METHOD.GPTQ:
         if "act_group_aware" in quantize.args:
-            kwargs["act_group_aware"] = bool(quantize.args["act_group_aware"])
+            kwargs["act_group_aware"] = _require_protocol_bool(
+                quantize.args["act_group_aware"], label="weight.quantize.act_group_aware"
+            )
 
     return QuantizeConfig(**kwargs)
 
@@ -1170,31 +1527,108 @@ def _compile_supported_smoother(prepare: tuple[OperationSpec, ...]) -> Optional[
         raise NotImplementedError(
             "Initial GGUF compiler supports only `smooth.mad` in `weight.prepare`."
         )
-    k = op.args.get("k")
+
+    if "k" in op.args and "smooth" in op.args:
+        # Picking one silently would ignore the other spelling.
+        raise ValueError(
+            "Quantization protocol: `weight.prepare` cannot set both `k` and a "
+            "`smooth` payload; use `{method: smooth.mad, k: ...}` or "
+            "`{method: smoother, smooth: {type: mad, k: ...}}`."
+        )
+
+    if op.method == "smooth.mad":
+        _reject_unknown_payload_keys(
+            "Quantization protocol",
+            "`weight.prepare.smooth.mad` argument",
+            op.args,
+            ("k", "group_size_threshold"),
+        )
+        k = op.args.get("k")
+        if k is None:
+            k = _smooth_method_default(SmoothMAD, "k")
+        threshold = op.args.get("group_size_threshold")
+        if threshold is None:
+            threshold = _smooth_method_default(SmoothMAD, "group_size_threshold")
+        return SmoothMAD(k=float(k), group_size_threshold=int(threshold))
+
+    _reject_unknown_payload_keys(
+        "Quantization protocol",
+        "`weight.prepare.smoother` argument",
+        op.args,
+        ("smooth",),
+    )
+    smooth_payload = op.args.get("smooth")
+    if smooth_payload is None:
+        return SmoothMAD()
+    if not isinstance(smooth_payload, Mapping):
+        raise TypeError(
+            "Quantization protocol: `weight.prepare.smoother` requires a `smooth` "
+            "mapping such as `{type: mad, k: 2.75}`."
+        )
+
+    method_type = _validate_smooth_method_payload(
+        smooth_payload, owner="Quantization protocol", allow_name=False
+    )
+    if method_type != "mad":
+        raise NotImplementedError("Initial GGUF compiler supports only MAD smoothers.")
+
+    k = smooth_payload.get("k")
     if k is None:
-        smooth_payload = op.args.get("smooth")
-        if isinstance(smooth_payload, Mapping):
-            if smooth_payload.get("type") not in {None, "mad"}:
-                raise NotImplementedError("Initial GGUF compiler supports only MAD smoothers.")
-            k = smooth_payload.get("k")
-    return SmoothMAD(k=2.75 if k is None else float(k))
+        k = _smooth_method_default(SmoothMAD, "k")
+    threshold = smooth_payload.get("group_size_threshold")
+    if threshold is None:
+        threshold = _smooth_method_default(SmoothMAD, "group_size_threshold")
+    return SmoothMAD(k=float(k), group_size_threshold=int(threshold))
 
 
 def _resolve_gguf_public_format(bits: Any, export: Optional[ExportSpec]) -> Optional[str]:
-    variant = export.variant if export is not None else None
+    """Resolve a protocol GGUF ``export.variant`` without dropping its width.
 
+    ``variant`` may be a full subtype (``q4_k_m``, as documented) or the
+    width-less public token (``q_k_m``). Both normalize through the same alias
+    path as ``bits`` so a consistent pair compiles and a genuine width conflict
+    is rejected instead of silently adopting one side (issue #5106).
+    """
+
+    variant = export.variant if export is not None else None
+    bits_width, _, _ = _normalize_gguf_config(bits, None)
+
+    variant_public = _normalize_gguf_public_format(variant)
+    bits_spec = _gguf_bits_spec_from_format_value(bits)
+    variant_bits_spec = _gguf_bits_spec_from_format_value(variant)
+
+    def reject_conflict() -> None:
+        raise ValueError(
+            "GGUF protocol uses incompatible bits/export variant combination: "
+            f"bits={bits}, export.variant={variant}."
+        )
+
+    if variant_bits_spec is not None and variant_bits_spec.bits != bits_width:
+        reject_conflict()
+
+    # When `bits` itself names a full subtype, the variant must resolve to that
+    # same subtype, not merely the same width (for example q4_k_m vs q4_0).
+    if bits_spec is not None and variant_public is not None:
+        variant_effective = variant_bits_spec
+        if variant_effective is None:
+            try:
+                variant_effective = _gguf_bits_from_components(bits_width, variant_public)
+            except ValueError:
+                reject_conflict()
+        if variant_effective != bits_spec:
+            reject_conflict()
+
+    if variant_public is not None:
+        return variant_public
+
+    if isinstance(bits, GGUFBits):
+        return bits.to_public_format()
     if isinstance(bits, str):
         normalized = bits.strip().lower().replace("-", "_")
         if normalized and not normalized.isdigit():
-            bits_spec = GGUFBits.from_string(normalized)
-            public_format = bits_spec.to_public_format()
-            if variant is not None and variant != public_format:
-                raise ValueError(
-                    f"GGUF protocol uses incompatible bits/export variant combination: bits={bits}, export.variant={variant}."
-                )
-            return variant or public_format
+            return GGUFBits.from_string(normalized).to_public_format()
 
-    return variant
+    return None
 
 
 def _is_global_match(matchers: tuple[MatchSpec, ...]) -> bool:

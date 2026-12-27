@@ -103,13 +103,15 @@ def _hessian_partial_mlx(activations):
     return high.T @ high + cross + cross.T + low.T @ low
 
 
-def _accurate_matmul_mlx(left, right):
+def _accurate_matmul_mlx(left, right, *, right_is_bf16=False):
     """Multiply float32 arrays on the GPU with BF16 residual correction."""
     import mlx.core as mx
 
     left_high = left.astype(mx.bfloat16).astype(mx.float32)
-    right_high = right.astype(mx.bfloat16).astype(mx.float32)
     left_low = left - left_high
+    if right_is_bf16:
+        return left_high @ right + left_low @ right
+    right_high = right.astype(mx.bfloat16).astype(mx.float32)
     right_low = right - right_high
     return (
         left_high @ right_high
@@ -289,8 +291,8 @@ def gptq_quantize_model_mlx(
 
 
 def quantize_mlx(
-    model_id_or_path: str,
-    output_path: str,
+    src: str,
+    dst: str,
     method: str = "gptq",
     bits: int = 4,
     group_size: int = 64,
@@ -317,7 +319,7 @@ def quantize_mlx(
         if "trust_remote_code" not in signature(load).parameters:
             raise ValueError("The installed MLX-LM does not support trust_remote_code")
         load_kwargs["trust_remote_code"] = True
-    model, tokenizer, config = load(model_id_or_path, **load_kwargs)
+    model, tokenizer, config = load(src, **load_kwargs)
     calibration = (
         load_data(tokenizer, num_samples, sequence_length)
         if calibration_data is None
@@ -356,12 +358,12 @@ def quantize_mlx(
             **kwargs,
         )
         config = update_config(model, config)
-    source_path = Path(model_id_or_path)
+    source_path = Path(src)
     if not source_path.is_dir():
         from huggingface_hub import hf_hub_download
 
         source_path = Path(
-            hf_hub_download(model_id_or_path, "config.json", local_files_only=True)
+            hf_hub_download(src, "config.json", local_files_only=True)
         ).parent
-    save(output_path, source_path, model, tokenizer, config)
-    return output_path
+    save(dst, source_path, model, tokenizer, config)
+    return dst

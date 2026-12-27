@@ -9,13 +9,19 @@ previous batch's input kwargs, mask, and position ids. Both the serial and the
 data-parallel executors must keep positional slots.
 """
 
-from types import SimpleNamespace
+import copy
+import gc
+import weakref
+from asyncio import CancelledError
+from types import MethodType, SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.nn_modules.hooked_linear import StopForward
+from gptqmodel.quantization.config import CalibrationConfig
 
 
 class _ImmediateFuture:
@@ -66,16 +72,26 @@ class _StubLooper:
     def _batch_row_count(self, batch_inputs):
         return int(batch_inputs[0].shape[0])
 
-    def _set_processor_mask(self, processor, mask):
-        del processor, mask
+    def _set_processor_mask(self, processor, mask, padding_mask=None):
+        del processor, mask, padding_mask
 
 
-def _run_parallel(worker, *, num_batches: int = 2, need_outputs: bool = True):
+def _run_parallel(
+    worker,
+    *,
+    num_batches: int = 2,
+    need_outputs: bool = True,
+    clone_fn=None,
+    module=None,
+    processor=None,
+):
     devices = [torch.device("cpu"), torch.device("meta")]
+    if clone_fn is None:
+        clone_fn = lambda module, devs, **kwargs: dict.fromkeys(devs, module)  # noqa: E731
     executor = ForwardExecutor(_StubLooper(num_batches))
     return executor.run_parallel(
-        module=torch.nn.Identity(),
-        processor=SimpleNamespace(num_batches=num_batches),
+        module=torch.nn.Identity() if module is None else module,
+        processor=processor or ProcessorDouble(num_batches=num_batches),
         layer_inputs=[[torch.zeros(1, 4)] for _ in range(num_batches)],
         layer_input_kwargs=[{} for _ in range(num_batches)],
         position_ids=[None for _ in range(num_batches)],
@@ -87,7 +103,7 @@ def _run_parallel(worker, *, num_batches: int = 2, need_outputs: bool = True):
         need_outputs=need_outputs,
         reuse_kv=False,
         devices=devices,
-        clone_module_for_devices_fn=lambda module, devs, **kwargs: dict.fromkeys(devs, module),
+        clone_module_for_devices_fn=clone_fn,
         forward_batch_worker_fn=worker,
         device_thread_pool=_ImmediatePool(),
     )
@@ -110,18 +126,20 @@ class _BatchModule(torch.nn.Module):
         return hidden + 1.0
 
 
-class _Processor:
+class _Processor(ProcessorDouble):
     num_batches = 4
 
     def _set_current_batch_index(self, index):
         del index
 
 
-def _run_single(module, *, num_batches: int = 4, need_outputs: bool = True):
+def _run_single(
+    module, *, num_batches: int = 4, need_outputs: bool = True, processor=None
+):
     executor = ForwardExecutor(_StubLooper(num_batches))
     return executor.run_single(
         module=module,
-        processor=_Processor(),
+        processor=processor or _Processor(),
         layer_inputs=[
             [torch.full((1, 4), float(index))] for index in range(num_batches)
         ],
@@ -184,6 +202,26 @@ def test_serial_forward_pads_trailing_early_stop_slots():
     assert outputs[3] == []
 
 
+@pytest.mark.parametrize("stop_batches", [{1}, {3}, {1, 3}])
+def test_serial_spill_finalizes_early_stopped_batches(tmp_path, stop_batches):
+    """A legitimate early stop is an empty slot, not an incomplete spill (#7831)."""
+
+    processor = _Processor()
+    processor.calibration = CalibrationConfig(spill_path=str(tmp_path))
+    module = _BatchModule(stop_batches=stop_batches)
+    outputs = _run_single(module, num_batches=4, processor=processor)
+
+    assert module.calls == [0, 1, 2, 3]
+    assert len(outputs) == 4
+    for index in range(4):
+        if index in stop_batches:
+            assert outputs[index] == []
+        else:
+            torch.testing.assert_close(
+                outputs[index][0], torch.full((1, 4), float(index) + 1.0)
+            )
+
+
 def test_parallel_forward_keeps_batch_order_for_real_outputs():
     def worker(module, processor, batch_index, layer_input, *args, **kwargs):
         del module, processor, args, kwargs
@@ -195,6 +233,79 @@ def test_parallel_forward_keeps_batch_order_for_real_outputs():
     for batch_index, batch_output in enumerate(outputs):
         assert len(batch_output) == 1
         torch.testing.assert_close(batch_output[0], torch.full((1, 4), float(batch_index)))
+
+
+def test_parallel_spill_finalizes_early_stopped_batches(tmp_path):
+    """The data-parallel executor records empty slots for an indexed spill."""
+
+    def worker(module, processor, batch_index, layer_input, *args, **kwargs):
+        del module, processor, args, kwargs
+        if batch_index == 1:
+            return batch_index, None, None
+        return batch_index, layer_input[0] + batch_index, None
+
+    processor = ProcessorDouble(num_batches=4)
+    processor.calibration = CalibrationConfig(spill_path=str(tmp_path))
+    outputs = _run_parallel(worker, num_batches=4, processor=processor)
+
+    assert len(outputs) == 4
+    assert outputs[1] == []
+    for batch_index in (0, 2, 3):
+        torch.testing.assert_close(
+            outputs[batch_index][0],
+            torch.full((1, 4), float(batch_index)),
+        )
+
+
+def _self_bound_forward(self, hidden, **kwargs):
+    del self, kwargs
+    return hidden
+
+
+class _SelfBoundForwardModule(torch.nn.Module):
+    """Carry a self-bound ``forward``, like a Defuser-converted experts block."""
+
+    def __init__(self):
+        super().__init__()
+        self.proj = torch.nn.Linear(4, 4)
+        self.forward = MethodType(_self_bound_forward, self)
+
+
+def test_parallel_forward_releases_self_bound_replicas_without_a_gc_pass():
+    """A discarded replica must not survive on its own self-bound methods (#6158).
+
+    ``clone_module_for_devices`` rebinds each copied instance method to its
+    replica, so ``vars(replica)["forward"]`` points back at the replica. Dropping
+    the dict entry then left the whole replica - and every CUDA tensor it owned -
+    alive until a cyclic GC pass, which accumulated dead MoE layer replicas on
+    the second GPU until quantization ran out of memory.
+    """
+
+    source = _SelfBoundForwardModule()
+    refs = []
+
+    def clone(module, devices, **kwargs):
+        del kwargs
+        replica = copy.deepcopy(module)
+        refs.append(weakref.ref(replica))
+        return {dev: (module if dev == devices[0] else replica) for dev in devices}
+
+    def worker(module, processor, batch_index, layer_input, *args, **kwargs):
+        del module, processor, args, kwargs
+        return batch_index, layer_input[0], None
+
+    gc.collect()
+    gc.disable()
+    try:
+        _run_parallel(worker, clone_fn=clone, module=source)
+        assert len(refs) == 1
+        assert refs[0]() is None, "the discarded replica is only freed by a cyclic GC pass"
+    finally:
+        gc.enable()
+
+    # The live module keeps its bound forward; only discarded copies are stripped.
+    assert isinstance(vars(source).get("forward"), MethodType)
+    assert vars(source)["forward"].__self__ is source
 
 
 class _DeferredFuture:
@@ -222,20 +333,21 @@ class _DeferredPool:
     submit_serial = submit
 
 
-def test_parallel_forward_drains_every_submitted_worker_before_raising():
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt, SystemExit, GeneratorExit, CancelledError])
+def test_parallel_forward_drains_every_submitted_worker_before_raising(error_type):
     drained = []
 
     def worker(module, processor, batch_index, *args, **kwargs):
         del module, processor, args, kwargs
         if batch_index == 0:
-            raise RuntimeError("worker failed")
+            raise error_type("worker failed")
         drained.append(batch_index)
         return batch_index, None, None
 
     pool = _DeferredPool()
     executor = ForwardExecutor(_StubLooper(4))
 
-    with pytest.raises(RuntimeError, match="worker failed"):
+    with pytest.raises(error_type, match="worker failed"):
         executor.run_parallel(
             module=torch.nn.Identity(),
             processor=_Processor(),

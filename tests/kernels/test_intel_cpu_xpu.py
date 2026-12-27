@@ -63,7 +63,7 @@ class TestKernelOutput(unittest.TestCase):
         BACKEND.TORCH_FUSED: TorchFusedLinear,
         BACKEND.GPTQ_TORCH_ATEN: TorchAtenLinear,
     }
-    target = 'model.layers.6.self_attn.v_proj'
+    target = 'model.layers.6.self_attn.v'
     device = "cpu"
     m = [1, 16, 64, 256, 1024]
     k = 2048
@@ -120,7 +120,7 @@ class TestKernelOutput(unittest.TestCase):
 
 class TestKernelOutputWithBias(TestKernelOutput):
     model_path = "/monster/data/model/bloom-560m-gptqmodel-4bit"
-    target = 'transformer.h.6.self_attention.query_key_value'
+    target = 'transformer.h.6.self_attn.fused_qkv'
     k = 1024
 
 class TestKernelOutputBFloat16(TestKernelOutput):
@@ -242,5 +242,5 @@ class TestTorchFusedAndTorchAtenDevices(unittest.TestCase):
 
 class TestTorchFusedAndTorchAtenDevicesWithBias(TestTorchFusedAndTorchAtenDevices):
     model_path = "/monster/data/model/bloom-560m-gptqmodel-4bit"
-    target = 'transformer.h.6.self_attention.query_key_value'
+    target = 'transformer.h.6.self_attn.fused_qkv'
     k = 1024

@@ -1,0 +1,161 @@
+--- a/cohere_compass/configuration_cohere_compass.py
++++ b/cohere_compass/configuration_cohere_compass.py
+@@ -14,15 +14,16 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
++from ...runtime import ConfigBase
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
+ 
+ 
+ @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
+ @strict
+-class CohereCompassVisionConfig(ConfigBase):
++class CohereCompassVisionConfig(ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -55,7 +56,7 @@
+ 
+ @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
+ @strict
+-class CohereCompassTextConfig(ConfigBase):
++class CohereCompassTextConfig(ModelingConfig):
+     r"""
+     logit_scale (`float`, *optional*):
+         Scale applied to language-model logits.
+@@ -65,16 +66,16 @@
+ 
+     model_type = "cohere_compass_text"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -98,6 +99,7 @@
+ 
+     rope_parameters: dict[str, RopeParameters | dict | float | str | int | None] | None = None
+     attention_bias: bool = False
++    use_qk_norm: bool | None = False
+     attention_dropout: float | int = 0.0
+     sliding_window: int | None = 4096
+     layer_types: list[str] | None = None
+@@ -127,7 +129,13 @@
+ 
+     def convert_rope_params_to_dict(self, **kwargs):
+         # allow per layer rope with optional NoPE layers
+-        self.rope_parameters = self.rope_parameters if self.rope_parameters is not None else {}
++        if not self.rope_parameters:
++            # North Micro Vision uses global attention without RoPE and rotary
++            # features on windowed layers.
++            self.rope_parameters = {
++                kind: {"rope_type": "default", "rope_theta": 50000.0} if kind == "sliding_attention" else None
++                for kind in self.layer_types
++            }
+         # workaround until the hub config is fixed, dangling entries were saved that fire on validation
+         # ref: https://huggingface.co/CohereLabs/North-Micro-Vision-Instruct/discussions/3
+         if self.layer_types is not None and not set(self.rope_parameters.keys()).isdisjoint(self.layer_types):
+@@ -139,7 +147,7 @@
+ 
+ @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
+ @strict
+-class CohereCompassConfig(ConfigBase):
++class CohereCompassConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/cohere_compass/image_processing_cohere_compass.py
++++ b/cohere_compass/image_processing_cohere_compass.py
+@@ -24,9 +24,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/cohere_compass/image_processing_pil_cohere_compass.py
++++ b/cohere_compass/image_processing_pil_cohere_compass.py
+@@ -21,9 +21,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/cohere_compass/processing_cohere_compass.py
++++ b/cohere_compass/processing_cohere_compass.py
+@@ -15,8 +15,10 @@
+ # limitations under the License.
+ import numpy as np
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/cohere_compass/video_processing_cohere_compass.py
++++ b/cohere_compass/video_processing_cohere_compass.py
+@@ -21,9 +21,14 @@
+ from torchvision.transforms.v2 import functional as tvF
+ 
+ from ...runtime import BatchFeature
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

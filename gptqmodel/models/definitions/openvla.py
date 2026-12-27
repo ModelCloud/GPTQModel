@@ -10,14 +10,13 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import torch
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
+from ..local import LocalModelLoader
+from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class OpenVLAQModel(BaseQModel):
@@ -29,9 +28,15 @@ class OpenVLAQModel(BaseQModel):
     native dtype, matching the reference OpenVLA inference path.
     """
 
-    loader = AutoModelForImageTextToText
+    awq_groups_from_tree_order = True
+    base_modules_include_root_siblings = True
 
-    require_trust_remote_code = True
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.openvla.configuration_prismatic.OpenVLAConfig",
+        model_class="gptqmodel.models.ports.openvla.modeling_prismatic.OpenVLAForActionPrediction",
+        processor_class="gptqmodel.models.ports.openvla.processing_prismatic.PrismaticProcessor",
+    )
+
     require_load_processor = True
     support_batch_quantize = False
 
@@ -48,73 +53,30 @@ class OpenVLAQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
+
+    def __init__(self, model, *args, **kwargs):
+        if model.config.text_config.model_type == "phi":
+            self.pre_lm_head_norm_module = "language_model.model.final_layernorm"
+        super().__init__(model, *args, **kwargs)
 
     @classmethod
     def extract_layers_node(cls):
         return ["language_model.model.layers"]
 
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        seen = set(base_modules)
-        for module_name in ("vision_backbone", "projector"):
-            if get_module(model, module_name) is not None and module_name not in seen:
-                base_modules.append(module_name)
-                seen.add(module_name)
-        return base_modules
-
-    def _materialize_module(self, parent, name: str, module_path: str) -> None:
-        module = getattr(parent, name)
-        setattr(
-            parent,
-            name,
-            self.shell_module_materialize(
-                module,
-                self.quantize_config.device,
-                module_path=module_path,
-            ),
+    def calibration_device_module_paths(self):
+        norm_name = "norm" if hasattr(self.model.language_model.model, "norm") else "final_layernorm"
+        return (
+            "language_model.model.token_embedding",
+            f"language_model.model.{norm_name}",
+            "language_model.model.rotary_emb",
+            "vision_backbone",
+            "projector",
         )
-
-    def pre_quantize_generate_hook_start(self):
-        language_model = self.model.language_model.model
-        self._materialize_module(
-            language_model, "embed_tokens", "language_model.model.embed_tokens"
-        )
-        self._materialize_module(
-            language_model, "norm", "language_model.model.norm"
-        )
-        self._materialize_module(
-            language_model, "rotary_emb", "language_model.model.rotary_emb"
-        )
-        self._materialize_module(self.model, "vision_backbone", "vision_backbone")
-        self._materialize_module(self.model, "projector", "projector")
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self.model.language_model.model
-        modules = (
-            (language_model, "embed_tokens"),
-            (language_model, "norm"),
-            (language_model, "rotary_emb"),
-            (self.model, "vision_backbone"),
-            (self.model, "projector"),
-        )
-
-        if self.quantize_config.offload_to_disk:
-            for parent, name in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, name in modules:
-            setattr(parent, name, move_to(getattr(parent, name), device=CPU))
 
     def _vision_backbone_dtype(self) -> torch.dtype | None:
         vision_backbone = get_module(self.model, "vision_backbone")
@@ -168,26 +130,11 @@ class OpenVLAQModel(BaseQModel):
             prompt += " "
         return prompt, image
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(
-            self.model_local_path,
-            trust_remote_code=self.trust_remote_code,
-        )
-
-    def prepare_dataset(
-        self,
-        calibration_dataset,
-        batch_size: int = 1,
-        **kwargs,
-    ) -> list[Dict[str, Any]]:
-        del kwargs
+    def _prepare_calibration_batches(self, conversations, batch_size):
         processor = self.load_processor()
         calibration_data = []
         for batch in batched_conversations(
-            calibration_dataset,
+            conversations,
             batch_size,
             process_func=self.preprocess_dataset,
         ):
@@ -206,8 +153,21 @@ class OpenVLAQModel(BaseQModel):
                         return_tensors="pt",
                     )
                 calibration_data.append(dict(inputs))
-        del processor
         return calibration_data
+
+    def prepare_dataset(
+        self,
+        calibration_dataset,
+        batch_size: int = 1,
+        **kwargs,
+    ) -> list[Dict[str, Any]]:
+        return prepare_vlm_calibration_dataset(
+            self,
+            calibration_dataset,
+            batch_size=batch_size,
+            options=kwargs,
+            prepare_conversations=lambda rows: self._prepare_calibration_batches(rows, batch_size),
+        )
 
 
 __all__ = ["OpenVLAQModel"]

@@ -1,0 +1,112 @@
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# Copyright 2025 The LG AI Research and HuggingFace Inc. team. All rights reserved.
+#
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from huggingface_hub.dataclasses import strict
+from ...runtime import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+
+from ...rope_parameters import RopeParameters
+from ..decoder_geometry import InferredHeadDim
+
+
+@auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.0-32B")
+@strict
+class Exaone4Config(InferredHeadDim, TokenClassificationConfig):
+    r"""
+    sliding_window_pattern (`str`, *optional*):
+        The pattern to use for sliding window attention. Can be one of:
+            - `None`: No sliding window attention is used
+            - `int`: Every `sliding_window` layers, use global attention, else use local attention.
+            - `str`: A sequence of "L" (local attention) and "G" (global attention) characters that defines the
+              attention pattern. The pattern starts from layer 0 and repeats every `sliding_window` layers. The
+              final layer always uses global attention regardless of the pattern.
+        For instance, sliding_window_pattern="LLLG" same as sliding_window=4, which means:
+            - Layer 0, 1, 2: local attention,
+            - Layer 3: global attention,
+            ...(repeated)
+
+    Example:
+
+    ```python
+    >>> from transformers import Exaone4Model, Exaone4Config
+
+    >>> # Initializing a EXAONE configuration
+    >>> configuration = Exaone4Config()
+
+    >>> # Initializing a model from configuration
+    >>> model = Exaone4Model(configuration)
+
+    >>> # Accessing the model configuration
+    >>> configuration = model.config
+    ```"""
+
+    model_type = "exaone4"
+    # Default tensor parallel plan for base model `LlamaModel`
+    base_model_tp_plan = {
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
+        "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
+    }
+    base_model_pp_plan = {
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+        "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+        "norm": (["hidden_states"], ["hidden_states"]),
+    }
+
+    vocab_size: int = 102400
+    hidden_size: int = 4096
+    intermediate_size: int = 16384
+    num_hidden_layers: int = 32
+    num_attention_heads: int = 32
+    head_dim: int | None = None
+    num_key_value_heads: int = 32
+    hidden_act: str = "silu"
+    max_position_embeddings: int = 2048
+    initializer_range: float = 0.02
+    rms_norm_eps: float = 1e-5
+    use_cache: bool = True
+    bos_token_id: int | None = 0
+    eos_token_id: int | list[int] | None = 2
+    pad_token_id: int | None = None
+    tie_word_embeddings: bool = False
+    rope_parameters: RopeParameters | dict | None = None
+    attention_dropout: float | int = 0.0
+    sliding_window: int | None = 4096
+    sliding_window_pattern: str | int | None = 4
+    layer_types: list[str] | None = None
+
+    def __post_init__(self, **kwargs):
+        if self.sliding_window is None:
+            self.sliding_window_pattern = 0
+        if self.layer_types is None:
+            self.layer_types = [
+                "sliding_attention"
+                if ((i + 1) % (self.sliding_window_pattern) != 0 and i < self.num_hidden_layers)
+                else "full_attention"
+                for i in range(self.num_hidden_layers)
+            ]
+
+        super().__post_init__(**kwargs)
+
+
+__all__ = ["Exaone4Config"]

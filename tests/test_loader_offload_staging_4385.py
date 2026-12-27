@@ -15,7 +15,7 @@ import torch.nn as nn
 
 from gptqmodel.models import loader as loader_module
 from gptqmodel.models.definitions.llama import LlamaQModel
-from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+from gptqmodel.quantization.config import FORMAT, METHOD
 
 
 class _StopLoad(Exception):
@@ -77,15 +77,13 @@ def test_loader_does_not_pass_offload_state_dict_by_default(tmp_path, monkeypatc
     monkeypatch.setattr(loader_module, "get_checkpoints", lambda *args, **kw: (False, str(ckpt_dir / "model.safetensors"), "model"))
     monkeypatch.setattr(loader_module, "make_quant", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "validate_checkpoint_qweights", lambda *args, **kw: None)
-    monkeypatch.setattr(LlamaQModel.loader, "from_config", lambda cfg, **kw: _MockModel())
+    monkeypatch.setattr(LlamaQModel.loader, "build", lambda cfg, **kw: _MockModel())
 
-    qcfg = QuantizeConfig(bits=4, group_size=128, format=FORMAT.GPTQ)
     loader_cls = loader_module.ModelLoader(LlamaQModel)
 
     with pytest.raises(_StopLoad):
-        loader_cls.from_quantized(
+        loader_cls._load_quantized(
             str(ckpt_dir),
-            quantize_config=qcfg,
             device="cpu",
         )
 
@@ -99,7 +97,11 @@ def test_loader_does_not_pass_offload_state_dict_by_default(tmp_path, monkeypatc
 
 
 def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
-    """Issue #4385: verify explicit offload_state_dict and offload_folder kwargs are forwarded."""
+    """Issue #4385: an explicit offload directory reaches the checkpoint load.
+
+    GPT-QModel's spelling is ``offload_dir=``; Accelerate's ``offload_folder`` /
+    ``offload_state_dict`` / ``offload_buffers`` are refused (see below).
+    """
     ckpt_dir = _setup_mock_checkpoint(tmp_path, FORMAT.GPTQ)
     captured_kwargs = {}
 
@@ -127,22 +129,20 @@ def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
     monkeypatch.setattr(loader_module, "get_checkpoints", lambda *args, **kw: (False, str(ckpt_dir / "model.safetensors"), "model"))
     monkeypatch.setattr(loader_module, "make_quant", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "validate_checkpoint_qweights", lambda *args, **kw: None)
-    monkeypatch.setattr(LlamaQModel.loader, "from_config", lambda cfg, **kw: _MockModel())
+    monkeypatch.setattr(LlamaQModel.loader, "build", lambda cfg, **kw: _MockModel())
 
-    qcfg = QuantizeConfig(bits=4, group_size=128, format=FORMAT.GPTQ)
     loader_cls = loader_module.ModelLoader(LlamaQModel)
 
     custom_offload_dir = str(tmp_path / "custom_offload")
     with pytest.raises(_StopLoad):
-        loader_cls.from_quantized(
+        loader_cls._load_quantized(
             str(ckpt_dir),
-            quantize_config=qcfg,
-            device="cpu",
-            offload_state_dict=True,
-            offload_buffers=True,
-            offload_folder=custom_offload_dir,
+            placement={"": "cpu", "model.layers": "disk>cpu"},
+            offload_dir=custom_offload_dir,
         )
 
-    assert captured_kwargs.get("offload_state_dict") is True
-    assert captured_kwargs.get("offload_buffers") is True
-    assert captured_kwargs.get("offload_folder") == custom_offload_dir
+    assert captured_kwargs.get("offload_dir") == custom_offload_dir
+
+    for removed in ("offload_folder", "offload_state_dict", "offload_buffers"):
+        with pytest.raises(TypeError, match=removed):
+            loader_cls._load_quantized(str(ckpt_dir), device="cpu", **{removed: custom_offload_dir})

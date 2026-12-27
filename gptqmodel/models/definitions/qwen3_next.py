@@ -6,6 +6,7 @@
 from ...quantization import METHOD
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
@@ -16,6 +17,11 @@ class Qwen3NextGPTQ(BaseQModel):
       - Dense MLP (Qwen3NextMLP) and Sparse MoE (Qwen3NextSparseMoeBlock)
       - Dynamic expert indexing via config.num_experts
     """
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
     fusable = FusableConfig("qwen3_next").merge(LlamaFusableConfig(), profiles=("qkv",))
 
 
@@ -27,7 +33,7 @@ class Qwen3NextGPTQ(BaseQModel):
 
     dynamic_expert_index = "num_experts"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # -----------------------------------------------------------------------------
@@ -41,20 +47,21 @@ class Qwen3NextGPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             # Token mixers
-            "self_attn": ("q_norm:!", "k_norm:!", "q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q_norm:!", "k_norm:!", "q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "linear_attn": ("norm:!", "conv1d:!", "in_proj_qkvz:0", "in_proj_ba:!:0", "out_proj:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # MLP / MoE
             "mlp:moe": {
                 # MoE router + shared expert (Qwen3NextSparseMoeBlock)
-                "gate": ("gate:!",),  # router gate linear
+                "router": ("router:!",),  # router gate linear
                 "shared_expert_gate": ("shared_expert_gate:!",), # <-- single (1, N) logic projections should not be quantized
-                "shared_expert:0": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "shared_expert:0": ("gate:0:in=x", "up:0:in=x", "down:1"),
 
                 # Experts list with dynamic index
                 "experts:0": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         },
     ]
@@ -63,7 +70,7 @@ class Qwen3NextGPTQ(BaseQModel):
         METHOD.AWQ: [
             {
                 "mlp:moe": {
-                    "gate": ("gate",),
+                    "router": ("router:!",),
                 }
             }
         ]

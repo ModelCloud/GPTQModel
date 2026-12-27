@@ -13,6 +13,7 @@ from w4a_gb10_memory import require_w4a_test_headroom
 from gptqmodel import BACKEND
 from gptqmodel.nn_modules.qlinear.w4a_activation import pack_activation
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
+from gptqmodel.quantization.config import ActivationConfig
 from tests.models.w4a_calibration_data import load_calibration_artifact
 from tests.models.w4a_nvfp4_norm_qat import _calibration_ids
 
@@ -27,10 +28,9 @@ class TestLlama3_2_W4ANVFP4(ModelTest):
     # This validates an end-to-end activation stream rather than the generic
     # two-layer model-compatibility shortcut.
     MODEL_COMPAT_FAST_LAYER_COUNT = "all"
-    ACTIVATION_VERSION = int(os.environ.get("GPTQMODEL_W4A_ACTIVATION_VERSION", "3"))
     ACTIVATION_RECIPE = os.environ.get("GPTQMODEL_W4A_NVFP4_RECIPE", "least_squares")
     ACTIVATION = {
-        "version": ACTIVATION_VERSION, "mode": "w4a_nvfp4", "recipe": ACTIVATION_RECIPE
+        "mode": "w4a_nvfp4", "recipe": ACTIVATION_RECIPE
     }
     ROTATION = os.environ.get("GPTQMODEL_W4A_ROTATION") or None
     # Acceptance covers plain GPTQ; an inherited environment must not silently
@@ -97,7 +97,10 @@ class TestLlama3_2_W4ANVFP4(ModelTest):
             path = Path(self.SAVE_PATH)
             self.assertTrue((path / "model.safetensors").is_file())
             config = json.loads((path / "quantize_config.json").read_text())
-            self.assertEqual(config["activation"]["version"], self.ACTIVATION_VERSION)
+            self.assertEqual(
+                config["activation"],
+                ActivationConfig.from_dict(self.ACTIVATION).to_dict(),
+            )
             self.assertEqual(config["quant_method"], "gptq")
             self.assertIsNone(config.get("meta", {}).get("gptaq"))
             self.assertIsNone(config.get("meta", {}).get("foem"))

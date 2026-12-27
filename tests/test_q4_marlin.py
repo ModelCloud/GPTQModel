@@ -10,13 +10,23 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 
+import pytest  # noqa: E402
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
+
+
+pytestmark = pytest.mark.skipif(
+    not requires_nvidia_cuda(), reason="Marlin has no ROCm kernel"
+)
 
 
 class TestQ4Marlin(ModelTest):
@@ -58,7 +68,7 @@ class TestQ4Marlin(ModelTest):
                 break
         self.assertTrue(has_marlin)
 
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
 
         self.assertInference(model=model_q, tokenizer=tokenizer, keywords=["french king", "paris", "named after the river", "roman emperor"])
 
@@ -80,6 +90,6 @@ class TestQ4Marlin(ModelTest):
         self.assertTrue(torch.count_nonzero(model_q.model.transformer.h[0].attn.c_attn.bias) > 0)
 
         model_id = "/monster/data/model/starcoderbase-1b"
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
 
         self.assertInference(model=model_q, tokenizer=tokenizer, keywords=["french king", "paris"])

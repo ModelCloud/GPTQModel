@@ -3,29 +3,23 @@
 
 """End-to-end module-tree contract tests for current Flash model families.
 
-These tests build the actual Transformers model shells on the ``meta`` device,
+These tests build the package-owned (vendored) model shells on the ``meta`` device,
 run the registered Defuser conversion, and then exercise the same tree consumers
 used by quantization: ``simple_layer_modules``, ``ModulePlan``, the MoE lifecycle
 hooks, and the module looper helpers.
 
-The DeepSeek-V4.1-Flash checkpoint declares ``model_type=deepseek_v41``.  The
-current Transformers release has no ``deepseek_v41`` config/model class, so a
-true model test is impossible until upstream lands.  ``deepseek_v4`` is kept as
-the supported V4-Flash control, and the V4.1 test activates automatically once
-the upstream config exists.
+DeepSeek V4.1 Flash has a dedicated checkpoint and module-plan test.
 """
 
 from __future__ import annotations
 
 import copy
-import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
-import transformers
-from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
@@ -38,8 +32,9 @@ from gptqmodel.models.definitions.qwen3_5 import Qwen3_5QModel
 from gptqmodel.models.definitions.ricursive import RicursiveQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
-from tests.test_ricursive_support import _build_tiny_fixture, _reference_dir
+from tests.test_ricursive_support import _build_tiny_fixture, _load_tiny_model
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -82,22 +77,22 @@ CASES = {
         key_modules=(
             "linear_attn.in_proj_qkv",
             "linear_attn.out_proj",
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         ),
         roles=(
-            ("self_attn.q_proj", ("q",)),
-            ("self_attn.k_proj", ("k",)),
-            ("self_attn.v_proj", ("v",)),
-            ("self_attn.o_proj", ("o",)),
-            ("mlp.gate_proj", ("gate",)),
-            ("mlp.up_proj", ("up",)),
-            ("mlp.down_proj", ("down",)),
+            ("self_attn.q", ("q",)),
+            ("self_attn.k", ("k",)),
+            ("self_attn.v", ("v",)),
+            ("self_attn.out", ("o",)),
+            ("mlp.gate", ("gate",)),
+            ("mlp.up", ("up",)),
+            ("mlp.down", ("down",)),
         ),
         nonquantized=(
             "input_layernorm",
@@ -127,28 +122,28 @@ CASES = {
         dense_layer=0,
         moe_layer=3,
         key_modules=(
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.q_a_proj",
             "self_attn.q_b_proj",
             "self_attn.kv_b_proj",
-            "self_attn.o_proj",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.287.down_proj",
-            "mlp.shared_experts.gate_proj",
-            "mlp.shared_experts.up_proj",
-            "mlp.shared_experts.down_proj",
+            "self_attn.out",
+            "mlp.experts.0.gate",
+            "mlp.experts.287.down",
+            "mlp.shared_experts.gate",
+            "mlp.shared_experts.up",
+            "mlp.shared_experts.down",
         ),
         roles=(
-            ("self_attn.q_proj", ("q",)),
-            ("self_attn.k_proj", ("k",)),
-            ("self_attn.v_proj", ("v",)),
+            ("self_attn.q", ("q",)),
+            ("self_attn.k", ("k",)),
+            ("self_attn.v", ("v",)),
             ("self_attn.q_b_proj", ("q",)),
             ("self_attn.kv_b_proj", ("k", "v")),
-            ("self_attn.o_proj", ("o",)),
-            ("mlp.experts.0.gate_proj", ("gate",)),
-            ("mlp.experts.0.up_proj", ("up",)),
-            ("mlp.experts.0.down_proj", ("down",)),
-            ("mlp.shared_experts.gate_proj", ("gate",)),
+            ("self_attn.out", ("o",)),
+            ("mlp.experts.0.gate", ("gate",)),
+            ("mlp.experts.0.up", ("up",)),
+            ("mlp.experts.0.down", ("down",)),
+            ("mlp.shared_experts.gate", ("gate",)),
         ),
         nonquantized=(
             "input_layernorm",
@@ -174,10 +169,10 @@ CASES = {
             "attn_hc.input_norm",
             "ffn_hc",
             "ffn_hc.input_norm",
-            "mlp.gate",
-            "mlp.shared_experts.gate_proj",
-            "mlp.shared_experts.up_proj",
-            "mlp.shared_experts.down_proj",
+            "mlp.router",
+            "mlp.shared_experts.gate",
+            "mlp.shared_experts.up",
+            "mlp.shared_experts.down",
             # Checkpoint-only MTP layer 45 envelope, dense by design.
             "enorm",
             "hnorm",
@@ -199,27 +194,27 @@ CASES = {
         dense_layer=3,
         moe_layer=0,
         key_modules=(
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "self_attn.indexer.q_proj",
-            "self_attn.indexer.k_proj",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.127.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "self_attn.indexer.q",
+            "self_attn.indexer.k",
+            "mlp.experts.0.gate",
+            "mlp.experts.127.down",
             "mlp.shared_experts.gate_up_proj",
-            "mlp.shared_experts.down_proj",
+            "mlp.shared_experts.down",
         ),
         roles=(
-            ("self_attn.q_proj", ("q",)),
-            ("self_attn.k_proj", ("k",)),
-            ("self_attn.v_proj", ("v",)),
-            ("self_attn.o_proj", ("o",)),
-            ("self_attn.indexer.q_proj", ("q",)),
-            ("self_attn.indexer.k_proj", ("k",)),
-            ("mlp.experts.0.gate_proj", ("gate",)),
-            ("mlp.experts.0.up_proj", ("up",)),
-            ("mlp.experts.0.down_proj", ("down",)),
+            ("self_attn.q", ("q",)),
+            ("self_attn.k", ("k",)),
+            ("self_attn.v", ("v",)),
+            ("self_attn.out", ("o",)),
+            ("self_attn.indexer.q", ("q",)),
+            ("self_attn.indexer.k", ("k",)),
+            ("mlp.experts.0.gate", ("gate",)),
+            ("mlp.experts.0.up", ("up",)),
+            ("mlp.experts.0.down", ("down",)),
             ("mlp.shared_experts.gate_up_proj", ("gate", "up")),
         ),
         nonquantized=(
@@ -229,7 +224,7 @@ CASES = {
             "self_attn.indexer.q_norm",
             "self_attn.indexer.k_norm",
             "post_attention_layernorm",
-            "mlp.gate",
+            "mlp.router",
         ),
     ),
     "deepseek_v4": FlashCase(
@@ -249,21 +244,21 @@ CASES = {
             "self_attn.q_b_proj",
             "self_attn.kv_proj",
             "self_attn.o_b_proj",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.255.down_proj",
-            "mlp.shared_experts.gate_proj",
-            "mlp.shared_experts.up_proj",
-            "mlp.shared_experts.down_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.255.down",
+            "mlp.shared_experts.gate",
+            "mlp.shared_experts.up",
+            "mlp.shared_experts.down",
         ),
         roles=(
             ("self_attn.q_a_proj", ("q",)),
             ("self_attn.q_b_proj", ("q",)),
             ("self_attn.kv_proj", ("k", "v")),
             ("self_attn.o_b_proj", ("o",)),
-            ("mlp.experts.0.gate_proj", ("gate",)),
-            ("mlp.experts.0.up_proj", ("up",)),
-            ("mlp.experts.0.down_proj", ("down",)),
-            ("mlp.shared_experts.gate_proj", ("gate",)),
+            ("mlp.experts.0.gate", ("gate",)),
+            ("mlp.experts.0.up", ("up",)),
+            ("mlp.experts.0.down", ("down",)),
+            ("mlp.shared_experts.gate", ("gate",)),
         ),
         nonquantized=(
             "input_layernorm",
@@ -280,16 +275,16 @@ CASES = {
             "self_attn.compressor",
             "self_attn.compressor.kv_norm",
             "self_attn.compressor.kv_proj",
-            "self_attn.compressor.gate_proj",
+            "self_attn.compressor.gate",
             "self_attn.compressor.indexer",
             "self_attn.compressor.indexer.kv_norm",
             "self_attn.compressor.indexer.kv_proj",
             "self_attn.compressor.indexer.q_b_proj",
-            "self_attn.compressor.indexer.gate_proj",
+            "self_attn.compressor.indexer.gate",
             "self_attn.compressor.indexer.scorer.weights_proj",
-            "mlp.gate",
-            "mlp.gate.e_score_correction_bias",
-            "mlp.gate.tid2eid",
+            "mlp.router",
+            "mlp.router.e_score_correction_bias",
+            "mlp.router.tid2eid",
         ),
     ),
 }
@@ -325,8 +320,8 @@ def _quantizable_specs(definition: type[BaseQModel], config) -> tuple[str, ...]:
 def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -367,18 +362,18 @@ def _weight_owners(layer) -> set[str]:
 
 
 def _normalize_owner(owner: str) -> str:
-    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
+    return pcre.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
 
 
 def _build_meta_case(case: FlashCase) -> SimpleNamespace:
-    config = transformers.AutoConfig.for_model(case.model_type)
+    config = CONFIG_MAPPING[case.model_type]()
     override = CONFIG_OVERRIDES.get(case.model_type)
     if override is not None:
         override(config)
 
     definition = MODEL_MAP[case.model_type]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -464,7 +459,7 @@ def test_flash_tree_marks_nonquantized_modules_as_dense(flash_case):
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(flash_case):
     case = next(item for item in CASES.values() if item.definition is flash_case.definition)
     quantized_patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in flash_case.specs
     ]
     owners = set()
@@ -498,22 +493,22 @@ def test_flash_module_plan_resolves_roles_and_moe_families(flash_case):
         assert tuple(spec.template for spec in plan.moe_roots()) == ("mlp",)
         assert plan.expert_container_leaf("mlp") == "experts"
         assert plan.shared_container_leaf("mlp") == "shared_experts"
-        assert plan.is_expert("mlp.experts.0.gate_proj")
-        assert plan.expert_root("mlp.experts.17.down_proj") == "mlp.experts.17"
+        assert plan.is_expert("mlp.experts.0.gate")
+        assert plan.expert_root("mlp.experts.17.down") == "mlp.experts.17"
         assert plan.same_moe_family(
-            "mlp.experts.17.gate_proj",
-            "mlp.experts.17.down_proj",
+            "mlp.experts.17.gate",
+            "mlp.experts.17.down",
         )
         assert not plan.same_moe_family(
-            "mlp.experts.17.gate_proj",
-            "mlp.experts.18.down_proj",
+            "mlp.experts.17.gate",
+            "mlp.experts.18.down",
         )
-        assert plan.is_moe("mlp.experts.17.gate_proj")
+        assert plan.is_moe("mlp.experts.17.gate")
     else:
         assert plan.moe_roots() == ()
         assert plan.expert_containers() == ()
         assert plan.shared_expert_containers() == ()
-        assert not plan.is_moe("mlp.down_proj")
+        assert not plan.is_moe("mlp.down")
 
 
 def test_flash_is_moe_module_uses_exact_tree_paths(flash_case):
@@ -523,12 +518,12 @@ def test_flash_is_moe_module_uses_exact_tree_paths(flash_case):
 
     if case.moe:
         assert definition.is_moe_module(f"{first_layer}.mlp")
-        assert definition.is_moe_module(f"{first_layer}.mlp.experts.0.gate_proj")
-        assert definition.is_moe_module("layers.0.mlp.experts.0.gate_proj")
-        assert not definition.is_moe_module(f"{first_layer}.self_attn.q_proj")
+        assert definition.is_moe_module(f"{first_layer}.mlp.experts.0.gate")
+        assert definition.is_moe_module("layers.0.mlp.experts.0.gate")
+        assert not definition.is_moe_module(f"{first_layer}.self_attn.q")
     else:
         assert not definition.is_moe_module(f"{first_layer}.mlp")
-        assert not definition.is_moe_module(f"{first_layer}.mlp.down_proj")
+        assert not definition.is_moe_module(f"{first_layer}.mlp.down")
 
 
 def test_flash_moe_hooks_follow_the_declared_containers(flash_case):
@@ -566,23 +561,17 @@ def test_flash_looper_consumers_use_the_module_plan(flash_case):
         assert looper._is_attention_module_name(path) == bool({"q", "k", "v"} & set(roles)), path
 
     if case.moe:
-        assert looper._extract_moe_group_key("mlp.experts.17.gate_proj") == "mlp.experts.17"
-        assert looper._extract_moe_group_key("mlp.shared_experts.gate_proj") is None
+        assert looper._extract_moe_group_key("mlp.experts.17.gate") == "mlp.experts.17"
+        assert looper._extract_moe_group_key("mlp.shared_experts.gate") is None
     else:
-        assert looper._extract_moe_group_key("mlp.down_proj") is None
+        assert looper._extract_moe_group_key("mlp.down") is None
 
 
-def test_ricursive_ripple_real_custom_model_matches_declared_tree(tmp_path):
-    ref_dir = _reference_dir()
-    if ref_dir is None:
-        pytest.skip("Ripple custom code unavailable (set GPTQMODEL_RIPPLE_REF to run offline)")
-
+def test_ricursive_ripple_package_model_matches_declared_tree(tmp_path):
     model_dir = tmp_path / "ripple"
-    _build_tiny_fixture(ref_dir, model_dir)
+    _build_tiny_fixture(model_dir)
 
-    from transformers import AutoModelForCausalLM
-
-    model = AutoModelForCausalLM.from_pretrained(str(model_dir), trust_remote_code=True).eval()
+    model = _load_tiny_model(str(model_dir)).eval()
     layers, layer_names = get_layers_with_prefixes(model, RicursiveQModel.extract_layers_node())
     assert len(layers) == 5
     assert layer_names[0] == "model.layers.0"
@@ -594,81 +583,46 @@ def test_ricursive_ripple_real_custom_model_matches_declared_tree(tmp_path):
     plan = ModulePlan.from_tree(RicursiveQModel.module_tree)
     assert plan.moe_roots() == ()
     assert plan.expert_containers() == ()
-    assert plan.roles("self_attn.q_proj") == ("q",)
-    assert plan.roles("self_attn.k_proj") == ("k",)
-    assert plan.roles("self_attn.v_proj") == ("v",)
-    assert plan.roles("self_attn.o_proj") == ("o",)
+    assert plan.roles("self_attn.q") == ("q",)
+    assert plan.roles("self_attn.k") == ("k",)
+    assert plan.roles("self_attn.v") == ("v",)
+    assert plan.roles("self_attn.out") == ("o",)
     assert plan.roles("self_attn.g_proj") == ()
-    assert plan.roles("mlp.gate_proj") == ("gate",)
-    assert plan.roles("mlp.up_proj") == ("up",)
-    assert plan.roles("mlp.down_proj") == ("down",)
+    assert plan.roles("mlp.gate") == ("gate",)
+    assert plan.roles("mlp.up") == ("up",)
+    assert plan.roles("mlp.down") == ("down",)
 
     owners = set()
     for layer in layers:
         owners.update(_weight_owners(layer))
     assert {_normalize_owner(owner) for owner in owners} == {
         "input_layernorm",
-        "mlp.down_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
+        "mlp.down",
+        "mlp.gate",
+        "mlp.up",
         "post_attention_layernorm",
         "post_feedforward_layernorm",
         "pre_feedforward_layernorm",
         "self_attn",
         "self_attn.g_proj",
         "self_attn.k_norm",
-        "self_attn.k_proj",
-        "self_attn.o_proj",
+        "self_attn.k",
+        "self_attn.out",
         "self_attn.q_norm",
-        "self_attn.q_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.v",
     }
     assert all(plan.find(owner) is not None for owner in owners)
     assert not plan.find("self_attn").quantize
 
-    assert not RicursiveQModel.is_moe_module("mlp.down_proj")
-    assert not RicursiveQModel.is_moe_module("model.layers.0.mlp.down_proj")
+    assert not RicursiveQModel.is_moe_module("mlp.down")
+    assert not RicursiveQModel.is_moe_module("model.layers.0.mlp.down")
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = SimpleNamespace(module_plan=lambda: plan)
-    assert looper._is_attention_module_name("self_attn.q_proj")
-    assert looper._is_attention_module_name("self_attn.k_proj")
-    assert looper._is_attention_module_name("self_attn.v_proj")
+    assert looper._is_attention_module_name("self_attn.q")
+    assert looper._is_attention_module_name("self_attn.k")
+    assert looper._is_attention_module_name("self_attn.v")
     assert not looper._is_attention_module_name("self_attn.g_proj")
-    assert not looper._is_attention_module_name("self_attn.o_proj")
-    assert looper._extract_moe_group_key("mlp.down_proj") is None
-
-
-def test_deepseek_v41_flash_model_tree_when_upstream_support_lands():
-    """Build V4.1 against its real checkpoint only once Transformers supports it.
-
-    The checkpoint ``deepseek-ai/DeepSeek-V4.1-Flash`` declares
-    ``model_type=deepseek_v41``.  Transformers 5.22.2 (the version used by this
-    suite) and its main branch contain only ``deepseek_v4``, so there is no
-    native config or model class to build.  Keeping this test conditional means
-    it becomes real V4.1 coverage as soon as the upstream class and the
-    GPTQModel definition are added, instead of silently testing V4-Flash under a
-    V4.1 label.
-    """
-
-    if "deepseek_v41" not in CONFIG_MAPPING:
-        pytest.skip(
-            "Transformers has no deepseek_v41 config/model implementation; "
-            "DeepSeek-V4.1-Flash cannot be built as a true model yet"
-        )
-    if "deepseek_v41" not in MODEL_MAP:
-        pytest.fail(
-            "Transformers now exposes deepseek_v41 but GPTQModel has no "
-            "DeepSeek-V4.1 definition; add the definition and tree tests"
-        )
-
-    config = transformers.AutoConfig.for_model("deepseek_v41")
-    definition = MODEL_MAP["deepseek_v41"]
-    with torch.device("meta"):
-        model = definition.loader.from_config(config)
-    _convert_model_with_defuser(definition, model, cleanup_original=False)
-    layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
-    assert layers
-
-    specs = _quantizable_specs(definition, config)
-    assert not _missing_specs(specs, _resolved_modules(layers))
+    assert not looper._is_attention_module_name("self_attn.out")
+    assert looper._extract_moe_group_key("mlp.down") is None

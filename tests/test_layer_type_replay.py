@@ -40,7 +40,9 @@ from gptqmodel.models.definitions.gemma4_unified import (
 from gptqmodel.models.definitions.gpt_oss import GPTOSSGPTQ
 from gptqmodel.models.definitions.llama4 import Llama4QModel
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel
+from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 SEQ = 6
@@ -151,6 +153,12 @@ def _olmo3_text():
     return Olmo3ForCausalLM(config).eval(), Olmo3QModel
 
 
+def _plamo3():
+    from tests.test_plamo3_local_port import tiny_model
+
+    return tiny_model(attn_implementation="eager"), Plamo3QModel
+
+
 def _layer_type(layer: nn.Module, config) -> str | None:
     attention = getattr(layer, "self_attn", None)
     declared = getattr(attention, "layer_type", None)
@@ -196,7 +204,13 @@ def _native_forward(model, input_ids, attention_mask):
 
 
 def _capture_and_replay(
-    model, qmodel_cls, input_ids, attention_mask, *, drop_captured_mask: bool = False
+    model,
+    qmodel_cls,
+    input_ids,
+    attention_mask,
+    *,
+    drop_captured_mask: bool = False,
+    capture_example=None,
 ):
     """Run the capture hook once, then replay every layer through the default hooks.
 
@@ -242,7 +256,9 @@ def _capture_and_replay(
 
     handle = layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)
     qmodel.begin_input_capture_example(
-        {"input_ids": input_ids, "attention_mask": attention_mask},
+        capture_example
+        if capture_example is not None
+        else {"input_ids": input_ids, "attention_mask": attention_mask},
         torch.device("cpu"),
     )
     try:
@@ -310,8 +326,9 @@ def _assert_masks_equal(layer_index, layer_type, expected, actual):
         (_gpt_oss, GPTOSSGPTQ),
         (_llama4_text_chunked, Llama4QModel),
         (_olmo3_text, Olmo3QModel),
+        (_plamo3, Plamo3QModel),
     ],
-    ids=["gemma3_text", "gpt_oss", "llama4_text_chunked", "olmo3_text"],
+    ids=["gemma3_text", "gpt_oss", "llama4_text_chunked", "olmo3_text", "plamo3"],
 )
 def test_replay_kwargs_match_native_layer_type(builder, qmodel_cls, padded):
     model, _ = builder()
@@ -351,6 +368,198 @@ def test_replay_kwargs_match_native_layer_type(builder, qmodel_cls, padded):
     last_native = native_outputs[-1]
     last_native = last_native[0] if isinstance(last_native, tuple) else last_native
     torch.testing.assert_close(replayed_hidden, last_native, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("padded", [False, True], ids=["dense", "padded"])
+def test_batch_feature_capture_source_rebuilds_every_layer_type_mask(padded):
+    """Processor batches are ``BatchFeature`` (a ``UserDict``), not plain dicts.
+
+    Issue #6138: the per-layer-type replay rebuild returned early for every
+    ``BatchFeature`` source, so a mixed ``layer_types`` model replayed layer 0's
+    mask into the other type. Qwen3.5-MoE crashes in its first
+    ``full_attention`` layer; Gemma 3 VL silently loses its sliding window.
+    """
+
+    from transformers import BatchFeature
+
+    model, qmodel_cls = _gemma3_text()
+    input_ids = torch.arange(3, 3 + SEQ).unsqueeze(0)
+    attention_mask = torch.ones(1, SEQ, dtype=torch.long)
+    if padded:
+        attention_mask[0, :2] = 0
+    example = BatchFeature(
+        {"input_ids": input_ids, "attention_mask": attention_mask}
+    )
+    assert not isinstance(example, dict)
+
+    native, native_outputs = _native_forward(model, input_ids, attention_mask)
+    replayed, replayed_hidden = _capture_and_replay(
+        model,
+        qmodel_cls,
+        input_ids,
+        attention_mask,
+        capture_example=example,
+    )
+
+    layer_types = list(model.config.layer_types)
+    assert len(set(layer_types)) == 2, "test model must mix two attention types"
+    for index, layer in enumerate(model.model.layers):
+        _assert_masks_equal(
+            index,
+            _layer_type(layer, model.config),
+            native[index]["attention_mask"],
+            replayed[index].get("attention_mask"),
+        )
+
+    last_native = native_outputs[-1]
+    last_native = last_native[0] if isinstance(last_native, tuple) else last_native
+    torch.testing.assert_close(replayed_hidden, last_native, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
+    tmp_path, monkeypatch, device
+):
+    """End-to-end #6138: a padded processor batch must not crash SDPA.
+
+    The tiny Qwen3.5-MoE checkpoint mixes ``linear_attention`` and
+    ``full_attention``. Without the per-layer-type rebuild, layer 0's raw 2-D
+    ``int64`` padding mask is replayed into the first full-attention layer and
+    ``scaled_dot_product_attention`` rejects it. The processor is a stub so the
+    test owns the padded ``BatchFeature`` and needs no Hub download.
+    """
+
+    from transformers import BatchFeature
+
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.models.local import LocalModelLoader
+    from gptqmodel.models.ports.native.auto import NativeForImageTextToText
+    from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import (
+        Qwen3_5MoeConfig,
+    )
+    from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+
+    config = Qwen3_5MoeConfig(
+        text_config={
+            "vocab_size": 128,
+            "hidden_size": 16,
+            "intermediate_size": 32,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 8,
+            "num_experts": 4,
+            "num_experts_per_tok": 2,
+            "moe_intermediate_size": 16,
+            "shared_expert_intermediate_size": 16,
+            "layer_types": ["linear_attention", "full_attention"],
+            "max_position_embeddings": 128,
+            "partial_rotary_factor": 1.0,
+            "rope_parameters": {
+                "rope_type": "default",
+                "rope_theta": 10000.0,
+                "partial_rotary_factor": 1.0,
+                "mrope_interleaved": True,
+                "mrope_section": [1, 1, 2],
+            },
+            "linear_conv_kernel_dim": 4,
+            "linear_key_head_dim": 8,
+            "linear_value_head_dim": 8,
+            "linear_num_key_heads": 2,
+            "linear_num_value_heads": 4,
+            "pad_token_id": 0,
+            "eos_token_id": None,
+            "bos_token_id": 1,
+            "tie_word_embeddings": False,
+            "attn_output_gate": True,
+        },
+        vision_config={
+            "depth": 1,
+            "hidden_size": 16,
+            "intermediate_size": 32,
+            "num_heads": 2,
+            "out_hidden_size": 16,
+            "patch_size": 16,
+            "temporal_patch_size": 2,
+            "spatial_merge_size": 2,
+            "num_position_embeddings": 64,
+        },
+        image_token_id=60,
+        video_token_id=61,
+        vision_start_token_id=58,
+        vision_end_token_id=59,
+        tie_word_embeddings=False,
+    )
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    NativeForImageTextToText.build(config).eval().save(tmp_path)
+
+    # The loader requires a usable tokenizer even though this test's processor
+    # is a stub.
+    write_tiny_tokenizer(tmp_path, vocab_size=128)
+
+    class _PaddingProcessor:
+        def apply_chat_template(self, batch, tokenize=False, add_generation_prompt=True):
+            return [f"sample {index}" for index, _ in enumerate(batch)]
+
+        def __call__(self, *, text, images, videos, padding, return_tensors):
+            assert padding is True and return_tensors == "pt"
+            lengths = [4 + 3 * index for index in range(len(text))]
+            width = max(lengths)
+            input_ids = torch.zeros((len(text), width), dtype=torch.long)
+            attention_mask = torch.zeros_like(input_ids)
+            for row, length in enumerate(lengths):
+                input_ids[row, :length] = torch.arange(1, length + 1)
+                attention_mask[row, :length] = 1
+            return BatchFeature(
+                {"input_ids": input_ids, "attention_mask": attention_mask}
+            )
+
+    monkeypatch.setattr(
+        LocalModelLoader, "load_processor", lambda *args, **kwargs: _PaddingProcessor()
+    )
+    conversations = [
+        [{"role": "user", "content": "GPTQModel quantizes large language models."}],
+        [{"role": "user", "content": "Short one."}],
+        [{"role": "user", "content": "The quick brown fox jumps over the lazy dog today."}],
+        [{"role": "user", "content": "Tiny text here."}],
+    ]
+
+    def quantize(offload_to_disk):
+        model = GPTQModel.load(
+            str(tmp_path),
+            QuantizeConfig(
+                device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
+            ),
+            backend=BACKEND.TORCH,
+            dtype=torch.float32,
+        )
+        assert (model.checkpoint_source is not None) == offload_to_disk
+        prepared = model.prepare_dataset(conversations, batch_size=2)
+        assert all(isinstance(batch, BatchFeature) for batch in prepared)
+        assert [batch["input_ids"].shape[0] for batch in prepared] == [2, 2]
+        assert model.model.config.text_config.layer_types == [
+            "linear_attention",
+            "full_attention",
+        ]
+        model.quantize(
+            CalibrationConfig(dataset=conversations, batch_size=2, min_length=1),
+            backend=BACKEND.TORCH,
+        )
+        return {
+            name: tensor.cpu().clone()
+            for name, tensor in model.model.state_dict().items()
+            if name.endswith(("qweight", "qzeros", "scales", "g_idx"))
+        }
+
+    resident = quantize(False)
+    lazy = quantize(True)
+    assert sum(name.endswith(".qweight") for name in resident) == 37
+    assert sum(".experts." in name and name.endswith(".down.qweight") for name in resident) == 8
+    torch.testing.assert_close(lazy, resident, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("padded", [False, True], ids=["dense", "padded"])
@@ -504,8 +713,7 @@ def test_awq_token_row_replay_uses_the_layer_attention_type():
     """
 
     from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
-    from gptqmodel.looper.loop_processor import CalibrationConfig
-    from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+    from gptqmodel.quantization.config import FORMAT, METHOD, CalibrationConfig, QuantizeConfig
 
     model, qmodel_cls = _gemma3_text()
     qmodel = object.__new__(qmodel_cls)
@@ -568,3 +776,89 @@ def test_awq_token_row_replay_uses_the_layer_attention_type():
     # And it must not become one causal block across documents: with one
     # document here the mask is the native causal grid.
     assert not bool(allowed[0, SEQ - 1])
+
+
+def _cohere_compass_text():
+    from gptqmodel.models.definitions.cohere_compass import CohereCompassQModel
+    from gptqmodel.models.ports.native.cohere_compass.configuration_cohere_compass import (
+        CohereCompassTextConfig,
+    )
+    from gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass import (
+        CohereCompassTextModel,
+    )
+
+    torch.manual_seed(0)
+    config = CohereCompassTextConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=8,
+        max_position_embeddings=64,
+        sliding_window=SLIDING_WINDOW,
+        layer_types=["sliding_attention", "full_attention"],
+        # Cohere Compass checkpoints declare no rotary table for the
+        # full-attention layers, so the model hands them `None`.
+        rope_parameters={
+            "sliding_attention": {
+                "rope_type": "default",
+                "rope_theta": 50000.0,
+                "mrope_section": [2, 1, 1],
+            },
+            "full_attention": None,
+        },
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        tie_word_embeddings=False,
+    )
+    return CohereCompassTextModel(config).eval(), CohereCompassQModel
+
+
+def test_cohere_compass_full_attention_replay_keeps_none_position_embeddings():
+    """A layer type with ``rope_parameters[type] = None`` has no rotary tuple.
+
+    Rebuilding the per-layer-type replay kwargs called the sliding rotary table
+    with ``layer_type="full_attention"`` and raised ``KeyError``. The model
+    itself passes ``position_embeddings=None`` for that type, so replay must do
+    the same instead of reusing the base type's captured tuple.
+    """
+
+    model, qmodel_cls = _cohere_compass_text()
+    qmodel = object.__new__(qmodel_cls)
+    nn.Module.__init__(qmodel)
+    qmodel.model = model
+    qmodel._layer_type_replay_source = {"attention_mask": None}
+
+    hidden_states = torch.zeros(1, SEQ, model.config.hidden_size)
+    position_ids = torch.arange(SEQ, dtype=torch.long).unsqueeze(0)
+    captured_rotary = (torch.zeros(SEQ, 4), torch.zeros(SEQ, 4))
+    layer_type_kwargs = qmodel._build_layer_type_replay_kwargs(
+        args=(hidden_states,),
+        kwargs={
+            "hidden_states": hidden_states,
+            "position_ids": position_ids,
+            "position_embeddings": captured_rotary,
+        },
+        batch_device=torch.device("cpu"),
+    )
+    assert layer_type_kwargs is not None
+    assert layer_type_kwargs["by_type"]["full_attention"]["position_embeddings"] is None
+
+    full_attention_layer = model.layers[1]
+    assert qmodel._resolve_layer_replay_type(
+        full_attention_layer, layer_type_kwargs["layer_types"]
+    ) == "full_attention"
+    additional_inputs = {
+        "attention_mask": None,
+        "position_embeddings": captured_rotary,
+    }
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=full_attention_layer,
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=additional_inputs,
+        target_device=torch.device("cpu"),
+    )
+    assert additional_inputs["position_embeddings"] is None

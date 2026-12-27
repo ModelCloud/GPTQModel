@@ -1,0 +1,9 @@
+# Step 3.7 Flash behavioral fixtures
+
+Transformers 5.26.0 at 29794f6f32e02c53c7ef47e0435fe51e5dd569cb, Python 3.14t, Torch 2.15.0+cu132, CPU FP32, one intra-op thread, deterministic algorithms, seed 42, evaluation without gradients, eager attention and experts. Fresh construction from serialized config and strict weight reload reproduced every case bitwise. The image processor was run twice. No pretrained tensor values.
+
+config.json and weights.safetensors describe the tiny reference in its native namespace. released_config.json omits remote bindings. release.json lists physical dtype and shape from each shard header at stepfun-ai/Step-3.7-Flash revision 5f6244077ac62e04eec3f320501ff8c2b293373a. Index SHA-256 aac0a86e46d5bc212ace03d824d893d17ecef09cf3621fde0f79c3847e03ae1e.
+
+In cases.safetensors, ids gives dense logits without cache. First five tokens give prefix with cache, final token gives decode with that cache. Stage.layer.keys and stage.layer.values store physical cache states after prefix (0) and decode (1), B,H,S,D. True and False are full greedy sequences for three new tokens with and without caching. No padding. image_ids with pixels gives mm logits. mixed_ids with pixels and one local view (local) gives mixed logits. Both use no cache. processor.safetensors takes rgb (uint8 CHW) alone through default image preprocessing and records all output fields.
+
+Require exact names after boundary translation, shapes, loaded weights, IDs, lengths, masks and counts. Compare logits (dense, prefix, decode, mm, mixed) and K/V with atol 1e-5, rtol 1e-5 for FP32 reduction order across split projections and expert sums. Dense versus incremental last logits differed by 5.96e-8. Pixel outputs use atol 1e-6 and zero rtol for final normalization arithmetic, well below one input intensity step. Reject nonfinite results.

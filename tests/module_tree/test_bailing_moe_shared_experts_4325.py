@@ -18,7 +18,6 @@ layer output by ~1.7e-4.
 
 import pytest
 import torch
-import transformers
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
@@ -46,34 +45,44 @@ def _plain_blocks():
 def test_shared_expert_down_proj_is_its_own_subset():
     blocks = _plain_blocks()
 
-    assert ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"] in blocks
-    assert ["mlp.shared_experts.down_proj"] in blocks
+    assert ["mlp.shared_experts.gate", "mlp.shared_experts.up"] in blocks
+    assert ["mlp.shared_experts.down"] in blocks
     # Regression guard for the rest of the declaration.
     assert [
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
         "self_attn.g_proj",
         "self_attn.kv_a_proj_with_mqa",
+        "self_attn.fused_qkv",
+        "self_attn.q_a_proj",
         "self_attn.forget_gate.f_proj",
         "self_attn.b_proj",
     ] in blocks
-    assert ["self_attn.o_proj", "self_attn.kv_b_proj"] in blocks
-    assert ["attention.query_key_value"] in blocks
-    assert ["attention.dense"] in blocks
-    assert ["mlp.gate_proj", "mlp.up_proj"] in blocks
-    assert ["mlp.down_proj"] in blocks
+    # `o_proj` consumes the gated attention output built from `kv_b_proj`, so
+    # it must not share the producer's subset (issue #4372).
+    assert ["self_attn.q_b_proj", "self_attn.kv_b_proj"] in blocks
+    assert ["self_attn.out"] in blocks
+    assert blocks.index(["self_attn.q_b_proj", "self_attn.kv_b_proj"]) < blocks.index(["self_attn.out"])
+    assert ["mlp.gate", "mlp.up"] in blocks
+    assert ["mlp.down"] in blocks
     assert [
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.1.gate_proj",
-        "mlp.experts.0.up_proj",
-        "mlp.experts.1.up_proj",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.1.up",
     ] in blocks
-    assert ["mlp.experts.0.down_proj", "mlp.experts.1.down_proj"] in blocks
+    assert ["mlp.experts.0.down", "mlp.experts.1.down"] in blocks
 
 
 def _tiny_bailing_hybrid(*, moe_intermediate_size):
-    config = transformers.BailingHybridConfig(
+    from gptqmodel.models.ports.native.bailing_hybrid.configuration_bailing_hybrid import BailingHybridConfig
+    from gptqmodel.models.ports.native.bailing_hybrid.modeling_bailing_hybrid import BailingHybridForCausalLM
+
+    # Build the vendored runtime the definition describes; the stock
+    # Transformers class still names its attention leaves `q_proj`/`o_proj`,
+    # which the canonical tree cannot fold or compensate.
+    config = BailingHybridConfig(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=64,
@@ -98,7 +107,7 @@ def _tiny_bailing_hybrid(*, moe_intermediate_size):
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    model = transformers.BailingHybridForCausalLM(config).eval()
+    model = BailingHybridForCausalLM(config).eval()
     _convert_model_with_defuser(MODEL_MAP["bailing_hybrid"], model, cleanup_original=False)
     return model
 
@@ -135,8 +144,8 @@ def test_bailing_moe_shared_expert_folds_are_neutral(moe_intermediate_size):
 
     # `down_proj` now has its own fold from the gate/up stage.
     assert (
-        "mlp.shared_experts.up_proj",
-        ("mlp.shared_experts.down_proj",),
+        "mlp.shared_experts.up",
+        ("mlp.shared_experts.down",),
     ) in flat
     # The post-attention norm still folds into the shared gate/up pair, but
     # never into `down_proj`.
@@ -147,15 +156,15 @@ def test_bailing_moe_shared_expert_folds_are_neutral(moe_intermediate_size):
     ]
     assert norm_folds, "post_attention_layernorm did not fold"
     for targets in norm_folds:
-        assert "mlp.shared_experts.down_proj" not in targets
+        assert "mlp.shared_experts.down" not in targets
     assert any(
-        "mlp.shared_experts.gate_proj" in targets
-        and "mlp.shared_experts.up_proj" in targets
+        "mlp.shared_experts.gate" in targets
+        and "mlp.shared_experts.up" in targets
         for targets in norm_folds
     )
     # Dense/attention declarations in the same file still fold neutrally.
-    assert ("input_layernorm", ("self_attn.q_proj", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa")) in flat
+    assert ("input_layernorm", ("self_attn.q", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa")) in flat
     assert (
-        "mlp.experts.0.up_proj",
-        ("mlp.experts.0.down_proj",),
+        "mlp.experts.0.up",
+        ("mlp.experts.0.down",),
     ) in flat

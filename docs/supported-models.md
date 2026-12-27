@@ -2,124 +2,391 @@
 
 [Project overview](../README.md) · [Hardware and backend support](support-matrix.md)
 
-The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MAP`, including text-model and backward-compatibility aliases. Qwen 3.5 registrations require Transformers 5.2.0 or newer.
+The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MAP`, including text-model and backward-compatibility aliases. GPT-QModel targets the Transformers 5.26 ABI when Transformers is installed; Transformers is a test-only dependency (`requirements/test.txt`), not a runtime requirement. Some model types have both encoder and decoder checkpoints. The checkpoint’s architecture determines which quantization path is available.
 
 <!-- model-types:start -->
 | Model family | Registered Transformers `model_type` values |
 |---|---|
-| A.X-K2 | `axk2` |
+| A.X-K1 / K2 | `axk2`, `axk1` |
 | AfMoE / Trinity | `afmoe` |
 | Agnes 3.0 Flash | `agnes` |
 | Apertus 1 / 1.5 | `apertus`, `apertus1p5`, `apertus1p5_text` |
+| Arcee | `arcee` |
+| Aria / Aria Text | `aria`, `aria_text` |
 | Baichuan | `baichuan` |
 | Bailing MoE / Hybrid (LING / RING) | `bailing_moe`, `bailing_hybrid` |
+| Bamba | `bamba` |
+| BART / mBART / PLBART | `bart`, `mbart`, `plbart` |
+| Beam | `beam` |
+| BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
+| BioGPT | `biogpt` |
+| BitNet | `bitnet` |
+| BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
+| Byte Latent Transformer | `blt` |
+| CamemBERT | `camembert` |
 | ChatGLM | `chatglm` |
+| Clover MoE | `clover_moe` |
+| Code World Model | `cwm` |
 | CodeGen | `codegen` |
-| Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass` |
+| Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
+| CPM-Ant | `cpmant` |
+| CTRL | `ctrl` |
+| Data2Vec Text | `data2vec-text` |
 | DBRX / DBRX Converted | `dbrx`, `dbrx_converted` |
 | DeciLM | `deci` |
-| DeepSeek V2 / V3 / V3.2 / V4 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2` |
-| KRAFTON Raon-1 mini | `raon1_mini` |
+| Decision Transformer | `decision_transformer` |
+| DeepSeek V2 / V3 / V3.2 / V4 / V4.1 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2`, `deepseek_v41` |
+| DiffLlama | `diffllama` |
 | DiffusionGemma | `diffusion_gemma` |
-| Dots1 / Dots3 Note | `dots1`, `dots3_note` |
+| Doge | `doge` |
+| Dory | `dory` |
+| Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
+| Dots OCR | `dots_ocr` |
 | Dream | `dream` |
-| ERNIE 4.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe` |
-| EXAONE 3 / 4 / 4.5 | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text` |
+| ELECTRA | `electra` |
+| Emu3 token decoder | `Emu3`, `emu3_text_model` |
+| Ergo | `ergo` |
+| SDAR 1.7B Chat | `sdar` |
+| ERNIE decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
+| EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
-| RecursiveSI Flint | `flint` |
-| Gemma 1-4 / 3n / Unified | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text` |
+| FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
+| Fuyu | `fuyu` |
+| Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
+| Gemma 4 speculative assistants | `gemma4_assistant`, `gemma4_unified_assistant` |
+| GigaChat 3.5 432B-A28B | `gigachat3_5` |
+| GigaChat 4 37B-A4B ([noncommercial model license](https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt)) | `gigachat4` |
+| GIT | `git` |
 | GLM / GLM4 / GLM4V / GLM5 / OCR / ASR | `glm`, `glm4`, `glm4_moe`, `glm4_moe_lite`, `glm4v`, `glm4v_moe`, `glm4v_moe_text`, `glm5_next`, `glm_moe_dsa`, `glm_ocr`, `glmasr` |
-| GPT-2 | `gpt2` |
+| GOT-OCR 2.0 | `got_ocr2` |
 | GPT BigCode | `gpt_bigcode` |
-| GPT-Neo / GPT-NeoX | `gpt_neo`, `gpt_neox` |
-| GPT-OSS | `gpt_oss` |
 | GPT-J | `gptj` |
-| Granite / Granite SWA / Granite MoE / Granite MoE SWA / Granite MoE Hybrid | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid` |
+| GPT-Neo / GPT-NeoX / GPT-NeoX Japanese | `gpt_neo`, `gpt_neox`, `gpt_neox_japanese` |
+| GPT-OSS | `gpt_oss` |
+| Granite / SWA / MoE / MoE SWA / MoE Hybrid / MoE Shared | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid`, `granitemoeshared` |
+| Granite Docling | `granite_docling` |
+| Granite Speech | `granite_speech` |
+| Granite Speech Plus | `granite_speech_plus` |
 | GRIN-MoE | `grinmoe` |
 | Helium | `helium` |
 | HRM | `hrm_text` |
 | Hunyuan V1 / VL / OCR | `hunyuan_v1_dense`, `hunyuan_v1_moe`, `hunyuan_vl` |
 | HY-V3 | `hy_v3` |
+| HY-V4 / HY-V4-VL | `hy_v4_vl`, `hy_v4` |
 | Hymba | `hymba` |
-| Inkling | `inkling_mm_model` |
+| HyperCLOVA X | `hyperclovax` |
+| Inkling | `inkling_mm_model`, `inkling_text` |
+| Inkling 2 Mini | `inkling2_loop`, `inkling2_loop_text` |
+| Inkling 2 Small | `inkling2`, `inkling2_text` |
 | Instella | `instella` |
-| Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
-| InternLM 1 / 2 / 2.5 | `internlm`, `internlm2` |
+| Intern S1 / S2 Preview / S2 Mobius | `interns1`, `intern_s2_preview`, `interns2_mobius` |
+| InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
+| IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
+| JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
+| JetMoE | `jetmoe` |
+| JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
-| Kimi K3 / Linear (bounded native-source calibration) | `kimi_k3`, `kimi_linear` |
+| Kimi-VL A3B-Instruct | `kimi_vl` |
+| Kimi K3 / Linear | `kimi_k3`, `kimi_linear` |
 | Klear | `klear` |
+| Kolibri 1 / 1.1 | `kolibri1_1`, `kolibri1` |
+| KRAFTON Raon-1 mini | `raon1_mini` |
 | Laguna | `laguna` |
+| Lara Mini | `lara_mini` |
 | LFM2 / LFM2 MoE / LFM2-VL | `lfm2`, `lfm2_moe`, `lfm2_vl` |
 | LFM3 / LFM3 Omni / LFM3-VL | `lfm3`, `lfm3_omni`, `lfm3_vl` |
 | LLaDA2 MoE | `llada2_moe` |
 | Llama 1-4 / TinyLlama / Nemotron Ultra | `llama`, `llama4`, `llama4_text` |
 | Llama 3.2 VL | `mllama`, `mllama_text_model` |
 | LLaVA-1.5 | `llava` |
-| FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
+| LLaVA-NeXT | `llava_next` |
+| LightOnOCR 1 and 2 | `lighton_ocr` |
+| LLaVA-NeXT-Video | `llava_next_video` |
+| Video-LLaVA | `video_llava` |
+| ViP-LLaVA | `vipllava` |
+| LLaVA-OneVision | `llava_onevision` |
+| Idefics3 | `idefics3` |
+| LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
 | LongCat Flash | `longcat_flash` |
 | LongLLaMA | `longllama` |
 | Mage-VL | `mage_vl` |
+| Mamba / Mamba 2 | `mamba`, `mamba2` |
+| Marian | `marian` |
 | Marin | `marin` |
+| Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
-| MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl` |
-| Mistral / Mistral3 / Ministral3 | `mistral`, `mistral3`, `ministral3` |
+| MiniCPM5 MoE | `minicpm5_moe` |
+| MiniCPM-SALA | `minicpm_sala` |
+| MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl`, `minimax_m3_vl_text` |
+| Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
-| MOSS | `moss` |
+| ModernBERT Decoder | `modernbert-decoder` |
+| Molmo3 vision-language decoder | `molmo3` |
+| Moshi temporal decoder | `moshi` |
+| MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
+| Moonshine Tiny and Base | `moonshine` |
+| Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
+| Speech2Text | `speech_to_text` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
+| MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
+| MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
-| Nemotron NAS / H / H Puzzle / Omni / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion` |
-| OLMo / OLMo 2 / 3 / Hybrid / OLMoE | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe` |
+| NanoChat | `nanochat` |
+| Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
+| OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
+| OmniASR encoder-decoder | `omniasr` |
+| OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
 | OpenVLA | `openvla` |
 | OPT | `opt` |
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
+| PaddleOCR-VL | `paddleocr_vl` |
+| PaliGemma and PaliGemma 2 | `paligemma` |
 | PanGu-α | `gpt_pangu` |
-| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi4mm`, `phimoe` |
-| Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4_exp`, `qwen4_exp_text` |
+| PLaMo 3 | `plamo3` |
+| Param-2 MoE | `param2moe` |
+| Pegasus | `pegasus` |
+| Persimmon | `persimmon` |
+| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
+| ProphetNet | `prophetnet` |
+| Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
-| Qwen2-Audio | `qwen2_audio` |
 | Qwen-Drive 1.0 | `qwen_drive` |
+| Qwen2-Audio | `qwen2_audio` |
+| RecursiveSI Flint | `flint` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
+| Reformer | `reformer` |
 | [Ricursive Ripple](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) ([cached generation](ricursive-cached-generation.md)) | `ricursive` |
+| RoBERTa / PreLayerNorm | `roberta`, `roberta-prelayernorm` |
+| RoFormer | `roformer` |
+| RWKV | `rwkv` |
+| Sarvam MoE / MLA | `sarvam_moe`, `sarvam_mla` |
 | Seed-OSS | `seed_oss` |
+| [SenseNova-Loop 9B](https://github.com/OpenSenseNova/SenseNova-Loop) | `sensenova_loop` |
 | SmolLM3 | `smollm3` |
 | SmolVLM | `smolvlm` |
 | Solar Open / Open 2 | `solar_open`, `solar_open2` |
 | Spark 2.5 | `spark2_5` |
 | StableLM | `stablelm`, `stablelm_epoch` |
 | StarCoder2 | `starcoder2` |
+| Step-3.5-Flash | `step3p5` |
+| Step-3.7-Flash | `step3p7` |
+| Step-5 Preview / VL | `step5`, `step5_vl` |
+| Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
+| TrOCR | `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
+| Qwen3 ASR | `qwen3_asr` |
+| Whisper decoder | `whisper` |
+| X-MOD | `xmod` |
+| XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
+| XLM / XLM-RoBERTa / XLM-RoBERTa XL | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |
+| XLNet | `xlnet` |
+| xLSTM | `xlstm` |
 | XVERSE | `xverse` |
 | Yi | `yi` |
+| Youtu-LLM | `youtu` |
 | Zamba / Zamba2 | `zamba`, `zamba2` |
+| ZAYA | `zaya` |
 | ZDTaichu 5.0 | `zdtaichu5_0` |
 <!-- model-types:end -->
 
-Kimi K3 / Linear quantization requires the bounded native-source runner to
-preserve AttnRes prefix/residual state; the ordinary `GPTQModel.quantize()`
-looper rejects it. See the [Kimi K3 calibration contract](kimi-k3-native-source.md).
+### Gemma 4 speculative assistants
+
+Load the assistant with `GPTQModel.load` and pass its native model as
+`assistant_model=assistant.model` when generating with the matching Gemma 4
+parent. The draft model consumes the parent's shared keys and values without
+updating them. For GPTQ or AWQ calibration, supply examples with
+`inputs_embeds` containing the concatenated parent embedding and hidden state,
+`position_ids`, and `shared_kv_states`.
+
+### Choosing a decoder checkpoint
+
+Of the 200 model types in the Transformers 5.25.1 causal-LM registry, GPT-QModel recognizes 196 directly. MusicGen and MusicGen Melody use the two standalone decoder types listed below. The two Gemma 4 speculative assistants require a parent model's embeddings and KV cache during inference.
+
+The same model type can describe several tasks. Check the checkpoint's `config.json` before calling `GPTQModel.load`.
+
+| Checkpoint family | Quantization scope |
+| --- | --- |
+| BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
+| XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
+| BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, TrOCR and Whisper | Load a standalone causal decoder checkpoint such as `BartForCausalLM` or `WhisperForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
+| MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
+| Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
+| Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
+| Emu3 | Load the standalone discrete-token decoder. Pass text and visual token IDs produced by the matching tokenizer and image codec. |
+| Byte Latent Transformer | Calibrate on byte IDs. GPT-QModel runs the patcher and local encoder to build the input to the global transformer, whose projections are quantized. |
+| BitNet | For an online AutoBitLinear checkpoint, use the dense source weights. GPT-QModel fits the quantizer to the ternary weights consumed during inference. |
+
+Masked-language encoders, classifiers, standalone image/audio encoders and speculative assistant heads are outside this decoder inventory. For checkpoints with a separately registered text backbone, use that backbone's model type when quantizing its standalone release.
+
+### MusicGen composite checkpoints
+
+Load a MusicGen or MusicGen Melody checkpoint with `GPTQModel.load`. The
+processor prepares the text prompt and accepts optional 32 kHz waveforms.
+MusicGen uses waveforms as a continuation prompt. Melody converts them to
+chroma features for conditioning. Generation returns waveforms. Pass
+`return_audio_codes=True` to receive the generated codebooks instead.
+
+For GPTQ or AWQ, pass tensor calibration rows containing `input_ids`,
+`attention_mask`, and `decoder_input_ids` with representative audio codes.
+Melody rows may include `input_features` containing chroma. The quantizer targets
+the audio decoder projections and preserves the text encoder and codec.
+
+#### Calibrating an audio decoder
+
+From the repository root, extract the decoder from a downloaded composite safetensors checkpoint into a new directory. The extractor supports MusicGen, MusicGen Melody and Moshi and verifies the weight names and shapes against the selected decoder. [Audio decoder extraction script](../scripts/extract_audio_decoder.py)
+
+```sh
+python -m scripts.extract_audio_decoder ./musicgen-small ./musicgen-small-decoder
+```
+
+For MusicGen, prepare one tensor dictionary per calibration batch. Flatten the codebook and batch axes of the codec token IDs to form `[batch * codebooks, frames]`. Keep the encoder hidden states in `[batch, conditioning_length, decoder_width]`. The following example assumes `calibration_batches` yields pairs of codec IDs and conditioning states from representative recordings and prompts.
+
+```python
+from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.quantization.config import GPTQConfig
+
+decoder = GPTQModel.load(
+    src="./musicgen-small-decoder",
+    quantize_config=GPTQConfig(bits=4, group_size=128),
+)
+samples = [
+    {"input_ids": codebook_ids.flatten(0, 1), "encoder_hidden_states": conditioning_states}
+    for codebook_ids, conditioning_states in calibration_batches
+]
+decoder.quantize(CalibrationConfig(dataset=samples, batch_size=1))
+decoder.save("./musicgen-small-decoder-4bit")
+```
+
+MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes conditioning as a prefix. Both produce audio codes for the release's audio codec to reconstruct. The codec and text encoder can be loaded separately for inference.
+
+### Task-specific ports
+
+| Checkpoint task | GPT-QModel entry point |
+| --- | --- |
+| Continuous robot actions | `gptqmodel.models.ports.pi05.PI05ForConditionalGeneration` |
+| Audio encoding and reconstruction | `gptqmodel.models.ports.wavtokenizer.WavTokenizerModel` |
+| Token classification | `gptqmodel.models.ports.beam.BeamForTokenClassification` |
+| CTC speech recognition | `gptqmodel.models.ports.omniasr.OmniASRForCTC` |
+| Speech encoding | `gptqmodel.models.ports.omniasr.OmniASRAudioModel` |
+| Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
+
+These entry points load safetensors locally with `load`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+
+### ERNIE 5.5 Flash
+
+`GPTQModel.load` accepts the indexed FP8/MXFP4 checkpoint and GPTQ_V2 exports
+from the `ernie5_5_moe` port, including older per-head MLA GPTQ payloads.
+Projection GPTQ uses explicit decoder paths,
+for example `layers.1.self_attn.wkv_b`. The bundled DSpark draft runs through
+`forward_spec`. Placement rules and budgets can assign each draft layer
+independently. AWQ and projection fusion are unavailable.
+
+| Operation | Replacement before review | Current implementation |
+| --- | --- | --- |
+| MLA `wkv_b` | Expanded the current chunk and projected selected cached latents into per-head keys and values. | Folds the key matrix into each query and applies the value matrix after the weighted sum of latents. |
+| GPTQ calibration | Captured inputs at the `wkv_b` linear. | Captures the normalized latents at `kv_norm` and saves the packed projection under the same checkpoint path. |
+| Draft placement | Budgeted all draft weights as one unit. | Budgets each draft layer and each auxiliary module independently. |
+
+```mermaid
+flowchart TD
+    A["ErnieMLAAttention.forward"] --> N["kv_norm"]
+    N --> C["Cache normalized latents and rotary/index keys"]
+    N --> G["quantize_projections captures latents for wkv_b"]
+    G --> P["Pack GPTQ_V2 and replace wkv_b"]
+    C --> S["Select past and local tokens"]
+    W["wkv_b.decoded_weight"] --> Q["Fold key weight into the query"]
+    Q --> D["Score selected latents and rotary keys"]
+    S --> D
+    D --> R["Sum weighted latents"]
+    W --> V["Apply value weight"]
+    R --> V
+```
+
+The MLA cache owns normalized latents, rotary keys and index keys. The decoded
+`wkv_b` weight is local to the current forward. Released and legacy tensor
+names are resolved when loading, and exports use canonical tensor paths.
+
+### PaddleOCR-VL
+
+The `paddleocr_vl` definition loads the released PaddleOCR-VL configuration and
+weights through a package-owned local port. The text decoder is quantized; the
+vision tower, patch projector (`modality_projector`) and output head remain dense. The
+released checkpoint format includes vision packing-position and head tensors
+that are preserved for strict load and round trip even though OCR inference
+does not execute them. Exports use canonical tensor paths. AWQ uses plain
+packing without scale folding. Projection fusion remains unqualified.
+
+`PaddleOCRVLProcessor` loads tokenizer assets through shared tokenization,
+renders the publisher's `User:`/`Assistant:` template without automatic
+BOS/EOS additions, and expands each image placeholder to the merged patch
+count. Use `apply_chat_template(..., tokenize=True, return_dict=True)` to
+return the model inputs together. Pass a PIL image, NumPy array or tensor to `PaddleOCRVLImageProcessor`:
+it applies bicubic smart resize, RGB normalization and raster patch packing.
+The model accepts `input_ids` with `pixel_values` and `image_grid_thw`; a 2D
+mask covers the full prefix and a supplied 4D boolean or additive mask is also
+accepted. Images are single-frame only; video, audio, multiple frames per
+image, and arbitrary non-default checkpoint variants are not supported.
+
+The clean-room implementation is based on the Apache-2.0
+`PaddlePaddle/PaddleOCR-VL-1.5` release at
+`c58f4eb0888f3eef2be7a5e9b093476b27f4af51`; see the port `NOTICE` for the
+covered files. This release is not a trained-weight quality, GPU, accelerator
+or fused-kernel claim.
+
+For Ergo, GPTQModel quantizes the supported linear projections and preserves the checkpoint's stacked expert weights, including MXFP4 experts. Kolibri 1.1 supports plain AWQ on the decoder, including its routed and shared experts. Lara Mini, MiniCPM5 MoE, Granite Docling and LLaVA-OneVision-1.5 also use plain AWQ. The vision-language definitions target decoder projections. JEV quantization takes processor-prepared decision rows and retains the readout head and calibration metadata.
+
+Kimi K3 / Linear AttnRes checkpoints are not quantizable: the ordinary
+`GPTQModel.quantize()` looper cannot preserve AttnRes prefix/residual state and
+rejects them.
+
+### Step3-VL-10B
+
+`step_robotics` loads the released Step3-VL-10B checkpoint through a package-owned
+`LocalModelLoader`; checkpoint `auto_map` values are ignored. The model accepts
+text-only prompts, `inputs_embeds`, and single- or multi-image multimodal
+prompts through the `processor` attached by `GPTQModel.load()`. The processor
+preserves the checkpoint tokenizer, chat template and saved image settings.
+With the released settings it prepares a 728-pixel global image and optional
+504-pixel crops for each input image. Image placeholders are replaced in order.
+Truncation that removes any part of an image expansion raises `ValueError`.
+Single-prompt generation preserves image and crop order across beams.
+
+Released tensor names are accepted on load. New dense and GPTQ exports write
+safetensors under the canonical runtime names and reload through GPT-QModel.
+
+GPTQ targets the dense Qwen3 decoder attention and MLP projections declared by
+the module tree. The vision tower, modality projector, token embeddings, norms
+and untied output head remain dense by default. AWQ has no qualified fold or
+replay policy for this layout, so it uses plain quantization until that
+qualification exists. The vision tower and processor follow the published
+behavior; image-embedding precompute, video, batched multimodal generation,
+training, production BF16 accuracy and trained-checkpoint quality are not
+qualified.
 
 Qwen2.5-Omni supports quantizing its text output head with `lm_head=True`.
 The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
 To use a 4-bit head, configure an explicit dynamic override:
 
 ```python
-from gptqmodel import QuantizeConfig
+from gptqmodel import GPTQConfig
 
-quantize_config = QuantizeConfig(
+quantize_config = GPTQConfig(
     bits=4,
     group_size=128,
     lm_head=True,
@@ -129,3 +396,343 @@ quantize_config = QuantizeConfig(
 
 This option quantizes the thinker's text head; the talker and audio decoder
 retain their original weights. Tied output-head weights must be untied first.
+
+### YuE2 audio codec
+
+The standalone PyTorch codec accepts a local copy of the standard
+`m-a-p/YuE2-Vae` release. Its convolutional layers run in floating point
+outside the GPTQ and AWQ model registry.
+
+Pass a 48 kHz stereo batch to `round_trip_audio(audio, src=directory)`.
+
+```python
+from gptqmodel.models.ports.yue2_vae.modeling import YuE2VAE
+
+
+def round_trip_audio(audio, src="/models/YuE2-Vae"):
+    codec = YuE2VAE.load(src=src)
+    latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
+    reconstructed = codec.decode(latents)
+    return reconstructed
+```
+
+Strided convolutions can shorten the reconstructed waveform. Check the
+returned sample count before aligning it with the input.
+
+### NVIDIA Nemotron Parse 1.2 and 2.0
+
+Use the document processor to calibrate the decoder with a page and its
+control tokens. GPTQ and AWQ cover self-attention, cross-attention and the
+decoder MLP. The RADIO encoder and page projection stay in floating point.
+
+Call `quantize_parser(pages)` with a list of PIL images.
+
+```python
+from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+
+
+def quantize_parser(pages, src="nvidia/NVIDIA-Nemotron-Parse-2.0"):
+    model = GPTQModel.load(src=src, quantize_config=GPTQConfig(bits=4, group_size=128))
+    prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
+    batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
+    model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+    return model
+```
+
+### ZAC-1 speech codec
+
+Load the standard Zyphra/ZAC-1 checkpoint from a local directory. Supply
+equal-length, floating-point mono speech with shape `[batch, samples]` at
+44.1 kHz. The encoder supports 0.5 to 600 seconds per clip and returns
+aligned integer codes with shape `[batch, 10, frames]`.
+
+Pass the batch and checkpoint directory to `round_trip_speech(speech, src=directory)`.
+
+```python
+from gptqmodel.models.ports.zac.encoding import ZacEncoder
+from gptqmodel.models.ports.zac.modeling import ZacDecoder
+
+
+def round_trip_speech(speech, src="/models/ZAC-1"):
+    encoder = ZacEncoder.load(src=src)
+    decoder = ZacDecoder.load(src=src)
+    codes = encoder(speech)
+    waveforms = decoder(codes)[..., :speech.size(-1)]
+    return waveforms
+```
+
+Each frame produces 2,940 samples. The slice removes padding from the last
+frame. Both components run in floating point outside the GPTQ/AWQ registry.
+
+### ZONOS3-Mini speech-token inference
+
+The standalone floating-point backbone takes one prompt at a time. Write
+numbers and abbreviations as spoken words. Load both local checkpoint
+directories to synthesize a waveform.
+
+For example, call `synthesize("Hello there.")` with the local directories shown below.
+
+```python
+import torch
+from gptqmodel.models.ports.zac.modeling import ZacDecoder
+from gptqmodel.models.ports.zonos3_mini.modeling import Zonos3Mini
+
+
+def synthesize(text, src="/models/ZONOS3-Mini", decoder_src="/models/ZAC-1"):
+    model = Zonos3Mini.load(src=src)
+    prompt = model.prompt(text, model.load_tokenizer(src))
+    frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+    codes = model.align_frames(frames)
+    with torch.no_grad():
+        waveform = ZacDecoder.load(src=decoder_src)(codes)
+    return waveform
+```
+
+The backbone accepts precomputed speaker embeddings. The separate speaker
+encoder, automatic text normalization and GPTQ/AWQ packing are unsupported.
+
+### ZONOS3-Small speech and text inference
+
+The standalone loader reads the indexed 95-shard checkpoint. It keeps the
+backbone resident in memory. Allow room for approximately 123 GB of weights,
+plus the FP32 audio encoder, activations and cache. This path supports one
+prompt at a time and uses floating-point weights.
+
+Call `speech_and_text(waveform)` with mono audio to get the transcript and example speech codes.
+
+```python
+from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
+
+
+def speech_and_text(waveform, src="/models/ZONOS3-Small"):
+    model = Zonos3Small.load(src=src)
+    tokenizer = model.load_tokenizer(src)
+
+    # Transcribe one mono 44.1 kHz waveform shaped [1, samples].
+    prompt = model.audio_prompt(waveform, tokenizer, task="asr")
+    tokens = model.generate_text(prompt, audio_values=waveform)
+    transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+
+    # Generate aligned codes for the standalone ZAC-1 decoder.
+    prompt = model.prompt("Hello there.", tokenizer, task="tts")
+    frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+    codes = model.align_frames(frames)
+    return transcript, codes
+```
+
+The text and audio heads were compared with a reduced reference model.
+The waveform encoder and audio tower were also checked with released weights.
+Full-checkpoint generation and GPTQ/AWQ packing remain unverified.
+
+### Cohere Transcribe 2 and Nano
+
+Use the native processor with 16 kHz mono clips up to 35 seconds. Pass its
+output to `model.generate` for transcription. Use
+`return_alignment_logits=True` for CTC and word-boundary logits, or
+`return_word_timestamp_logits=True` for CTC logits alone.
+
+For GPTQ or AWQ, calibrate with one representative audio clip and its decoder
+prompt and transcript tokens per row. Quantization targets the decoder
+attention and feed-forward projections. The encoder, alignment heads, and
+tied embedding and output weights retain floating-point precision.
+
+### Qwen3 ASR
+
+Load a Qwen3-ASR 0.6B or 1.7B transcription checkpoint with `GPTQModel.load`.
+Use `processor.apply_transcription_request` with 16 kHz mono audio, pass the
+result to `model.generate`, and decode only the newly generated token IDs.
+Use `return_format="transcription_only"` to remove the language prefix.
+
+For GPTQ or AWQ, use processor batches with representative speech and
+decoder prompts. GPT-QModel quantizes the Qwen3 decoder projections and
+keeps the audio tower in floating point.
+
+### PaliGemma and PaliGemma 2
+
+Load a complete PaliGemma checkpoint with `GPTQModel.load`. Pass PIL images
+and a prompt to `model.processor`, then pass the resulting batch to
+`model.generate`. The processor uses the resolution and image token count
+declared by the checkpoint.
+
+For GPTQ or AWQ, calibrate with processor batches containing images, prompts
+and representative suffixes. GPT-QModel quantizes the Gemma or Gemma 2
+language decoder and keeps the SigLIP vision tower and projector in
+floating point.
+
+### LLaVA-NeXT
+
+Load the checkpoint with `GPTQModel.load`. Pass PIL images and text to
+`model.processor` with one `<image>` placeholder per image, or format messages
+with the checkpoint's chat template. The processor selects a tile grid from
+the original resolution and prepares the batch for `model.generate`.
+
+For GPTQ or AWQ, use processor-prepared calibration rows with representative
+images and text. Quantization targets the language decoder projections and
+keeps the CLIP vision tower, projector, and image newline in floating point.
+
+### Granite Speech 3.3
+
+Load the complete Granite Speech checkpoint, including its speech adapter,
+with `GPTQModel.load`. Pass a 16 kHz mono waveform to `model.processor` with
+one `<|audio|>` placeholder per clip, then pass the result to `model.generate`.
+For text-only prompts, omit the waveform and audio placeholder.
+
+For GPTQ or AWQ, calibrate with processor-prepared speech and text rows.
+Quantization targets the base Granite decoder projections. The acoustic
+encoder, projector, and speech adapter retain floating-point weights.
+
+### LLaVA-OneVision
+
+Load a `llava_onevision` checkpoint with `GPTQModel.load`. Use `model.processor`
+with one `<image>` or `<video>` marker per input, or apply the checkpoint's
+multimodal chat template. Pass nested image lists to group several photos
+in the same conversation. For batches of videos, sample each clip to the
+same number of frames.
+
+For GPTQ or AWQ, calibrate with processor-prepared rows containing images
+or video clips and representative text. Quantization targets the Qwen2
+decoder. The SigLIP tower and multimodal projector stay in floating point.
+
+### LLaVA-NeXT-Video
+
+Load a `llava_next_video` checkpoint with `GPTQModel.load`. Pass images and
+sampled clips to `model.processor` with one `<image>` or `<video>` marker per
+input. Use equal frame counts for clips in the same batch. Pass the processor
+output to `model.generate` or use it as a calibration row with representative text.
+
+GPTQ and AWQ target the language decoder. The CLIP tower, frame pooling
+and multimodal projector retain floating-point weights.
+
+### Granite Speech Plus 4.1
+
+Load the `granite_speech_plus` checkpoint with `GPTQModel.load`. Prepare a
+16 kHz mono waveform and a prompt with one `<|audio|>` marker per clip.
+The audio projector consumes the configured encoder block inputs together
+with the final encoder output.
+
+Use processor batches for calibration and generation. GPTQ and AWQ quantize
+the language decoder while retaining the audio encoder and projector in
+floating point.
+
+### Moonshine Tiny and Base
+
+Load the checkpoint with `GPTQModel.load` and pass a 16 kHz mono waveform to
+`model.processor`. Pass the resulting batch to `model.generate` and use
+`model.processor.batch_decode` to read the transcript.
+
+For GPTQ or AWQ, prepare one waveform and representative transcript with
+`model.processor(audio, text=transcript, sampling_rate=16000)` per calibration
+row. The plan quantizes the text decoder, including cross-attention
+projections. The waveform encoder and tied token weights stay in floating
+point. Use short audio clips that fit the checkpoint's context.
+
+### Moonshine Streaming Tiny, Small, and Medium
+
+Use the same 16 kHz waveform and transcript calibration workflow as Moonshine.
+The processor pads the audio batch to the published frame boundary. GPTQ and
+AWQ pack the ten linear projections per text decoder block, including
+cross-attention. The waveform frontend, audio encoder, learned audio positions,
+and any encoder-to-decoder projection stay in floating point.
+
+```mermaid
+flowchart LR
+    A[MoonshineStreamingProcessor] --> B[WaveformFrontend]
+    B --> C[MoonshineStreamingEncoder]
+    C --> D[MoonshineStreamingDecoder]
+    D --> E[EncoderDecoderCache]
+    D --> F[Transcript tokens]
+```
+
+The model accepts a complete utterance per generation call. The encoder uses
+its checkpoint's attention windows and the decoder reuses cross-attention
+keys and values while generating the transcript. Live incremental audio
+ingestion across calls is outside this interface.
+
+### LightOnOCR 1 and 2
+
+Load LightOnOCR-1B-1025 or LightOnOCR-2-1B with `GPTQModel.load`. Use the
+checkpoint processor's chat template for document images, then pass the
+processor batch to `model.generate`. The processor inserts one image token per
+merged group of Pixtral patches.
+
+```mermaid
+flowchart LR
+    A[Checkpoint config] --> B{LightOnOCR architecture}
+    B -->|yes| C[LightOnOcrConfig]
+    B -->|ordinary Mistral 3| D[Mistral3Config]
+    C --> E[Pixtral tower and patch merger]
+    E --> F[Qwen3 language decoder]
+```
+
+The original checkpoints identify their architecture as LightOnOCR under the
+`mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
+uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
+the image tower, patch merger, and projector stay in floating point.
+
+### Idefics3
+
+Load `HuggingFaceM4/Idefics3-8B-Llama3` with `GPTQModel.load`. The
+native processor expands each image into local tiles and an overview according
+to the checkpoint settings. Supply one `<image>` placeholder per image.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/Idefics3-8B-Llama3")
+batch = model.processor(
+    images=Image.open("page.png"),
+    text="<image> Transcribe the heading on this page.",
+    return_tensors="pt",
+).to(model.model.device)
+answer = model.generate(**batch, max_new_tokens=32)
+print(model.processor.batch_decode(answer[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+GPTQ and AWQ pack the Llama decoder. The vision tower and projection run in
+the configured model dtype. For image calibration, pass either conversations
+through the processor or processor output dictionaries in the calibration
+dataset. AWQ uses plain quantization for this port.
+
+### ViP-LLaVA
+
+Load the released ViP-LLaVA 7B checkpoint with `GPTQModel.load`. Use its
+LLaVA processor to turn visually marked images and questions into a batch
+for `model.generate`. The projector normalizes the concatenation of the
+selected CLIP patch features before projecting them into the text decoder.
+
+GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
+projector, and language head stay in floating point by default. Use images
+and prompts for calibration through the checkpoint processor.
+
+### Video-LLaVA
+
+Load `LanguageBind/Video-LLaVA-7B-hf` with `GPTQModel.load`. Pass the
+processor a prompt with `<image>` or `<video>` placeholders and the
+corresponding images or clips. For the released checkpoint, supply eight
+sampled video frames per clip. Pass the resulting tensors to `model.generate`.
+
+Images and video frames use separate CLIP towers and one shared projector.
+The default image path removes the image class token. A video retains one
+class token per frame, so an eight-frame clip contributes 2,056 video slots.
+
+GPTQ and plain AWQ pack the decoder linears and retain both visual encoders
+and their shared projector in floating point. Processor batches can be used
+directly for calibration.
+
+### Speech2Text
+
+Load a Speech2Text checkpoint with `GPTQModel.load`. The processor converts
+16 kHz mono waveforms into Kaldi-style log mel filterbanks with
+utterance-level mean and variance normalization. Pass the processor batch
+to `model.generate` and decode the result with the processor. For MuST-C
+multilingual translation, pass the target language token as
+`forced_bos_token_id` using `model.processor.tokenizer.lang_code_to_id`.
+
+GPTQ and plain AWQ quantize the ten linears per decoder block. The
+convolutional subsampler and encoder stay in floating point. Prepare one
+waveform and target transcript or translation per calibration row.
+
+The original Large LibriSpeech and MuST-C releases ship pickle weights.
+Use a safetensors copy with the same tensor names and processor assets
+for loading those checkpoints.

@@ -10,10 +10,10 @@ Swordfish is vendored into gptqmodel_ext/swordfish under the GNU AGPL v3.0+
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import pcre
 import torch
 
 from .cpp import (
@@ -35,8 +35,8 @@ _SWORDFISH_OPS_NAME = "gptqmodel_swordfish_ops"
 _SWORDFISH_OPS_NAMESPACE = "gptqmodel_swordfish"
 _SWORDFISH_TORCH_STABLE_ABI_TARGET = (2, 10)
 
-_SWORDFISH_GENCODE_SM_RE = re.compile(r"code=sm_(\d+)([a-z]?)")
-_SWORDFISH_GENCODE_PTX_RE = re.compile(r"code=compute_(\d+)([a-z]?)")
+_SWORDFISH_GENCODE_SM_RE = pcre.compile(r"code=sm_(\d+)([a-z]?)")
+_SWORDFISH_GENCODE_PTX_RE = pcre.compile(r"code=compute_(\d+)([a-z]?)")
 
 _SWORDFISH_ARCH_FLAGS = (
     # Blackwell TMA/tcgen05 features require the "a" (all) architecture suffix.

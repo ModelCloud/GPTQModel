@@ -1,0 +1,283 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Definition-owned, lazy loaders for modeling code shipped with GPT-QModel."""
+
+from dataclasses import dataclass
+from importlib import import_module
+from typing import Callable
+
+
+_OPTIONAL_MODULE_EXTRAS = {
+    "PIL": "media",
+    "torchvision": "media",
+    "timm": "media",
+    "einops": "media",
+    "cv2": "video",
+    "qwen_vl_utils": "video",
+    "soundfile": "audio",
+    "scipy": "audio",
+    "librosa": "audio",
+}
+
+
+def _local_class(path: str):
+    module, _, name = path.rpartition(".")
+    if not module.startswith("gptqmodel.") or not name.isidentifier():
+        raise ValueError(f"Local model classes must belong to gptqmodel: {path!r}")
+    try:
+        return getattr(import_module(module), name)
+    except ModuleNotFoundError as exc:
+        extra = _OPTIONAL_MODULE_EXTRAS.get(exc.name)
+        if extra is None:
+            raise
+        raise ImportError(f"{name} requires {exc.name}. Install it with `pip install 'gptqmodel[{extra}]'`.") from exc
+
+
+def _checkpoint_keys(src, subfolder=None) -> list[str]:
+    """Tensor keys of the selected local checkpoint, without reading weights."""
+
+    from pathlib import Path
+
+    from ..utils.checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_subfolder
+    from ..weight_loader.session import CheckpointSession
+
+    path = Path(resolve_checkpoint_subfolder(src, subfolder))
+    if not path.is_dir():
+        return []
+    keys = {}
+    candidates = sorted((*path.glob("*.safetensors"), *path.glob("*.safetensors.index.json")))
+    for file in candidates:
+        assert_source_read_allowed(str(path), str(file), kind="safetensors checkpoint")
+        session = CheckpointSession(str(path), checkpoint_file=str(file))
+        keys.update(session.weight_map)
+    return list(keys)
+
+
+@dataclass(frozen=True)
+class LocalModelLoader:
+    """Use as a definition's ``loader``; checkpoint ``auto_map`` is never read.
+
+    Class paths are trusted package metadata, never values from config.json.
+    Importing a definition does not import its optional modeling dependencies.
+    """
+
+    config_class: str
+    model_class: str
+    processor_class: str | None = None
+    tokenizer_class: str | None = None
+    # Explicit opt-in for released config.json files that omit model_type.
+    # These are trusted class names supplied by the package, never import paths
+    # or a heuristic derived from a checkpoint directory/model identifier.
+    config_architectures: tuple[str, ...] = ()
+    # Immutable, package-declared normalization defaults, consumed by Tokenicer
+    # after class selection. Explicit caller options take precedence.
+    tokenicer_options: tuple[tuple[str, object], ...] = ()
+    # Model types whose released tokenizer exists only as checkpoint Python
+    # (tokenizer_config.json ``auto_map``). Model and config stay package-owned;
+    # only the tokenizer may run checkpoint code, and only with both
+    # ``trust_remote_code=True`` and the safety bypass.
+    remote_tokenizer_model_types: tuple[str, ...] = ()
+    # Family-specific eager aliases take precedence if the runtime slot exists.
+    checkpoint_key_for_load: Callable[[str], str] | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.tokenicer_options, tuple) or any(
+            not isinstance(option, tuple) or len(option) != 2
+            or not isinstance(option[0], str) or not option[0].isidentifier()
+            or option[0] in {"config", "model_config", "trust_remote_code", "code_revision"}
+            for option in self.tokenicer_options
+        ) or len(dict(self.tokenicer_options)) != len(self.tokenicer_options):
+            raise ValueError("Local tokenicer_options must be unique normalization option pairs")
+        if not isinstance(self.remote_tokenizer_model_types, tuple) or any(
+            not isinstance(name, str) or not name or name != name.lower() for name in self.remote_tokenizer_model_types
+        ):
+            raise ValueError("Local remote_tokenizer_model_types must be a tuple of lowercase model types")
+        if not isinstance(self.config_architectures, tuple) or any(
+            not isinstance(name, str) or not name.isidentifier() for name in self.config_architectures
+        ):
+            raise ValueError("Local config_architectures must be a tuple of class names")
+        paths = (self.config_class, self.model_class)
+        if self.processor_class is not None:
+            paths += (self.processor_class,)
+        if self.tokenizer_class is not None:
+            paths += (self.tokenizer_class,)
+        for path in paths:
+            module, _, name = path.rpartition(".")
+            if not module.startswith("gptqmodel.") or not name.isidentifier():
+                raise ValueError(f"Local model classes must belong to gptqmodel: {path!r}")
+
+    def validate_checkpoint(self, config):
+        """Reject a declared prediction-only head when restoring a causal LM."""
+        task = self.model_class.rsplit(".", 1)[-1]
+        architectures = getattr(config, "architectures", None)
+        if task.endswith(("ForCausalLM", "LMHeadModel")) and architectures and all(
+            architecture.endswith(("ForSequenceClassification", "ForTokenClassification",
+                                   "ForQuestionAnswering", "ForMultipleChoice", "ForNextSentencePrediction"))
+            for architecture in architectures
+        ):
+            raise ValueError(f"Checkpoint declares {architectures}, but this definition loads {task}.")
+
+    def load_config(self, src, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        config = _local_class(self.config_class).load(src, **kwargs)
+        self.validate_checkpoint(config)
+        return config
+
+    def build(self, config, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        return _local_class(self.model_class).build(config, **kwargs)
+
+    def load(self, src, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        if kwargs.get("config") is None:
+            kwargs["config"] = self.load_config(src, **kwargs)
+        else:
+            self.validate_checkpoint(kwargs["config"])
+        # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
+        kwargs.setdefault("use_kernels", False)
+        kwargs["use_safetensors"] = True
+        if kwargs.get("key_mapping") is None:
+            key_mapping = self._native_key_mapping(
+                src,
+                kwargs["config"],
+                subfolder=kwargs.get("subfolder"),
+            )
+            if key_mapping:
+                kwargs["key_mapping"] = key_mapping
+        return _local_class(self.model_class).load(src, **kwargs)
+
+    def _native_key_mapping(self, src, config, *, subfolder=None):
+        """Exact legacy -> canonical renames for a direct Transformers load.
+
+        The lazy loader validates each rename against the shell; the direct
+        path must hand Transformers the same mapping up front. Build the
+        runtime name set on ``meta`` so no weights are allocated.
+        """
+
+        import torch
+
+        from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+        try:
+            keys = _checkpoint_keys(src, subfolder=subfolder)
+        except Exception:
+            # Mapping discovery is optional. The framework load below retains
+            # the canonical error and trust boundary for an unreadable shard.
+            return None
+        if not keys:
+            return None
+        try:
+            with torch.device("meta"):
+                model = _local_class(self.model_class).build(config)
+            runtime = set(model.state_dict())
+        except Exception:
+            return None
+        mapping = native_checkpoint_key_mapping(
+            runtime,
+            keys,
+            base_model_prefix=getattr(model, "base_model_prefix", None),
+        )
+        if self.checkpoint_key_for_load is not None:
+            for key in keys:
+                if key in runtime:
+                    continue
+                candidate = self.checkpoint_key_for_load(key)
+                if candidate in runtime:
+                    mapping[key] = candidate
+        return mapping or None
+
+    def load_processor(self, src, **kwargs):
+        if self.processor_class is None:
+            raise ValueError("This local model loader does not declare a processor class")
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        return _local_class(self.processor_class).load(src, **kwargs)
+
+    def load_tokenizer(self, src, **kwargs):
+        from gptqmodel_torch.tokenization import Tokenicer
+        from gptqmodel_torch.tokenization.owned_bytelevel import enable_owned_bytelevel_decode
+
+        if self.tokenizer_class is None:
+            raise ValueError("This local model loader does not declare a tokenizer class")
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        options = dict(kwargs)
+        kwargs = Tokenicer.prepare_load_kwargs(src, **kwargs)
+        tokenizer = Tokenicer.load_provider(_local_class(self.tokenizer_class), src, **kwargs)
+        return enable_owned_bytelevel_decode(tokenizer, options)
+
+
+def local_model_loader(model_type):
+    """Resolve only definition-owned metadata, with no global HF registration."""
+    from .auto import MODEL_MAP_CASEFOLD
+
+    definition = MODEL_MAP_CASEFOLD.get(str(model_type or "").lower())
+    loader = getattr(definition, "loader", None)
+    return loader if isinstance(loader, LocalModelLoader) else None
+
+
+def is_legacy_ministral(payload):
+    # The original Ministral 2410 config used the Mistral model type but explicitly
+    # alternated full-context and sliding-window layers.
+    schedule = payload.get("layer_types")
+    return (payload.get("model_type") == "mistral" and isinstance(schedule, list)
+            and "full_attention" in schedule and "sliding_attention" in schedule)
+
+
+def is_legacy_lighton_ocr(payload):
+    return payload.get("model_type") == "mistral3" and payload.get("architectures") in (
+        ["LightOnOCRForConditionalGeneration"], ["LightOnOcrForConditionalGeneration"],
+    )
+
+
+def local_model_loader_for_config(payload):
+    """Select trusted package metadata without executing checkpoint code.
+
+    A present model_type is authoritative except for known released aliases.
+    Legacy inference requires every architecture to name the same unique
+    package-declared loader; partial matches and conflicting declarations fail
+    before either trust handling or a Transformers dynamic-module lookup.
+    """
+    if payload.get("model_type") == "whisper":
+        from .definitions.seq_decoders import whisper_definition
+
+        return whisper_definition(payload.get("architectures")).loader
+    if is_legacy_ministral(payload):
+        return local_model_loader("ministral")
+    if is_legacy_lighton_ocr(payload):
+        return local_model_loader("lighton_ocr")
+    if "model_type" in payload:
+        return local_model_loader(payload["model_type"])
+    architectures = payload.get("architectures")
+    if not isinstance(architectures, (list, tuple)) or not architectures:
+        return None
+    names = {name for name in architectures if isinstance(name, str)}
+
+    from .auto import MODEL_MAP_CASEFOLD
+
+    candidates = []
+    for definition in MODEL_MAP_CASEFOLD.values():
+        loader = getattr(definition, "loader", None)
+        if not isinstance(loader, LocalModelLoader) or not names.intersection(loader.config_architectures):
+            continue
+        if loader not in candidates:
+            candidates.append(loader)
+    if not candidates:
+        # Unknown checkpoint families retain the ordinary explicit trust+bypass
+        # policy. Merely having architectures metadata does not grant local trust.
+        return None
+    if any(not isinstance(name, str) for name in architectures) or len(candidates) != 1 or not names.issubset(candidates[0].config_architectures):
+        raise ValueError("Ambiguous or conflicting package model architectures in checkpoint config")
+    return candidates[0]
+
+
+class DecoderCheckpointLoader(LocalModelLoader):
+    """A shared config identifies this decoder, an encoder, or other prediction heads."""
+
+    def validate_checkpoint(self, config):
+        task = self.model_class.rsplit(".", 1)[-1]
+        if config.architectures and task not in config.architectures:
+            raise ValueError(f"This quantization definition requires a standalone {task} checkpoint.")

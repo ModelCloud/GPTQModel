@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..ports.qwen3 import Qwen3Loader
 from . import LlamaQModel
 
 
@@ -13,8 +14,10 @@ class Qwen3QModel(LlamaQModel):
     ahead of the attention projections. We mark those helper modules as
     non-quantized so the layer walker captures the complete structure.
     """
+
     fusable = FusableConfig("qwen3").merge(LlamaFusableConfig())
 
+    loader = Qwen3Loader()
 
     shared_input_verified_model_types = frozenset({"qwen3"})
 
@@ -27,12 +30,12 @@ class Qwen3QModel(LlamaQModel):
             "self_attn": (
                 "q_norm:!:norm",
                 "k_norm:!:norm",
-                "q_proj:0:in=x",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "q:0:in=x",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

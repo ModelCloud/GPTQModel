@@ -9,19 +9,34 @@ import shutil
 import sys
 import tempfile
 
+
+# torchrun puts this script's directory first on sys.path, where
+# `tests/kernels` shadows the installed `kernels` package imported by
+# the package runtime. Put the repository root first and keep the helper directory
+# available but behind site-packages so the worktree, not an installed copy,
+# supplies `gptqmodel` and `gptqmodel_torch`.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE in sys.path:
+    sys.path.remove(_HERE)
+    sys.path.append(_HERE)
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 import torch
 import torch.distributed as dist
-from ricursive_test_utils import compatibility_module
+from ricursive_test_utils import make_model
 from ricursive_tp_oracle import oracle as partitioned_oracle
 from test_ricursive_modeling_numerics import oracle
-from test_ricursive_review_regressions import review_model
 from torch.distributed.device_mesh import init_device_mesh
 from torch.nn.attention import SDPBackend, sdpa_kernel
-from transformers import DynamicCache, StaticCache
+
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 def main():
-    mode, runtime, dtype_name = sys.argv[1:]
+    torch.set_num_threads(1)
+    runtime, dtype_name = sys.argv[1:]
     local_rank = int(os.environ["LOCAL_RANK"])
     device = torch.device(runtime, local_rank) if runtime == "cuda" else torch.device("cpu")
     if runtime == "cuda":
@@ -31,7 +46,7 @@ def main():
     dist.broadcast_object_list(saved)
     try:
         dtype = getattr(torch, dtype_name)
-        reference = review_model(mode, num_attention_heads=8)
+        reference = make_model(num_attention_heads=8)
         ids = torch.tensor([[3, 5, 6, 8, 9, 2, 4]])
         # Independent CPU FP32 arithmetic establishes the unsharded baseline.
         with torch.no_grad():
@@ -40,12 +55,12 @@ def main():
         reference.to(device=device, dtype=dtype)
         ids = ids.to(device)
         if dist.get_rank() == 0:
-            reference.save_pretrained(saved[0])
+            reference.save(saved[0])
         dist.barrier()
         mesh = init_device_mesh(runtime, (dist.get_world_size(),), mesh_dim_names=("tp",))
         model = (
             type(reference)
-            .from_pretrained(
+            .load(
                 saved[0],
                 tp_plan="auto",
                 device_mesh=mesh,
@@ -53,8 +68,6 @@ def main():
             )
             .eval()
         )
-        if mode != "native":
-            compatibility_module().apply_ricursive_generate_patch(model)
         with torch.no_grad():
             unsharded = reference(ids, use_cache=False).logits
             trace = {}
@@ -106,7 +119,6 @@ def main():
                     json.dumps(
                         {
                             "dtype": dtype_name,
-                            "mode": mode,
                             "runtime": runtime,
                             "default_unsharded_drift": (default - unsharded).abs().max().item(),
                             "default_projection_error": max(projection_errors),

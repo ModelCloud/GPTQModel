@@ -20,10 +20,10 @@ def set_env() -> None:
         os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
     os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-    os.environ.setdefault(
-        "PYTORCH_ALLOC_CONF",
-        "expandable_segments:True,max_split_size_mb:1024,garbage_collection_threshold:0.5",
-    )
+    # PYTORCH_ALLOC_CONF is left to `import gptqmodel`, which installs the
+    # per-platform default (expandable_segments is off on ROCm, where it corrupts
+    # results after empty_cache()). A value set here would replace it (#5199).
+
     # Kept inline rather than imported from gptqmodel.utils.threads: importing
     # the package helper here would load torch before these defaults exist, and
     # the OpenMP/MKL runtimes read them at load time.
@@ -191,17 +191,9 @@ def _add_text(example: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_parquet(path: Path) -> list[dict[str, Any]]:
-    import pandas as pd
+    from datashoal import Parquet
 
-    frame = pd.read_parquet(path)
-    if "messages" not in frame.columns:
-        raise ValueError(
-            f"Calibration parquet must contain a 'messages' column: {path}"
-        )
-    return [
-        _add_text({"messages": list(messages)})
-        for messages in frame["messages"].tolist()
-    ]
+    return [_add_text(row) for row in Parquet.load(path, columns=["messages"])]
 
 
 def load_calibration_data(
@@ -221,9 +213,9 @@ def load_calibration_data(
         elif path.is_dir() and (path / "calibration.parquet").exists():
             rows = _load_parquet(path / "calibration.parquet")
         else:
-            from datasets import load_dataset
+            from gptqmodel.utils.dataset_loader import load_dataset
 
-            dataset = load_dataset(str(path), dataset_name, split=dataset_split)
+            dataset = load_dataset(str(path), dataset_name, local_only=False, split=dataset_split)
             rows = [dict(row) for row in dataset.map(_add_text)]
     else:
         raise ValueError("One of --calibration-parquet or --dataset-path is required")
@@ -308,7 +300,4 @@ def add_requant_args(parser: argparse.ArgumentParser) -> None:
         "--no-act-group-aware",
         action="store_true",
         help="Disable activation-group awareness.",
-    )
-    parser.add_argument(
-        "--scale-search", default="activation", help="Scale-search objective."
     )

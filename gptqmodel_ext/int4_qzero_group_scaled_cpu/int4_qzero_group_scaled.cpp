@@ -5,6 +5,8 @@
 
 #include "int4_qzero_group_scaled.hpp"
 
+#include <algorithm>
+
 namespace int4_qzero_group_scaled_cpu
 {
 
@@ -20,8 +22,15 @@ namespace int4_qzero_group_scaled_cpu
         int64_t x_strideM = input.stride(0);
         int64_t out_strideM = out.stride(0);
         const float *bias_ptr = bias.has_value() ? bias->data_ptr<float>() : nullptr;
-        // Runtime CPU feature detection and dispatch
-        if (CPUFeatures::hasAVX512BF16())
+        const auto *activations = input.data_ptr<at::BFloat16>();
+        // VDPBF16PS flushes BF16 subnormal operands even when the group
+        // scale would make their contribution visible in the final result.
+        const auto is_subnormal = [](at::BFloat16 value) {
+            const auto magnitude = value.x & 0x7FFFu;
+            return magnitude != 0 && magnitude < 0x80u;
+        };
+        if (CPUFeatures::hasAVX512BF16() &&
+            std::none_of(activations, activations + input.numel(), is_subnormal))
         {
             // Use AVX512 optimized implementation
             int4_qzero_group_scaled_cpu::avx512::gemm_int4_inference<at::BFloat16>(
@@ -33,28 +42,44 @@ namespace int4_qzero_group_scaled_cpu
                 bias_ptr,
                 out.data_ptr<at::BFloat16>(),
                 blocksize, x_strideM, out_strideM);
+            // An unscaled BF16 dot can overflow before the per-group
+            // multiplication brings it back into range. The final BF16
+            // exponent detects this regardless of cancellation or NaN payload.
+            const auto *data = out.data_ptr<at::BFloat16>();
+            if (std::none_of(data, data + out.numel(), [](at::BFloat16 value) {
+                    return (value.x & 0x7F80u) == 0x7F80u;
+                }))
+            {
+                return;
+            }
         }
-        else
+
+        // The rare recovery applies scales before the product and keeps
+        // FP64 range through the dot and bias. This preserves small terms
+        // that uniformly downscaling the BF16 activation would discard.
+        const int64_t packing_block_n = 32;
+        const int64_t tile_columns = 128;
+        const int64_t K_half = weight.size(1);
+        auto wide_input = input.to(torch::kDouble);
+        for (int64_t start = 0; start < N; start += tile_columns)
         {
-            const int64_t packing_block_n = 32;
-            int64_t N = weight.size(0);
-            int64_t K_half = weight.size(1);
-            auto qw = weight.reshape({-1, packing_block_n});
+            const int64_t columns = std::min(tile_columns, N - start);
+            auto qw = weight.narrow(0, start, columns).reshape({-1, packing_block_n});
             auto low = torch::bitwise_and(qw, 0x0F);
             auto high = torch::bitwise_and(torch::bitwise_right_shift(qw, 4), 0x0F);
             auto restored = torch::cat({low, high}, 1);
-            restored = restored.reshape({N / packing_block_n, K_half, packing_block_n, 2});
+            restored = restored.reshape({columns / packing_block_n, K_half, packing_block_n, 2});
             restored = restored.transpose(-3, -2);
-            auto unpacked_weight = restored.reshape({N, K_half * 2}).to(torch::kInt8);
-            auto zeros_expanded = zeros.t().repeat_interleave(blocksize, 1);
-            auto scales_expanded = absmax.t().repeat_interleave(blocksize, 1);
-            auto original_weight = (unpacked_weight - zeros_expanded) * scales_expanded;
-            auto weight_final = original_weight.t().to(input.dtype());
-            torch::matmul_out(out, input, weight_final);
+            auto codes = restored.reshape({columns, K_half * 2}).to(torch::kDouble);
+            auto zeros_expanded = zeros.narrow(1, start, columns).t().repeat_interleave(blocksize, 1);
+            auto scales_expanded = absmax.narrow(1, start, columns).t().to(torch::kDouble).repeat_interleave(blocksize, 1);
+            auto decoded = (codes - zeros_expanded) * scales_expanded;
+            auto result = torch::matmul(wide_input, decoded.t());
             if (bias.has_value())
             {
-                out.add_(*bias);
+                result.add_(bias->narrow(0, start, columns));
             }
+            out.narrow(1, start, columns).copy_(result);
         }
     }
 } // namespace int4_qzero_group_scaled_cpu

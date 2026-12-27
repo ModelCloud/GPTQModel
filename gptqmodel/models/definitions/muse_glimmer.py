@@ -3,23 +3,27 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
 import torch
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
+
+from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.attn_mask import normalize_seq_mask
-from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY
+from ...utils.device import get_device
+from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 
 
 class MuseGlimmerQModel(BaseQModel):
     fusable = FusableConfig("muse_glimmer").merge(LlamaFusableConfig())
 
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
 
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -28,9 +32,10 @@ class MuseGlimmerQModel(BaseQModel):
     # at one avoids padding-dependent mask reuse while decoder layers are replayed.
     support_batch_quantize = False
     require_load_processor = True
+    conversation_calibration = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
-    # The attention gate consumes the same hidden states as Q/K/V, while o_proj
+    # The attention gate consumes the same hidden states as Q/K/V, while out
     # consumes the gated attention result. The vision tower intentionally stays
     # outside this tree and remains in its original precision.
     module_tree = [
@@ -41,53 +46,24 @@ class MuseGlimmerQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0:q",
-                "k_proj:0:k",
-                "v_proj:0:v",
-                # o_proj reads `attn * sigmoid(gate_proj(x))`; the gate makes
-                # gate_proj's output non-homogeneous.
-                "gate_proj:0:nosrc",
-                "o_proj:1",
+                "q:0:q",
+                "k:0:k",
+                "v:0:v",
+                # out reads `attn * sigmoid(gate(x))`; the gate makes
+                # gate's output non-homogeneous.
+                "gate:0:nosrc",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },
     ]
 
     # Muse Glimmer uses GQA, so the attention output projection cannot reuse an
     # AWQ scale unless its predecessor has the exact compatible shape.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
-
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path, trust_remote_code=False)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        del kwargs
-        processor = self.load_processor()
-        calibration_data = []
-        for batch in batched_conversations(calibration_dataset, batch_size, process_func=self.preprocess_dataset):
-            calibration_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return calibration_data
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         additional_inputs = super().prepare_layer_replay_kwargs(
@@ -128,14 +104,24 @@ class MuseGlimmerQModel(BaseQModel):
             config=layer_config,
             inputs_embeds=hidden_states,
             attention_mask=attention_mask,
-            past_key_values=None,
+            cache=None,
             position_ids=position_ids,
             layer_idx=layer_index,
         )
 
         layer_rope_theta = getattr(layer_config, "layer_rope_theta", None)
-        if layer_rope_theta is not None and layer_index is not None and not layer_rope_theta[layer_index]:
-            additional_inputs["position_embeddings"] = None
+        if layer_rope_theta is not None and layer_index is not None:
+            if not layer_rope_theta[layer_index]:
+                additional_inputs["position_embeddings"] = None
+            elif additional_inputs.get("position_embeddings") is None:
+                rotary = self._resolve_layer_type_replay_rotary()
+                if rotary is not None:
+                    rotary_device = get_device(rotary)
+                    position_embeddings = rotary(
+                        hidden_states.to(device=rotary_device),
+                        position_ids.to(device=rotary_device),
+                    )
+                    additional_inputs["position_embeddings"] = nested_move_to(position_embeddings, target_device)
 
         return additional_inputs
 

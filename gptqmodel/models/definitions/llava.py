@@ -2,22 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from types import SimpleNamespace
-from typing import Any, Dict
 
-import torch
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
-
-from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
+from ..local import LocalModelLoader
 from .llama import LlamaQModel
 
 
@@ -26,9 +15,17 @@ class LlavaQModel(BaseQModel):
     fusable = FusableConfig("llava").merge(LlamaQModel.fusable)
 
 
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "model.vision_tower"
 
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -40,9 +37,9 @@ class LlavaQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
@@ -72,84 +69,10 @@ class LlavaQModel(BaseQModel):
         ),
     )
 
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path, trust_remote_code=False)
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        modules = (
-            (language_model.embed_tokens, "model.language_model.embed_tokens"),
-            (language_model.norm, "model.language_model.norm"),
-            (language_model.rotary_emb, "model.language_model.rotary_emb"),
-            (core_model.vision_tower, "model.vision_tower"),
-            (core_model.multi_modal_projector, "model.multi_modal_projector"),
-        )
-        for module, module_path in modules:
-            self.shell_module_materialize(
-                target_submodule=module,
-                device=self.quantize_config.device,
-                module_path=module_path,
-            )
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        modules = (
-            (language_model, language_model.embed_tokens),
-            (language_model, language_model.norm),
-            (language_model, language_model.rotary_emb),
-            (core_model, core_model.vision_tower),
-            (core_model, core_model.multi_modal_projector),
-        )
-        if self.quantize_config.offload_to_disk:
-            for parent, module in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-        else:
-            for parent, module in modules:
-                name = next(name for name, child in parent.named_children() if child is module)
-                setattr(parent, name, move_to(module, device=CPU))
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.processor or self.load_processor()
-        calibration = []
-        for batch in batched_conversations(conversations, batch_size):
-            calibration.append(
-                processor.apply_chat_template(
-                    batch,
-                    add_generation_prompt=True,
-                    padding=True,
-                    tokenize=True,
-                    return_dict=True,
-                    return_tensors="pt",
-                )
-            )
-        return finalize_conversation_batches(
-            calibration, sort=sort, min_length=min_length, label=label
-        )
-
-    def move_input_capture_example(self, example: Dict[str, Any], data_device: torch.device) -> Dict[str, Any]:
-        example = super().move_input_capture_example(example, data_device)
-        pixel_values = example.get("pixel_values")
-        if torch.is_tensor(pixel_values):
-            vision_tower = self.model.model.vision_tower
-            first_parameter = next(vision_tower.parameters(), None)
-            vision_device = getattr(first_parameter, "device", pixel_values.device)
-            vision_dtype = getattr(vision_tower, "dtype", None)
-            if not isinstance(vision_dtype, torch.dtype):
-                vision_dtype = getattr(first_parameter, "dtype", None)
-            if isinstance(vision_dtype, torch.dtype):
-                example["pixel_values"] = pixel_values.to(device=vision_device, dtype=vision_dtype)
-            else:
-                example["pixel_values"] = pixel_values.to(device=vision_device)
-        return example
+    calibration_device_modules = (
+        "model.language_model.token_embedding",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )

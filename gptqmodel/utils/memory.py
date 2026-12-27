@@ -296,9 +296,17 @@ class MemTracker:
 def _run_backend_gc(dev: torch.device) -> bool:
     try:
         if dev.type == "cuda":
-            if dev.index is not None:
-                torch.cuda.set_device(dev.index)
-            torch.cuda.empty_cache()
+            # ``set_device`` is thread-local. Restore the caller's device even
+            # when the cache release raises, or an unrelated forward on this
+            # thread would keep allocating on the GC'd device (#9609).
+            previous_device = torch.cuda.current_device()
+            try:
+                if dev.index is not None and dev.index != previous_device:
+                    torch.cuda.set_device(dev.index)
+                torch.cuda.empty_cache()
+            finally:
+                if torch.cuda.current_device() != previous_device:
+                    torch.cuda.set_device(previous_device)
             return True
         if dev.type == "xpu" and hasattr(torch, "xpu"):
             torch.xpu.empty_cache()  # type: ignore[attr-defined]

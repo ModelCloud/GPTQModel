@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import torch
 
+from .host import to_cpu
 from .logger import setup_logger
 from .threadx import DeviceThreadPool
 from .torch import HAS_NPU
@@ -234,12 +235,6 @@ def stream_tensor_dict_to_cpu(
     if not filtered:
         return {}
 
-    # sync copy
-    # host_map = {name: tensor.detach().to("cpu") for name, tensor in filtered.items()}
-    # with state_lock:
-    #     store_callback(host_map)
-    # return host_map
-
     first_accelerator = next(
         (
             tensor
@@ -250,7 +245,7 @@ def stream_tensor_dict_to_cpu(
     )
 
     if first_accelerator is None:
-        host_map = {name: tensor.detach().to("cpu") for name, tensor in filtered.items()}
+        host_map = {name: to_cpu(tensor.detach()) for name, tensor in filtered.items()}
         with state_lock:
             store_callback(host_map)
         return host_map
@@ -269,10 +264,10 @@ def stream_tensor_dict_to_cpu(
         for name, tensor in filtered.items():
             src = tensor.detach()
             if src.device.type != copy_device.type:
-                host_map[name] = src.to("cpu")
+                host_map[name] = to_cpu(src)
                 continue
             if src.device != copy_device:
-                host_map[name] = src.to("cpu")
+                host_map[name] = to_cpu(src)
                 continue
             src.record_stream(copy_stream)
             pending_sources.append(src)

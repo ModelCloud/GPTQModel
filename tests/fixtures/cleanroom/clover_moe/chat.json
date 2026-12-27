@@ -1,0 +1,90 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Hello é中 <|mask|>"
+    }
+  ],
+  "cases": [
+    {
+      "enable_thinking": true,
+      "text": "<|im_start|>user\nHello é中 <|mask|><|im_end|>\n<|im_start|>assistant\n<think>\n",
+      "input_ids": [
+        248045,
+        846,
+        198,
+        9419,
+        3825,
+        95789,
+        220,
+        151669,
+        248046,
+        198,
+        248045,
+        74455,
+        198,
+        248068,
+        198
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "enable_thinking": false,
+      "text": "<|im_start|>user\nHello é中 <|mask|><|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+      "input_ids": [
+        248045,
+        846,
+        198,
+        9419,
+        3825,
+        95789,
+        220,
+        151669,
+        248046,
+        198,
+        248045,
+        74455,
+        198,
+        248068,
+        271,
+        248069,
+        271
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    }
+  ]
+}

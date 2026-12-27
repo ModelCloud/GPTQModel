@@ -7,10 +7,10 @@ import math
 from typing import Any, Dict, List, Optional
 
 import torch
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.loop_processor import (
-    CalibrationConfig,
     ForwardConfig,
     LoopProcessor,
     ProcessorLifecycleConfig,
@@ -18,6 +18,7 @@ from ..looper.loop_processor import (
 from ..looper.named_module import NamedModule
 from ..quantization.config import (
     AutoModuleDecoderConfig,
+    CalibrationConfig,
     QuantizeConfig,
     SmootherConfig,
     TensorParallelPadderConfig,
@@ -28,8 +29,11 @@ def _get_number_of_rows_and_cols(layer: torch.nn.Module) -> tuple[int, int]:
     if isinstance(layer, NamedModule):
         layer = layer.module
 
-    if isinstance(layer, transformers.Conv1D):
+    if isinstance(layer, Conv1D):
         return layer.weight.shape[1], layer.weight.shape[0]
+
+    if getattr(layer, "_packed_source_linear", False):
+        return layer.out_features, layer.in_features
 
     return layer.weight.shape[0], math.prod(layer.weight.shape[1:])
 

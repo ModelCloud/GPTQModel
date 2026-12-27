@@ -22,19 +22,16 @@ from concurrent.futures import as_completed
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import torch
-from defuser.modeling.replace_modules import materialize_model
+
+from gptqmodel_torch.defusing.modeling.replace_modules import materialize_model
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
-from ..looper.awq_processor import AWQProcessor
-from ..looper.gptq_processor import GPTQProcessor
 from ..looper.named_module import NamedModule
-from ..looper.paroquant_processor import ParoQuantProcessor
-from ..looper.qqq_processor import QQQProcessor
-from ..nn_modules.converter import MODULE_CONVERTER_MAP
 from ..nn_modules.hooked_linear import replace_module_with_hooked_legacy
 from ..quantization.config import GcMode, QuantizeEmbed
 from ..utils.device import get_device, get_device_new
 from ..utils.device_telemetry import capture_device_telemetry
+from ..utils.host_memory import malloc_trim as trim_host_heap
 from ..utils.logger import live_renderables_suppressed, log_time_block, setup_logger
 from ..utils.looper_helpers import (
     find_last_quantized_layer_index,
@@ -44,7 +41,6 @@ from ..utils.model import find_modules, get_layer_name, get_module
 from ..utils.offload import offload_to_disk
 from ..utils.torch import CPU, torch_empty_cache, torch_sync
 from .extension import LoopPlan, LoopStep
-from .input_cache import TensorLifetimeDiagnostic
 from .loop_processor import prepare_layer_runtime_weights_for_forward
 from .stage_subset import SubsetPlan, build_layer_subset_plans, run_subset_stage
 
@@ -145,9 +141,9 @@ def _should_drain_finalize_futures_synchronously(
 ) -> bool:
     """Decide whether one layer must finish finalization before the next begins.
 
-    ParoQuant layer/group optimization holds substantially more live CUDA state
+    Paro layer/group optimization holds substantially more live CUDA state
     than the weight-only paths. Letting its finalizers overlap the next layer
-    can visibly ratchet active VRAM upward from layer N to N+1, so ParoQuant
+    can visibly ratchet active VRAM upward from layer N to N+1, so Paro
     always drains per-layer finalizers synchronously.
 
     Any multi-accelerator quantization flow can overlap layer N finalizers with
@@ -158,13 +154,7 @@ def _should_drain_finalize_futures_synchronously(
     multi-device runs drain per-layer finalizers synchronously.
 
     """
-    if (
-        looper.gptq_model.quantize_config.wait_for_submodule_finalizers
-        or getattr(
-            looper.gptq_model, "quantization_layer_boundary_checkpoint", None
-        )
-        is not None
-    ):
+    if looper.gptq_model.quantize_config.wait_for_submodule_finalizers:
         return True
 
     # W4A finalization creates the packed GPTQ module that post-init later
@@ -183,7 +173,7 @@ def _should_drain_finalize_futures_synchronously(
     }
     if len(active_accelerators) > 1:
         return True
-    return any(isinstance(process, ParoQuantProcessor) for process, *_ in finalize_tasks)
+    return any(getattr(process, "heavy_finalize", False) for process, *_ in finalize_tasks)
 
 
 def _should_empty_cache_after_sync_finalize(
@@ -210,16 +200,33 @@ def _should_empty_cache_after_sync_finalize(
         return True
     if not getattr(looper.gptq_model.quantize_config, "offload_to_disk", False):
         return False
-    return any(isinstance(process, ParoQuantProcessor) for process, *_ in finalize_tasks)
+    return any(getattr(process, "heavy_finalize", False) for process, *_ in finalize_tasks)
 
 
-def _processor_needs_pristine_group_clone(processor) -> bool:
-    """Whether grouped capture needs a dedicated pristine layer clone for this processor."""
-    needs_clone = getattr(processor, "needs_pristine_layer_clone", None)
-    if callable(needs_clone):
-        return bool(needs_clone())
-    uses_grouped_optimization = getattr(processor, "uses_grouped_optimization", None)
-    return callable(uses_grouped_optimization) and bool(uses_grouped_optimization())
+def _trim_host_heap_after_layer() -> None:
+    """Return freed host pages to the OS at a layer boundary.
+
+    AWQ's token-row feature packing and CPU pack path allocate many short-lived
+    host buffers per layer. glibc keeps the freed pages in its arenas, so a
+    large MoE AWQ run retains several GiB even after the packed model is gone
+    (issue #4990). Trimming once per layer keeps the heap flat. The helper is a
+    silent no-op where glibc ``malloc_trim`` is unavailable, so it cannot break
+    quantization on musl/macOS/Windows.
+    """
+
+    trim_host_heap()
+
+
+def _is_token_embedding_module(monitor: torch.nn.Module) -> bool:
+    """Whether an endpoint gathers rows by token id instead of projecting floats.
+
+    ``AUTO_NF12`` and other packed embedding storage wrap the table instead of
+    subclassing ``nn.Embedding``, so check the table metadata as well.
+    """
+
+    if isinstance(monitor, torch.nn.Embedding):
+        return True
+    return getattr(monitor, "num_embeddings", None) is not None
 
 
 def _collect_layer_forward_progress(
@@ -318,8 +325,15 @@ def _replay_layer_outputs(
     region_timer,
     replay_plan: Optional[SubsetPlan] = None,
     force_serial: Optional[bool] = None,
+    consume_inputs: Optional[bool] = None,
 ) -> List[List[torch.Tensor]]:
     """Replay one layer forward to materialize outputs for the next layer.
+
+    ``consume_inputs`` releases each cached batch as soon as its output exists.
+    It defaults to the processor's ``forward.replay_after_process`` policy:
+    that replay feeds ``receive_layer_inputs``, so it is the last reader of the
+    activations. A replay into a separate pristine/clean cache must pass
+    ``False`` because its inputs may alias the live layer cache.
 
     ``force_serial`` overrides data-parallel forward dispatch. Resume replay
     passes this: running several batches through torch's dynamo-instrumented
@@ -329,6 +343,11 @@ def _replay_layer_outputs(
     concurrent entry entirely; the cost is bounded to the handful of already-
     quantized layers being fast-forwarded, not the run's main quant loop.
     """
+
+    if consume_inputs is None:
+        consume_inputs = bool(
+            getattr(getattr(processor, "forward", None), "replay_after_process", False)
+        )
 
     if replay_plan is None:
         replay_batch_count, replay_row_counts, replay_total_rows = _collect_layer_forward_progress(
@@ -413,6 +432,7 @@ def _replay_layer_outputs(
             # Replay should emit next-layer activations under the model's native router.
             # And reduce the execution time of `forward()`.
             apply_moe_config=False,
+            consume_inputs=consume_inputs,
         )
     finally:
         if (
@@ -450,27 +470,54 @@ def _capture_pristine_group_context(
     attention_masks: List[torch.Tensor],
     cur_layer_device: torch.device,
     is_lm_head_module: bool,
+    is_embeddings_module: bool = False,
+    is_input_embeddings_module: bool = False,
     shared_kv_cache_dict: Dict[Tuple[int, int], Any],
     layer_index: int,
     layer_descriptor: str,
     full,
     log,
     region_timer,
+    starts_branch: bool = False,
 ) -> None:
-    """Capture clean grouped targets while the main layer cache keeps the noisy stream."""
-    uses_grouped_optimization = getattr(processor, "uses_grouped_optimization", None)
-    if not callable(uses_grouped_optimization) or not uses_grouped_optimization():
+    """Capture clean grouped targets while the main layer cache keeps the noisy stream.
+
+    Embedding endpoints are replayed with their own forward contract: the input
+    embedding consumes token ids, and every endpoint (input, output, lm_head)
+    rejects decoder-only kwargs such as ``position_ids``. The main subset replay
+    already passes ``is_lm_head_module=True`` for those stages; the pristine
+    replay has to follow the same convention or an ``AutoNF12Embedding`` raises
+    ``TypeError`` before it can produce the clean target.
+    """
+    if not processor.uses_grouped_optimization():
+        return
+    # A token-id embedding has no float activation block to differentiate, so
+    # a grouped clean-target replay cannot produce statistics for it. The
+    # input endpoint also starts the clean stream: its pristine output is
+    # already the captured first-decoder-layer input. Leave both to the normal
+    # (GPTQ) quantization path instead of forwarding decoder kwargs to a
+    # module whose ``forward`` only accepts ids.
+    if is_input_embeddings_module or (
+        is_embeddings_module
+        and not is_lm_head_module
+        and _is_token_embedding_module(module)
+    ):
         return
     clean_layer_inputs = layer_inputs
-    resolve_clean_inputs = getattr(processor, "clean_group_layer_inputs", None)
-    if callable(resolve_clean_inputs):
-        clean_layer_inputs = resolve_clean_inputs(
+    if not starts_branch:
+        clean_layer_inputs = processor.clean_group_layer_inputs(
             layer_index=layer_index,
             layer_inputs=layer_inputs,
         )
-    capture_pristine_layer_module = getattr(processor, "receive_pristine_layer_module", None)
-    if subset_plans and callable(capture_pristine_layer_module):
-        capture_pristine_layer_module(
+    if (
+        (is_lm_head_module or is_embeddings_module)
+        and clean_layer_inputs is not layer_inputs
+    ):
+        clean_layer_inputs = looper.gptq_model.lm_head_pre_quantize_generate_hook(
+            [list(batch) for batch in clean_layer_inputs]
+        )
+    if subset_plans:
+        processor.receive_pristine_layer_module(
             layer_index=layer_index,
             layer_module=pristine_module if pristine_module is not None else module,
         )
@@ -485,7 +532,9 @@ def _capture_pristine_group_context(
         position_ids=position_ids,
         attention_masks=attention_masks,
         cur_layer_device=cur_layer_device,
-        is_lm_head_module=is_lm_head_module,
+        # Every embedding endpoint uses its own forward contract; only decoder
+        # blocks accept the cached position ids and attention kwargs.
+        is_lm_head_module=is_lm_head_module or is_embeddings_module,
         shared_kv_cache_dict=shared_kv_cache_dict,
         layer_index=layer_index,
         layer_descriptor=layer_descriptor,
@@ -493,13 +542,12 @@ def _capture_pristine_group_context(
         log=log,
         region_timer=region_timer,
         replay_plan=None,
+        consume_inputs=False,
     )
-    receive_clean_layer_inputs = getattr(processor, "receive_clean_layer_inputs", None)
-    if callable(receive_clean_layer_inputs):
-        receive_clean_layer_inputs(
-            layer_index=layer_index,
-            layer_inputs=pristine_outputs,
-        )
+    processor.receive_clean_layer_inputs(
+        layer_index=layer_index,
+        layer_inputs=pristine_outputs,
+    )
     if subset_plans:
         processor.receive_layer_forward_context(
             layer_index=layer_index,
@@ -508,6 +556,9 @@ def _capture_pristine_group_context(
             layer_outputs=pristine_outputs,
             subset_index=None,
             subset_total=len(subset_plans),
+            layer_module=module,
+            position_ids=position_ids,
+            attention_masks=attention_masks,
         )
 
 
@@ -524,7 +575,6 @@ def run_layer_stage(
     layer_count: int,
     region_timer,
     finalize_progress_cls,
-    start_layer_index: int = 0,
     embed_quant_mode: Optional[QuantizeEmbed] = None,
     embed_only: Optional[bool] = None,
     last_quantized_layer_index: object = _UNRESOLVED_LAYER_EXTENT,
@@ -572,9 +622,17 @@ def run_layer_stage(
     layer_index_offset = 1 if quant_input_embeddings else 0
 
     extensions = getattr(looper, "extensions", None)
+    # Subset steps are boundaries inside their layer's step: layer index ->
+    # [(step, committed before this run started)] in group order.
+    subset_steps: Dict[int, List[Tuple[LoopStep, bool]]] = {}
+    if plan is not None:
+        for position, step in enumerate(plan.steps):
+            if step.kind == "subset":
+                subset_steps.setdefault(step.index, []).append((step, position < cursor))
     if planned_steps is None:
         execution_steps = ((layer_index, None) for layer_index in pb)
     else:
+        planned_steps = tuple(step for step in planned_steps if step.kind != "subset")
         execution_steps = (
             (
                 _step_progress_index(
@@ -610,20 +668,6 @@ def run_layer_stage(
         is_embeddings_module = (
             is_input_embeddings_module or is_output_embeddings_module or is_lm_head_module
         )
-        layer_boundary_checkpoint = getattr(
-            looper.gptq_model,
-            "quantization_layer_boundary_checkpoint",
-            None,
-        )
-
-        if not is_embeddings_module and model_layer_index < start_layer_index:
-            if durable_progress_logs:
-                log.info(
-                    "StageLayer: restored layer=%s from durable boundary index",
-                    model_layer_index,
-                )
-            continue
-
         if (
             planned_steps is None
             and embed_quant_mode is None
@@ -640,30 +684,6 @@ def run_layer_stage(
             )
             pb.close()
             break
-
-        catchup_processor = None
-        is_catchup_layer = False
-        if not is_embeddings_module and layer_boundary_checkpoint is not None:
-            catchup_query = getattr(
-                layer_boundary_checkpoint, "is_catchup_layer", None
-            )
-            is_catchup_layer = callable(catchup_query) and bool(
-                catchup_query(model_layer_index)
-            )
-            if is_catchup_layer:
-                prepare_catchup = getattr(
-                    layer_boundary_checkpoint, "prepare_catchup_layer", None
-                )
-                if not callable(prepare_catchup):
-                    raise TypeError(
-                        "quantization layer-boundary catch-up has no "
-                        "prepare_catchup_layer() method"
-                    )
-                catchup_processor = prepare_catchup(
-                    model=looper.gptq_model,
-                    processors=looper.processors,
-                    layer_index=model_layer_index,
-                )
 
         if is_input_embeddings_module:
             layer_title = "Quantizing input embeddings"
@@ -703,8 +723,8 @@ def run_layer_stage(
         # Emit diagnostics even when live progress logs are disabled.
         _log_cuda_memory_diagnostics(log, layer_index if not is_lm_head_module else "lm_head")
 
-        should_quantize_layer = getattr(looper.gptq_model, "should_quantize_layer", None)
-        if callable(should_quantize_layer) and not should_quantize_layer(
+        should_quantize_layer = looper.gptq_model.should_quantize_layer
+        if not should_quantize_layer(
             module,
             layer_name,
             layer_index,
@@ -713,7 +733,21 @@ def run_layer_stage(
             # Excluded layers have no bundles and remain skipped on resume.
             continue
 
-        module = looper.gptq_model.pre_quantize(module)
+        # Capture the layer's pre-stage home before any stage code can move
+        # it. If the run is cancelled or fails mid-layer, the looper restores
+        # this placement instead of leaving the layer pinned on the compute
+        # device (issue #4546).
+        inflight_home = get_device(module)
+        if getattr(inflight_home, "type", None) == "meta":
+            inflight_home = CPU
+        # ``pre_quantize`` moves a CPU layer to the quantize device itself, so
+        # track the current object before that call as well as after it.
+        looper._track_inflight_layer(module, inflight_home)
+
+        module = looper.gptq_model.pre_quantize(
+            module, module_path=layer_name or None
+        )
+        looper._track_inflight_layer(module, inflight_home)
 
         embedding_module_name = None
         if is_input_embeddings_module:
@@ -725,50 +759,10 @@ def run_layer_stage(
         elif is_lm_head_module:
             layer_descriptor = looper.gptq_model.lm_head
         else:
-            model_type = looper.gptq_model.model.config.model_type
-            if model_type in MODULE_CONVERTER_MAP:
-                converter = MODULE_CONVERTER_MAP[model_type]
-                module = converter(module, looper.gptq_model.model.config)
-
-            needs_group_pristine = any(
-                callable(getattr(processor, "uses_grouped_optimization", None)) and processor.uses_grouped_optimization()
-                for processor in looper.processors
-            )
-            needs_pristine_group_clone = any(
-                _processor_needs_pristine_group_clone(processor)
-                for processor in looper.processors
-            )
+            needs_group_pristine = any(processor.uses_grouped_optimization() for processor in looper.processors)
+            needs_pristine_group_clone = any(processor.needs_pristine_layer_clone() for processor in looper.processors)
             if needs_group_pristine:
                 pristine_group_module = copy.deepcopy(module) if needs_pristine_group_clone else None
-
-            if is_catchup_layer:
-                # Restored routed experts are already packed and therefore do
-                # not appear in ``find_modules``.  Every remaining supported
-                # leaf is native source state (attention, router, shared
-                # expert, and so on) and must traverse the active FP8 decoder
-                # before this layer can be replayed.
-                catchup_layer_descriptor = layer_name or str(layer_index)
-                for relative_name, native_module in find_modules(module).items():
-                    full_name = (
-                        f"{catchup_layer_descriptor}.{relative_name}"
-                        if relative_name
-                        else catchup_layer_descriptor
-                    )
-                    named_native = NamedModule(
-                        native_module,
-                        name=relative_name,
-                        full_name=full_name,
-                        layer_index=layer_index,
-                    )
-                    prepared_native = looper._prepare_named_module_for_forward(
-                        named_module=named_native,
-                        fallback_device=normalize_device_like(
-                            looper.gptq_model.quantize_config.device
-                        )
-                        or CPU,
-                    )
-                    if not relative_name and prepared_native is not module:
-                        module = prepared_native
 
             replace_module_with_hooked_legacy(
                 module,
@@ -794,155 +788,11 @@ def run_layer_stage(
             name=embedding_module_name or (looper.gptq_model.lm_head if is_lm_head_module else ""),
         )
 
-        if is_catchup_layer:
-            # A legacy run can already have every projection in this layer
-            # durably packed even though it predates activation boundaries.
-            # Restore those exact checkpoint tensors, forward the packed layer
-            # once, and promote the resulting activation boundary.  Rebuilding
-            # Hessians here would be both wasteful and numerically unsafe.
-            processor = catchup_processor
-            processor.log_call_count = 0
-            processor.collect_memory_info(layer_index)
-            cache = processor.inputs_cache
-            branch_caches = getattr(cache, "branch_first_layer_inputs", None)
-            branch_cache, starts_branch = _branch_replay_cache(
-                branch_caches, model_layer_index
-            )
-            if branch_cache is not None:
-                # A catch-up replay of a later branch layer continues from the
-                # restored boundary; only the branch's first layer restarts
-                # from the captured inputs.  Every layer still takes its own
-                # branch's masks, positions and replay kwargs.
-                layer_inputs = (
-                    branch_cache.layer_inputs if starts_branch else cache.layer_inputs
-                )
-                layer_input_kwargs = branch_cache.layer_input_kwargs
-                position_ids = branch_cache.position_ids
-                attention_masks = branch_cache.attention_masks
-            else:
-                layer_inputs = cache.layer_inputs
-                layer_input_kwargs = cache.layer_input_kwargs
-                position_ids = cache.position_ids
-                attention_masks = cache.attention_masks
-            looper._prepare_layer_direct_state_for_forward(
-                module,
-                cur_layer_device,
-                projection_modules=full,
-            )
-            # Recovery must use the same forward topology as the original
-            # capture.  In particular, DeepSeek's router can make different
-            # low-bit decisions when a batch that was originally split over
-            # two GPUs is replayed serially on one GPU.  Let ForwardExecutor
-            # honor the run's immutable auto-forward-data-parallel policy.
-            layer_outputs = _replay_layer_outputs(
-                looper,
-                module=module,
-                processor=processor,
-                layer_inputs=layer_inputs,
-                layer_input_kwargs=layer_input_kwargs,
-                position_ids=position_ids,
-                attention_masks=attention_masks,
-                cur_layer_device=cur_layer_device,
-                is_lm_head_module=False,
-                shared_kv_cache_dict=shared_kv_cache_dict,
-                layer_index=layer_index,
-                layer_descriptor=layer_descriptor,
-                full=full,
-                log=log,
-                region_timer=region_timer,
-                replay_plan=None,
-                force_serial=False,
-            )
-            if not layer_outputs:
-                raise RuntimeError(
-                    f"packed catch-up produced no output for layer {layer_index}"
-                )
-
-            output_requirement = getattr(
-                looper.gptq_model, "quantization_layer_output_required", None
-            )
-            if callable(output_requirement) and output_requirement(
-                layer_index=layer_index,
-                layer_name=layer_name,
-                layer_count=layer_count,
-            ):
-                output_receiver = getattr(
-                    looper.gptq_model,
-                    "receive_quantization_layer_outputs",
-                    None,
-                )
-                if not callable(output_receiver):
-                    raise RuntimeError(
-                        "model requested quantization layer outputs without a receiver"
-                    )
-                output_receiver(
-                    layer_index=layer_index,
-                    layer_name=layer_name,
-                    layer_outputs=layer_outputs,
-                    layer_input_kwargs=layer_input_kwargs,
-                    position_ids=position_ids,
-                    attention_masks=attention_masks,
-                )
-
-            # Native source state was materialized only to execute this one
-            # recovery forward.  Rehome the complete materialized layer before
-            # packed leaves become disk-backed META shells again.  The generic
-            # ``post_quantize`` path is intentionally skipped: it is for float
-            # layers and rejects valid disk-offloaded EXL3 buffers.
-            module.to(device=CPU)
-            finalize_catchup = getattr(
-                layer_boundary_checkpoint, "finalize_catchup_layer", None
-            )
-            if not callable(finalize_catchup):
-                raise TypeError(
-                    "quantization layer-boundary catch-up has no "
-                    "finalize_catchup_layer() method"
-                )
-            finalize_catchup(
-                model=looper.gptq_model,
-                processor=processor,
-                layer_index=layer_index,
-            )
-            layers[layer_index] = module
-            processor.clear_cache_data()
-            processor.receive_layer_inputs(layer_outputs)
-            torch_sync()
-            looper._emit_layer_complete(
-                layer_idx=layer_index,
-                submodule_finalized=False,
-                raise_in_place=True,
-            )
-            looper._emit_layer_complete(
-                layer_idx=layer_index,
-                submodule_finalized=True,
-                raise_in_place=True,
-            )
-            commit_boundary = getattr(
-                layer_boundary_checkpoint, "commit_layer", None
-            )
-            if not callable(commit_boundary):
-                raise TypeError(
-                    "quantization layer-boundary checkpoint has no commit_layer() method"
-                )
-            commit_boundary(
-                model=looper.gptq_model,
-                processor=processor,
-                layer_index=layer_index,
-                layer_name=layer_descriptor,
-            )
-            if durable_progress_logs:
-                log.info(
-                    "StageLayer: packed catch-up boundary committed for layer=%s",
-                    layer_index,
-                )
-            continue
-
         for p_index, processor in enumerate(looper.processors):
             if looper.gptq_model.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
                 from ..nn_modules.qlinear.w4a_llama_replay import set_w4a_replay_enabled
-                from .native_processor import NativeProcessor
 
-                set_w4a_replay_enabled(module, not isinstance(processor, NativeProcessor))
+                set_w4a_replay_enabled(module, not getattr(processor, "native_capture", False))
             # Each processor contributes a quantization phase; walk them in
             # order so their caches and side effects line up with the pipeline.
             processor.log_call_count = 0  # reset
@@ -981,19 +831,16 @@ def run_layer_stage(
                 layer_input_kwargs = processor.inputs_cache.layer_input_kwargs
                 position_ids = processor.inputs_cache.position_ids
                 attention_masks = processor.inputs_cache.attention_masks
-            input_lifetime_diagnostic = getattr(
-                layer_inputs, "lifetime_diagnostic", None
-            )
-            if not callable(input_lifetime_diagnostic):
-                input_lifetime_diagnostic = TensorLifetimeDiagnostic(
-                    layer_inputs
-                ).lifetime_diagnostic
             if (is_output_embeddings_module or is_lm_head_module) and layer_inputs:
+                if not isinstance(layer_inputs, list):
+                    # The hook rewrites batches in place; a spilled cache
+                    # hands out fresh lists, so give it a resident copy.
+                    layer_inputs = [list(batch) for batch in layer_inputs]
                 layer_inputs = looper.gptq_model.lm_head_pre_quantize_generate_hook(layer_inputs)
             output_requirement = getattr(
                 looper.gptq_model, "quantization_layer_output_required", None
             )
-            model_output_required = (
+            output_required = (
                 not is_lm_head_module
                 and p_index == len(looper.processors) - 1
                 and callable(output_requirement)
@@ -1003,12 +850,6 @@ def run_layer_stage(
                     layer_count=layer_count,
                 )
             )
-            boundary_output_required = (
-                not is_lm_head_module
-                and p_index == len(looper.processors) - 1
-                and layer_boundary_checkpoint is not None
-            )
-            output_required = model_output_required or boundary_output_required
 
             processed_subset: Dict[str, NamedModule] = {}
             last_subset_plan: Optional[SubsetPlan] = None
@@ -1055,6 +896,7 @@ def run_layer_stage(
                 )
                 if live_endpoint is not None and live_endpoint is not module:
                     module = live_endpoint
+                    looper._track_inflight_layer(module, inflight_home)
                     if is_lm_head_module:
                         full = find_modules(module, name=looper.gptq_model.lm_head)
                     cur_layer_device = get_device(module)
@@ -1082,12 +924,15 @@ def run_layer_stage(
                 attention_masks=attention_masks,
                 cur_layer_device=cur_layer_device,
                 is_lm_head_module=is_lm_head_module,
+                is_embeddings_module=is_embeddings_module,
+                is_input_embeddings_module=is_input_embeddings_module,
                 shared_kv_cache_dict=shared_kv_cache_dict,
                 layer_index=layer_index,
                 layer_descriptor=layer_descriptor,
                 full=full,
                 log=log,
                 region_timer=region_timer,
+                starts_branch=starts_branch,
             )
             pristine_group_module = None
 
@@ -1096,11 +941,47 @@ def run_layer_stage(
                 if planned_step is not None
                 else progress_index == len(pb) - 1
             )
+            # Subset steps need a single-processor chain (CheckpointExtension).
+            layer_subset_steps = subset_steps.get(model_layer_index, [])
+            published_groups = 0
+
+            def publish_subset_steps(through_group):
+                # Empty groups have no plan; their steps pass with the next one.
+                nonlocal published_groups
+                pending = {named.full_name: named for named in processed_subset.values()}
+                for step, committed in layer_subset_steps[published_groups:through_group + 1]:
+                    if not committed:
+                        extensions.publish(step, pending=pending)
+                published_groups = through_group + 1
+
             for subset_plan in subset_plans:
+                if layer_subset_steps and layer_subset_steps[subset_plan.group_index][1]:
+                    # Committed before this run: install the stored results
+                    # instead of replaying the subset forward and process().
+                    restored = extensions.module_results
+                    for named in subset_plan.modules.values():
+                        result = restored.restored_result(named.full_name)
+                        if result is None:
+                            raise RuntimeError(
+                                f"resumed subset has no stored result for `{named.full_name}`"
+                            )
+                        # Same placement (memoized per module) and dense source
+                        # as the interrupted run's process() saw.
+                        looper._prepare_named_module_for_quantization(
+                            processor=processor,
+                            named_module=named,
+                            fallback_device=cur_layer_device,
+                        )
+                        named.state.pop("auto_dtype_cast_was_applied", False)
+                        processor.load_module_result_state_dict(named, result)
+                    processed_subset.update(subset_plan.modules)
+                    previous_subset_processed = subset_plan.modules
+                    last_subset_plan = subset_plan
+                    continue
                 # Process the layer in smaller subsets so attention groups or
                 # MoE experts can be quantized independently within a layer.
                 if DEBUG_ON and log.isEnabledFor(logging.DEBUG):
-                    if isinstance(processor, (AWQProcessor, ParoQuantProcessor)):
+                    if getattr(processor, "uses_awq_layer_modules", False):
                         log.debug(
                             "StageLayer[%s]: layer=%s subset=%s/%s size=%s names=%s",
                             processor.name(),
@@ -1157,6 +1038,8 @@ def run_layer_stage(
                 # its first complete subset. The extracted local owns the
                 # inputs for exactly as long as this layer still needs them.
                 del subset_result
+                if layer_subset_steps:
+                    publish_subset_steps(subset_plan.group_index)
                 if durable_progress_logs:
                     log.info(
                         "StageLayer: layer=%s processor=%s subset=%s/%s complete modules=%s",
@@ -1166,6 +1049,9 @@ def run_layer_stage(
                         subset_plan.subset_total,
                         len(subset_plan.modules),
                     )
+
+            if layer_subset_steps:
+                publish_subset_steps(len(layer_subset_steps) - 1)
 
             layer_outputs: List[List[torch.Tensor]] = []
             replay_plan = last_subset_plan
@@ -1185,27 +1071,12 @@ def run_layer_stage(
                 )
                 if live_endpoint is not None and live_endpoint is not module:
                     module = live_endpoint
+                    looper._track_inflight_layer(module, inflight_home)
                     cur_layer_device = get_device(module)
                     if getattr(cur_layer_device, "type", None) == "meta":
                         cur_layer_device = normalize_device_like(
                             looper.gptq_model.quantize_config.device
                         ) or CPU
-
-            # A processor may need one layer-wide decision after all individual
-            # modules have finished but before the only authoritative replay.
-            # Inline EXL3 mixed-bitrate selection uses this boundary to replace
-            # its highest-risk base-tier projections with the adjacent higher
-            # tier before activations propagate into the next decoder layer.
-            prepare_layer_replay = getattr(processor, "prepare_layer_replay", None)
-            if callable(prepare_layer_replay):
-                prepare_layer_replay(
-                    model=looper.gptq_model,
-                    layer_module=module,
-                    layer_index=layer_index,
-                    layer_count=layer_count,
-                    processed_modules=processed_subset,
-                    is_lm_head_module=is_lm_head_module,
-                )
 
             # When dynamic exclusions remove every tracked module from a layer,
             # no subset stage runs, so nothing materializes that layer's
@@ -1230,6 +1101,7 @@ def run_layer_stage(
                     module,
                     cur_layer_device,
                     projection_modules=full,
+                    module_path=layer_descriptor,
                 )
                 for relative_name, native_module in full.items():
                     if isinstance(native_module, NamedModule):
@@ -1298,7 +1170,7 @@ def run_layer_stage(
                     replay_plan=replay_plan,
                 )
 
-            if model_output_required:
+            if output_required:
                 if not layer_outputs:
                     raise RuntimeError(
                         "model-specific quantization layer output consumer received "
@@ -1324,22 +1196,21 @@ def run_layer_stage(
             if p_index == len(looper.processors) - 1:
                 torch_sync()
 
-                prepare_layer_post_quantize = getattr(
-                    processor, "prepare_layer_post_quantize", None
+                processor.prepare_layer_post_quantize(
+                    model=looper.gptq_model,
+                    layer_module=module,
+                    layer_index=layer_index,
+                    processed_modules=processed_subset,
+                    is_lm_head_module=is_embeddings_module,
                 )
-                if callable(prepare_layer_post_quantize):
-                    prepare_layer_post_quantize(
-                        model=looper.gptq_model,
-                        layer_module=module,
-                        layer_index=layer_index,
-                        processed_modules=processed_subset,
-                        is_lm_head_module=is_embeddings_module,
-                    )
 
                 if is_embeddings_module:
                     looper.gptq_model.post_quantize(module)
                 else:
                     layers[layer_index] = looper.gptq_model.post_quantize(module)
+                # The success path has returned the layer to CPU; a later
+                # unrelated failure must not try to restore it again.
+                looper._clear_inflight_layer()
 
                 for finalized in processed_subset.values():
                     # Reset finalized modules to CPU to guarantee deterministic
@@ -1409,8 +1280,8 @@ def run_layer_stage(
                             process.submodule_finalize(module, looper.gptq_model)
 
                         # Disk offload (lifecycle TODO note preserved)
-                        if isinstance(process, (GPTQProcessor, QQQProcessor, AWQProcessor, ParoQuantProcessor)):
-                            quant_config = getattr(looper.gptq_model, "quantize_config", None)
+                        if getattr(process, "offloads_finalized_modules", False):
+                            quant_config = looper.gptq_model.quantize_config
                             if quant_config and getattr(quant_config, "offload_to_disk", False):
                                 offload_path = getattr(quant_config, "offload_to_disk_path", None)
                                 if offload_path:
@@ -1430,6 +1301,7 @@ def run_layer_stage(
                                             offload_to_disk(
                                                 model=looper.gptq_model.model,
                                                 module=target_module,
+                                                module_name=module_full_name,
                                                 disk_path=offload_path,
                                                 # The on-disk bundle is the only record a
                                                 # resumed run can restore from, so never
@@ -1485,12 +1357,6 @@ def run_layer_stage(
                     raise_in_place=True,
                 )
 
-                # A layer is only a durable resume point when every finalize
-                # task completed. The async branch has no checkpoint (see
-                # ``_should_drain_finalize_futures_synchronously``), so it
-                # cannot gate a boundary commit here.
-                finalize_ok = True
-
                 if finalize_futures_snapshot:
                     known_layers = sorted(
                         {
@@ -1525,13 +1391,7 @@ def run_layer_stage(
                     finalize_count_local,
                     layer_idx_for_callback,
                 ):
-                    """Consumes finalize futures, updating progress and surfacing errors.
-
-                    Returns True only if every future completed successfully —
-                    callers must not treat the layer as a durable resume point
-                    otherwise (a failed future means some module was never
-                    packed/offloaded even though the loop-stop is deferred).
-                    """
+                    """Consumes finalize futures, updating progress and surfacing errors."""
 
                     completed_local = 0
                     try:
@@ -1543,7 +1403,7 @@ def run_layer_stage(
                             except BaseException as exc:
                                 log.exception("Submodule finalize task raised an exception")
                                 looper._request_loop_stop(exc)
-                                return False
+                                return
 
                             if isinstance(result, finalize_progress_cls):
                                 module_label = result.module_label
@@ -1572,7 +1432,10 @@ def run_layer_stage(
                             submodule_finalized=True,
                             raise_in_place=False,
                         )
-                    return True
+                        # Finalization (packing + disk offload) has released the
+                        # layer's host temporaries; return them to the OS before
+                        # the next layer allocates its own (#4990).
+                        _trim_host_heap_after_layer()
 
                 if finalize_futures_snapshot:
                     drain_sync = _should_drain_finalize_futures_synchronously(
@@ -1589,7 +1452,7 @@ def run_layer_stage(
                     if drain_sync:
                         # Synchronous: wait for all finalization to complete before proceeding to next layer
                         # This ensures all packing and writing tasks are done
-                        finalize_ok = _drain_finalize_futures(
+                        _drain_finalize_futures(
                             [future for future, *_ in finalize_futures_snapshot],
                             finalize_pb,
                             finalize_count,
@@ -1628,51 +1491,18 @@ def run_layer_stage(
                         submodule_finalized=True,
                         raise_in_place=True,
                     )
+                    # No finalize tasks, but the layer's own capture/quantize
+                    # temporaries were freed; trim at the same boundary.
+                    _trim_host_heap_after_layer()
                     if durable_progress_logs:
                         log.info(
                             "StageLayer: layer=%s complete (no finalize tasks)",
                             layer_index if not is_lm_head_module else "lm_head",
                         )
 
-                if (
-                    layer_boundary_checkpoint is not None
-                    and not is_embeddings_module
-                    and not finalize_ok
-                ):
-                    # `_drain_finalize_futures` already requested the loop stop
-                    # with the original failure. Do not publish a boundary that
-                    # claims modules were packed/offloaded when they were not.
-                    log.warning(
-                        "StageLayer: layer=%s finalize incomplete; "
-                        "skipping durable boundary commit",
-                        layer_index,
-                    )
-
-                if (
-                    layer_boundary_checkpoint is not None
-                    and not is_embeddings_module
-                    and finalize_ok
-                ):
-                    if callable(input_lifetime_diagnostic):
-                        log.info(
-                            "StageLayer: input lifetime diagnostic layer=%s result=%s",
-                            layer_index,
-                            input_lifetime_diagnostic(),
-                        )
-                    commit_boundary = getattr(
-                        layer_boundary_checkpoint, "commit_layer", None
-                    )
-                    if not callable(commit_boundary):
-                        raise TypeError(
-                            "quantization layer-boundary checkpoint has no "
-                            "commit_layer() method"
-                        )
-                    commit_boundary(
-                        model=looper.gptq_model,
-                        processor=processor,
-                        layer_index=layer_index,
-                        layer_name=layer_descriptor,
-                    )
+        # Resume and durable commits belong to extensions. ``on_boundary``
+        # quiesces these finalizers, so a failed finalizer re-raises there and
+        # the step is never committed.
         if extensions:
             if planned_step is not None:
                 # Publish the planner's own step object so observers and the

@@ -25,12 +25,15 @@ from ...utils.swordfish import (
     check_swordfish_supports_shape,
     query_swordfish_supported_group_sizes,
     query_swordfish_supported_quant_types,
+    swordfish_dequant_dense,
     swordfish_extension_available,
     swordfish_extension_error,
     swordfish_mm,
     swordfish_prepack_B,
     swordfish_runtime_error,
 )
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import linear_wide_bias
 
 
 log = setup_logger()
@@ -40,6 +43,43 @@ SWORDFISH_ROCM_UNSUPPORTED = (
     "GEMM for NVIDIA tensor cores and has no HIP port. "
     "Use BACKEND.GPTQ_TORCH / AWQ_GEMM_TRITON (or AUTO) on ROCm."
 )
+
+
+def _wide_bias_linear(
+    x: torch.Tensor,
+    qweight: torch.Tensor,
+    group_scales: torch.Tensor,
+    group_zeros: Optional[torch.Tensor],
+    bias: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    in_features: int,
+    out_features: int,
+) -> torch.Tensor:
+    """Add the checkpoint bias to the complete FP32 reduction, once.
+
+    The Swordfish GEMM has no bias epilogue and stores its result in the
+    activation dtype. Reconstructing the weight for this call is the only
+    supported wide path: ``linear_wide_bias`` keeps the product and the stored
+    bias in FP32 and rounds exactly once. The dense weight is call-local; no
+    state is retained after the forward.
+    """
+
+    weight = swordfish_dequant_dense(
+        b_packed=qweight,
+        group_scales=group_scales,
+        group_zps=group_zeros,
+        num_bits=bits,
+        group_size=group_size,
+        size_k=in_features,
+        size_n=out_features,
+        transpose=False,
+    )
+    # ``linear_wide_bias`` expects an ``[out_features, in_features]`` operand;
+    # the dequantizer returns the checkpoint ``[in_features, out_features]``
+    # orientation.
+    return linear_wide_bias(x, weight.t(), bias)
 
 
 class SwordfishLinear(GPTQQuantLinear):
@@ -69,6 +109,11 @@ class SwordfishLinear(GPTQQuantLinear):
     REQUIRES_FORMAT_V2 = True
 
     QUANT_TYPE = "swordfish"
+
+    # Swordfish's custom op has no fake/meta kernel, and the runtime only
+    # targets sm100/sm103/sm110 (this GB10 is sm_121); dynamo cannot trace it.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
 
     TYPE_MAP = {
         (4, True): scalar_types.uint4b8,
@@ -182,8 +227,8 @@ class SwordfishLinear(GPTQQuantLinear):
         return True, None
 
     @classmethod
-    def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        ok, err = super().validate(**args)
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
         if not ok:
             return ok, err
 
@@ -246,7 +291,7 @@ class SwordfishLinear(GPTQQuantLinear):
 
         perm = None
         if self.desc_act:
-            perm = torch.argsort(self.g_idx).to(torch.int32)
+            perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
             # g_idx is not needed at runtime once the permutation is folded
             # into the packed weight.
             replace_parameter(
@@ -315,7 +360,9 @@ class SwordfishLinear(GPTQQuantLinear):
             self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
         if self.bias is not None:
-            self.bias = self.bias.to(device=device, dtype=self.compute_dtype)
+            # ``bias`` is checkpoint state: keep its stored width and values.
+            # The forward uses a wide epilogue instead of narrowing it here.
+            self.bias = self.bias.to(device=device)
 
         super().post_init()
         # ``qweight`` is Swordfish-prepacked and ``qzeros`` is a float offset
@@ -358,21 +405,31 @@ class SwordfishLinear(GPTQQuantLinear):
         # Swordfish expects -1 for channelwise/per-output-channel; the base
         # class stores that as in_features for its own shape bookkeeping.
         kernel_group_size = -1 if self.requested_group_size == -1 else self.group_size
-        output = swordfish_mm(
-            a=input_2d,
-            b_packed=self.qweight,
-            group_scales=group_scales,
-            group_size=kernel_group_size,
-            size_k=self.in_features,
-            size_n=self.out_features,
-            group_zps=group_zeros,
-            num_bits=self.bits,
-            dense_m_override=self.kernel.swordfish_dense_m,
-            deterministic=self.kernel.swordfish_deterministic,
-        )
-
         if self.bias is not None:
-            output.add_(self.bias.to(dtype=output.dtype))
+            output = _wide_bias_linear(
+                input_2d,
+                self.qweight,
+                group_scales,
+                group_zeros,
+                self.bias,
+                bits=self.bits,
+                group_size=kernel_group_size,
+                in_features=self.in_features,
+                out_features=self.out_features,
+            )
+        else:
+            output = swordfish_mm(
+                a=input_2d,
+                b_packed=self.qweight,
+                group_scales=group_scales,
+                group_size=kernel_group_size,
+                size_k=self.in_features,
+                size_n=self.out_features,
+                group_zps=group_zeros,
+                num_bits=self.bits,
+                dense_m_override=self.kernel.swordfish_dense_m,
+                deterministic=self.kernel.swordfish_deterministic,
+            )
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
         if self.adapter is not None:
@@ -447,6 +504,11 @@ class AwqSwordfishLinear(AWQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "awq_swordfish"
+
+    # Same Swordfish custom op as SwordfishLinear: no fake/meta kernel, and
+    # this GB10 (sm_121) is outside its sm100/sm103/sm110 targets.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
 
     TYPE_MAP = {
         (4, True): scalar_types.uint4b8,
@@ -549,8 +611,8 @@ class AwqSwordfishLinear(AWQuantLinear):
         return True, None
 
     @classmethod
-    def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        ok, err = super().validate(**args)
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
         if not ok:
             return ok, err
 
@@ -704,7 +766,9 @@ class AwqSwordfishLinear(AWQuantLinear):
         self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
         if self.bias is not None:
-            self.bias = self.bias.to(device=device, dtype=self.compute_dtype)
+            # ``bias`` is checkpoint state: keep its stored width and values.
+            # The forward uses a wide epilogue instead of narrowing it here.
+            self.bias = self.bias.to(device=device)
 
         super().post_init()
         self._native_shuffled = True
@@ -731,21 +795,31 @@ class AwqSwordfishLinear(AWQuantLinear):
             group_zeros = group_zeros.to(dtype=input_2d.dtype)
 
         kernel_group_size = -1 if self.requested_group_size == -1 else self.group_size
-        output = swordfish_mm(
-            a=input_2d,
-            b_packed=self.qweight,
-            group_scales=group_scales,
-            group_size=kernel_group_size,
-            size_k=self.in_features,
-            size_n=self.out_features,
-            group_zps=group_zeros,
-            num_bits=self.bits,
-            dense_m_override=self.kernel.swordfish_dense_m,
-            deterministic=self.kernel.swordfish_deterministic,
-        )
-
         if self.bias is not None:
-            output.add_(self.bias.to(dtype=output.dtype))
+            output = _wide_bias_linear(
+                input_2d,
+                self.qweight,
+                group_scales,
+                group_zeros,
+                self.bias,
+                bits=self.bits,
+                group_size=kernel_group_size,
+                in_features=self.in_features,
+                out_features=self.out_features,
+            )
+        else:
+            output = swordfish_mm(
+                a=input_2d,
+                b_packed=self.qweight,
+                group_scales=group_scales,
+                group_size=kernel_group_size,
+                size_k=self.in_features,
+                size_n=self.out_features,
+                group_zps=group_zeros,
+                num_bits=self.bits,
+                dense_m_override=self.kernel.swordfish_dense_m,
+                deterministic=self.kernel.swordfish_deterministic,
+            )
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
         if self.adapter is not None:

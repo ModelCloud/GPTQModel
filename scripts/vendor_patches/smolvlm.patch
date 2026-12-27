@@ -1,0 +1,131 @@
+--- a/smolvlm/configuration_smolvlm.py
++++ b/smolvlm/configuration_smolvlm.py
+@@ -18,9 +18,9 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring, logging
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
++from ..auto import NativeConfig
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -28,7 +28,7 @@
+ 
+ @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
+ @strict
+-class SmolVLMVisionConfig(ConfigBase):
++class SmolVLMVisionConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -64,7 +64,7 @@
+ 
+ @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
+ @strict
+-class SmolVLMConfig(ConfigBase):
++class SmolVLMConfig(ModelingConfig):
+     r"""
+     scale_factor (`int`, *optional*, defaults to 2):
+         The scale factor for the image encoder.
+@@ -82,7 +82,7 @@
+ 
+     model_type = "smolvlm"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama", init_kwargs={"rms_norm_eps": 1e-5}),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama", init_kwargs={"rms_norm_eps": 1e-5}),
+         "vision_config": SmolVLMVisionConfig,
+     }
+ 
+--- a/smolvlm/image_processing_pil_smolvlm.py
++++ b/smolvlm/image_processing_pil_smolvlm.py
+@@ -23,16 +23,13 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+ from ...runtime import PaddingMode, pad
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-    make_nested_list_of_images,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class SmolVLMImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/smolvlm/image_processing_smolvlm.py
++++ b/smolvlm/image_processing_smolvlm.py
+@@ -25,16 +25,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-    make_nested_list_of_images,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class SmolVLMImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/smolvlm/processing_smolvlm.py
++++ b/smolvlm/processing_smolvlm.py
+@@ -20,8 +20,11 @@
+ from datetime import timedelta
+ 
+ from ...runtime import make_nested_list_of_images
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, is_num2words_available, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import is_num2words_available
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/smolvlm/video_processing_smolvlm.py
++++ b/smolvlm/video_processing_smolvlm.py
+@@ -20,9 +20,15 @@
+ from torch.nn import functional as F
+ 
+ from ...runtime import BatchFeature, get_size_dict
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import is_torchvision_available
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

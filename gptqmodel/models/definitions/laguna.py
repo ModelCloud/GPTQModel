@@ -5,10 +5,16 @@
 
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class LagunaQModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
     # Laguna has a dense first MLP layer and sparse MoE layers after that.
     fusable = FusableConfig("laguna").merge(LlamaFusableConfig(), profiles=("qkv",))
 
@@ -29,24 +35,24 @@ class LagunaQModel(BaseQModel):
             "self_attn": (
                 "q_norm:!",
                 "k_norm:!",
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
+                "q:0",
+                "k:0",
+                "v:0",
                 "g_proj:!",
-                "o_proj:1",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Native Transformers uses the plural name, while Laguna S 2.1's
                 # custom model code keeps the checkpoint's singular name.
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "shared_expert": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "gate": ("gate:!",),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
+                "shared_expert": ("gate:0", "up:0", "down:1"),
+                "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 # Dense fallback used by Laguna's first decoder block.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

@@ -3,17 +3,33 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from ..base import BaseQModel
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
+from .granitemoe import (
+    GRANITE_MOE_CHECKPOINT_ALIASES,
+    granite_moe_key_for_load,
+    granite_moe_key_for_save,
+)
 
 
 class GraniteMoeSWAQModel(BaseQModel):
     """Quantization definition for the sparse Granite MoE SWA decoder.
 
     The upstream checkpoint stores every routed expert as packed
-    ``gate_up_proj``/``down_proj`` tensors. Defuser exposes those as numbered
-    ``gate_proj``/``up_proj``/``down_proj`` Linear modules before GPT-QModel
+    ``gate_up_proj``/``down`` tensors. Defuser exposes those as numbered
+    ``gate``/``up``/``down`` Linear modules before GPT-QModel
     walks the tree, and the shared expert MLP stays a plain SwiGLU block.
     """
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=granite_moe_key_for_load,
+    )
+    checkpoint_key_for_load = staticmethod(granite_moe_key_for_load)
+    checkpoint_key_for_save = staticmethod(granite_moe_key_for_save)
+    lazy_checkpoint_aliases = GRANITE_MOE_CHECKPOINT_ALIASES
+    published_moe_router_name = "router"
 
     # Per-layer sliding-window dispatch and post-attention sink scaling are not
     # modeled by the current fused qkv/gate_up executor.
@@ -32,17 +48,16 @@ class GraniteMoeSWAQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             # Exclude the direct sink parameter, while quantizing the linears.
-            "self_attn:!": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "block_sparse_moe:moe:?": {
+            "mlp:moe:?": {
                 "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0:in=normalized", "up_proj:0:in=normalized", "down_proj:1"),
+                    "#": ("gate:0:in=normalized", "up:0:in=normalized", "down:1"),
                 },
             },
-            "shared_mlp": ("input_linear:0:in=normalized", "output_linear:1"),
+            "shared_experts": ("input_linear:0:in=normalized", "output_linear:1"),
         },
     ]
-
 
 __all__ = ["GraniteMoeSWAQModel"]

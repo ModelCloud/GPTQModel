@@ -24,10 +24,33 @@ from __future__ import annotations
 import struct
 import sys
 
+import pytest
 import torch
 
 
 _MOD = "gptqmodel.nn_modules.exllamav3_torch"
+
+
+@pytest.fixture(autouse=True)
+def _restore_module():
+    """Keep one ``ExllamaV3TorchLinear`` class object per process.
+
+    ``_drop_module`` deliberately re-runs the module body to exercise its
+    import-time code, which defines a second class. Modules that imported the
+    original class (``gptqmodel.models.loader``/``base``) keep that first
+    identity, so leaving the re-imported module in ``sys.modules`` makes a
+    later ``isinstance`` against a fresh import fail. Restore the original
+    entry so this module's import-order probe does not leak into other tests.
+    """
+
+    original = sys.modules.get(_MOD)
+    try:
+        yield
+    finally:
+        if original is None:
+            sys.modules.pop(_MOD, None)
+        else:
+            sys.modules[_MOD] = original
 
 
 def _drop_module():

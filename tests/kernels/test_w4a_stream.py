@@ -189,13 +189,13 @@ def test_rotated_prepacked_input_is_reencoded_before_gemm(monkeypatch, mode, ker
 def test_activation_carrier_moves_as_a_single_operand():
     """Placement hooks must be able to re-home the carrier as one operand.
 
-    ``accelerate.utils.send_to_device`` only relocates arguments that expose
+    ``send_to_device`` only relocates arguments that expose
     ``to``. A checkpoint sharded over several devices hands this operand to the
     next device's layer, so the carrier has to follow the module placement the
     way a plain tensor does; otherwise the next RMSNorm multiplies a cuda:0
     activation by a cuda:1 weight.
     """
-    from accelerate.utils import send_to_device
+    from gptqmodel.weight_loader import send_to_device
 
     generator = torch.Generator(device="cuda").manual_seed(909)
     x = torch.randn((3, 128), device="cuda", dtype=torch.bfloat16, generator=generator)
@@ -290,3 +290,35 @@ def test_pre_rotated_carrier_is_consumed_without_second_rounding(monkeypatch, mo
     torch.testing.assert_close(
         actual.float(), expected.float(), rtol=2e-3, atol=2e-3
     )
+
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))])
+@torch.inference_mode()
+def test_w4a_replay_linear_preserves_fp32_carrier_under_autocast(device):
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.nn_modules.qlinear.w4a_llama_replay import install_w4a_llama_replay, round_w4a_replay_operand
+    from gptqmodel.quantization.config import QuantizeConfig
+
+    config = LlamaConfig(vocab_size=32, hidden_size=128, intermediate_size=256,
+                         num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=4)
+    model = LlamaForCausalLM(config).eval().to(device=device, dtype=torch.bfloat16)
+    query = model.model.layers[0].self_attn.q
+    query.weight.zero_()
+    query.weight[:, 0] = 1
+    query.weight[:, 1] = -1.25
+    install_w4a_llama_replay(model, QuantizeConfig(
+        bits=4, group_size=128, sym=True, desc_act=False, activation={"mode": "w4afp8"},
+    ))
+    inputs = torch.zeros(1, 128, dtype=torch.float32, device=device)
+    inputs[0, :3] = torch.tensor([1.256, 1.004, 448 * 1.004], device=device)
+    carrier = round_w4a_replay_operand(inputs, "w4afp8")
+    oracle = (carrier.double()[:, :1] - 1.25 * carrier.double()[:, 1:2]).to(torch.bfloat16)
+    baseline = query(carrier)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        actual = query(carrier)
+
+    assert carrier.dtype == torch.float32
+    assert baseline.dtype == actual.dtype == torch.bfloat16
+    torch.testing.assert_close(baseline, oracle.expand_as(baseline), rtol=0, atol=1e-6)
+    torch.testing.assert_close(actual, oracle.expand_as(actual), rtol=0, atol=1e-6)

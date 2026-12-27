@@ -10,6 +10,7 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 
+import pytest  # noqa: E402
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
@@ -29,9 +30,11 @@ class TestsQ4Torch(ModelTest):
         ]
     )
     def test_generation_desc_act_true(self, dtype, device):
+        if device == "cuda" and not torch.cuda.is_available():
+            pytest.skip("CUDA is unavailable")
         revision = "desc_act_true"
 
-        qmodel = GPTQModel.from_quantized(
+        qmodel = GPTQModel.load(
             self.model_id,
             revision=revision,
             device=device,
@@ -54,7 +57,9 @@ class TestsQ4Torch(ModelTest):
         ]
     )
     def test_generation_desc_act_false(self, dtype, device):
-        qmodel = GPTQModel.from_quantized(
+        if device == "cuda" and not torch.cuda.is_available():
+            pytest.skip("CUDA is unavailable")
+        qmodel = GPTQModel.load(
             self.model_id,
             device=device,
             backend=BACKEND.TORCH,

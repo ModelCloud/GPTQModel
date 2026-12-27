@@ -25,6 +25,7 @@ from gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq import TorchAtenAwqLinea
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
+from gptqmodel.quantization import FORMAT
 
 
 def test_quant_linear_hierarchy_splits_grouped_and_weight_only_kernels():
@@ -320,3 +321,58 @@ def test_gptq_quant_linear_buffer_shapes_for_non_word_aligned_out_features():
         missing, unexpected = layer.load_state_dict(state, strict=False)
         assert not missing
         assert not unexpected
+
+
+def test_gptq_quant_linear_loads_legacy_floor_width_qzeros():
+    """Issue #6178: a pre-#2983 floor-width qzeros must pad to the current width."""
+
+    layer = TorchLinear(
+        bits=4,
+        group_size=32,
+        sym=True,
+        desc_act=False,
+        in_features=32,
+        out_features=48,
+        bias=False,
+        format=FORMAT.GPTQ,
+    )
+    # 48 // 32 * 4 = 4 legacy words; ceil(48 * 4 / 32) = 6 current words.
+    state = {
+        "qweight": torch.zeros((4, 48), dtype=torch.int32),
+        "qzeros": torch.full((1, 4), 0x77777777, dtype=torch.int32),
+        "scales": torch.zeros((1, 48), dtype=torch.float16),
+        "g_idx": torch.tensor([i // 32 for i in range(32)], dtype=torch.int32),
+    }
+
+    missing, unexpected = layer.load_state_dict(state, strict=False)
+
+    assert not missing
+    assert not unexpected
+    assert tuple(layer.qzeros.shape) == (1, 6)
+    # The v1 checkpoint is converted to the v2 runtime layout after padding.
+    assert torch.equal(
+        layer.qzeros,
+        torch.full((1, 6), -2004318072, dtype=torch.int32),
+    )
+
+
+def test_gptq_quant_linear_rejects_legacy_floor_width_asymmetric_qzeros():
+    layer = TorchLinear(
+        bits=4,
+        group_size=32,
+        sym=False,
+        desc_act=False,
+        in_features=32,
+        out_features=48,
+        bias=False,
+        format=FORMAT.GPTQ,
+    )
+    state = {
+        "qweight": torch.zeros((4, 48), dtype=torch.int32),
+        "qzeros": torch.full((1, 4), 0x77777777, dtype=torch.int32),
+        "scales": torch.zeros((1, 48), dtype=torch.float16),
+        "g_idx": torch.tensor([i // 32 for i in range(32)], dtype=torch.int32),
+    }
+
+    with pytest.raises(ValueError, match="legacy pre-#2983 GPTQ qzeros layout"):
+        layer.load_state_dict(state, strict=False)

@@ -14,16 +14,25 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence
 import torch
 
 from .. import DEVICE_THREAD_POOL
-from ..looper.input_cache import InputCache
+from ..looper.input_cache import CapturedAttentionMasks, InputCache, spill_writer
 from ..nn_modules.hooked_linear import StopForward
 from ..quantization.config import QuantizeEmbed
 from ..utils.ctx import ctx
 from ..utils.device import get_device
+from ..utils.inspect import bound_forward_argument
 from ..utils.linalg_warmup import await_torch_linear_prewarm
 from ..utils.logger import setup_logger
-from ..utils.looper_helpers import device_ctx, normalize_device_like, select_forward_devices
+from ..utils.looper_helpers import (
+    copy_capture_example,
+    device_ctx,
+    normalize_device_like,
+    normalize_replay_keep_mask,
+    select_forward_devices,
+)
 from ..utils.model import get_module, get_module_by_name_prefix, move_to, nested_move_to
+from ..utils.tied_weights import retie_tied_weights
 from ..utils.torch import CPU, META
+from ..weight_loader.hooks import resident_execution_device
 
 
 if TYPE_CHECKING:  # pragma: no cover - import for typing only
@@ -35,6 +44,38 @@ _VISION_INPUT_KEYS = frozenset(("pixel_values", "images"))
 
 def _has_vision_inputs(example: Dict[str, Any]) -> bool:
     return any(key in example for key in _VISION_INPUT_KEYS)
+
+
+def _assert_parallel_batch_capture(
+    *,
+    context: str,
+    layer_inputs: Sequence[Any],
+    attention_masks: Sequence[Any],
+    position_ids: Sequence[Any],
+    layer_input_kwargs: Sequence[Any],
+) -> None:
+    """Reject a capture whose per-batch metadata lists lost a slot.
+
+    Replay addresses every list with the calibration batch index, so a capture
+    path that appends one list conditionally shifts the remaining entries onto
+    the wrong batches (or runs off the end) instead of failing where the
+    mistake was made. A batch whose first decoder layer received no
+    ``position_ids`` must store ``None`` in its slot, not skip the slot
+    (#6355); check the invariant where the cache is built.
+    """
+
+    expected = len(layer_inputs)
+    for name, values in (
+        ("attention_masks", attention_masks),
+        ("position_ids", position_ids),
+        ("layer_input_kwargs", layer_input_kwargs),
+    ):
+        if len(values) != expected:
+            raise RuntimeError(
+                f"{context}: captured {name} has {len(values)} entries for "
+                f"{expected} calibration batches; per-batch capture lists "
+                "must stay parallel to layer_inputs"
+            )
 
 
 def _forward_dtype(model: torch.nn.Module) -> Optional[torch.dtype]:
@@ -79,15 +120,14 @@ class StageInputsCapture:
         self.logger = logger or setup_logger()
 
     def _materialize_modules_with_direct_meta_tensors(self, device: torch.device) -> None:
-        get_modules = getattr(self.gptq_model, "get_modules_with_direct_meta_tensors", None)
-        if not callable(get_modules):
-            return
+        get_modules = self.gptq_model.get_modules_with_direct_meta_tensors
         for module_name in get_modules(self.gptq_model.model):
             module = get_module(self.gptq_model.model, module_name)
             if isinstance(module, torch.nn.Module):
                 self.gptq_model.shell_direct_meta_materialize(
                     target_submodule=module,
                     device=device,
+                    module_path=module_name,
                 )
 
     def _resolve_forward_device(
@@ -126,15 +166,14 @@ class StageInputsCapture:
         from the dense ``nn.Linear`` shell shape.
         """
 
-        active_decoder = getattr(self.gptq_model, "_active_auto_module_decoder_config", None)
-        if not callable(active_decoder) or active_decoder() is None:
+        if self.gptq_model._active_auto_module_decoder_config() is None:
             return False
 
-        turtle_model = getattr(self.gptq_model, "turtle_model", None)
-        get_tensors = getattr(turtle_model, "checkpoint_tensors_for_submodule", None)
-        decoder_format = getattr(self.gptq_model, "_decoder_weight_format", None)
-        if not callable(get_tensors) or not callable(decoder_format):
+        checkpoint_source = self.gptq_model.checkpoint_source
+        get_tensors = getattr(checkpoint_source, "checkpoint_tensors_for_submodule", None)
+        if not callable(get_tensors):
             return False
+        decoder_format = self.gptq_model._decoder_weight_format
 
         for submodule_name, submodule in layer.named_modules():
             if not hasattr(submodule, "weight"):
@@ -163,18 +202,24 @@ class StageInputsCapture:
         use_cache: bool,
         embed_quant_mode: Optional[QuantizeEmbed] = None,
         layer_names: Optional[List[str]] = None,
+        spill_path: Optional[str] = None,
     ) -> InputCache:
-        """Runs a short forward over calibration data and caches first-layer inputs."""
+        """Runs a short forward over calibration data and caches first-layer inputs.
+
+        With ``spill_path`` each captured batch moves to disk as soon as its
+        forward returns. Concurrent branches and captures of unknown length
+        stay in memory.
+        """
 
         src_inputs: List[List[torch.Tensor]] = []
         layer_inputs: List[List[torch.Tensor]] = []
-        attention_masks: List[torch.Tensor | None] = []
-        position_ids: List[torch.Tensor] = []
+        attention_masks = CapturedAttentionMasks()
+        position_ids: List[Optional[torch.Tensor]] = []
         layer_input_kwargs: List[Dict[str, Any]] = []
         branch_first_indices = _branch_first_layer_indices(layer_names)
         multi_branch = len(branch_first_indices) > 1
 
-        timer = getattr(self.gptq_model, "quant_region_timer", None)
+        timer = self.gptq_model.quant_region_timer
         layer_label = None
         if layers:
             first_layer = layers[0]
@@ -217,6 +262,12 @@ class StageInputsCapture:
         except (TypeError, AttributeError):
             calibration_batches = None
 
+        spill = None
+
+        def abort_spill() -> None:
+            if spill is not None:
+                spill.abort()
+
         if calibration_batches is None:
             self.logger.info("ModuleLooper: capturing layer inputs (batch count unknown)")
         else:
@@ -230,16 +281,23 @@ class StageInputsCapture:
         # Use calibration_data_device to specify device for calibration data (or "balanced" for round-robin across GPUs)
         def _materialize_capture_layer(index: int, path: Optional[str]) -> torch.nn.Module:
             layer = layers[index]
+            layer_device = resident_execution_device(layer)
+            if layer_device is None and multi_branch:
+                # Full capture executes the resident layers to reach later
+                # branches. Keep their placement aligned with the forward.
+                layer_device = get_device(layer)
+            if layer_device is None or layer_device == META:
+                layer_device = CPU
             if index == 0 and self._first_layer_has_deferred_floatx_source(layer, module_path=path):
                 self.logger.info(
                     "Floatx input capture: keeping first decoder layer lazy; its pre-hook runs before packed weights are used."
                 )
                 return layer
-            prepare_capture_layer = getattr(self.gptq_model, "prepare_input_capture_layer", None)
-            if callable(prepare_capture_layer) and index == 0:
-                return prepare_capture_layer(layer, module_path=path, device=CPU)
+            prepare_capture_layer = self.gptq_model.prepare_input_capture_layer
+            if index == 0:
+                return prepare_capture_layer(layer, module_path=path, device=layer_device)
             return self.gptq_model.shell_module_materialize(
-                target_submodule=layer, module_path=path, device=CPU,
+                target_submodule=layer, module_path=path, device=layer_device,
             )
 
         if multi_branch:
@@ -267,9 +325,7 @@ class StageInputsCapture:
 
         # Prepare devices for balanced mode
         balanced_devices: List[torch.device] = []
-        balanced_mode = False
         if calib_device_cfg == "balanced":
-            balanced_mode = True
             # Get all available devices of same type as the quantization device
             all_devices = select_forward_devices(self.gptq_model.quantize_config.device)
             # Apply compute_device_filter if set
@@ -286,8 +342,7 @@ class StageInputsCapture:
         else:
             data_device = cur_layer_device
 
-        # Round-robin counter for balanced mode
-        balanced_rr_counter = [0]  # Use list to allow modification in nested function
+        batch_device = data_device
 
         cache_forward_pb = None
         processed_rows = 0
@@ -309,6 +364,7 @@ class StageInputsCapture:
             ).draw()
 
         def _capture_layer_inputs(
+            module: torch.nn.Module,
             args: tuple[Any, ...],
             kwargs: Dict[str, Any],
             batch_device: torch.device,
@@ -318,14 +374,23 @@ class StageInputsCapture:
                 kwargs=kwargs,
                 batch_device=batch_device,
             )
-            attention_mask = (
-                kwargs["attention_mask"].to(device=batch_device)
-                if kwargs.get("attention_mask") is not None
-                else None
+            # `transformers` 5 hands some blocks their causal mask positionally:
+            # `GPT2Model.forward` calls every block as
+            # `block(hidden_states, past_key_values, causal_mask, ...)`. Reading
+            # `kwargs` alone therefore captured `attention_mask=None` for GPT-2,
+            # and replay ran every layer without causality under eager attention
+            # and without padding under SDPA. Bind the block's own signature and
+            # read the parameter by name; it is the same object the model passed.
+            attention_mask = bound_forward_argument(
+                module, args, kwargs, "attention_mask"
             )
-            pos_ids = kwargs.get("position_ids", None)
-            if pos_ids is not None:
+            if torch.is_tensor(attention_mask):
+                attention_mask = move_to(attention_mask, device=batch_device)
+            pos_ids = bound_forward_argument(module, args, kwargs, "position_ids")
+            if torch.is_tensor(pos_ids):
                 pos_ids = move_to(pos_ids, device=batch_device)
+            else:
+                pos_ids = None
             one_kwargs: Dict[str, Any] = {}
             for (k, v) in kwargs.items():
                 if k not in ["hidden_states", "attention_mask", "position_ids"]:
@@ -352,24 +417,21 @@ class StageInputsCapture:
                 )
             return layer_input, attention_mask, pos_ids, one_kwargs
 
-        def _batch_device() -> torch.device:
-            # Select device for this batch (round-robin for balanced mode)
-            if balanced_mode and balanced_devices:
-                device = balanced_devices[balanced_rr_counter[0] % len(balanced_devices)]
-                balanced_rr_counter[0] += 1
-                return device
-            return data_device
-
         def store_input_hook(module, args, kwargs):
             """Captures the incoming batch for the first layer and aborts the forward."""
 
             layer_input, attention_mask, pos_ids, one_kwargs = _capture_layer_inputs(
-                args, kwargs, _batch_device(),
+                module, args, kwargs, batch_device,
             )
             layer_inputs.append(layer_input)
-            attention_masks.append(attention_mask)
-            if pos_ids is not None:
-                position_ids.append(pos_ids)
+            attention_masks.capture(attention_mask, normalize_replay_keep_mask(attention_mask, layer_input))
+            # Keep every per-batch capture list parallel to `layer_inputs`.
+            # A batch whose first decoder layer received no `position_ids`
+            # (a text-only row in a multimodal calibration set, or a vision
+            # row whose mRoPE ids are carried by the rotary embeddings) still
+            # occupies its slot as `None`. Skipping the slot makes replay read
+            # another batch's positions or run off the end (#6355).
+            position_ids.append(pos_ids)
             layer_input_kwargs.append(one_kwargs)
 
             # In normal repeating layer/subset early stop happens on the last module forward
@@ -386,28 +448,31 @@ class StageInputsCapture:
                     return name
             return None
 
-        get_input_embeddings = getattr(self.gptq_model, "get_input_embeddings", None)
-        input_embeddings = get_input_embeddings() if callable(get_input_embeddings) else None
-        get_input_embeddings_name = getattr(self.gptq_model, "get_input_embeddings_name", None)
-        input_embeddings_name = get_input_embeddings_name() if callable(get_input_embeddings_name) else None
-        ori_outside_layer_module_devices: Dict[str, torch.device] = {}
+        input_embeddings = self.gptq_model.get_input_embeddings()
+        input_embeddings_name = self.gptq_model.get_input_embeddings_name()
+        quantize_input_embeddings = embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
+        embedding_forward_device = None
+        if input_embeddings is not None:
+            embedding_forward_device = resident_execution_device(input_embeddings)
+            if embedding_forward_device is None and quantize_input_embeddings:
+                embedding_device = get_device(input_embeddings)
+                if embedding_device != META:
+                    embedding_forward_device = embedding_device
+        base_capture_device = embedding_forward_device or cur_layer_device
+
         for module_name in self.gptq_model.get_base_modules(self.gptq_model.model):
             module, _ = get_module_by_name_prefix(self.gptq_model.model, [module_name])
 
             if module is None:
                 continue
-            if (
-                embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                and module_name == input_embeddings_name
-            ):
+            if quantize_input_embeddings and module_name == input_embeddings_name:
                 continue
 
             resolved_name = _resolve_module_name(module)
-            m_device = get_device(module)
-            ori_outside_layer_module_devices[module_name] = CPU if m_device == META else m_device
+            module_device = resident_execution_device(module) or base_capture_device
             self.gptq_model.shell_module_materialize(
                 target_submodule=module,
-                device=cur_layer_device,
+                device=module_device,
                 module_path=resolved_name,
             )
 
@@ -421,7 +486,7 @@ class StageInputsCapture:
                     "layer_inputs": [],
                     "layer_input_kwargs": [],
                     "position_ids": [],
-                    "attention_masks": [],
+                    "attention_masks": CapturedAttentionMasks(),
                 }
 
             def _make_branch_hook(branch_index: int):
@@ -434,12 +499,14 @@ class StageInputsCapture:
                     batch_captured.add(branch_index)
                     capture = branch_captures[branch_index]
                     layer_input, attention_mask, pos_ids, one_kwargs = _capture_layer_inputs(
-                        args, kwargs, _batch_device(),
+                        module, args, kwargs, batch_device,
                     )
                     capture["layer_inputs"].append(layer_input)
-                    capture["attention_masks"].append(attention_mask)
-                    if pos_ids is not None:
-                        capture["position_ids"].append(pos_ids)
+                    capture["attention_masks"].capture(
+                        attention_mask, normalize_replay_keep_mask(attention_mask, layer_input)
+                    )
+                    # Same parallel-list invariant as `store_input_hook`.
+                    capture["position_ids"].append(pos_ids)
                     capture["layer_input_kwargs"].append(one_kwargs)
                     if len(batch_captured) == len(branch_first_indices):
                         raise StopForward("Forwarding stopped")
@@ -482,8 +549,12 @@ class StageInputsCapture:
                 self.gptq_model.quantize_config.device,
                 _forward_dtype(self.gptq_model.model),
             )
+            if spill_path is not None and calibration_batches and not multi_branch:
+                spill = spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
             for batch_index, example in enumerate(calibration_data, start=1):
                 batch_captured.clear()
+                if balanced_devices:
+                    batch_device = balanced_devices[(batch_index - 1) % len(balanced_devices)]
                 if self.gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT:
                     forward_device = self.gptq_model.quantize_config.device
                 else:
@@ -494,20 +565,15 @@ class StageInputsCapture:
                     )
                 forward_device = self._resolve_forward_device(example, forward_device)
                 forward_device = normalize_device_like(forward_device) or CPU
-                if (
-                    embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                    and "input_ids" in example
-                    and input_embeddings is not None
-                ):
-                    embedding_device = get_device(input_embeddings)
-                    if embedding_device != META:
-                        forward_device = embedding_device
-                example = self.gptq_model.move_input_capture_example(example, forward_device)
-                if (
-                    embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                    and "input_ids" in example
-                ):
-                    src_inputs.append([move_to(example["input_ids"], device=CPU)])
+                if embedding_forward_device is not None and "input_ids" in example:
+                    forward_device = embedding_forward_device
+                original_ids = example.get("input_ids")
+                example = self.gptq_model.move_input_capture_example(
+                    copy_capture_example(example), forward_device,
+                )
+                if quantize_input_embeddings and "input_ids" in example:
+                    source_ids = self.gptq_model.input_capture_source_ids(original_ids, example["input_ids"])
+                    src_inputs.append([source_ids])
                 begin_example = getattr(
                     self.gptq_model, "begin_input_capture_example", None
                 )
@@ -571,10 +637,20 @@ class StageInputsCapture:
                             "activations. Provide calibration data that exercises every declared "
                             "branch, or remove the unreachable branch from module_tree."
                         )
+                if spill is not None and len(layer_inputs) == batch_index:
+                    if batch_index == 1 and len(layer_inputs[0]) != 1:
+                        # Extra positional inputs (Gemma 3n/4 per-layer inputs)
+                        # have no spill format; this capture stays in memory.
+                        abort_spill()
+                        spill = None
+                    else:
+                        spill.put(batch_index - 1, layer_inputs[-1])
+                        layer_inputs[-1] = []
         except BaseException:
             # Record the failure before unwinding so the cleanup below can
             # distinguish "the capture raised" from "only the release raised".
             capture_failed = True
+            abort_spill()
             raise
         finally:
             # Closing the progress bar is cosmetic; releasing the model state is
@@ -590,6 +666,7 @@ class StageInputsCapture:
                 # Deliberately not `BaseException`: an interrupt must stay
                 # interruptible even while a capture error is unwinding.
                 if not capture_failed:
+                    abort_spill()
                     raise
                 self.logger.warn(
                     "cache_inputs() progress-bar close failed during capture cleanup; "
@@ -605,10 +682,17 @@ class StageInputsCapture:
                 # user sees the cause instead of a cleanup symptom.
                 try:
                     self.gptq_model.pre_quantize_generate_hook_end()
+                    # A disk release file-backs each side module relative to
+                    # its parent, so a tensor tied from outside that parent
+                    # (a tied `lm_head` of `language_model.embed_tokens`) keeps
+                    # the old accelerator tensor and loses the tie. Re-apply the
+                    # model's ties, as every materialization already does.
+                    retie_tied_weights(self.gptq_model.model)
                 except Exception:
                     # Deliberately not `BaseException`: an interrupt must stay
                     # interruptible even while a capture error is unwinding.
                     if not capture_failed:
+                        abort_spill()
                         raise
                     self.logger.warn(
                         "pre_quantize_generate_hook_end() failed during capture cleanup; "
@@ -623,6 +707,13 @@ class StageInputsCapture:
             branch_first_layer_inputs = {}
             for branch_index in branch_first_indices:
                 capture = branch_captures[branch_index]
+                _assert_parallel_batch_capture(
+                    context=f"cache_inputs(branch={branch_index})",
+                    layer_inputs=capture["layer_inputs"],
+                    attention_masks=capture["attention_masks"],
+                    position_ids=capture["position_ids"],
+                    layer_input_kwargs=capture["layer_input_kwargs"],
+                )
                 branch_first_layer_inputs[branch_index] = InputCache(
                     layer_inputs=capture["layer_inputs"],
                     layer_input_kwargs=capture["layer_input_kwargs"],
@@ -638,6 +729,20 @@ class StageInputsCapture:
             layer_input_kwargs = first_branch.layer_input_kwargs
             position_ids = first_branch.position_ids
             attention_masks = first_branch.attention_masks
+        else:
+            if spill is not None:
+                try:
+                    layer_inputs = spill.finalize()
+                except BaseException:
+                    abort_spill()
+                    raise
+            _assert_parallel_batch_capture(
+                context="cache_inputs",
+                layer_inputs=layer_inputs,
+                attention_masks=attention_masks,
+                position_ids=position_ids,
+                layer_input_kwargs=layer_input_kwargs,
+            )
 
         result = InputCache(
             layer_inputs=layer_inputs,

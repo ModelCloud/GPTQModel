@@ -13,6 +13,7 @@ quantize/save/reload smoke run.
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -26,11 +27,15 @@ from transformers import (
     WhisperFeatureExtractor,
 )
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
-from gptqmodel.models.definitions import qwen2_audio as qwen2_audio_definition
+from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
+from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
+    Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
+)
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 AUDIO_TOKEN = "<|AUDIO|>"
@@ -117,20 +122,52 @@ def _synthetic_audio(sample_rate: int = 16000) -> np.ndarray:
     return np.sin(2 * np.pi * 440 * timeline / sample_rate).astype(np.float32)
 
 
-def test_qwen2_audio_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="qwen2_audio")
+def test_qwen2_audio_model_type_selects_definition(tmp_path):
+    from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    CONFIG_MAPPING["qwen2_audio"](**_tiny_qwen2_audio_config().to_diff_dict()).save(tmp_path)
 
-    assert auto.check_and_get_model_definition("/tmp/qwen2-audio") is Qwen2AudioGPTQ
+    assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen2AudioGPTQ
     assert auto.MODEL_MAP["qwen2_audio"] is Qwen2AudioGPTQ
 
 
-def test_qwen2_audio_definition_metadata():
-    from transformers import AutoModelForPreTraining
+def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
+    # Transformers also applies the `Qwen2AudioModel` class map inside the
+    # nested `model.` submodule: the checkpoint stores the text decoder as
+    # `language_model.model.*`. Without that scoped rule CheckpointSource looked for
+    # `language_model.embed_tokens.weight` and left embed_tokens on meta.
+    from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import (
+        Qwen2AudioConfig as NativeQwen2AudioConfig,
+    )
+    from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
+        Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
+    )
 
-    assert Qwen2AudioGPTQ.loader is AutoModelForPreTraining
+    config = NativeQwen2AudioConfig(**_tiny_qwen2_audio_config().to_diff_dict())
+    with torch.device("meta"):
+        model = NativeQwen2AudioForConditionalGeneration(config)
+
+    renamings = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=model)
+
+    def to_checkpoint(name):
+        for renaming in renamings:
+            name, _ = renaming.rename_source_key(name)
+        return name
+
+    assert to_checkpoint("model.language_model.norm.weight") == "language_model.model.norm.weight"
+    assert to_checkpoint("model.language_model.layers.0.input_layernorm.weight") == (
+        "language_model.model.layers.0.input_layernorm.weight"
+    )
+    assert to_checkpoint("model.audio_tower.conv1.weight") == "audio_tower.conv1.weight"
+    assert to_checkpoint("lm_head.weight") == "language_model.lm_head.weight"
+
+
+def test_qwen2_audio_definition_metadata():
+    from gptqmodel.models.local import LocalModelLoader
+
+    assert isinstance(Qwen2AudioGPTQ.loader, LocalModelLoader)
+    assert Qwen2AudioGPTQ.loader.model_class == "gptqmodel.models.ports.native.auto.NativeForPreTraining"
+    assert Qwen2AudioGPTQ.loader.processor_class == "gptqmodel.models.ports.native.auto.NativeProcessor"
     assert Qwen2AudioGPTQ.require_load_processor is True
     assert Qwen2AudioGPTQ.pre_lm_head_norm_module == "model.language_model.norm"
     assert Qwen2AudioGPTQ.rotary_embedding == "model.language_model.rotary_emb"
@@ -151,17 +188,26 @@ def test_qwen2_audio_module_tree_covers_decoder_paths():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_modules = {name for block in Qwen2AudioGPTQ.full_layer_modules(config) for name in block}
     assert "input_layernorm:!" in full_modules
     assert "post_attention_layernorm:!" in full_modules
 
-    model = Qwen2AudioForConditionalGeneration(config)
+    from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import (
+        Qwen2AudioConfig as NativeQwen2AudioConfig,
+    )
+    from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
+        Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
+    )
+
+    model = NativeQwen2AudioForConditionalGeneration(
+        NativeQwen2AudioConfig(**config.to_diff_dict())
+    )
     decoder_layer = model.model.language_model.layers[0]
     for module_name in {name.split(":")[0] for name in full_modules}:
         module = decoder_layer
@@ -192,13 +238,13 @@ def _fake_qwen2_audio_qmodel():
     core_model.multi_modal_projector = nn.Linear(4, 4)
     core_model.language_model = nn.Module()
     language_model = core_model.language_model
-    language_model.embed_tokens = nn.Embedding(4, 4)
+    language_model.token_embedding = nn.Embedding(4, 4)
     language_model.rotary_emb = nn.Linear(4, 4)
 
     qmodel = object.__new__(Qwen2AudioGPTQ)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel._direct_parameter_names = ()
     return qmodel, model
 
@@ -208,7 +254,7 @@ def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
+    def shell_module_materialize(module, device, module_path=None):
         materialized.append((module, device))
         return module
 
@@ -220,7 +266,7 @@ def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
     assert materialized == [
         (core_model.audio_tower, torch.device("cpu")),
         (core_model.multi_modal_projector, torch.device("cpu")),
-        (core_model.language_model.embed_tokens, torch.device("cpu")),
+        (core_model.language_model.token_embedding, torch.device("cpu")),
         (core_model.language_model.rotary_emb, torch.device("cpu")),
     ]
 
@@ -237,7 +283,7 @@ def test_qwen2_audio_pre_quantize_hook_end_offloads_audio_stack(monkeypatch):
     def offload_to_disk(model, module, disk_path):
         offloaded.append((model, module, disk_path))
 
-    monkeypatch.setattr(qwen2_audio_definition, "offload_to_disk", offload_to_disk)
+    monkeypatch.setattr(base_module, "offload_to_disk", offload_to_disk)
 
     qmodel.pre_quantize_generate_hook_end()
 
@@ -246,7 +292,7 @@ def test_qwen2_audio_pre_quantize_hook_end_offloads_audio_stack(monkeypatch):
     assert offloaded == [
         (core_model, core_model.audio_tower, "/tmp/qwen2-audio-offload"),
         (core_model, core_model.multi_modal_projector, "/tmp/qwen2-audio-offload"),
-        (language_model, language_model.embed_tokens, "/tmp/qwen2-audio-offload"),
+        (language_model, language_model.token_embedding, "/tmp/qwen2-audio-offload"),
         (language_model, language_model.rotary_emb, "/tmp/qwen2-audio-offload"),
     ]
 
@@ -258,6 +304,9 @@ def test_qwen2_audio_prepare_dataset_keeps_text_and_audio_inputs(tmp_path):
     qmodel = object.__new__(Qwen2AudioGPTQ)
     nn.Module.__init__(qmodel)
     qmodel.model_local_path = str(model_dir)
+    qmodel.model = nn.Module()
+    qmodel.model.config = Qwen2AudioConfig.from_pretrained(model_dir)
+    qmodel.tokenizer = SimpleNamespace(tokenizer=None)
 
     audio = _synthetic_audio()
     calibration = [
@@ -287,6 +336,28 @@ def test_qwen2_audio_prepare_dataset_keeps_text_and_audio_inputs(tmp_path):
     assert AUDIO_TOKEN_ID in audio_batch["input_ids"].tolist()[0]
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+@torch.inference_mode()
+def test_qwen2_audio_feature_dtype_boundary(tmp_path, device, dtype):
+    _build_tiny_fixture(tmp_path)
+    processor = Qwen2AudioProcessor.from_pretrained(tmp_path)
+    inputs = processor(text=f"tok5 {AUDIO_TOKEN} tok10", audio=[_synthetic_audio()],
+                       sampling_rate=16000, return_tensors="pt").to(device)
+    assert inputs["input_features"].dtype == torch.float32
+    options = {"backend": BACKEND.TORCH, "device": device, "dtype": dtype, "attn_implementation": "eager"}
+    reference_model = GPTQModel.load(str(tmp_path), **options).model.eval()
+    reference_inputs = dict(inputs, input_features=inputs["input_features"].to(dtype))
+    expected = reference_model(**reference_inputs, use_cache=False).logits
+    model = GPTQModel.load(str(tmp_path), **options).model.eval()
+    result = model(**inputs, use_cache=False).logits
+    assert result.dtype == model.model.audio_tower.conv1.weight.dtype == dtype
+    torch.testing.assert_close(result, expected, atol=0, rtol=0)
+
+
 def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
@@ -313,26 +384,33 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
         backend=BACKEND.TORCH,
     )
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
     model.save(quantized_dir)
 
     quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
     modules = dict(quantized.model.named_modules())
 
+    # The definition loads the vendored 5.23 port. Transformers' own class goes
+    # through `masking_utils._ignore_bidirectional_mask_sdpa`, whose `.all()`
+    # calls `.item()` on the meta tensor the loader constructs the model on.
+    assert isinstance(quantized.model, NativeQwen2AudioForConditionalGeneration)
+
     # `tokenizer.save_pretrained` must not clobber the processor-level chat template.
     saved_template = (quantized_dir / "chat_template.jinja").read_text(encoding="utf-8")
     assert "AUDIO" in saved_template
 
-    assert isinstance(modules["model.language_model.layers.0.self_attn.q_proj"], TorchLinear)
-    assert isinstance(modules["model.language_model.layers.0.mlp.down_proj"], TorchLinear)
+    assert isinstance(modules["model.language_model.layers.0.self_attn.q"], TorchLinear)
+    assert isinstance(modules["model.language_model.layers.0.mlp.down"], TorchLinear)
     # The audio tower and projector stay dense so audio conditioning is preserved.
     assert isinstance(modules["model.multi_modal_projector.linear"], torch.nn.Linear)
-    assert not isinstance(modules["model.audio_tower.layers.0.self_attn.q_proj"], TorchLinear)
-    assert not isinstance(modules["model.audio_tower.layers.0.fc1"], TorchLinear)
+    assert not isinstance(modules["model.audio_tower.layers.0.self_attn.q"], TorchLinear)
+    assert not isinstance(modules["model.audio_tower.layers.0.up"], TorchLinear)
 
     processor = Qwen2AudioProcessor.from_pretrained(quantized_dir)
 
@@ -354,3 +432,29 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
     assert "input_features" in audio_inputs
     generated = quantized.generate(**audio_inputs, max_new_tokens=4, do_sample=False)
     assert generated.shape[1] > audio_inputs["input_ids"].shape[1]
+
+
+@pytest.mark.parametrize("override", [None, -42])
+def test_single_audio_placeholder_ignores_expanded_audio_labels(override):
+    from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import Qwen2AudioConfig as NativeConfig
+
+    raw = {**_tiny_qwen2_audio_config().to_dict(), "pad_token_id": 0}
+    if override is not None:
+        raw["ignore_index"] = override
+    ignore = -100 if override is None else override
+    model = NativeQwen2AudioForConditionalGeneration(NativeConfig.from_dict(raw)).eval()
+    small = torch.tensor([[5, AUDIO_TOKEN_ID, 6, 7, 8]])
+    large = torch.tensor([[5, *([AUDIO_TOKEN_ID] * 10), 6, 7, 8]])
+    features = torch.randn(1, 8, 200, generator=torch.Generator().manual_seed(42))
+    feature_mask = (torch.arange(200)[None] < 40).long()
+    inputs = {"input_features": features, "feature_attention_mask": feature_mask, "use_cache": False}
+    labels = large.masked_fill(large.eq(AUDIO_TOKEN_ID), ignore)
+    with torch.inference_mode():
+        reference = model(large, attention_mask=torch.ones_like(large), **inputs).logits
+        result = model(small, attention_mask=torch.ones_like(small), labels=small, **inputs)
+        expanded = model(large, attention_mask=torch.ones_like(large), labels=labels, **inputs)
+    expected = torch.nn.functional.cross_entropy(reference[:, :-1].flatten(0, 1),
+                                                labels[:, 1:].flatten(), ignore_index=ignore)
+    torch.testing.assert_close(result.logits, reference)
+    torch.testing.assert_close(result.loss, expected)
+    torch.testing.assert_close(expanded.loss, expected)

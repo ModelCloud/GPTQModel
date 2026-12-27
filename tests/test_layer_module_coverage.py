@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch.nn as nn
+from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper import module_coverage
 from gptqmodel.looper.module_coverage import (
@@ -85,7 +86,7 @@ def test_tracker_reports_all_matched(monkeypatch):
 def test_weight_only_looper_records_missing_spec():
     tracker = LayerModuleCoverageTracker()
     looper = WeightOnlyLooper.__new__(WeightOnlyLooper)
-    looper.gptq_model = SimpleNamespace(layer_modules_strict=False)
+    looper.gptq_model = ModelDouble(layer_modules_strict=False)
     looper.layer_module_coverage = tracker
 
     resolved = looper._resolve_named_module(
@@ -105,7 +106,7 @@ def test_weight_only_looper_records_missing_spec():
 
 def test_weight_only_looper_strict_still_raises():
     looper = WeightOnlyLooper.__new__(WeightOnlyLooper)
-    looper.gptq_model = SimpleNamespace(layer_modules_strict=True)
+    looper.gptq_model = ModelDouble(layer_modules_strict=True)
     looper.layer_module_coverage = LayerModuleCoverageTracker()
 
     with pytest.raises(ValueError, match="not found in model"):
@@ -122,7 +123,7 @@ def test_weight_only_looper_strict_still_raises():
 def test_module_looper_create_named_modules_records_missing_spec():
     tracker = LayerModuleCoverageTracker()
     looper = ModuleLooper.__new__(ModuleLooper)
-    looper.gptq_model = SimpleNamespace(layer_modules_strict=False)
+    looper.gptq_model = ModelDouble(layer_modules_strict=False)
     looper.layer_module_coverage = tracker
     looper.input_embeddings_name = None
     looper.output_embeddings_name = None
@@ -185,7 +186,7 @@ def test_module_looper_create_named_modules_records_undeclared_leaf():
     )
     tracker = LayerModuleCoverageTracker()
     looper = ModuleLooper.__new__(ModuleLooper)
-    looper.gptq_model = SimpleNamespace(
+    looper.gptq_model = ModelDouble(
         layer_modules_strict=False, module_plan=lambda: plan
     )
     looper.layer_module_coverage = tracker
@@ -256,8 +257,8 @@ def test_mixed_expert_block_does_not_duplicate_non_expert_specs():
 
     flat = {name for block in blocks for name in block}
     # The non-expert entries still have to survive the expansion.
-    assert "mlp.shared_experts.gate_proj" in flat
-    assert "mlp.gate_proj" in flat
-    assert "mlp.down_proj" in flat
+    assert "mlp.shared_experts.gate" in flat
+    assert "mlp.gate" in flat
+    assert "mlp.down" in flat
     # ... and the placeholder still expands for every expert.
-    assert {f"mlp.experts.{expert}.gate_proj" for expert in range(8)} <= flat
+    assert {f"mlp.experts.{expert}.gate" for expert in range(8)} <= flat

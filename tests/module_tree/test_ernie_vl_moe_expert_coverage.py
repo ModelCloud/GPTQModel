@@ -19,15 +19,16 @@ conversion, and check the plan consumers end to end.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 import transformers
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
+from gptqmodel import CalibrationConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
@@ -67,8 +68,8 @@ def _resolved_modules(layers) -> set[str]:
 def _missing_specs(specs, resolved) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -97,7 +98,7 @@ def _weight_owners(layer) -> set[str]:
 
 
 def _normalize_owner(owner: str) -> str:
-    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
+    return pcre.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
 
 
 @pytest.fixture(scope="module")
@@ -105,7 +106,7 @@ def ernie_case():
     config = transformers.AutoConfig.for_model(MODEL_TYPE)
     definition = MODEL_MAP[MODEL_TYPE]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -136,13 +137,13 @@ def test_definition_declares_the_text_config_expert_count():
     assert definition.get_num_experts(config) == config.text_config.moe_num_experts
     assert (
         definition.get_num_experts_for_module(
-            config, "mlp.text_moe.experts.{expert_index}.gate_proj"
+            config, "mlp.text_moe.experts.{expert_index}.gate"
         )
         == config.text_config.moe_num_experts
     )
     assert (
         definition.get_num_experts_for_module(
-            config, "mlp.vision_moe.experts.{expert_index}.down_proj"
+            config, "mlp.vision_moe.experts.{expert_index}.down"
         )
         == config.text_config.moe_num_experts
     )
@@ -159,7 +160,7 @@ def test_defuser_layout_splits_the_fused_checkpoint_experts(ernie_case):
         container = getattr(experts, "num_experts", None)
         assert container in (None, num_experts)
         for index in range(num_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 module = sparse.get_submodule(
                     f"mlp.{family}.experts.{index}.{projection}"
                 )
@@ -169,9 +170,9 @@ def test_defuser_layout_splits_the_fused_checkpoint_experts(ernie_case):
 
         # Routers and their score-correction statistics are checkpoint-owned
         # but never quantized.
-        assert sparse.get_submodule(f"mlp.{family}.gate") is not None
+        assert sparse.get_submodule(f"mlp.{family}.router") is not None
         assert (
-            sparse.get_submodule(f"mlp.{family}.gate.moe_statics")
+            sparse.get_submodule(f"mlp.{family}.router.moe_statics")
             is not None
         )
 
@@ -192,7 +193,7 @@ def test_layer_modules_expand_every_expert(ernie_case):
             if f".{family}.experts." in spec
         }
         assert len(concrete) == 3 * num_experts, family
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             for index in range(num_experts):
                 assert f"mlp.{family}.experts.{index}.{projection}" in concrete
 
@@ -207,9 +208,9 @@ def test_every_quantizable_spec_resolves_on_the_real_layers(ernie_case):
 
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(ernie_case):
     quantized_patterns = [
-        re.compile(
+        pcre.compile(
             "^"
-            + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+")
+            + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+")
             + "$"
         )
         for spec in ernie_case.specs
@@ -239,8 +240,8 @@ def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(ernie_case
 def test_routers_and_score_correction_bias_are_not_quantized(ernie_case):
     plan = ernie_case.plan
     for family in ("text_moe", "vision_moe"):
-        gate = plan.find(f"mlp.{family}.gate")
-        statics = plan.find(f"mlp.{family}.gate.moe_statics")
+        gate = plan.find(f"mlp.{family}.router")
+        statics = plan.find(f"mlp.{family}.router.moe_statics")
         assert gate is not None and not gate.quantize
         assert statics is not None and not statics.quantize
         for flag in ("!",):
@@ -248,9 +249,9 @@ def test_routers_and_score_correction_bias_are_not_quantized(ernie_case):
 
     for index in range(ernie_case.config.text_config.moe_num_experts):
         for family in ("text_moe", "vision_moe"):
-            assert plan.find(f"mlp.{family}.experts.{index}.gate_proj").quantize
-            assert plan.find(f"mlp.{family}.experts.{index}.up_proj").quantize
-            assert plan.find(f"mlp.{family}.experts.{index}.down_proj").quantize
+            assert plan.find(f"mlp.{family}.experts.{index}.gate").quantize
+            assert plan.find(f"mlp.{family}.experts.{index}.up").quantize
+            assert plan.find(f"mlp.{family}.experts.{index}.down").quantize
 
 
 def test_module_plan_exposes_both_expert_containers(ernie_case):
@@ -263,22 +264,22 @@ def test_module_plan_exposes_both_expert_containers(ernie_case):
     assert set(plan.shared_expert_containers()) == {"mlp.shared_experts"}
 
     for family in ("text_moe", "vision_moe"):
-        assert plan.is_expert(f"mlp.{family}.experts.3.gate_proj")
-        assert plan.expert_root(f"mlp.{family}.experts.3.gate_proj") == (
+        assert plan.is_expert(f"mlp.{family}.experts.3.gate")
+        assert plan.expert_root(f"mlp.{family}.experts.3.gate") == (
             f"mlp.{family}.experts.3"
         )
         assert plan.same_moe_family(
-            f"mlp.{family}.experts.3.gate_proj",
-            f"mlp.{family}.experts.3.down_proj",
+            f"mlp.{family}.experts.3.gate",
+            f"mlp.{family}.experts.3.down",
         )
         assert not plan.same_moe_family(
-            f"mlp.{family}.experts.3.gate_proj",
-            f"mlp.{family}.experts.4.down_proj",
+            f"mlp.{family}.experts.3.gate",
+            f"mlp.{family}.experts.4.down",
         )
         # Families are distinct: a text expert must not look like a vision one.
         assert not plan.same_moe_family(
-            f"mlp.{family}.experts.3.gate_proj",
-            "mlp.shared_experts.gate_proj",
+            f"mlp.{family}.experts.3.gate",
+            "mlp.shared_experts.gate",
         )
 
 
@@ -419,16 +420,18 @@ def test_quantized_model_covers_both_expert_families(tmp_path):
         backend=BACKEND.TORCH,
     )
     module.quantize(
-        [[{"role": "user", "content": "tiny expert coverage calibration sample"}]] * 4,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=[[{"role": "user", "content": "tiny expert coverage calibration sample"}]] * 4,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
 
     modules = dict(module.model.named_modules())
     for family in ("text_moe", "vision_moe"):
         for index in range(num_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 name = (
                     f"model.language_model.layers.1.mlp.{family}"
                     f".experts.{index}.{projection}"

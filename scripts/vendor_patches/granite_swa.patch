@@ -1,0 +1,57 @@
+--- a/granite_swa/configuration_granite_swa.py
++++ b/granite_swa/configuration_granite_swa.py
+@@ -14,15 +14,16 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="ibm-granite/granite-swash-2b")
+ @strict
+-class GraniteSWAConfig(ConfigBase):
++class GraniteSWAConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     sliding_window (`int`, *optional*, defaults to 128):
+         Size of the sliding attention window used by layers whose `layer_types` entry is
+@@ -53,18 +54,18 @@
+     # Extends Granite's plan with the learnable per-head `sinks`, sharded across heads (colwise)
+     # to match the q/k/v head-sharding so TP keeps each rank's sink slice aligned with its heads.
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
+         "layers.*.self_attn.sinks": "colwise",
+         "layers.*.self_attn": "local_params",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -74,6 +75,7 @@
+     intermediate_size: int = 8192
+     num_hidden_layers: int = 24
+     num_attention_heads: int = 20
++    head_dim: int | None = None
+     num_key_value_heads: int | None = 4
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 8192

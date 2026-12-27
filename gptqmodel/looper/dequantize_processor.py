@@ -7,15 +7,16 @@ from typing import Dict, Optional
 
 import torch
 
+from ..looper.input_cache import InputCache
 from ..looper.loop_processor import (
-    CalibrationConfig,
     ForwardConfig,
     LoopProcessor,
     ProcessorLifecycleConfig,
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
-from ..nn_modules.qlinear.torch import TorchLinear
+from ..nn_modules.qlinear import BaseQuantLinear
+from ..quantization.config import CalibrationConfig
 from ..utils.logger import setup_logger
 
 
@@ -30,7 +31,7 @@ class DequantizeProcessor(LoopProcessor):
 
     def __init__(
         self,
-        quantized_modules: Dict[str, TorchLinear],
+        quantized_modules: Dict[str, BaseQuantLinear],
         forward: Optional[ForwardConfig] = None,
         qcfg=None,
     ):
@@ -55,6 +56,12 @@ class DequantizeProcessor(LoopProcessor):
 
         self.calibration_dataset = None
         self.num_batches = 0
+
+    def adopt_previous_calibration(self, previous: LoopProcessor) -> None:
+        """Takes an empty dataset and cache: dequantization never forwards."""
+
+        self.set_calibration_dataset([])
+        self.receive_input_cache(InputCache([], [], [], []))
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Report modules the checkpoint's dynamic ``-:`` rules left dense."""
@@ -106,7 +113,14 @@ class DequantizeProcessor(LoopProcessor):
 
         # TODO fix num_itr param..need to calculate this before dequant
         with self.lock:
-            m = self.quantized_modules.pop(module.full_name)
+            m = self.quantized_modules.get(module.full_name)
+            if m is None:
+                raise KeyError(module.full_name)
+            supports_adapter = getattr(m, "supports_model_frame_weight", None)
+            if not callable(supports_adapter) or not supports_adapter():
+                raise NotImplementedError(
+                    f"{type(m).__name__} does not declare a model_frame_weight() contract."
+                )
             m.optimize()
         # log.info(f"Dequantize: `{m.name}`")
 
@@ -116,7 +130,14 @@ class DequantizeProcessor(LoopProcessor):
         if isinstance(tp_info, dict):
             pad_cols = int(tp_info.get("pad_cols", 0) or 0)
 
-        wq = m.dequantize_weight().T.to(device=device)
+        wq = m.model_frame_weight().to(device=device)
+        if tuple(wq.shape) != tuple(module_weight.shape):
+            raise ValueError(
+                f"Dequantized weight for `{module.full_name}` has shape "
+                f"{tuple(wq.shape)}, expected {tuple(module_weight.shape)}."
+            )
+        with self.lock:
+            self.quantized_modules.pop(module.full_name, None)
         if pad_cols:
             pad = wq.new_zeros((wq.shape[0], pad_cols))
             wq = torch.cat((wq, pad), dim=1)

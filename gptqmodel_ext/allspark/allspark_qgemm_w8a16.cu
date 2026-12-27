@@ -1,4 +1,6 @@
 #include "allspark_utils.cuh"
+#include <algorithm>
+#include <cstdint>
 #include <torch/all.h>
 #include <cublas_v2.h>
 
@@ -46,12 +48,14 @@ struct GmemTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
         BQ_smem_base_addr(BQ_smem_addr),
         A_smem_stage_stride(A_stage_stride),
         BQ_smem_stage_stride(BQ_stage_stride) {
-    this_block_A_base_ptr = params.A_ptr + blockIdx.x * Mtile * params.K +
-                            blockIdx.z * params.SplitK;
+    this_block_A_base_ptr =
+        params.A_ptr + int64_t(blockIdx.x) * Mtile * params.K +
+        int64_t(blockIdx.z) * params.SplitK;
     // here B is rearranged as N32K16 order, i.e. 4 continuous N-direction
     // 8(N)x16(K) size data blocks are packed together
-    this_block_B_base_ptr = params.B_ptr + blockIdx.y * Ntile * params.K +
-                            blockIdx.z * params.SplitK * 4;
+    this_block_B_base_ptr =
+        params.B_ptr + int64_t(blockIdx.y) * Ntile * params.K +
+        int64_t(blockIdx.z) * params.SplitK * 4;
 
     const int lane_id = threadIdx.x % WARP_SIZE;
 
@@ -59,15 +63,16 @@ struct GmemTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
     // multiple iters, 8x4 warp load/store 8(row) x 32(col) elements per iter
     const int Aldg_row_base_idx = threadIdx.x / 4;
     Aldg_col_idx = (threadIdx.x % 4) * LDG_ELEMENT_CNT_A;
-    const int Aldg_base_offset = Aldg_row_base_idx * params.K + Aldg_col_idx;
+    const int64_t Aldg_base_offset =
+        int64_t(Aldg_row_base_idx) * params.K + Aldg_col_idx;
 
     // For matrix B, a block load/store elements of (Ntile / 4) row x 128 col
     // elements of N32K16 packing in multiple iters, 4x8 warp load/store 4(row)
     // * 128(col) per iter
     Bldg_col_idx = (threadIdx.x % 8) * LDG_ELEMENT_CNT_B;
     const int Bldg_row_base_idx = threadIdx.x / 8;
-    const int Bldg_base_offset =
-        Bldg_row_base_idx * params.K * 4 + Bldg_col_idx;
+    const int64_t Bldg_base_offset =
+        int64_t(Bldg_row_base_idx) * params.K * 4 + Bldg_col_idx;
 
     this_block_A_base_ptr += Aldg_base_offset;
     this_block_B_base_ptr += Bldg_base_offset;
@@ -242,7 +247,8 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
 
     if (EnableFuse) {
       this_block_C_base_ptr =
-          params.C_ptr + blockIdx.x * Mtile * params.N + blockIdx.y * Ntile;
+          params.C_ptr + int64_t(blockIdx.x) * Mtile * params.N +
+          int64_t(blockIdx.y) * Ntile;
     }
     int store_thds_in_row = WARP_NTILE / 8;
     store_c_row_base_idx = lane_id / store_thds_in_row;
@@ -264,7 +270,13 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
   }
 
   __device__ void lds(const int& smem_stage_idx, const int& reg_buf_idx,
-                      const int& k_phase_idx) {
+                      const int& k_phase_idx, const int& group_idx) {
+    // A K group spans one or more 32-K tiles; reload its metadata only when
+    // the pipeline crosses a group boundary rather than on every half tile.
+    if (group_idx != loaded_group) {
+      ldg_params(group_idx);
+      loaded_group = group_idx;
+    }
     uint32_t A_smem_addr =
         A_smem_base_addr + A_smem_stage_stride * smem_stage_idx;
     uint32_t B_smem_addr =
@@ -318,17 +330,18 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
     }
   }
 
-  __device__ void ldg_params() {
+  __device__ void ldg_params(int group_idx) {
     const int N_padded = (params.N + 31) / 32 * 32;
-    // load B scale and zero_point
+    const int group_offset = group_idx * N_padded;
+    // load B scale and zero_point for the current K group
   #pragma unroll
     for (int i = 0; i < WARP_NTILE / 32; ++i) {
       ldg64_ca(B_scale[2 * i + 0], B_scale[2 * i + 1],
-               params.B_scale_ptr + params_n_idx + i * 32,
+               params.B_scale_ptr + group_offset + params_n_idx + i * 32,
                (params_n_idx + i * 32) < N_padded);
       if (has_zp) {
         ldg64_ca(B_zero[2 * i + 0], B_zero[2 * i + 1],
-                 params.B_zero_ptr + params_n_idx + i * 32,
+                 params.B_zero_ptr + group_offset + params_n_idx + i * 32,
                  (params_n_idx + i * 32) < N_padded);
       }
     }
@@ -349,7 +362,10 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
   __device__ void fused_splitk_reduce() {
     // need splitk-reduce if enable splitk
     if (gridDim.z > 1) {
-      int blk_red_idx = blockIdx.x * gridDim.y + blockIdx.y;
+      // The padded M*N product can exceed 2^31 elements; every C_tmp/red_count
+      // index has to stay 64-bit or the last tiles wrap.
+      int64_t blk_red_idx =
+          int64_t(blockIdx.x) * int64_t(gridDim.y) + int64_t(blockIdx.y);
       // Wait for all previous blocks in the splitk direction to accumulate the
       // results into C_tmp
       if (threadIdx.x == 0) {
@@ -365,7 +381,8 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
       }
       __syncthreads();
 
-      int C_tmp_base_offset = blk_red_idx * Mtile * Ntile + threadIdx.x * 4;
+      int64_t C_tmp_base_offset =
+          blk_red_idx * Mtile * Ntile + int64_t(threadIdx.x) * 4;
       if (blockIdx.z != 0) {
         // expecting that temporary register here reuses the previous A&B frag
         // register
@@ -374,7 +391,7 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
         for (int m_idx = 0; m_idx < Mtile / 16; ++m_idx) {
   #pragma unroll
           for (int n_idx = 0; n_idx < WARP_NITER; ++n_idx) {
-            int offset =
+            int64_t offset =
                 C_tmp_base_offset + (m_idx * WARP_NITER + n_idx) * BLOCK * 4;
             *reinterpret_cast<int4*>(temp_frag[m_idx][n_idx]) =
                 *reinterpret_cast<int4*>(params.C_tmp_ptr + offset);
@@ -398,7 +415,7 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
         for (int m_idx = 0; m_idx < Mtile / 16; ++m_idx) {
   #pragma unroll
           for (int n_idx = 0; n_idx < WARP_NITER; ++n_idx) {
-            int offset =
+            int64_t offset =
                 C_tmp_base_offset + (m_idx * WARP_NITER + n_idx) * BLOCK * 4;
             asm volatile(
                 "{st.global.cg.v4.b32 [%0], {%1, %2, %3, %4};}\n"
@@ -432,8 +449,11 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
             const int col = blockIdx.y * Ntile + warp_id * WARP_NTILE +
                 ni * 8 +
                 (lane_id % 4) * 2 + ri % 2;
-            if (row < params.M && col < params.N)
-              params.C_split_ptr[(blockIdx.z * params.M + row) * params.N + col] = C_frag[mi][ni][ri];
+            if (row < params.M && col < params.N) {
+              const int64_t c_split_idx =
+                  (int64_t(blockIdx.z) * params.M + row) * params.N + col;
+              params.C_split_ptr[c_split_idx] = C_frag[mi][ni][ri];
+            }
           }
         }
       }
@@ -456,9 +476,9 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
           // the partial sum first.
           float v_low = C_frag[m_idx][n_idx][k_idx * 2];
           float v_high = C_frag[m_idx][n_idx][k_idx * 2 + 1];
+          const int col_base = blockIdx.y * Ntile + warp_id * WARP_NTILE +
+              n_idx * 8 + (lane_id % 4) * 2;
           if (params.C_bias_ptr != nullptr) {
-            const int col_base = blockIdx.y * Ntile + warp_id * WARP_NTILE +
-                n_idx * 8 + (lane_id % 4) * 2;
             if (col_base < params.N) {
               v_low += params.C_bias_f32
                   ? static_cast<const float*>(params.C_bias_ptr)[col_base]
@@ -474,6 +494,23 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
           }
           FType low16 = static_cast<FType>(v_low);
           FType high16 = static_cast<FType>(v_high);
+          if constexpr (std::is_same_v<FType, half>) {
+            if (!isfinite(v_low) || !isfinite(v_high)) {
+              const int row = blockIdx.x * Mtile + m_idx * 16 + lane_id / 4 + k_idx * 8;
+              if (row < params.M && col_base < params.N && !isfinite(v_low)) {
+                low16 = recover_fp16_decoded_coefficient(
+                    v_low, params.A_ptr, params.B_ptr, params.B_scale_ptr, params.B_zero_ptr,
+                    params.C_bias_ptr, params.C_bias_f32, row, col_base, params.K,
+                    params.GroupSize, params.GroupCnt, ((params.N + 31) / 32) * 32);
+              }
+              if (row < params.M && col_base + 1 < params.N && !isfinite(v_high)) {
+                high16 = recover_fp16_decoded_coefficient(
+                    v_high, params.A_ptr, params.B_ptr, params.B_scale_ptr, params.B_zero_ptr,
+                    params.C_bias_ptr, params.C_bias_f32, row, col_base + 1, params.K,
+                    params.GroupSize, params.GroupCnt, ((params.N + 31) / 32) * 32);
+              }
+            }
+          }
           uint32_t tmp = (reinterpret_cast<uint32_t&>(low16) & 0xffff) |
                          (reinterpret_cast<uint32_t&>(high16) << 16);
           int sts_offset =
@@ -532,6 +569,7 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
   FType* this_block_C_base_ptr = nullptr;
 
   int params_n_idx;
+  int loaded_group = -1;
   const uint32_t A_smem_base_addr, BQ_smem_base_addr;
   const uint32_t A_smem_stage_stride, BQ_smem_stage_stride;
 
@@ -626,11 +664,12 @@ __global__ void __launch_bounds__(BLOCK)
       FType, QType, Mtile, Ntile, BLOCK, EnableFuse, has_zp>
       compute_tile(params, A_smem_addr, BQ_smem_addr, A_smem_stage_stride,
                    BQ_smem_stage_stride);
-  compute_tile.ldg_params();
+  int group_base_k = blockIdx.z * params.SplitK;
+  int group_idx = group_base_k / params.GroupSize;
   cp_asyc_wait_group<NStage - 2>();
   __syncthreads();
 
-  compute_tile.lds(lds_stage_idx, 0, 0);
+  compute_tile.lds(lds_stage_idx, 0, 0, group_idx);
   int reg_buf_idx = 1;
 
   // main loop
@@ -648,10 +687,14 @@ __global__ void __launch_bounds__(BLOCK)
         lds_stage_idx = lds_stage_idx < NStage - 1 ? lds_stage_idx + 1 : 0;
       }
 
-      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2);
+      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2, group_idx);
 
       compute_tile.mma(reg_buf_idx ^ 1);
       reg_buf_idx ^= 1;
+      if (k_phase_idx == 0) {
+        group_base_k += 32;
+        group_idx = min(group_base_k / params.GroupSize, params.GroupCnt - 1);
+      }
     }
   }
 
@@ -667,10 +710,14 @@ __global__ void __launch_bounds__(BLOCK)
         lds_stage_idx = lds_stage_idx < NStage - 1 ? lds_stage_idx + 1 : 0;
       }
 
-      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2);
+      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2, group_idx);
 
       compute_tile.mma(reg_buf_idx ^ 1);
       reg_buf_idx ^= 1;
+      if (k_phase_idx == 0) {
+        group_base_k += 32;
+        group_idx = min(group_base_k / params.GroupSize, params.GroupCnt - 1);
+      }
     }
   }
 
@@ -693,7 +740,8 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
     const FType* A, const QType* B, const FType* B_scale, const FType* B_zero,
     FType* C, const int M, const int N, const int K, void* workspace,
     const int sm_version, const BlockTileSplitkParams& fused_gemm_params,
-    cudaStream_t stream, const void* bias = nullptr, int bias32 = 0) {
+    const int group_size, cudaStream_t stream, const void* bias = nullptr,
+    int bias32 = 0) {
   int Mtile = fused_gemm_params.Mtile;
   int grid_x = (M + Mtile - 1) / Mtile;
   int Ntile = fused_gemm_params.Ntile;
@@ -709,25 +757,42 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
   bool enable_fuse = fused_gemm_params.EnableFuse;
   bool has_zp = B_zero != nullptr;
   if (enable_fuse) {
-    float* C_tmp = reinterpret_cast<float*>(workspace);
-    uint32_t* red_count = reinterpret_cast<uint32_t*>(
-        (char*)workspace + grid_x * Mtile * grid_y * Ntile * sizeof(float));
-    CHECK_CUDA(cudaMemsetAsync(red_count, 0, grid_x * grid_y * sizeof(uint32_t),
-                               stream));
+    // The fused reduce only runs for gridDim.z > 1. With a single k-slice the
+    // C_tmp/red_count buffers are never touched, so the workspace sizing
+    // function returns 0 for that case and these pointers stay null.
+    float* C_tmp = nullptr;
+    uint32_t* red_count = nullptr;
+    if (grid_z > 1) {
+      C_tmp = reinterpret_cast<float*>(workspace);
+      red_count = reinterpret_cast<uint32_t*>(
+          reinterpret_cast<char*>(workspace) +
+          size_t(grid_x) * size_t(Mtile) * size_t(grid_y) * size_t(Ntile) *
+              sizeof(float));
+      CHECK_CUDA(cudaMemsetAsync(
+          red_count, 0,
+          size_t(grid_x) * size_t(grid_y) * sizeof(uint32_t), stream));
+    }
     SM8x_GEMM_W8A16_Splitk_Params<FType, QType> params{
         A, B,      B_scale, B_zero, C,       M,     N,
-        K, SplitK, 0,       -1,     nullptr, C_tmp, red_count, bias, bias32};
+        K, SplitK, K / group_size, group_size, nullptr, C_tmp, red_count, bias,
+        bias32};
 
     if (false) {
     }
     // Select the template parameters for kernel launch
     // according to the above settings. Tuning is not supported.
+    __CALL_IF(16, 128, 128, true, false)
     __CALL_IF(16, 256, 256, true, false)
+    __CALL_IF(32, 128, 128, true, false)
+    __CALL_IF(48, 128, 128, true, false)
     __CALL_IF(32, 256, 256, true, false)
     __CALL_IF(48, 256, 256, true, false)
     __CALL_IF(64, 128, 128, true, false)
     __CALL_IF(64, 256, 256, true, false)
+    __CALL_IF(16, 128, 128, true, true)
     __CALL_IF(16, 256, 256, true, true)
+    __CALL_IF(32, 128, 128, true, true)
+    __CALL_IF(48, 128, 128, true, true)
     __CALL_IF(32, 256, 256, true, true)
     __CALL_IF(48, 256, 256, true, true)
     __CALL_IF(64, 128, 128, true, true)
@@ -736,63 +801,206 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
     float* C_split = reinterpret_cast<float*>(workspace);
     SM8x_GEMM_W8A16_Splitk_Params<FType, QType> params{
         A, B,      B_scale, B_zero, C,       M,       N,
-        K, SplitK, 0,       -1,     C_split, nullptr, nullptr, bias, bias32};
+        K, SplitK, K / group_size, group_size, C_split, nullptr, nullptr, bias,
+        bias32};
 
     if (false) {
     }
     // Select the template parameters for kernel launch
     // according to the above settings. Tuning is not supported.
+    __CALL_IF(16, 128, 128, false, false)
     __CALL_IF(16, 256, 256, false, false)
+    __CALL_IF(32, 128, 128, false, false)
+    __CALL_IF(48, 128, 128, false, false)
     __CALL_IF(32, 256, 256, false, false)
     __CALL_IF(48, 256, 256, false, false)
     __CALL_IF(64, 128, 128, false, false)
     __CALL_IF(64, 256, 256, false, false)
+    __CALL_IF(16, 128, 128, false, true)
     __CALL_IF(16, 256, 256, false, true)
+    __CALL_IF(32, 128, 128, false, true)
+    __CALL_IF(48, 128, 128, false, true)
     __CALL_IF(32, 256, 256, false, true)
     __CALL_IF(48, 256, 256, false, true)
     __CALL_IF(64, 128, 128, false, true)
     __CALL_IF(64, 256, 256, false, true)
 
     // SplitK reduce
-    f16_gemm_splitk_reduce(C_split, C, M, N, grid_z, stream, bias, bias32);
+    f16_gemm_splitk_reduce(C_split, C, M, N, grid_z, stream, bias, bias32,
+                          A, B, B_scale, B_zero, K, group_size,
+                          K / group_size);
   }
 }
 
-size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
-    int m, int n, int k, int sm_count,
-    BlockTileSplitkParams& fused_gemm_params) {
-  // Determine the block tile and splitk strategy
-  int m16_times = (m + 16 - 1) / 16;
-  int Mtile = m16_times <= 4 ? m16_times * 16 : 64;
-  int grid_x = (m + Mtile - 1) / Mtile;
-  int Ntile =
-      (float(grid_x * ((n + 127) / 128)) / sm_count > 10) || (Mtile < 64) ? 256
-                                                                          : 128;
-  int grid_y = (n + Ntile - 1) / Ntile;
-  int grid_z;
+static int64_t allspark_next_power_of_two(int64_t value) {
+  int64_t result = 1;
+  while (result < value) {
+    result <<= 1;
+  }
+  return result;
+}
 
-  // split-k
-  const float SPLIT_THRESHOLD = 0.8;
-  int n_slice;
-  for (n_slice = 1; n_slice < k / 256; ++n_slice) {
-    int n_block = grid_x * grid_y * n_slice;
-    if (n_block >= sm_count * SPLIT_THRESHOLD &&
+static int allspark_default_split(int64_t tiles, int k, int sm_count) {
+  const int max_slices = std::max(1, k / 256);
+  for (int n_slice = 1; n_slice < max_slices; ++n_slice) {
+    int64_t n_block = tiles * n_slice;
+    if (n_block >= sm_count * 0.8 &&
         (n_block % sm_count == 0 || n_block % sm_count >= sm_count * 0.5)) {
-      break;
+      return n_slice;
     }
   }
+  return max_slices;
+}
 
-  int k_slice =
-      (k / n_slice) % 32 == 0 ? k / n_slice : k / n_slice / 32 * 32 + 32;
-  grid_z = (k + k_slice - 1) / k_slice;
-  bool enable_fuse = float(grid_x * grid_y) / sm_count >= 0.5 ? 1 : 0;
+size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
+    int m, int n, int k, int group_size, int sm_count, int sm_version,
+    BlockTileSplitkParams& fused_gemm_params) {
+  int Mtile;
+  int Ntile;
+  int grid_x;
+  int grid_y;
+  int grid_z;
+  int k_slice;
+  bool enable_fuse;
+
+  if (sm_version == 89) {
+    // Ada (sm_89) tile profile: keep small-M blocks narrow enough to fill the
+    // SM count, prefer 256-column tiles once M is large, and align split-K
+    // work with the number of concurrently resident blocks.
+    int m16_times = (m + 16 - 1) / 16;
+    Mtile = m16_times <= 4 ? m16_times * 16 : 64;
+    if (m >= 512) {
+      Ntile = 256;
+      if ((k >= 8192 && n > 4096) || (k <= 2048 && n < 4096)) {
+        Ntile = 128;
+      }
+    } else if (m >= 256 && k >= 4096 && n >= 4096) {
+      Ntile = 256;
+    } else {
+      Ntile = 128;
+    }
+    if (m == 64 && (n + 127) / 128 < sm_count / 2) {
+      Mtile = 32;
+    }
+    grid_x = (m + Mtile - 1) / Mtile;
+    grid_y = (n + Ntile - 1) / Ntile;
+    const int64_t tiles = int64_t(grid_x) * grid_y;
+    const int max_slices = std::max(1, k / 256);
+    int n_slice;
+    if (m <= 16) {
+      const int64_t target = (2LL * sm_count + tiles - 1) / tiles;
+      n_slice = int(allspark_next_power_of_two(std::max<int64_t>(1, target)));
+      enable_fuse = (m >= 16 && tiles >= sm_count / 2);
+    } else if (m <= 32) {
+      n_slice = int((sm_count + tiles - 1) / tiles);
+      enable_fuse = tiles >= sm_count / 2;
+    } else if (m <= 64) {
+      n_slice = (Mtile == 32)
+                    ? int((sm_count + tiles - 1) / tiles)
+                    : allspark_default_split(tiles, k, sm_count);
+      enable_fuse = tiles >= sm_count / 2;
+    } else if (m <= 128) {
+      n_slice = k <= 2048
+                    ? allspark_default_split(tiles, k, sm_count)
+                    : std::min<int64_t>(
+                          4, (2LL * sm_count + tiles - 1) / tiles);
+      enable_fuse = tiles >= sm_count / 2;
+    } else {
+      n_slice = allspark_default_split(tiles, k, sm_count);
+      enable_fuse = tiles >= sm_count / 2;
+    }
+    n_slice = std::max(1, std::min(n_slice, max_slices));
+    k_slice =
+        (k / n_slice) % 32 == 0 ? k / n_slice : k / n_slice / 32 * 32 + 32;
+    grid_z = (k + k_slice - 1) / k_slice;
+  } else if (sm_version >= 120) {
+    // Blackwell consumer (sm_120) has more SMs and higher per-SM occupancy
+    // headroom than Ada/Ampere while legacy HMMA throughput per SM is lower.
+    // Smaller M tiles and N=128 blocks expose more independent blocks, and
+    // split-K targets balanced waves rather than a single SM-count multiple.
+    Mtile = m <= 16 ? 16 : (m <= 256 ? 32 : 64);
+    Ntile = 128;
+    grid_x = (m + Mtile - 1) / Mtile;
+    grid_y = (n + Ntile - 1) / Ntile;
+    const int64_t tiles = int64_t(grid_x) * int64_t(grid_y);
+
+    if (m <= 8) {
+      // Decode band: keep each split near 400 K so every SM has work while
+      // avoiding a large wave tail.
+      int splits = (k + 447) / 448;
+      splits = splits < 1 ? 1 : (splits > 16 ? 16 : splits);
+      k_slice = (((k + splits - 1) / splits + 31) / 32) * 32;
+      if (k_slice > k) k_slice = k;
+    } else {
+      const int max_splits = std::max(1, std::min(16, k / 256));
+      const int penalty = std::min(96, 3 * m);
+      int64_t best_score = INT64_MAX;
+      k_slice = k;
+      for (int splits = 1; splits <= max_splits; ++splits) {
+        int ks = (((k + splits - 1) / splits + 31) / 32) * 32;
+        if (ks > k) ks = k;
+        const int actual_splits = (k + ks - 1) / ks;
+        const int64_t waves =
+            (tiles * int64_t(actual_splits) + sm_count - 1) / sm_count;
+        const int64_t score =
+            waves * int64_t(ks) + int64_t(penalty) * int64_t(actual_splits);
+        if (score < best_score) {
+          best_score = score;
+          k_slice = ks;
+        }
+      }
+    }
+    const bool grouped = group_size < k;
+    if (grouped && m <= 32 && tiles <= 64) {
+      // Grouped scales are reloaded every group_size K; smaller slices give
+      // enough resident blocks to hide that metadata load on small N.
+      k_slice = std::min(k_slice, 512);
+    }
+    grid_z = (k + k_slice - 1) / k_slice;
+    enable_fuse = tiles >= sm_count || m >= 256;
+  } else {
+    int m16_times = (m + 16 - 1) / 16;
+    Mtile = m16_times <= 4 ? m16_times * 16 : 64;
+    grid_x = (m + Mtile - 1) / Mtile;
+    Ntile =
+        (float(grid_x) * float((n + 127) / 128) / sm_count > 10) ||
+                (Mtile < 64)
+            ? 256
+            : 128;
+    grid_y = (n + Ntile - 1) / Ntile;
+
+    // split-k
+    const float SPLIT_THRESHOLD = 0.8;
+    int n_slice;
+    for (n_slice = 1; n_slice < k / 256; ++n_slice) {
+      int64_t n_block = int64_t(grid_x) * grid_y * n_slice;
+      if (n_block >= sm_count * SPLIT_THRESHOLD &&
+          (n_block % sm_count == 0 || n_block % sm_count >= sm_count * 0.5)) {
+        break;
+      }
+    }
+    k_slice =
+        (k / n_slice) % 32 == 0 ? k / n_slice : k / n_slice / 32 * 32 + 32;
+    grid_z = (k + k_slice - 1) / k_slice;
+    enable_fuse =
+        float(grid_x) * float(grid_y) / sm_count >= 0.5 ? 1 : 0;
+  }
 
   size_t ws_size;
   if (enable_fuse) {
-    ws_size = grid_x * Mtile * grid_y * Ntile * sizeof(float)  // For C_tmp
-              + grid_x * grid_y * sizeof(uint32_t);            // For red_count
+    // The fused C_tmp/red_count buffers are only read or written when the
+    // kernel actually splits K. A single k-slice means the fused reduction is
+    // a no-op, so do not materialize padded M*N FP32 scratch for it: that
+    // product is what overflows 32-bit int once rows x out_features > 2^31.
+    ws_size =
+        grid_z > 1
+            ? size_t(grid_x) * size_t(Mtile) * size_t(grid_y) *
+                      size_t(Ntile) * sizeof(float)     // For C_tmp
+                  + size_t(grid_x) * size_t(grid_y) *
+                        sizeof(uint32_t)                // For red_count
+            : 0;
   } else {
-    ws_size = size_t(grid_z) * m * n * sizeof(float);
+    ws_size = size_t(grid_z) * size_t(m) * size_t(n) * sizeof(float);
   }
 
   fused_gemm_params.Mtile = Mtile;
@@ -805,11 +1013,39 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
 // restore from N32K16 order to original N-major order
 // K % 16 == 0, N % 8 == 0
 // each block process 64(k) * 32(n) result elements
-template <typename FT, typename QT>
+template <typename FT, typename QT, bool APPLY_AFFINE>
 __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     const QT* qdata, const FT* scales, const FT* zeros, FT* fdata,
-    const int N_32align, const int N, const int K) {
+    const int N_32align, const int N, const int K, const int GroupSize) {
   __shared__ FT smem[64 * 32];
+  // A 64-K block spans at most two groups for the smallest supported grouped
+  // tile (group_size=32). Load their naturally-indexed 32-N metadata once;
+  // appending these values after the smem transpose avoids a second dense RHS
+  // pass and keeps the grouped path at one weight-streaming traversal.
+  __shared__ FT group_scales[2][32];
+  __shared__ FT group_zeros[2][32];
+  if constexpr (!APPLY_AFFINE) {
+    const int k_block_base = blockIdx.y * 64;
+    const int group_base = k_block_base / GroupSize;
+    const int group_count = K / GroupSize;
+    if (threadIdx.x < 64) {
+      const int group_local = threadIdx.x / 32;
+      const int n_local = threadIdx.x % 32;
+      const int n_global = blockIdx.x * 32 + n_local;
+      const int group = group_base + group_local;
+      if (n_global < N && group < group_count) {
+        const int lane = n_global & 31;
+        const int n_permuted = (n_global - lane) + (lane & 7) * 4 + (lane >> 3);
+        const int slot = group * N_32align + n_permuted;
+        group_scales[group_local][n_local] = scales[slot];
+        group_zeros[group_local][n_local] =
+            zeros != nullptr ? zeros[slot] : static_cast<FT>(0);
+      } else {
+        group_scales[group_local][n_local] = static_cast<FT>(0);
+        group_zeros[group_local][n_local] = static_cast<FT>(0);
+      }
+    }
+  }
   int warp_id = threadIdx.x / 32;
   int lane_id = threadIdx.x % 32;
   const int src_row_idx = blockIdx.x * 8 + lane_id / 4;
@@ -824,13 +1060,15 @@ __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     *(reinterpret_cast<uint4*>(qval_reg)) =
         *(reinterpret_cast<const uint4*>(qdata + src_offset));
   }
-  FT scale_reg[4];
-  *(reinterpret_cast<uint2*>(scale_reg)) =
-      *(reinterpret_cast<const uint2*>(scales + params_nidx));
+  FT scale_reg[4] = {0};
   FT zero_reg[4] = {0};
-  if (zeros != nullptr) {
-    *(reinterpret_cast<uint2*>(zero_reg)) =
-        *(reinterpret_cast<const uint2*>(zeros + params_nidx));
+  if constexpr (APPLY_AFFINE) {
+    *(reinterpret_cast<uint2*>(scale_reg)) =
+        *(reinterpret_cast<const uint2*>(scales + params_nidx));
+    if (zeros != nullptr) {
+      *(reinterpret_cast<uint2*>(zero_reg)) =
+          *(reinterpret_cast<const uint2*>(zeros + params_nidx));
+    }
   }
   FT fval_reg[16];
 
@@ -843,8 +1081,10 @@ __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
         reinterpret_cast<typename HalfType<FT>::T2*>(&(fval_reg[ni * 4])));
   #pragma unroll
     for (int ki = 0; ki < 4; ++ki) {
-      fval_reg[ni * 4 + ki] =
-          (fval_reg[ni * 4 + ki] - zero_reg[ni]) * scale_reg[ni];
+      if constexpr (APPLY_AFFINE) {
+        fval_reg[ni * 4 + ki] =
+            (fval_reg[ni * 4 + ki] - zero_reg[ni]) * scale_reg[ni];
+      }
       int sts_offset = sts_base_offset + ((ki / 2) * 8 + (ki % 2)) * 32 +
                        ((ni + lane_id % 4) % 4) * 8;
       smem[sts_offset] = fval_reg[ni * 4 + ki];
@@ -867,6 +1107,17 @@ __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     int dst_row_kidx = dst_row_base_kidx + i * 32;
     int dst_offset = dst_row_kidx * N + dst_col_nidx;
     if (dst_row_kidx < K && dst_col_nidx < N) {
+      if constexpr (!APPLY_AFFINE) {
+        const int group_base = (blockIdx.y * 64) / GroupSize;
+        const int group_local = dst_row_kidx / GroupSize - group_base;
+        const int n_local = (threadIdx.x % 4) * 8;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          fval_reg[i * 8 + j] =
+              (fval_reg[i * 8 + j] - group_zeros[group_local][n_local + j]) *
+              group_scales[group_local][n_local + j];
+        }
+      }
       *reinterpret_cast<uint4*>(fdata + dst_offset) =
           *reinterpret_cast<uint4*>(fval_reg + i * 8);
     }
@@ -881,16 +1132,18 @@ void restore_N32_K16_dequantize_rhs_w8a16(const QT* qdata, const FT* scales,
                                           cudaStream_t stream) {
   TORCH_CHECK(N % 8 == 0 && K % 16 == 0 && N_32align % 32 == 0,
               "Unsupported shape");
-  if (GroupSize == -1) {
-    const int BLOCK = 128;
-    dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
-    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT>
+  const int BLOCK = 128;
+  dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
+  if (GroupSize == -1 || GroupSize == K) {
+    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, true>
         <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
-                                     K);
-  }
-  // TODO: Support SubChannel
-  else {
-    TORCH_CHECK(false, "Now only support PerChannel");
+                                     K, K);
+  } else {
+    TORCH_CHECK(GroupSize > 0 && K % GroupSize == 0 && GroupSize % 32 == 0,
+                "AllSpark grouped cuBLAS expects a 32-aligned group dividing K");
+    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, false>
+        <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
+                                     K, GroupSize);
   }
 }
 
@@ -939,10 +1192,18 @@ void w8a16_gemm_dq_cublas(const FT* in, const QT* rhs_qdata_ptr,
 // have to materialise the FP32 product in a scratch buffer and run a second
 // pass before the single narrowing cast. The MMA kernel fuses that same FP32
 // epilogue, and measured faster for every biased large-M shape (M up to 16384,
-// N 1024..11008) with an identical result.
+// N 1024..11008) with an identical result. Grouped weights use the same restore
+// kernel with a per-block group metadata cache and no second dense pass.
 inline bool allspark_use_cublas(const int M, const int CUBLAS_M_THRESHOLD,
-                                const void* bias) {
-  return M > CUBLAS_M_THRESHOLD && bias == nullptr;
+                                const void* bias, const int K,
+                                const int group_size) {
+  // Grouped weights need the restore plus a group-aware affine pass. Measured
+  // on sm_120, that two-pass fallback loses to MMA below M=2048, so keep the
+  // existing policy per-channel and use a higher floor for grouped.
+  constexpr int kGroupedCublasMinM = 2048;
+  const bool grouped = group_size != -1 && group_size != K;
+  return M > CUBLAS_M_THRESHOLD && bias == nullptr &&
+         (!grouped || M >= kGroupedCublasMinM);
 }
 
 template <typename FType, typename QType>
@@ -953,14 +1214,32 @@ void allspark_qgemm_w8a16_perc_ampere(
     const int group_size, int CUBLAS_M_THRESHOLD, const int sm_version,
     cudaStream_t stream, cublasHandle_t handle, const void* bias = nullptr,
     int bias32 = 0) {
-  if (allspark_use_cublas(M, CUBLAS_M_THRESHOLD, bias)) {
+  if (allspark_use_cublas(M, CUBLAS_M_THRESHOLD, bias, K, group_size)) {
     w8a16_gemm_dq_cublas<FType, QType>(A, B, B_scale, B_zero, C, workspace, M,
                                        N_32align, N, K, group_size, stream,
                                        handle);
   } else {
     ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32K16_CN_splitk<
         FType, QType>(A, B, B_scale, B_zero, C, M, N, K, workspace, sm_version,
-                      fused_gemm_params, stream, bias, bias32);
+                      fused_gemm_params, group_size, stream, bias, bias32);
+  }
+}
+
+// cuBLAS owns its output store, so check its results in the same stream
+// after it returns. The native MMA epilogues can recover before their store.
+__global__ void repair_fp16_cublas_output(
+    const half* activations, const uint8_t* packed, const half* scales,
+    const half* zeros, half* output, int64_t elements, int n, int k,
+    int group_size, int groups) {
+  for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+       index < elements; index += int64_t(gridDim.x) * blockDim.x) {
+    const float current = __half2float(output[index]);
+    if (!isfinite(current)) {
+      output[index] = recover_fp16_decoded_coefficient(
+          current, activations, packed, scales, zeros, nullptr, false,
+          index / n, index % n, k, group_size, groups,
+          (static_cast<int>(n) + 31) / 32 * 32);
+    }
   }
 }
 
@@ -999,7 +1278,18 @@ torch::Tensor allspark_w8a16_gemm(
               "Shape mismatch: b_qweight.size(1) = ", b_qweight.size(1),
               ", k = ", k);
 
-  TORCH_CHECK(group_size == -1, "Currently only supports group_size = -1");
+  if (group_size == -1) group_size = k;
+  TORCH_CHECK(group_size > 0 && k % group_size == 0 &&
+                  (group_size == k || group_size % 32 == 0),
+              "AllSpark requires group_size=-1, K, or a multiple of 32 "
+              "dividing K");
+  const int groups = static_cast<int>(k / group_size);
+  TORCH_CHECK(b_scales.numel() == n_32align * groups,
+              "Shape mismatch: b_scales.numel() must be n_32align * groups");
+  if (b_qzeros.has_value()) {
+    TORCH_CHECK(b_qzeros.value().numel() == n_32align * groups,
+                "Shape mismatch: b_qzeros.numel() must be n_32align * groups");
+  }
 
   const at::cuda::OptionalCUDAGuard device_guard(device_of(a));
   const void* a_ptr = reinterpret_cast<const void*>(a.data_ptr());
@@ -1038,16 +1328,26 @@ torch::Tensor allspark_w8a16_gemm(
 
   allspark::BlockTileSplitkParams fused_gemm_params;
 
+  // Ada's MMA path outperforms the dequantize+cuBLAS fallback once M is large
+  // enough to keep the tensor-core pipeline busy. Keep the cuBLAS fallback for
+  // very large batches and leave other architectures on the default threshold.
+  int effective_cublas_threshold = static_cast<int>(CUBLAS_M_THRESHOLD);
+  if (sm_version == 89 && effective_cublas_threshold == 1024) {
+    effective_cublas_threshold = 16384;
+  }
+
   // Must mirror the dispatch inside ``allspark_qgemm_w8a16_perc_ampere``; a
   // biased call always runs the split-K MMA kernel and needs its workspace even
   // when m is above the cuBLAS threshold.
   size_t ws_size = 0;
-  if (allspark::allspark_use_cublas(m, static_cast<int>(CUBLAS_M_THRESHOLD),
-                                    bias_ptr)) {
+  const bool use_cublas = allspark::allspark_use_cublas(
+      m, effective_cublas_threshold, bias_ptr, k, group_size);
+  if (use_cublas) {
     ws_size = k * n * 2;  // sizeof(f16)==2
   } else {
     ws_size = allspark::allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
-        m, n, k, sm_count, fused_gemm_params);
+        m, n, k, static_cast<int>(group_size), sm_count,
+        static_cast<int>(sm_version), fused_gemm_params);
   }
 
   auto ws_options = torch::TensorOptions().dtype(at::kChar).device(a.device());
@@ -1062,16 +1362,27 @@ torch::Tensor allspark_w8a16_gemm(
         reinterpret_cast<const __half*>(b_scale_ptr),
         reinterpret_cast<const __half*>(b_zero_ptr),
         reinterpret_cast<__half*>(c_ptr), m, n_32align, n, k, ws,
-        fused_gemm_params, group_size, CUBLAS_M_THRESHOLD, sm_version, stream,
-        handle, bias_ptr, bias32);
+        fused_gemm_params, group_size, effective_cublas_threshold, sm_version,
+        stream, handle, bias_ptr, bias32);
+    const int64_t output_elements = c.numel();
+    if (use_cublas && output_elements != 0) {
+      constexpr int threads = 128;
+      const int blocks = std::min<int64_t>((output_elements + threads - 1) / threads, 4096);
+      allspark::repair_fp16_cublas_output<<<blocks, threads, 0, stream>>>(
+          reinterpret_cast<const __half*>(a_ptr), b_ptr,
+          reinterpret_cast<const __half*>(b_scale_ptr),
+          reinterpret_cast<const __half*>(b_zero_ptr),
+          reinterpret_cast<__half*>(c_ptr), output_elements, n, k,
+          group_size, groups);
+    }
   } else if (a.dtype() == at::ScalarType::BFloat16) {
     allspark::allspark_qgemm_w8a16_perc_ampere<__nv_bfloat16, uint8_t>(
         reinterpret_cast<const __nv_bfloat16*>(a_ptr), b_ptr,
         reinterpret_cast<const __nv_bfloat16*>(b_scale_ptr),
         reinterpret_cast<const __nv_bfloat16*>(b_zero_ptr),
         reinterpret_cast<__nv_bfloat16*>(c_ptr), m, n_32align, n, k, ws,
-        fused_gemm_params, group_size, CUBLAS_M_THRESHOLD, sm_version, stream,
-        handle, bias_ptr, bias32);
+        fused_gemm_params, group_size, effective_cublas_threshold, sm_version,
+        stream, handle, bias_ptr, bias32);
   }
 
   return c;

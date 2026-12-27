@@ -136,6 +136,9 @@ def vptq_cuda_dequantize(
     index_bits: int,
     res_bits: int,
     norm_dim: int,
+    preserve_half_range: bool = False,
+    validate_on_device: bool = False,
+    out_dtype: torch.dtype | None = None,
 ):
     return _extension_api().op("vptq", "vptq_dequantize")(
         indices,
@@ -157,6 +160,9 @@ def vptq_cuda_dequantize(
         index_bits,
         res_bits,
         norm_dim,
+        preserve_half_range,
+        validate_on_device,
+        out_dtype,
     )
 
 
@@ -183,6 +189,7 @@ def vptq_cuda_linear(
     index_bits: int,
     res_bits: int,
     norm_dim: int,
+    validate_on_device: bool = False,
 ):
     return _extension_api().op("vptq", "vptq_linear")(
         x,
@@ -206,6 +213,7 @@ def vptq_cuda_linear(
         index_bits,
         res_bits,
         norm_dim,
+        validate_on_device,
     )
 
 

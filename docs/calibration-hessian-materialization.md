@@ -158,3 +158,26 @@ Measured on an R9700 (gfx1201, torch 2.16.0.dev+rocm10.1):
 tests fail when the merge change is reverted. On an RTX 4090 with torch
 2.16.0.dev+cu130, `tests/test_vptq.py` reports 297 passed, and the
 changed-target-device test fails when the cached-result change is reverted.
+
+## MACaQ and NVFP4 Gram sums
+
+Both tasks store the unnormalized FP32 sum of batch Gram matrices. Each
+task holds its lock while merging and publishing the sum and sample count.
+
+```mermaid
+flowchart TD
+    A{Capture complete?} -- No --> X[Reject reuse]
+    A -- Yes --> B{Pending partials?}
+    B -- No --> C[Reuse snapshot on target or initialize zeros]
+    B -- Yes --> D[Copy snapshot or initialize zeros]
+    D --> E[Add and release one partial in device order]
+    E -- More --> E
+    E -- Done --> F[Publish sum and count]
+    E -- Failure after release --> X
+```
+
+A failure before the first release leaves every partial available for retry.
+After a release, restart with a fresh task or adopt a complete capture.
+MACaQ privately copies the leader's sum for its in-place solver. NVFP4
+shares read-only device copies until new input detaches the receiving task
+and clears its factor cache.

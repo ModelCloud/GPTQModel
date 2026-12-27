@@ -45,12 +45,10 @@ class TestMoEExpertBatching(unittest.TestCase):
         self.looper._dense_vram_strategy_explicit = False
         self.looper._moe_vram_strategy_explicit = False
 
-        # A MagicMock auto-creates attributes, so the capture-frontier restore
-        # hook added in #3600 looks callable and its mock return value is truthy,
-        # which makes `_run_single_subset_pass` skip the forward pass these tests
-        # assert on. A real processor without that hook returns None here.
-        self.processor.restore_subset_capture_frontier = None
-        self.processor.restore_subset_capture_batches = None
+        # A MagicMock hook returns a truthy mock, so the capture-frontier restore
+        # would make `_run_single_subset_pass` skip the forward pass these tests
+        # assert on. Return the LoopProcessor default instead.
+        self.processor.restore_subset_capture_frontier.return_value = False
         self.processor.name.return_value = "GPTQProcessor"
         self.processor.forward = ForwardConfig(
                                                           required=True,

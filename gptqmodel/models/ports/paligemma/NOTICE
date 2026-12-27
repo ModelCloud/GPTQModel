@@ -1,0 +1,7 @@
+PaliGemma and PaliGemma 2
+Independent multimodal wrapper using GPTQModel's native SigLIP, Gemma and Gemma 2 modules.
+Published configurations, checkpoint keys and black-box parity
+https://huggingface.co/google/paligemma-3b-pt-224
+https://huggingface.co/google/paligemma2-3b-pt-224
+https://huggingface.co/leo009/paligemma-3b-pt-224/tree/39996beb6fb17c5d16a50d3ef8f7a96ad9d03986
+https://huggingface.co/oliveirabruno01/count_intersection-ft-paligemma2-3b-pt-224/tree/71ba492337be7b93eb5c1949619c8bfded5bcfbe

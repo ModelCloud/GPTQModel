@@ -7,22 +7,32 @@
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 import logging
 import operator
 import shutil
+import tempfile
 from collections import defaultdict
 from contextlib import ExitStack
 from functools import reduce
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Iterable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Sequence, Tuple
 
 import torch
-from safetensors import safe_open
-from safetensors.torch import save_file
 
+from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
-from ..quantization.config import dynamic_get, quant_bits_width
+from ..quantization.config import (
+    FORMAT,
+    METHOD,
+    QUANT_CONFIG_FILENAME_COMPAT,
+    MacaqConfig,
+    QuantizeConfig,
+    dynamic_get,
+    quant_bits_width,
+)
 from ..quantization.dtype import (
     available_float4_packed_dtypes,
     available_float8_dtype_names,
@@ -32,6 +42,7 @@ from ..quantization.dtype import (
     dequantize_fp8,
     quark_floatx_formats,
 )
+from ..quantization.nvfp4 import E4M3_MAX, decode_e4m3_codes
 from ..utils.logger import setup_logger
 from ..utils.planar_packing import (
     PLANAR_BITS,
@@ -39,9 +50,45 @@ from ..utils.planar_packing import (
     planar_unpack_cols,
     planar_unpack_rows,
 )
+from ..utils.safe import safetensors_save_file as save_file
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
 
 LOG = logging.getLogger(__name__)
+
+
+# Method-specific layouts without a dense decoder. Other decoder families can
+# share a format name or packed tensor name and would interpret the bytes
+# incorrectly if the method were ignored (#4786).
+_UNDECODABLE_METHODS = frozenset(
+    {
+        "gguf",
+        "gptqmodel_gguf",
+        "tetra",
+        "llvq",
+        "fitq",
+        "exl3",
+        "tt_blockfloat",
+    }
+)
+
+#: Output file that records which shards a resumed export completed and the
+#: checkpoint identity they were produced from. A resume must never trust an
+#: output file just because its name matches the source shard (#5396).
+_RESUME_MANIFEST_NAME = "gptqmodel_dequant_resume.json"
+VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
+
+# Quantization-only metadata must not survive into a dense export: leaving it
+# behind makes loaders route the dense checkpoint back through from_quantized.
+_DENSE_OUTPUT_EXCLUDED_FILES = frozenset(
+    {
+        "quantize_config.json",
+        "quant_config.json",
+        "quant_log.csv",
+        VPTQ_WEIGHT_SHAPES_FILE,
+        _RESUME_MANIFEST_NAME,
+    }
+)
 
 # Reuse the shared dtype registries so checkpoint detection stays aligned with
 # the CPU dequant kernels and config normalization paths.
@@ -52,28 +99,12 @@ _MXFP8_DTYPES = tuple(
 )
 _NVFP4_STORAGE_DTYPES = (torch.uint8, *available_float4_packed_dtypes())
 _DEEPSEEK_V4_FP4_BLOCK_SIZE = 32
-_DEEPSEEK_V4_FP4_TABLE = (
-    0.0,
-    0.5,
-    1.0,
-    1.5,
-    2.0,
-    3.0,
-    4.0,
-    6.0,
-    0.0,
-    -0.5,
-    -1.0,
-    -1.5,
-    -2.0,
-    -3.0,
-    -4.0,
-    -6.0,
-)
 
 if TYPE_CHECKING:
     from compressed_tensors.compressors.base import BaseCompressor
     from compressed_tensors.quantization.quant_scheme import QuantizationScheme
+
+    from gptqmodel_torch.checkpoint_keys import DenseExportFusion
 
 
 def load_json(path: Path) -> dict:
@@ -86,6 +117,146 @@ def load_json(path: Path) -> dict:
 def write_json(path: Path, payload: dict) -> None:
     with path.open("w", encoding="utf-8") as fh:
         json.dump(payload, fh, indent=2)
+
+
+_RESUME_MANIFEST_VERSION = 1
+# Bump when published keys or tensor layouts change so resume=True rebuilds
+# shards from older exports (#8125, #8135, #8137, #8148, #10430, #10477).
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v5"
+
+
+def _resume_identity(
+    model_path: Path,
+    files: Sequence[str],
+    target_dtype: torch.dtype,
+) -> dict:
+    """Describe the export a resume may continue.
+
+    The source is identified by its resolved path and every shard's name, size
+    and mtime, which is cheap (no weight hashing) and changes when the user
+    points the same output directory at another checkpoint.
+    """
+
+    shards = []
+    for name in sorted(files):
+        try:
+            stat = (model_path / name).stat()
+            shards.append([name, stat.st_size, stat.st_mtime_ns])
+        except OSError:
+            shards.append([name, None, None])
+    return {
+        "version": _RESUME_MANIFEST_VERSION,
+        "source": {"path": str(model_path.expanduser().resolve()), "shards": shards},
+        "layout": list(files),
+        "target_dtype": str(target_dtype).split(".")[-1],
+        "export_key_vocabulary": _DENSE_EXPORT_KEY_VOCABULARY,
+    }
+
+
+def _write_resume_manifest(
+    output_path: Path,
+    identity: dict,
+    completed: Sequence[str],
+) -> None:
+    """Atomically publish the shards this export has finished."""
+
+    payload = dict(identity)
+    payload["completed"] = sorted(set(completed))
+    tmp_path = output_path / f".{_RESUME_MANIFEST_NAME}.tmp"
+    write_json(tmp_path, payload)
+    tmp_path.replace(output_path / _RESUME_MANIFEST_NAME)
+
+
+def _is_readable_safetensors(path: Path) -> bool:
+    """Validate a shard header before handing the file to ``safe_open``.
+
+    The Rust binding aborts the process on a corrupt header instead of raising,
+    so a resumed shard has to be checked in Python first (#5396).
+    """
+
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            raw = handle.read(8)
+            if len(raw) != 8:
+                return False
+            header_len = int.from_bytes(raw, "little")
+            if header_len <= 0 or header_len > size - 8:
+                return False
+            header = handle.read(header_len)
+            if len(header) != header_len:
+                return False
+            return isinstance(json.loads(header), dict)
+    except (OSError, ValueError):
+        return False
+
+
+def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
+    """Completed shards that belong to *this* export, or an empty set."""
+
+    payload = load_json(output_path / _RESUME_MANIFEST_NAME)
+    if not isinstance(payload, dict) or not payload:
+        return set()
+    if payload.get("version") != identity["version"]:
+        return set()
+    if payload.get("format") != identity.get("format"):
+        return set()
+    if payload.get("layout") != identity["layout"]:
+        LOG.warning(
+            "Resume manifest at `%s` describes a different shard layout; "
+            "rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+        )
+        return set()
+    if payload.get("target_dtype") != identity["target_dtype"]:
+        LOG.warning(
+            "Resume manifest at `%s` was written for dtype %s, not %s; "
+            "rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+            payload.get("target_dtype"),
+            identity["target_dtype"],
+        )
+        return set()
+    if payload.get("export_key_vocabulary") != identity.get("export_key_vocabulary"):
+        # Shards written before the published-key vocabulary existed carry
+        # canonical runtime names. Reusing them would mix two spellings in one
+        # export, so rebuild instead.
+        LOG.warning(
+            "Resume manifest at `%s` was written with a different checkpoint key "
+            "vocabulary; rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+        )
+        return set()
+    if payload.get("source") != identity["source"]:
+        LOG.warning(
+            "Resume manifest at `%s` was written for a different source "
+            "checkpoint; rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+        )
+        return set()
+    completed = payload.get("completed")
+    if not isinstance(completed, list):
+        return set()
+    return {str(name) for name in completed if isinstance(name, str)}
+
+
+def _previous_resume_files(output_path: Path) -> set:
+    """Shard names the previous export in this directory reported as written.
+
+    The manifest is this tool's own record, so every listed name was written by
+    an earlier ``dequantize_model`` call into the same directory. A rebuild uses
+    this to remove the previous layout's files: a stale ``model.safetensors``
+    next to a new sharded index is what ``from_pretrained`` prefers, so the
+    resumed directory would load the previous model (#5502).
+    """
+
+    payload = load_json(output_path / _RESUME_MANIFEST_NAME)
+    if not isinstance(payload, dict):
+        return set()
+    completed = payload.get("completed")
+    if not isinstance(completed, list):
+        return set()
+    return {str(name) for name in completed if isinstance(name, str)}
 
 
 def list_safetensor_files(model_path: Path) -> Tuple[list, Optional[dict]]:
@@ -110,6 +281,20 @@ def finalize_for_save(tensor: torch.Tensor, target_dtype: torch.dtype) -> torch.
     # rejects it because Tensor.is_contiguous() is false without a memory-format
     # argument.
     return tensor.to("cpu").contiguous()
+
+
+def _finalize_decoded_weight(
+    name: str,
+    weight: torch.Tensor,
+    target_dtype: torch.dtype,
+    transpose_weight: Callable[[str], bool] | None,
+) -> torch.Tensor:
+    """Convert a decoded linear weight to the layout required by its published key."""
+    if transpose_weight is not None and transpose_weight(name):
+        if weight.ndim != 2:
+            raise ValueError(f"Expected a 2-D Conv1D weight for '{name}', got shape {tuple(weight.shape)}")
+        weight = weight.t()
+    return finalize_for_save(weight, target_dtype)
 
 
 def _is_deepseek_v4_routed_expert_weight_key(
@@ -160,25 +345,13 @@ def dequantize_deepseek_v4_fp4_expert(
             f"{expected_scale_shape} for weight shape {tuple(tensor.shape)}"
         )
 
-    table = torch.tensor(_DEEPSEEK_V4_FP4_TABLE, dtype=torch.float32, device=tensor.device)
+    from gptqmodel_torch.mx import decode_e2m1_rows
+
     result = torch.empty((out_dim, logical_in_dim), dtype=target_dtype, device=tensor.device)
     row_chunk_size = max(1, int(row_chunk_size))
-
     for start in range(0, out_dim, row_chunk_size):
         end = min(start + row_chunk_size, out_dim)
-        packed = tensor[start:end].view(torch.uint8)
-        low = packed & 0x0F
-        high = (packed >> 4) & 0x0F
-        codes = torch.stack((low, high), dim=-1).reshape(
-            end - start,
-            logical_in_dim,
-        ).long()
-        scale_expanded = scale[start:end].to(torch.float32).repeat_interleave(
-            _DEEPSEEK_V4_FP4_BLOCK_SIZE,
-            dim=1,
-        )
-        result[start:end] = (table[codes] * scale_expanded).to(target_dtype)
-
+        result[start:end] = decode_e2m1_rows(tensor[start:end], scale[start:end], target_dtype)
     return result
 
 
@@ -278,26 +451,7 @@ def _get_compressed_tensors_dependencies() -> dict:
             "'compressed-tensors' package. Install it with 'pip install compressed-tensors'."
         ) from exc
 
-    try:
-        from accelerate import init_empty_weights
-    except ImportError as exc:  # pragma: no cover - exercised when dependency missing
-        raise RuntimeError(
-            "Support for compressed-tensors quantized models requires the "
-            "'accelerate' package. Install it with 'pip install accelerate'."
-        ) from exc
-
-    try:
-        from transformers import (
-            AutoConfig,
-            AutoModel,
-            AutoModelForCausalLM,
-            AutoModelForSeq2SeqLM,
-        )
-    except ImportError as exc:  # pragma: no cover - exercised when dependency missing
-        raise RuntimeError(
-            "Support for compressed-tensors quantized models requires the "
-            "'transformers' package."
-        ) from exc
+    from ..weight_loader import init_empty_weights
 
     return {
         "QuantizationConfig": QuantizationConfig,
@@ -305,10 +459,6 @@ def _get_compressed_tensors_dependencies() -> dict:
         "BaseCompressor": BaseCompressor,
         "map_module_to_scheme": map_module_to_scheme,
         "init_empty_weights": init_empty_weights,
-        "AutoConfig": AutoConfig,
-        "AutoModel": AutoModel,
-        "AutoModelForCausalLM": AutoModelForCausalLM,
-        "AutoModelForSeq2SeqLM": AutoModelForSeq2SeqLM,
     }
 
 
@@ -331,26 +481,56 @@ def _discover_compressed_tensors_module_schemes(
     deps: dict,
     trust_remote_code: bool = False,
 ) -> Dict[str, "QuantizationScheme"]:
-    AutoConfig = deps["AutoConfig"]
     init_empty_weights = deps["init_empty_weights"]
     apply_quantization_config = deps["apply_quantization_config"]
     map_module_to_scheme = deps["map_module_to_scheme"]
-    from .hf import normalize_hf_config_compat
+    from ..models.local import local_model_loader, local_model_loader_for_config
+    from .hf import load_model_config, resolve_trust_remote_code
 
-    config = AutoConfig.from_pretrained(
-        model_path, trust_remote_code=trust_remote_code
-    )
-    normalize_hf_config_compat(config, trust_remote_code=trust_remote_code)
+    # A compressed-tensors checkpoint needs a package-owned model port to build
+    # the module inventory. Reject unsupported model types before attempting a
+    # framework config fallback.
+    config_payload = load_json(Path(model_path) / "config.json")
+    local_loader = None
+    if config_payload.get("model_type") or config_payload.get("architectures"):
+        local_loader = local_model_loader_for_config(config_payload)
+        if local_loader is None:
+            model_type = config_payload.get("model_type")
+            label = f"model type `{model_type}`" if model_type else f"checkpoint `{model_path}`"
+            raise RuntimeError(
+                f"{label} has no package-owned model port (LocalModelLoader); "
+                "compressed-tensors dequantization does not fall back to Hugging Face "
+                "Transformers."
+            )
+
+    try:
+        trust_remote_code = resolve_trust_remote_code(model_path, trust_remote_code=trust_remote_code)
+        config = load_model_config(
+            model_path, trust_remote_code=trust_remote_code
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Compressed-tensors checkpoint `{model_path}` has no package-owned model port "
+            "(LocalModelLoader); loading its configuration would require a Hugging Face "
+            "Transformers fallback, which is not supported."
+        ) from exc
+
+    if local_loader is None:
+        local_loader = local_model_loader(getattr(config, "model_type", None))
+    if local_loader is None:
+        model_type = getattr(config, "model_type", None)
+        raise RuntimeError(
+            f"Model type `{model_type}` has no package-owned model port (LocalModelLoader); "
+            "compressed-tensors dequantization does not fall back to Hugging Face "
+            "Transformers."
+        )
 
     # ``from_config`` mutates process-global torch state (default dtype,
-    # init hooks); serialize it against loads/saves with the shared lock.
+    # init hooks); serialize it against loads/saves with the shared lock. Its
+    # own ``local_torch_dtype`` window takes the global-state writer (#5304).
     from ..models.loader import model_load_lock
 
-    loader_candidates = (
-        deps["AutoModelForCausalLM"],
-        deps["AutoModelForSeq2SeqLM"],
-        deps["AutoModel"],
-    )
+    loader_candidates = (local_loader,)
 
     loader_errors: list[tuple[str, Exception]] = []
     model = None
@@ -361,13 +541,13 @@ def _discover_compressed_tensors_module_schemes(
         with init_empty_weights(include_buffers=True):
             try:
                 with model_load_lock():
-                    model = loader.from_config(
+                    model = loader.build(
                         config,
                         trust_remote_code=trust_remote_code,
                         dtype=torch.float32,
                     )
             except Exception as exc:  # pragma: no cover - depends on available loaders
-                loader_errors.append((loader.__name__, exc))
+                loader_errors.append((getattr(loader, "__name__", type(loader).__name__), exc))
                 continue
             else:
                 break
@@ -459,6 +639,8 @@ def _is_quant_auxiliary_tensor_key(key: str) -> bool:
             ".qzeros",
             ".scales",
             ".g_idx",
+            ".sinq_scale",
+            ".sinq_zero",
             ".weight_packed",
             ".weight_zero_point",
             ".weight_g_idx",
@@ -656,6 +838,50 @@ def detect_format(model_path: Path, config: dict) -> str:
     ):
         # Preserved FP8 predictors do not describe the base model's encoding.
         return "gptq"
+
+    if method in (FORMAT.SINQ.value, SINQ_EXPORT_QUANT_METHOD) or format_name == FORMAT.SINQ.value:
+        if index is not None:
+            keys = index.get("weight_map", {})
+        else:
+            with safe_open(model_path / files[0], framework="pt", device="cpu") as reader:
+                keys = reader.keys()
+        if not any(key.endswith(".qweight") for key in keys):
+            raise ValueError("SINQ dense export requires a GPT-QModel SINQ checkpoint with qweight tensors.")
+        return FORMAT.SINQ.value
+
+    if method == FORMAT.VPTQ.value or format_name == FORMAT.VPTQ.value:
+        return FORMAT.VPTQ.value
+
+    if method == FORMAT.QQQ.value or format_name == FORMAT.QQQ.value:
+        # QQQ stores its own 4-bit nibble layout; `B`, `s_group` and
+        # `s_channel` carry everything the kernel decodes.
+        return FORMAT.QQQ.value
+
+    if method == METHOD.MACAQ.value:
+        # MACaQ stores MXFP4 weights in a rotated activation frame. The
+        # effective dense weight includes the same block-Hadamard and
+        # per-channel pre-scale the runtime applies to activations.
+        return METHOD.MACAQ.value
+
+    if method == FORMAT.NF12.value or format_name == FORMAT.NF12.value:
+        # NF12 is a lossless 12-bit encoding of BF16 weights; the packed
+        # matrix and escape table are a complete dense decoder.
+        return FORMAT.NF12.value
+
+    if method == FORMAT.PARO.value or format_name == FORMAT.PARO.value:
+        # Paro extends the AWQ packed layout with rotation buffers; its dense
+        # weight needs the same input rotation the runtime applies.
+        return FORMAT.PARO.value
+
+    if method in _UNDECODABLE_METHODS:
+        # Refuse a known unsupported method before considering shared formats
+        # or guessing the layout from its tensor names (#4786).
+        return method
+
+    if method == METHOD.NVFP4.value:
+        # GPT-QModel stores E4M3 code bytes. The unsigned scale dtype alone
+        # would send its checkpoint to the MXFP4 E8M0 decoder.
+        return method
 
     # MXFP4 and MXFP8 use the same value dtypes as NVFP4 and plain FP8.
     # Inspect declared scale semantics before guessing from a weight dtype.
@@ -990,8 +1216,30 @@ def _unpack_rows_3bit(packed: torch.Tensor) -> torch.Tensor:
 
 
 def _uses_gptq_v1_qzeros(config: dict) -> bool:
-    checkpoint_format = str(config.get("checkpoint_format") or "gptq").strip().lower()
-    return checkpoint_format in {"gptq", "gemm"}
+    """Return whether ``qzeros`` uses the GPTQ v1 (per-field -1 offset) encoding.
+
+    The checkpoint layout may be declared as ``checkpoint_format`` or as the
+    ``format`` metadata alias (both spellings exist in the wild, and either can
+    live in ``quantize_config.json`` or ``quant_config.json``). Resolve both the
+    way the loader does; only the v1 layouts need the zero correction (#5413).
+    """
+
+    raw_format = config.get("checkpoint_format")
+    if raw_format is None:
+        raw_format = config.get("format")
+    if raw_format is None:
+        # Legacy checkpoints predate the field and are v1.
+        return True
+    if isinstance(raw_format, FORMAT):
+        resolved = raw_format
+    else:
+        try:
+            resolved = FORMAT(str(raw_format).strip().lower())
+        except ValueError:
+            # Unknown spelling: keep the previous v1 default instead of
+            # silently switching the zero semantics.
+            return True
+    return resolved not in {FORMAT.GPTQ_V2, FORMAT.GPTQ_P}
 
 
 def _shift_gptq_qzeros(qzeros: torch.Tensor, bits: int, *, delta: int, planar: bool = False) -> torch.Tensor:
@@ -1010,6 +1258,36 @@ def _correct_gptq_v1_qzeros(qzeros: torch.Tensor, bits: int, *, planar: bool = F
 
 def _revert_gptq_v1_qzeros_correction(qzeros: torch.Tensor, bits: int, *, planar: bool = False) -> torch.Tensor:
     return _shift_gptq_qzeros(qzeros, bits, delta=-1, planar=planar)
+
+
+# Pre-7.0 GPT-QModel serialized INT3 v1 qzeros by subtracting these per-word
+# constants from the logical (v2) words. Word 0 and word 2 are swapped relative
+# to the canonical 10-1-10-1-10 layout, so the on-disk words are not canonical
+# v1 and a canonical v1->v2 conversion decodes the wrong zero points (#6375).
+LEGACY_INT3_QZERO_WORD_OFFSETS = (0x24924924, 0x92492492, 0x49249249)
+
+
+def _correct_legacy_int3_qzeros(qzeros: torch.Tensor) -> torch.Tensor:
+    """Convert pre-7.0 GPT-QModel INT3 v1 ``qzeros`` to the canonical v1 layout.
+
+    The old writer subtracted :data:`LEGACY_INT3_QZERO_WORD_OFFSETS` from the
+    logical zero points before serialization. Adding them back recovers the
+    logical words; subtracting one per field then yields the canonical v1
+    encoding that :func:`_correct_gptq_v1_qzeros` expects.
+    """
+
+    _require_int32_words_for_3bit(qzeros)
+    rows, cols = qzeros.shape
+    if cols % 3 != 0:
+        raise ValueError(
+            f"3-bit GPTQ qzeros expects columns divisible by 3, got shape {tuple(qzeros.shape)}"
+        )
+    words = qzeros.to(torch.int64).reshape(rows, cols // 3, 3)
+    offsets = torch.tensor(
+        LEGACY_INT3_QZERO_WORD_OFFSETS, dtype=torch.int64, device=qzeros.device
+    )
+    logical = ((words + offsets) & 0xFFFFFFFF).reshape(rows, cols).to(qzeros.dtype)
+    return _revert_gptq_v1_qzeros_correction(logical, 3)
 
 
 def _convert_mimo_shard(
@@ -1062,6 +1340,7 @@ def convert_fp8_shard(
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
     source_config: Optional[dict] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     from .mimo import is_mimo_mixed_source
 
@@ -1230,7 +1509,7 @@ def convert_fp8_shard(
                 target_dtype=target_dtype,
                 scale_semantics=scale_semantics,
             )
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
         elif key.endswith("_scale_inv"):
             LOG.debug("Dropping auxiliary FP8 tensor '%s' after dequantization", key)
             continue
@@ -1300,6 +1579,8 @@ def convert_nvfp4_shard(
     *,
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
+    raw_e4m3_scales: bool = False,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     reader_keys = set(reader.keys())
@@ -1333,9 +1614,16 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
+            code_bytes = raw_e4m3_scales and scale.dtype == torch.uint8
+            bounded_e4m3 = code_bytes or scale.dtype == getattr(torch, "float8_e4m3fn", None)
+            if code_bytes:
+                scale = decode_e4m3_codes(scale)
+            if not bool(torch.isfinite(scale).all()):
+                raise ValueError(f"Non-finite NVFP4 block scale for {key}")
 
             scale_2_key = key + "_scale_2"
             # ModelOpt stores an optional global scale in weight_scale_2.
+            scale_2 = None
             if tensor_lookup is not None and tensor_lookup.has_tensor(
                 scale_2_key,
                 local_reader=reader,
@@ -1346,17 +1634,45 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
-                scale = scale.to(torch.float32) * scale_2.to(torch.float32)
             elif scale_2_key in reader_keys:
-                scale = scale.to(torch.float32) * reader.get_tensor(scale_2_key).to(torch.float32)
+                scale_2 = reader.get_tensor(scale_2_key)
+            if scale_2 is not None and not bool(torch.isfinite(scale_2).all()):
+                raise ValueError(f"Non-finite NVFP4 global scale for {key}")
+
+            decode_dtype = target_dtype
+            if scale_2 is not None:
+                if target_dtype != torch.float64:
+                    block_scale = scale.float()
+                    global_scale = scale_2.float()
+                    combined = block_scale * global_scale
+                    fp32 = torch.finfo(torch.float32)
+                    if bounded_e4m3:
+                        # The smallest nonzero E4M3 value is 2**-9. Check
+                        # only the global multiplier for native E4M3 storage.
+                        magnitude = global_scale.abs()
+                        unsafe = (magnitude > fp32.max / E4M3_MAX) | (
+                            (magnitude < fp32.tiny * 2**9) & (scale_2 != 0)
+                        )
+                    else:
+                        unsafe = combined.isinf() | (
+                            (combined.abs() < fp32.tiny) & (scale != 0) & (scale_2 != 0)
+                        )
+                    if bool(unsafe.any()):
+                        decode_dtype = torch.float64
+                # Keep the scale product and E2M1 multiplication wide when a
+                # premature FP32 cast could erase a finite final weight.
+                scale = scale.double() * scale_2.double() if decode_dtype == torch.float64 else combined
+            if not bool(torch.isfinite(scale).all()):
+                raise ValueError(f"Non-finite NVFP4 effective scale for {key}")
+
             LOG.debug("Using scale tensor '%s' for NVFP4 weight '%s'", scale_key, key)
             deq = dequantize_f4_e2m1(
                 tensor,
                 scale=scale,
                 axis=None,
-                target_dtype=target_dtype,
+                target_dtype=decode_dtype,
             )
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
         elif key.endswith((".weight_scale", ".weight_scale_2")):
             LOG.debug("Dropping auxiliary NVFP4 tensor '%s' after dequantization", key)
             continue
@@ -1371,6 +1687,7 @@ def convert_mx_shard(
     *,
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     """Decode OCP MXFP4/MXFP8 weight tensors with E8M0 block-32 scales.
 
@@ -1451,7 +1768,9 @@ def convert_mx_shard(
             else:
                 packed = flat_weight.view(torch.uint8) if tensor.dtype != torch.uint8 else flat_weight
                 dense = dequantize_f4_e2m1(packed, scale=scale, axis=None, target_dtype=torch.float32)
-            tensors[key] = finalize_for_save(dense.reshape(*tensor.shape[:-1], logical_cols), target_dtype)
+            tensors[key] = _finalize_decoded_weight(
+                key, dense.reshape(*tensor.shape[:-1], logical_cols), target_dtype, transpose_weight
+            )
         elif key.endswith((".weight_scale", ".weight_scale_inv", ".weight_scale_2", ".scale")):
             if key.endswith(".scale"):
                 weight_key = key[:-len(".scale")] + ".weight"
@@ -1474,9 +1793,8 @@ def convert_bitsandbytes_shard(
     *,
     quant_cfg: dict,
     ignored_layers: Iterable[str] = (),
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
-    bnb = _get_bitsandbytes_dependencies()
-
     tensors: Dict[str, torch.Tensor] = {}
     keys = list(reader.keys())
     key_set = set(keys)
@@ -1507,6 +1825,10 @@ def convert_bitsandbytes_shard(
             continue
 
         if key.endswith(".weight") and (key[:-len(".weight")] + ".weight_quant_state") in key_set:
+            # The optional dependency is imported only by an actual packed
+            # decode. Ignored-only fixtures (e.g. the ignored-layer regression)
+            # must keep running in the base test environment (#5417).
+            bnb = _get_bitsandbytes_dependencies()
             prefix = key[:-len(".weight")]
             payload = {
                 "absmax": reader.get_tensor(prefix + ".weight_absmax"),
@@ -1520,17 +1842,18 @@ def convert_bitsandbytes_shard(
 
             quant_state = bnb.functional.QuantState.from_dict(payload, device=tensor.device)
             deq = bnb.functional.dequantize_4bit(tensor, quant_state=quant_state)
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
             LOG.debug("Dequantized bitsandbytes 4-bit module '%s' to dtype %s", prefix, target_dtype)
             continue
 
         if key.endswith(".weight") and (key[:-len(".weight")] + ".weight_scb") in key_set:
+            bnb = _get_bitsandbytes_dependencies()
             prefix = key[:-len(".weight")]
             deq = bnb.functional.int8_vectorwise_dequant(
                 tensor,
                 reader.get_tensor(prefix + ".weight_scb"),
             )
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
             LOG.debug("Dequantized bitsandbytes 8-bit module '%s' to dtype %s", prefix, target_dtype)
             continue
 
@@ -1688,10 +2011,52 @@ def _dequantize_awq_gemv_fast(qweight, zeros, scales, bits: int, group_size: int
         out_features, in_features, dtype=torch.int32, device=packed.device
     )
     codes[(lane * 4 + row_lane).expand_as(tiled), natural_col.expand_as(tiled)] = tiled
+    # Apply the ``[groups, out]`` scale/offset in the codes' own ``[out, in]``
+    # layout. Multiplying the transposed codes by a gathered ``[in, out]``
+    # table forced a strided elementwise kernel: 192 ms for one 4096x14336
+    # layer on gfx1201 versus 2.4 ms here, and the portable GEMV_FAST/LLM_AWQ
+    # readers run this on every forward. Values are bitwise identical: the
+    # same FP32 ``code * s + offset`` per element.
+    codes = codes.to(torch.float32)
+    if group_size is None or int(group_size) <= 0:
+        group_size = in_features
+    group_size = int(group_size)
+    if in_features % group_size == 0:
+        num_groups = in_features // group_size
+        scale = scales[:num_groups].to(torch.float32).t().contiguous().unsqueeze(-1)
+        offset = zeros[:num_groups].to(torch.float32).t().contiguous().unsqueeze(-1)
+        weight = codes.view(out_features, num_groups, group_size) * scale + offset
+        return weight.view(out_features, in_features)
     groups = _awq_group_index(in_features, group_size, device=codes.device)
-    scale = scales.to(torch.float32)[groups, :]
-    offset = zeros.to(torch.float32)[groups, :]
-    return (codes.to(torch.float32).t() * scale + offset).t().contiguous()
+    scale = scales.to(torch.float32).t()[:, groups]
+    offset = zeros.to(torch.float32).t()[:, groups]
+    return codes * scale + offset
+
+
+def _complete_module_buffers(
+    prefix: str,
+    buffers: Dict[str, torch.Tensor],
+    required: Iterable[str],
+    tensor_lookup: Optional["_ShardTensorLookup"],
+) -> Dict[str, torch.Tensor]:
+    """Fill a module's packed buffers from the checkpoint index.
+
+    GPT-QModel's writer can split one module's ``qweight``/``qzeros``/``scales``/
+    ``g_idx`` across indexed files. The converter sees one file at a time, so a
+    buffer that is missing locally is read from the shard the index names
+    instead of being reported as an incomplete module (#5398).
+    """
+
+    if tensor_lookup is None:
+        return dict(buffers)
+    complete = dict(buffers)
+    for name in required:
+        if name in complete:
+            continue
+        key = f"{prefix}.{name}"
+        if tensor_lookup.has_tensor(key):
+            complete[name] = tensor_lookup.get_tensor(key)
+    return complete
 
 
 def convert_awq_file(
@@ -1701,6 +2066,8 @@ def convert_awq_file(
     *,
     config: Optional[dict] = None,
     ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
@@ -1738,12 +2105,21 @@ def convert_awq_file(
     default_bits = int((config or {}).get("bits", 4))
     default_group_size = int((config or {}).get("group_size", -1))
     for prefix, buf in module_buffers.items():
+        # The shard that carries the packed payload emits the one dense weight;
+        # a shard holding only a companion buffer must not duplicate it.
+        owns_module = "qweight" in buf
+        buf = _complete_module_buffers(
+            prefix, buf, ("qweight", "qzeros", "scaled_zeros", "scales"), tensor_lookup
+        )
         zeros_key = "qzeros"
         if layout == "gemv_fast" and "scaled_zeros" in buf:
             zeros_key = "scaled_zeros"
         missing = {k for k in ("qweight", "scales", zeros_key) if k not in buf}
         if missing:
             raise KeyError(f"Incomplete AWQ buffers for module {prefix}: missing {missing}")
+        if not owns_module:
+            LOG.debug("AWQ module '%s' is emitted by the shard that owns its qweight", prefix)
+            continue
 
         qweight = buf["qweight"]
         scales = buf["scales"]
@@ -1759,10 +2135,8 @@ def convert_awq_file(
         else:
             weight = _dequantize_awq_gemm(qweight, buf["qzeros"], scales, bits)
 
-        tensors[prefix + ".weight"] = finalize_for_save(
-            weight.to(target_dtype).contiguous(),
-            target_dtype,
-        )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
         LOG.debug(
             "Dequantized AWQ module '%s' (%s layout, bits=%s) to dtype %s",
             prefix,
@@ -1776,6 +2150,554 @@ def convert_awq_file(
     return tensors
 
 
+def read_vptq_weight_shapes(model_path: Path) -> dict[str, tuple[int, int, bool]]:
+    """Read the logical shape and dense checkpoint orientation for each layer.
+
+    VPTQ packs indices up to ``ceil(out_features / vector_len)`` and pads the
+    final vector, so the exact output width is not recoverable from the
+    checkpoint tensors. New saves carry this sidecar; a checkpoint written
+    before it existed cannot be exported safely.
+    """
+
+    path = Path(model_path) / VPTQ_WEIGHT_SHAPES_FILE
+    if not path.exists():
+        raise ValueError(
+            f"VPTQ dense export requires `{VPTQ_WEIGHT_SHAPES_FILE}` next to the "
+            "checkpoint (the packed indices only describe a padded output width). "
+            "Re-save the model with this version to record the module shapes."
+        )
+    entries = load_json(path)
+    if not isinstance(entries, dict):
+        raise ValueError(f"Invalid VPTQ module shapes in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+    shapes = {}
+    for name, entry in entries.items():
+        if isinstance(entry, dict):
+            shape, transpose = entry.get("shape"), entry.get("transpose", False)
+        else:
+            shape, transpose = entry, False
+        if (
+            not isinstance(shape, list)
+            or len(shape) != 2
+            or any(type(dimension) is not int or dimension <= 0 for dimension in shape)
+            or not isinstance(transpose, bool)
+        ):
+            raise ValueError(f"Invalid VPTQ shape for `{name}` in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+        shapes[name] = (shape[0], shape[1], transpose)
+    return shapes
+
+
+def convert_vptq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    shapes: dict[str, tuple[int, int, bool]],
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode the layers whose packed indices are stored in this shard."""
+
+    from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+    fields = VPTQLinear.CHECKPOINT_REQUIRED_BUFFERS
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        keys = tuple(reader.keys())
+        local_keys = set(keys)
+        for key in keys:
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+
+            for field in fields:
+                suffix = "." + field
+                if not key.endswith(suffix):
+                    continue
+                prefix = key[:-len(suffix)]
+                if prefix in shapes:
+                    module_buffers[prefix][field] = tensor
+                    break
+                if field == "indices":
+                    codebook = f"{prefix}.centroids.weight"
+                    if codebook in local_keys or (
+                        tensor_lookup is not None and tensor_lookup.has_tensor(codebook)
+                    ):
+                        raise KeyError(
+                            f"VPTQ dense export: `{VPTQ_WEIGHT_SHAPES_FILE}` "
+                            f"has no entry for `{prefix}`."
+                        )
+            else:
+                # Bias and any state owned by dense modules stay in the source shard.
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    for prefix, buf in module_buffers.items():
+        if "indices" not in buf:
+            if tensor_lookup is None or not tensor_lookup.has_tensor(f"{prefix}.indices"):
+                raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing indices")
+            continue
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if "centroids.weight" not in buf:
+            raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing centroids.weight")
+        out_features, in_features, transpose = shapes[prefix]
+
+        with torch.device(buf["indices"].device):
+            module = VPTQLinear(
+                bits=int(config.get("bits", 4)),
+                in_features=in_features,
+                out_features=out_features,
+                bias=False,
+                register_buffers=True,
+                name=prefix,
+                vector_lens=config.get("vector_lens", [8, 8]),
+                num_centroids=config.get("num_centroids", [4096, 4096]),
+                num_res_centroids=config.get("num_res_centroids", [-1, -1]),
+                npercent=float(config.get("npercent", 0.0) or 0.0),
+                group_size=int(config.get("group_size", -1)),
+                group_num=int(config.get("group_num", -1)),
+                enable_norm=bool(config.get("enable_norm", False)),
+                norm_dim=int(config.get("norm_dim", 0)),
+                enable_perm=bool(config.get("enable_perm", False)),
+                dtype=buf["centroids.weight"].dtype,
+            )
+        # State-dict loading checks exact shapes. copy_ accepts broadcastable
+        # tensors, which can hide a truncated index or codebook buffer.
+        module.load_state_dict(buf)
+        module._validate_loaded_state()
+        weight = module.dequantize(dtype=torch.float32)
+        tensors[f"{prefix}.weight"] = finalize_for_save(weight.t() if transpose else weight, target_dtype)
+
+    return tensors
+
+
+def convert_qqq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode a QQQ shard to dense ``[out, in]`` weights.
+
+    QQQ's checkpoint is the kernel's own layout: ``B`` holds permuted 4-bit
+    nibbles, ``s_group`` the FP16 group scales and ``s_channel`` the FP32
+    channel scales. The packed kernel owns the only complete decoder, so build
+    one from the stored tensors and reuse ``_dequantize_weight_for_torch``
+    rather than duplicating the permutation here.
+    """
+
+    from ..nn_modules.qlinear.qqq import QQQTorchLinear
+
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            if key.endswith(".B"):
+                module_buffers[key[:-len(".B")]]["B"] = tensor
+            elif key.endswith(".s_group"):
+                module_buffers[key[:-len(".s_group")]]["s_group"] = tensor
+            elif key.endswith(".s_channel"):
+                module_buffers[key[:-len(".s_channel")]]["s_channel"] = tensor
+            elif key.endswith(".bias"):
+                # A bias is already dense state; keep it unless the owning
+                # quantized module needs it for the decoder handoff below.
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+            else:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    default_bits = int((config or {}).get("bits", 4))
+    default_group_size = int((config or {}).get("group_size", -1))
+    for prefix, buf in module_buffers.items():
+        owns_module = "B" in buf
+        buf = _complete_module_buffers(prefix, buf, ("B", "s_group", "s_channel", "bias"), tensor_lookup)
+        if not owns_module:
+            continue
+        if "B" not in buf or "s_channel" not in buf:
+            missing = {name for name in ("B", "s_channel") if name not in buf}
+            raise KeyError(f"Incomplete QQQ buffers for module {prefix}: missing {missing}")
+
+        packed = buf["B"]
+        in_features = int(packed.shape[0]) * 16
+        out_features = int(packed.shape[1]) // 2
+        bits = _awq_module_int(config, prefix, "bits", default_bits)
+        group_size = _awq_module_int(config, prefix, "group_size", default_group_size)
+        effective_group_size = in_features if group_size == -1 else group_size
+        groups = in_features // effective_group_size
+        s_group = buf.get("s_group")
+        if effective_group_size != in_features:
+            if s_group is None or int(s_group.numel()) == 0:
+                raise KeyError(f"Incomplete QQQ group scales for module {prefix}: missing s_group")
+            if int(s_group.shape[0]) != groups:
+                raise ValueError(
+                    f"QQQ module {prefix} has {int(s_group.shape[0])} groups but "
+                    f"in_features={in_features} and group_size={group_size} need {groups}."
+                )
+
+        module = QQQTorchLinear(
+            bits=bits,
+            group_size=group_size,
+            desc_act=False,
+            sym=True,
+            in_features=in_features,
+            out_features=out_features,
+            bias="bias" in buf,
+            register_buffers=True,
+        )
+        module.B.copy_(packed)
+        module.s_channel.copy_(buf["s_channel"])
+        if effective_group_size != in_features:
+            module.s_group.copy_(s_group)
+        plane, channel = module._dequantize_weight_for_torch()
+        weight = (plane * channel.reshape(1, -1)).t().contiguous()
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+        if "bias" in buf:
+            tensors[prefix + ".bias"] = finalize_for_save(buf["bias"].to(target_dtype), target_dtype)
+
+    return tensors
+
+
+# The dense decoder reconstructs the effective weight from a basis.  Feeding a
+# full FP32 identity to a projection with a wide input allocates
+# ``in_features ** 2 * 4`` bytes (3 GiB for a 28672-wide down projection), so
+# the basis is streamed in row chunks.  This bounds the identity to a fixed
+# budget without changing the per-row result for the common small layers.
+_PARO_DENSE_IDENTITY_BYTES = 64 * 1024 * 1024
+
+
+def _paro_dense_identity_rows(in_features: int) -> int:
+    """Rows of the FP32 basis to materialize per chunk for a Paro export."""
+
+    row_bytes = max(1, int(in_features) * 4)
+    return max(1, min(int(in_features), _PARO_DENSE_IDENTITY_BYTES // row_bytes))
+
+
+@torch.no_grad()
+def convert_macaq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: MacaqConfig,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
+) -> Dict[str, torch.Tensor]:
+    """Restore each packed projection to its original activation frame."""
+
+    from ..nn_modules.qlinear._checkpoint_layout import macaq_tensor_rules
+    from ..quantization.macaq import dequantize_mxfp4, restore_weight_frame
+
+    fields = ("W_packed", "W_scales", "BH", "pre_scale")
+    tensors: Dict[str, torch.Tensor] = {}
+    modules: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            prefix, _, field = key.rpartition(".")
+            if prefix and field in fields:
+                modules[prefix][field] = tensor
+            else:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    for prefix, buffers in modules.items():
+        # The shard with W_packed owns the exported weight. The bias is a
+        # dense tensor and stays in its own physical shard.
+        if "W_packed" not in buffers:
+            continue
+        packed = buffers["W_packed"]
+        if packed.ndim != 2 or not packed.numel():
+            raise ValueError(f"MACaQ module {prefix}: invalid W_packed shape {tuple(packed.shape)}.")
+        out_features, packed_columns = packed.shape
+        in_features = packed_columns * 2
+        resolved = config.resolve_module_config(prefix)
+        rotation = resolved.get("rotation", config.rotation)
+        pre_mode = resolved.get("pre_mode", config.pre_mode)
+        had_block = resolved.get("had_block", config.had_block)
+        if in_features % config.block_size or (rotation == "hadamard" and in_features % had_block):
+            raise ValueError(f"MACaQ module {prefix}: invalid input width {in_features}.")
+        buffers = _complete_module_buffers(prefix, buffers, fields, tensor_lookup)
+        compute_dtype = next(
+            (buffers[name].dtype for name in ("BH", "pre_scale") if name in buffers),
+            torch.bfloat16,
+        )
+        if compute_dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError(f"MACaQ module {prefix}: invalid transform dtype {compute_dtype}.")
+        rules = macaq_tensor_rules({
+            "in_features": in_features,
+            "out_features": out_features,
+            "compute_dtype": compute_dtype,
+            "options": {
+                "block_size": config.block_size,
+                "had_block": had_block,
+                "rotation": rotation,
+                "pre_mode": pre_mode,
+            },
+        })
+        missing = rules.keys() - buffers.keys()
+        if missing:
+            raise KeyError(f"Incomplete MACaQ buffers for module {prefix}: missing {sorted(missing)}")
+        unexpected = buffers.keys() - rules.keys()
+        if unexpected:
+            raise ValueError(f"Unexpected MACaQ buffers for module {prefix}: {sorted(unexpected)}")
+        for name, rule in rules.items():
+            tensor = buffers[name]
+            if not rule.accepts(tuple(tensor.shape), tensor.dtype):
+                raise ValueError(
+                    f"MACaQ module {prefix}: invalid {name} tensor {tuple(tensor.shape)} {tensor.dtype}."
+                )
+        scales = buffers["W_scales"]
+        if bool((scales == 255).any()):
+            raise ValueError(f"MACaQ module {prefix}: reserved E8M0 NaN code in W_scales.")
+        bh = buffers.get("BH")
+        pre_scale = buffers.get("pre_scale")
+        for name, buffer in (("BH", bh), ("pre_scale", pre_scale)):
+            if buffer is not None and not bool(torch.isfinite(buffer).all()):
+                raise ValueError(f"MACaQ module {prefix}: non-finite {name}.")
+
+        # Tile the wide decode and fold before rounding. Even a finite
+        # exported coefficient can overflow FP32 in the rotated frame.
+        # The dense destination lives on the CPU for the safetensors writer.
+        tile_rows = max(1, (1024 * 1024) // in_features)
+        weight = torch.empty(out_features, in_features, dtype=target_dtype, device="cpu")
+        for row in range(0, out_features, tile_rows):
+            row_slice = slice(row, row + tile_rows)
+            decoded = dequantize_mxfp4(
+                packed[row_slice], scales[row_slice], in_features, dtype=torch.float64,
+            )
+            restored = restore_weight_frame(decoded, bh, pre_scale, dtype=torch.float64)
+            weight[row_slice].copy_(restored)
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+
+    return tensors
+
+
+def convert_paro_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode a Paro shard to dense ``[out, in]`` weights.
+
+    Paro stores an AWQ grid plus the Givens rotation (``pairs``/``theta``) and
+    per-channel scales. Reconstruct the effective dense weight by feeding a
+    row-chunked identity basis through a ``ParoLinear`` built from those exact
+    buffers: the layer applies the same input rotation the runtime uses.  The
+    layer is built without its bias, so a large bias can never round away a
+    small weight coefficient; the checkpoint bias is copied through unchanged.
+    """
+
+    from ..nn_modules.qlinear.paro import ParoLinear
+
+    # ``bias`` is dense state, not a packed Paro buffer.  Treating it as an
+    # ordinary tensor makes the shard that physically holds it the single
+    # emitter, so an indexed checkpoint cannot duplicate the bias (and count
+    # its bytes twice) when the qweight lives in another shard.
+    fields = ("qweight", "qzeros", "scales", "pairs", "theta", "channel_scales")
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            if key.endswith(".qzeros_format"):
+                # A Paro checkpoint-only marker; a dense projection has no such
+                # buffer and copying it would leave an unexpected state key.
+                continue
+            matched = False
+            for field in fields:
+                suffix = "." + field
+                if key.endswith(suffix):
+                    prefix = key[:-len(suffix)]
+                    module_buffers[prefix][field] = tensor
+                    matched = True
+                    break
+            if not matched:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    defaults = config or {}
+    default_bits = int(defaults.get("bits", 4))
+    default_group_size = int(defaults.get("group_size", -1))
+    default_krot = int(defaults.get("krot", 8))
+    sym = bool(defaults.get("sym", True))
+
+    for prefix, buf in module_buffers.items():
+        owns_module = "qweight" in buf
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if not owns_module:
+            continue
+        required = {"qweight", "qzeros", "scales", "pairs", "theta", "channel_scales"}
+        missing = required.difference(buf)
+        if missing:
+            raise KeyError(f"Incomplete Paro buffers for module {prefix}: missing {missing}")
+
+        # ``group_size`` and ``krot`` (and the width) are per-module settings
+        # in the quantization config; resolving them before the module is
+        # allocated keeps a checkpoint with dynamic overrides decodable.
+        bits = _awq_module_int(config, prefix, "bits", default_bits)
+        group_size = _awq_module_int(config, prefix, "group_size", default_group_size)
+        krot = _awq_module_int(config, prefix, "krot", default_krot)
+        qweight = buf["qweight"]
+        in_features = int(qweight.shape[0])
+        out_features = int(buf["scales"].shape[1])
+        module = ParoLinear(
+            bits=bits,
+            group_size=group_size,
+            sym=sym,
+            desc_act=False,
+            in_features=in_features,
+            out_features=out_features,
+            bias=False,
+            register_buffers=True,
+            krot=krot,
+        )
+        module.qweight.copy_(qweight)
+        module.qzeros.copy_(buf["qzeros"])
+        module.scales.copy_(buf["scales"])
+        module.pairs.copy_(buf["pairs"])
+        module.theta.copy_(buf["theta"])
+        module.channel_scales.copy_(buf["channel_scales"])
+
+        module.eval()
+        chunk_rows = _paro_dense_identity_rows(in_features)
+        chunks = []
+        with torch.inference_mode():
+            for start in range(0, in_features, chunk_rows):
+                rows = min(chunk_rows, in_features - start)
+                # ``torch.eye(rows, in_features)`` always puts the ones in the
+                # first columns; later chunks must select their own input
+                # columns or every chunk would decode the same basis rows.
+                basis = torch.zeros(rows, in_features, dtype=torch.float32)
+                basis[torch.arange(rows), torch.arange(start, start + rows)] = 1.0
+                chunks.append(module(basis))
+        effective = torch.cat(chunks, dim=0) if len(chunks) > 1 else chunks[0]
+        if tuple(effective.shape) != (in_features, out_features):
+            raise ValueError(
+                f"Paro module {prefix} decoded {tuple(effective.shape)}; expected "
+                f"{(in_features, out_features)}."
+            )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, effective.t(), target_dtype, transpose_weight)
+
+    return tensors
+
+
+def convert_nf12_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode an NF12 shard with the codec's exact dense decoder."""
+
+    from ..nn_modules.qlinear.nf12 import NF12Linear
+
+    fields = ("nf12_packed", "nf12_escapes", "nf12_exp_base", "bias")
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            matched = False
+            for field in fields:
+                suffix = "." + field
+                if key.endswith(suffix):
+                    prefix = key[:-len(suffix)]
+                    module_buffers[prefix][field] = tensor
+                    if field == "bias":
+                        tensors[key] = finalize_for_save(tensor, target_dtype)
+                    matched = True
+                    break
+            if not matched:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    for prefix, buf in module_buffers.items():
+        owns_module = "nf12_packed" in buf
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if not owns_module:
+            continue
+        required = {"nf12_packed", "nf12_escapes", "nf12_exp_base"}
+        missing = required.difference(buf)
+        if missing:
+            raise KeyError(f"Incomplete NF12 buffers for module {prefix}: missing {missing}")
+        packed = buf["nf12_packed"]
+        out_features = int(packed.shape[0])
+        in_features = int(packed.shape[1]) * 2 // 3
+        module = NF12Linear(
+            bits=12,
+            in_features=in_features,
+            out_features=out_features,
+            bias="bias" in buf,
+            register_buffers=True,
+            exp_base=config.get("exp_base"),
+            dtype=buf["bias"].dtype if "bias" in buf else torch.bfloat16,
+        )
+        module.nf12_packed.copy_(packed)
+        # The escape table row count is data-dependent; the freshly allocated
+        # buffer is empty, so replace it instead of copying into shape 0.
+        module.nf12_escapes = buf["nf12_escapes"].contiguous().clone()
+        module.nf12_exp_base.copy_(buf["nf12_exp_base"])
+        if "bias" in buf:
+            module.bias.copy_(buf["bias"].to(module.bias.dtype))
+        weight = module.dequantize_weight(dtype=torch.float32)
+        if tuple(weight.shape) != (out_features, in_features):
+            raise ValueError(
+                f"NF12 module {prefix} decoded {tuple(weight.shape)}; expected "
+                f"{(out_features, in_features)}."
+            )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+        if "bias" in buf:
+            tensors[prefix + ".bias"] = finalize_for_save(
+                buf["bias"].to(target_dtype), target_dtype
+            )
+
+    return tensors
+
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -1784,7 +2706,31 @@ def convert_gptq_file(
     *,
     ignored_layers: Iterable[str] = (),
     preserved_prefixes: tuple[str, ...] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    sinq: bool = False,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
+    def _sinq_codebook_name() -> str:
+        from ..quantization.sinq import normalize_sinq_codebook
+
+        value = config.get("codebook")
+        if value is None:
+            meta = config.get("meta")
+            if isinstance(meta, dict):
+                weight_only = meta.get("weight_only")
+                if isinstance(weight_only, dict):
+                    value = weight_only.get("codebook")
+        return normalize_sinq_codebook(value or "uniform")
+
+    codebook = _sinq_codebook_name() if sinq else "uniform"
+    # SINQ folds two floating scales. A requested FP64 export needs both
+    # decodes and the product to run in the target range.
+    decode_dtype = torch.float64 if sinq and target_dtype == torch.float64 else torch.float32
+    required = ("qweight", "qzeros", "scales", "g_idx")
+    if sinq:
+        required += ("sinq_scale",)
+    if codebook != "uniform":
+        required += ("sinq_zero",)
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
     with safe_open(path, framework="pt", device=device) as reader:
@@ -1800,29 +2746,24 @@ def convert_gptq_file(
             if _tensor_key_matches_ignored_layer(key, ignored_layers):
                 continue
 
-            if key.endswith(".qweight"):
-                prefix = key[:-len(".qweight")]
-                module_buffers[prefix]["qweight"] = tensor
-                LOG.debug("Collected GPTQ qweight tensor '%s'", key)
-            elif key.endswith(".qzeros"):
-                prefix = key[:-len(".qzeros")]
-                module_buffers[prefix]["qzeros"] = tensor
-                LOG.debug("Collected GPTQ qzeros tensor '%s'", key)
-            elif key.endswith(".scales"):
-                prefix = key[:-len(".scales")]
-                module_buffers[prefix]["scales"] = tensor
-                LOG.debug("Collected GPTQ scale tensor '%s'", key)
-            elif key.endswith(".g_idx"):
-                prefix = key[:-len(".g_idx")]
-                module_buffers[prefix]["g_idx"] = tensor
-                LOG.debug("Collected GPTQ g_idx tensor '%s'", key)
-            else:
+            prefix, separator, field = key.rpartition(".")
+            if separator and field in required:
+                module_buffers[prefix][field] = tensor
+                LOG.debug("Collected packed linear %s tensor '%s'", field, key)
+            elif not (sinq and field == "qzeros_format"):
                 tensors[key] = finalize_for_save(tensor, target_dtype)
 
     for prefix, buf in module_buffers.items():
-        missing = {k for k in ("qweight", "qzeros", "scales", "g_idx") if k not in buf}
+        # The shard that carries the packed payload emits the one dense weight;
+        # a shard holding only a companion buffer must not duplicate it.
+        owns_module = "qweight" in buf
+        buf = _complete_module_buffers(prefix, buf, required, tensor_lookup)
+        missing = set(required).difference(buf)
         if missing:
             raise KeyError(f"Incomplete GPTQ buffers for module {prefix}: missing {missing}")
+        if not owns_module:
+            LOG.debug("GPTQ module '%s' is emitted by the shard that owns its qweight", prefix)
+            continue
 
         qweight = buf["qweight"]
         qzeros = buf["qzeros"]
@@ -1836,18 +2777,61 @@ def convert_gptq_file(
         # 5/6/7-bit only exists planar with v2 zero semantics, so the format
         # label is not trusted for those widths (it may be missing entirely).
         planar = format_value == "gptq_p" or bits in PLANAR_BITS
-        if _uses_gptq_v1_qzeros(config) and not planar:
+        if not sinq and _uses_gptq_v1_qzeros(config) and not planar:
             qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
         weight_int = unpack_rows(qweight, bits, planar=planar)
         zeros = unpack_cols(qzeros, bits, planar=planar)
+        if sinq:
+            # Group indices and affine scales describe the logical dimensions.
+            # Unpacking the last word can expose padding on both matrix axes.
+            weight_int = weight_int[:g_idx.numel()]
+            zeros = zeros[:, :scales.shape[1]]
 
-        scales_full = scales.to(torch.float32)[g_idx]
-        zeros_full = zeros.to(torch.float32)[g_idx]
-        weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
-        tensors[prefix + ".weight"] = finalize_for_save(
-            weight.to(target_dtype).t().contiguous(),
-            target_dtype,
-        )
+        scales_full = scales.to(decode_dtype)[g_idx]
+        if codebook != "uniform":
+            from ..quantization.sinq import codebook_tensor
+
+            levels = codebook_tensor(codebook, device=weight_int.device).to(decode_dtype)
+            codes = weight_int.to(torch.int64).clamp_(0, levels.numel() - 1)
+            zero_full = buf["sinq_zero"].to(decode_dtype)[g_idx]
+            weight = (levels[codes] - zero_full) * scales_full
+        else:
+            zeros_full = zeros.to(decode_dtype)[g_idx]
+            weight = (weight_int.to(decode_dtype) - zeros_full) * scales_full
+        if sinq:
+            from ..nn_modules.qlinear.sinq import validate_sinq_scale
+
+            column_scale = buf["sinq_scale"]
+            out_features = scales.shape[1]
+            if column_scale.ndim == 1:
+                validate_sinq_scale(
+                    column_scale, g_idx.numel(), f"{prefix}.sinq_scale"
+                )
+                weight.mul_(column_scale.to(decode_dtype).unsqueeze(1))
+            else:
+                default_group_size = int((config or {}).get("group_size", -1))
+                tile_rows = _gptq_module_int(
+                    config, prefix, "group_size", default_group_size
+                )
+                if tile_rows <= 0:
+                    tile_rows = g_idx.numel()
+                validate_sinq_scale(
+                    column_scale,
+                    g_idx.numel(),
+                    f"{prefix}.sinq_scale",
+                    out_features=out_features,
+                    tile_rows=tile_rows,
+                )
+                for row_tile in range(column_scale.shape[0]):
+                    start = row_tile * tile_rows
+                    stop = min(start + tile_rows, out_features)
+                    if start >= stop:
+                        break
+                    weight[:, start:stop].mul_(
+                        column_scale[row_tile].to(decode_dtype).unsqueeze(1)
+                    )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
         LOG.debug(
             "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
             prefix,
@@ -1868,6 +2852,7 @@ def convert_compressed_pack_file(
     module_to_scheme: Dict[str, "QuantizationScheme"],
     compressor: "BaseCompressor",
     ignored_layers: Iterable[str] = (),
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
@@ -1929,7 +2914,8 @@ def convert_compressed_pack_file(
             compressed_data=buf,
             quantization_args=scheme.weights,
         )
-        tensors[prefix + ".weight"] = finalize_for_save(weight, target_dtype)
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
 
     return tensors
 
@@ -1941,43 +2927,452 @@ def copy_aux_files(
     *,
     dirs_exist_ok: bool = False,
 ) -> None:
+    """Copy the checkpoint's non-weight files into the dense export.
+
+    ``skip`` holds checkpoint-relative paths (the shard names the export has
+    just rewritten), including the nested ones a per-layer layout uses. The walk
+    has to compare those full relative paths: matching only the top-level entry
+    name let a source layer shard be copied over the dense file written for the
+    same path (#5412).
+    """
+
     skipped_dirs = {".cache", ".git", "__pycache__"}
-    for item in model_path.iterdir():
-        if item.name in skip:
+    skip_paths = {Path(str(name).replace("\\", "/")).as_posix() for name in skip}
+    for item in sorted(model_path.rglob("*")):
+        if item.is_dir():
             continue
+        relative = item.relative_to(model_path).as_posix()
         # Local snapshots can carry hub/VCS caches that are not model files and
         # may be read-only; they are never part of the exported checkpoint.
-        if item.is_dir() and item.name in skipped_dirs:
+        if any(part in skipped_dirs for part in relative.split("/")[:-1]):
             continue
-        target = output_path / item.name
-        if item.is_dir():
-            shutil.copytree(item, target, dirs_exist_ok=dirs_exist_ok)
-        else:
-            shutil.copy2(item, target)
+        if relative in skip_paths:
+            continue
+        target = output_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and not dirs_exist_ok:
+            raise FileExistsError(
+                f"Auxiliary output path already exists: {target}. "
+                "Pass resume=True to merge into an existing export."
+            )
+        shutil.copy2(item, target)
+
+
+_DENSE_TARGET_DTYPES = {
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+    "float32": torch.float32,
+}
+
+
+def resolve_dense_target_dtype(config: dict) -> torch.dtype:
+    """Return the dense dtype a dequantized checkpoint keeps by default.
+
+    The source checkpoint's own floating dtype (``dtype``, legacy
+    ``torch_dtype``, or the nested ``text_config`` of a multimodal config) is
+    the dtype its non-quantized tensors and quantization scales were produced
+    for, so a dense export keeps it. Checkpoints that declare no float16,
+    bfloat16 or float32 dtype fall back to bfloat16.
+    """
+
+    for source in (config, config.get("text_config")):
+        if not isinstance(source, dict):
+            continue
+        for key in ("dtype", "torch_dtype"):
+            value = source.get(key)
+            if isinstance(value, str):
+                dtype = _DENSE_TARGET_DTYPES.get(value.strip().removeprefix("torch."))
+                if dtype is not None:
+                    return dtype
+    return torch.bfloat16
+
+
+def _reject_overlapping_directories(model_path: Path, output_path: Path) -> None:
+    """Refuse an export whose output tree overlaps the source checkpoint.
+
+    ``resume=True`` trusts files already present in the output directory as
+    completed dense shards. When the output resolves to the source checkpoint,
+    those "completed" files are the quantized source, so the export reports
+    success while rewriting the source ``config.json`` and index as dense
+    metadata and leaving the packed weight bytes in place (#5424). Equivalent
+    spellings (``.``/``..``, symlinks) must be rejected too, and an output
+    directory nested in the source would be copied into itself by
+    ``copy_aux_files()``.
+    """
+
+    source = model_path.expanduser().resolve()
+    target = output_path.expanduser().resolve()
+    if target == source:
+        raise ValueError(
+            f"Input and output directories resolve to the same path ({source}). "
+            "Dequantization must write to a separate directory."
+        )
+    if source in target.parents:
+        raise ValueError(
+            f"Output directory {target} is inside the source checkpoint {source}. "
+            "Dequantization must write to a separate directory."
+        )
+    if target in source.parents:
+        raise ValueError(
+            f"Source checkpoint {source} is inside the output directory {target}. "
+            "Dequantization must write to a separate directory."
+        )
+
+
+def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]:
+    """Map canonical runtime checkpoint names to published HF spellings for dense export."""
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
+    from gptqmodel_torch.llama import decoder_class
+
+    hook: Optional[Callable[[str], str]] = None
+    qmodel_cls = None
+    if isinstance(config, dict) and config.get("model_type"):
+        try:
+            from ..models.auto import MODEL_MAP_CASEFOLD
+
+            qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+        except Exception:
+            qmodel_cls = None
+        if qmodel_cls is not None:
+            raw_export_hook = inspect.getattr_static(qmodel_cls, "dense_export_key", None)
+            if isinstance(raw_export_hook, (classmethod, staticmethod)):
+                hook = getattr(qmodel_cls, "dense_export_key")
+        if hook is None:
+            try:
+                cls = decoder_class(config)
+            except (ValueError, ImportError, KeyError, TypeError):
+                cls = None
+            if cls is not None:
+                raw_hook = inspect.getattr_static(cls, "checkpoint_export_key", None)
+                if isinstance(raw_hook, staticmethod):
+                    hook = raw_hook.__func__
+        if hook is None and qmodel_cls is not None:
+            raw_save_hook = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
+            if isinstance(raw_save_hook, (classmethod, staticmethod)):
+                hook = getattr(qmodel_cls, "checkpoint_key_for_save")
+
+    def _default_key(name: str) -> str:
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+    if hook is None:
+        base: Callable[[str], str] = _default_key
+    else:
+        # Hooks like Qwen2.5-Omni already apply default leaf/attention rewrites on
+        # their text tower while preserving vision-specific leaves (e.g. `attn.qkv`).
+        probe = "model.layers.0.self_attn.q.weight"
+        hook_handles_defaults = hook(probe) != probe
+
+        def _family_key(name: str) -> str:
+            mapped = hook(name)
+            if mapped != name:
+                # Guard prefix-only hooks (e.g. `"vlm." + key`) against double-prefixing
+                # keys that already carry the exported prefix.
+                if hook(mapped) != mapped and mapped.endswith(name):
+                    prefix = mapped[: len(mapped) - len(name)]
+                    if prefix and name.startswith(prefix):
+                        mapped = name
+                if mapped != name:
+                    return mapped
+            if hook_handles_defaults:
+                return mapped
+            return _default_key(mapped)
+
+        base = _family_key
+
+    published_router = (
+        getattr(qmodel_cls, "published_moe_router_name", "gate")
+        if qmodel_cls is not None
+        else "gate"
+    )
+
+    def _export_key(name: str) -> str:
+        exported = base(name)
+        # Most MoE families publish routers under ``gate`` (``mlp.router.weight``
+        # -> ``mlp.gate.weight``). Families whose published HF schema keeps native
+        # ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) declare
+        # ``published_moe_router_name = "router"`` and keep ``router`` verbatim.
+        if published_router != "router":
+            candidates = moe_router_checkpoint_candidates(exported)
+            if candidates:
+                return candidates[0]
+        return exported
+
+    return _export_key
+
+
+def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str], bool] | None:
+    """Return a predicate for published keys stored as Conv1D ``[in, out]`` matrices."""
+    if not (isinstance(config, dict) and config.get("model_type")):
+        return None
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+    except Exception:
+        qmodel_cls = None
+    if qmodel_cls is None:
+        return None
+    raw_hook = inspect.getattr_static(qmodel_cls, "dense_export_transpose", None)
+    if not isinstance(raw_hook, (classmethod, staticmethod)):
+        return None
+    hook = getattr(qmodel_cls, "dense_export_transpose")
+    return lambda name: bool(hook(name))
+
+
+def _collect_source_file_keys(
+    model_path: Path, files: Sequence[str], export_key_fn: Callable[[str], str]
+) -> Dict[str, set[str]]:
+    """Read safetensors headers once so dense export can plan fused tensors."""
+    file_keys: Dict[str, set[str]] = {}
+    for filename in files:
+        with safe_open(model_path / filename, framework="pt", device="cpu") as reader:
+            file_keys[filename] = {export_key_fn(name) for name in reader.keys()}
+    return file_keys
+
+
+def _resolve_dense_export_fusion_hook(
+    config: Dict[str, Any],
+) -> Callable[[Dict[str, Any], Iterable[str]], Sequence[DenseExportFusion]] | None:
+    """Return the model's fusion planner when it opts in to dense export fusion."""
+    if not (isinstance(config, dict) and config.get("model_type")):
+        return None
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+    except Exception:
+        qmodel_cls = None
+    if qmodel_cls is None:
+        return None
+    raw_hook = inspect.getattr_static(qmodel_cls, "dense_export_fusions", None)
+    if not isinstance(raw_hook, (classmethod, staticmethod)):
+        return None
+    return getattr(qmodel_cls, "dense_export_fusions")
+
+
+def _resolve_dense_export_fusions(
+    hook: Callable[[Dict[str, Any], Iterable[str]], Sequence[DenseExportFusion]],
+    config: Dict[str, Any],
+    source_keys: Iterable[str],
+) -> tuple[DenseExportFusion, ...]:
+    """Return validated fusion plans for the normalized source keys."""
+    fusions = tuple(hook(config, source_keys))
+    seen_targets = set()
+    seen_members = set()
+    for fusion in fusions:
+        if fusion.target in seen_targets:
+            raise ValueError(f"Duplicate dense export fusion target '{fusion.target}'")
+        seen_targets.add(fusion.target)
+        if not fusion.source_groups or any(not group for group in fusion.source_groups):
+            raise ValueError(f"Dense export fusion '{fusion.target}' has an empty source group")
+        for member in fusion.source_keys:
+            if member in seen_members:
+                raise ValueError(f"Tensor '{member}' is used by more than one dense export fusion")
+            seen_members.add(member)
+    return fusions
+
+
+def _fusion_source_files(
+    file_keys: Dict[str, set[str]],
+    fusions: Sequence[DenseExportFusion],
+) -> set[str]:
+    """Return source shards whose fragments must be re-read on resume."""
+    from gptqmodel_torch.checkpoint_keys import split_projection_source_key
+
+    member_keys = {key for fusion in fusions for key in fusion.source_keys}
+    if not member_keys:
+        return set()
+    result = set()
+    for filename, keys in file_keys.items():
+        for key in keys:
+            split = split_projection_source_key(key)
+            if split is None:
+                continue
+            module, projection, _ = split
+            if f"{module}.{projection}.weight" in member_keys:
+                result.add(filename)
+                break
+    return result
+
+
+def _fuse_export_tensors(
+    fusion: DenseExportFusion,
+    tensors: Sequence[torch.Tensor],
+    target_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Concatenate and optionally stack source tensors in the target schema order."""
+    if len(tensors) != len(fusion.source_keys):
+        raise ValueError(
+            f"Dense export fusion '{fusion.target}' expected {len(fusion.source_keys)} "
+            f"source tensors, got {len(tensors)}"
+        )
+    normalized = [finalize_for_save(tensor, target_dtype) for tensor in tensors]
+    cursor = 0
+    fused_groups = []
+    for source_group in fusion.source_groups:
+        group = normalized[cursor : cursor + len(source_group)]
+        cursor += len(source_group)
+        first = group[0]
+        for tensor in group[1:]:
+            if tensor.dtype != first.dtype or tuple(tensor.shape) != tuple(first.shape):
+                raise ValueError(
+                    f"Dense export fusion '{fusion.target}' cannot concatenate tensors with "
+                    f"different dtypes or shapes"
+                )
+        fused_groups.append(group[0] if len(group) == 1 else torch.cat(group, dim=fusion.concat_dim))
+
+    if fusion.stack_dim is None:
+        if len(fused_groups) != 1:
+            raise ValueError(f"Dense export fusion '{fusion.target}' requires exactly one source group")
+        result = fused_groups[0]
+    else:
+        first = fused_groups[0]
+        for tensor in fused_groups[1:]:
+            if tensor.dtype != first.dtype or tuple(tensor.shape) != tuple(first.shape):
+                raise ValueError(
+                    f"Dense export fusion '{fusion.target}' cannot stack tensors with "
+                    f"different dtypes or shapes"
+                )
+        result = torch.stack(fused_groups, dim=fusion.stack_dim)
+    return finalize_for_save(result, target_dtype)
+
+
+class _DenseExportFusionCollector:
+    """Collect split export tensors across shards and emit each fused target once."""
+
+    def __init__(
+        self,
+        fusions: Sequence[DenseExportFusion],
+        *,
+        export_key_fn: Callable[[str], str],
+        output_path: Path,
+        target_dtype: torch.dtype,
+    ) -> None:
+        from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+        self._fusions = tuple(fusions)
+        self._target_dtype = target_dtype
+        self._export_key_fn = export_key_fn
+        self._canonicalize = canonicalize_checkpoint_leaf
+        self._member_to_group: Dict[str, int] = {}
+        for index, fusion in enumerate(self._fusions):
+            for member in fusion.source_keys:
+                self._member_to_group[member] = index
+        self._seen_members: set[str] = set()
+        self._fragments: Dict[int, list[Path]] = {}
+        self._temp_dir = Path(tempfile.mkdtemp(prefix=".gptqmodel-dense-export-fusion-", dir=output_path.parent))
+        self._spool_index = 0
+
+    def process_shard(self, tensors: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+        """Remove fusion source tensors from this shard and return tensors to write."""
+        current: Dict[int, Dict[str, torch.Tensor]] = {}
+        regular: Dict[str, torch.Tensor] = {}
+        regular_canonical = set()
+        for name, tensor in tensors.items():
+            canonical = self._canonicalize(self._export_key_fn(name))
+            group_index = self._member_to_group.get(canonical)
+            if group_index is None:
+                if canonical in regular_canonical:
+                    raise ValueError(
+                        f"Conflicting exported tensor name '{canonical}' while fusing dense export"
+                    )
+                regular_canonical.add(canonical)
+                regular[name] = tensor
+                continue
+            group_tensors = current.setdefault(group_index, {})
+            if canonical in self._seen_members:
+                raise ValueError(
+                    f"Conflicting source tensors for dense export fusion member '{canonical}'"
+                )
+            self._seen_members.add(canonical)
+            group_tensors[canonical] = tensor
+
+        for group_index, group_tensors in current.items():
+            fusion = self._fusions[group_index]
+            members = fusion.source_keys
+            if not self._seen_members.issuperset(members):
+                spool_path = self._temp_dir / f"fragments-{self._spool_index:06d}.safetensors"
+                self._spool_index += 1
+                save_file(
+                    {name: tensor.cpu().contiguous() for name, tensor in group_tensors.items()},
+                    str(spool_path),
+                )
+                self._fragments.setdefault(group_index, []).append(spool_path)
+                continue
+            if fusion.target in regular_canonical:
+                raise ValueError(f"Conflicting exported tensor name '{fusion.target}'")
+            for spool_path in self._fragments.pop(group_index, ()):
+                with safe_open(spool_path, framework="pt", device="cpu") as reader:
+                    group_tensors.update((name, reader.get_tensor(name)) for name in reader.keys())
+                spool_path.unlink()
+            regular[fusion.target] = _fuse_export_tensors(
+                fusion, [group_tensors[member] for member in members], self._target_dtype
+            )
+            group_tensors.clear()
+            regular_canonical.add(fusion.target)
+
+        return regular
+
+    def finish(self) -> None:
+        pending = []
+        for fusion in self._fusions:
+            missing = sorted(set(fusion.source_keys) - self._seen_members)
+            if missing:
+                pending.append(f"{fusion.target}: {missing}")
+        if pending:
+            raise ValueError("Incomplete dense export fusion: " + "; ".join(pending))
+
+    def close(self) -> None:
+        shutil.rmtree(self._temp_dir, ignore_errors=True)
+
+
+def _remap_export_tensors(
+    tensors: Dict[str, torch.Tensor],
+    export_key_fn: Callable[[str], str],
+) -> Dict[str, torch.Tensor]:
+    remapped: Dict[str, torch.Tensor] = {}
+    for name, tensor in tensors.items():
+        exported = export_key_fn(str(name))
+        if exported in remapped:
+            raise ValueError(
+                f"Conflicting exported tensor name '{exported}' from source key '{name}'"
+            )
+        remapped[exported] = tensor
+    return remapped
 
 
 def dequantize_model(
     model_path: Path | str,
     output_path: Path | str,
     *,
-    target_dtype: torch.dtype = torch.bfloat16,
+    target_dtype: Optional[torch.dtype] = None,
     device: Optional[str] = None,
     resume: bool = False,
     trust_remote_code: bool = False,
 ) -> None:
     model_path = Path(model_path)
     output_path = Path(output_path)
+    _reject_overlapping_directories(model_path, output_path)
 
     if output_path.exists() and not resume:
         raise FileExistsError(f"Output path {output_path} already exists")
-    output_path.mkdir(parents=True, exist_ok=resume)
 
     config = load_json(model_path / "config.json")
     quant_cfg = config.get("quantization_config", {}) or {}
-    # Legacy GPTQModel checkpoints persist the quantization payload only in
-    # quantize_config.json. Fill in whichever fields config.json lacks so the
-    # converter sees bits/format/dynamic instead of silently using defaults.
-    legacy_quant_cfg = load_json(model_path / "quantize_config.json")
+    # Legacy GPTQModel checkpoints persist the quantization payload only in a
+    # sidecar. The loader accepts `quantize_config.json` and its
+    # `quant_config.json` alias, so read whichever exists (canonical first, like
+    # `QuantizeConfig.load`). Fill in whichever fields config.json
+    # lacks so the converter sees bits/format/dynamic instead of silently using
+    # defaults (#5413).
+    legacy_quant_cfg = {}
+    for sidecar_name in QUANT_CONFIG_FILENAME_COMPAT:
+        if sidecar_name == "config.json":
+            continue
+        legacy_quant_cfg = load_json(model_path / sidecar_name)
+        if legacy_quant_cfg:
+            break
     if legacy_quant_cfg:
         if not quant_cfg:
             quant_cfg = legacy_quant_cfg
@@ -1985,10 +3380,37 @@ def dequantize_model(
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
     fmt = detect_format(model_path, config)
+    vptq_shapes = read_vptq_weight_shapes(model_path) if fmt == FORMAT.VPTQ.value else None
+    macaq_config = QuantizeConfig.from_quant_config(quant_cfg) if fmt == METHOD.MACAQ.value else None
+    raw_e4m3_scales = (
+        str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
+        == METHOD.NVFP4.value
+    )
+    if fmt in _UNDECODABLE_METHODS:
+        raise NotImplementedError(
+            f"Dense dequantization does not support `{fmt}` checkpoints: they have no "
+            "dense decoder, and decoding them with another layout's decoder writes "
+            "wrong weights without reporting an error. Load the checkpoint with "
+            "GPTQModel, or export a format that has a dense decoder (GPTQ, AWQ, "
+            "FP8, NVFP4/MXFP4, MACaQ, BitsAndBytes, compressed-tensors)."
+        )
+    # Only mutate the filesystem once the checkpoint is known to be convertible.
+    output_path.mkdir(parents=True, exist_ok=resume)
+    if target_dtype is None:
+        target_dtype = resolve_dense_target_dtype(config)
 
     files, index = list_safetensor_files(model_path)
     if not files:
         raise RuntimeError("No safetensor files to convert")
+    export_key_fn = _resolve_dense_export_key_fn(config)
+    fusion_hook = _resolve_dense_export_fusion_hook(config)
+    source_file_keys = {}
+    export_fusions = ()
+    if fusion_hook is not None:
+        source_file_keys = _collect_source_file_keys(model_path, files, export_key_fn)
+        export_fusions = _resolve_dense_export_fusions(
+            fusion_hook, config, set().union(*source_file_keys.values())
+        )
 
     device_str = normalize_device(device)
     if device_str is not None:
@@ -2042,26 +3464,99 @@ def dequantize_model(
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
-        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx"}
+        if fmt in {
+            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq", "paro", "nf12", "macaq"
+        }
         else None
     )
 
+    # Only decoded linear weights need to be laid out for the published module.
+    # VPTQ already applies the layout declared in its shape sidecar.
+    export_transpose_fn = _resolve_dense_export_transpose_fn(config)
+
+    def transpose_published_weight(name: str) -> bool:
+        return export_transpose_fn is not None and export_transpose_fn(export_key_fn(name))
+
+    transpose_weight = transpose_published_weight if export_transpose_fn is not None else None
+
+    # A resume continues only the export this directory already holds. The
+    # manifest binds it to the source checkpoint, the shard layout and the
+    # target dtype; without one, an output file whose name matches a source
+    # shard may belong to a different model or dtype (#5396).
+    resume_identity = _resume_identity(model_path, files, target_dtype)
+    if fmt == "nvfp4":
+        resume_identity["nvfp4_scale_product"] = "range_preserving"
+    if raw_e4m3_scales:
+        # Older exports could decode the same source shards as MXFP4.
+        resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"
+    if fmt == "sinq":
+        # Older exports could decode SINQ as GPTQ and publish weights without
+        # the column scale. Their manifests have no SINQ format marker.
+        resume_identity["format"] = fmt
+    if vptq_shapes is not None:
+        # Shapes, layout options and inter-shard lookups affect the decoded
+        # weights even if every safetensors file itself is unchanged.
+        metadata = json.dumps([vptq_shapes, quant_cfg, index], sort_keys=True).encode("utf-8")
+        resume_identity["source"]["vptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
+    resume_shards = (
+        _reusable_resume_shards(output_path, resume_identity) if resume else set()
+    )
+    if export_fusions:
+        # Fused targets depend on fragments from every contributing shard, so
+        # rebuild those shards instead of reusing a partial output.
+        resume_shards.difference_update(_fusion_source_files(source_file_keys, export_fusions))
+    # A rebuild must not leave the previous layout's shards behind: the new
+    # index names only the new files, but `from_pretrained` prefers a bare
+    # `model.safetensors` over an index, so a stale single-file export would
+    # win over the new sharded one (#5502).
+    previous_resume_files = _previous_resume_files(output_path) if resume else set()
+    completed_shards: list = []
+    fusion_collector: Optional[_DenseExportFusionCollector] = None
+
     try:
+        if export_fusions:
+            fusion_collector = _DenseExportFusionCollector(
+                export_fusions,
+                export_key_fn=export_key_fn,
+                output_path=output_path,
+                target_dtype=target_dtype,
+            )
         for idx, filename in enumerate(files):
             path = model_path / filename
             output_file = output_path / filename
-            if resume and output_file.exists():
-                # Opening the shard validates its safetensors header before it
-                # is accepted as complete. Tensor views are memory-mapped, so
-                # collecting names and sizes does not load the shard into RAM.
-                with safe_open(output_file, framework="pt", device="cpu") as existing_reader:
-                    for name in existing_reader.keys():
-                        tensor = existing_reader.get_tensor(name)
-                        weight_map[str(name)] = filename
-                        total_size += tensor.element_size() * tensor.numel()
-                LOG.debug("Reusing completed output shard '%s'", filename)
-                pb.subtitle(f"{filename} (existing)").next().draw()
-                continue
+            # A per-layer layout keeps its shards in `model.layers.N/`
+            # subdirectories, so the parent has to exist before the write.
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            if resume and filename in resume_shards and output_file.exists():
+                # A shard the manifest does not list, or one that cannot be
+                # read, is rebuilt instead of trusted (#5396).
+                if not _is_readable_safetensors(output_file):
+                    LOG.warning(
+                        "Rebuilding unreadable output shard '%s'", filename
+                    )
+                else:
+                    try:
+                        with safe_open(
+                            output_file, framework="pt", device="cpu"
+                        ) as existing_reader:
+                            existing = [
+                                (str(name), existing_reader.get_tensor(name))
+                                for name in existing_reader.keys()
+                            ]
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        LOG.warning(
+                            "Rebuilding unreadable output shard '%s': %s",
+                            filename,
+                            exc,
+                        )
+                    else:
+                        for name, tensor in existing:
+                            weight_map[name] = filename
+                            total_size += tensor.element_size() * tensor.numel()
+                        completed_shards.append(filename)
+                        LOG.debug("Reusing completed output shard '%s'", filename)
+                        pb.subtitle(f"{filename} (existing)").next().draw()
+                        continue
             LOG.debug("Processing shard '%s' for format %s on device %s", filename, fmt, open_device)
             if fmt in {"fp8", "nvfp8"}:
                 with safe_open(path, framework="pt", device=open_device) as reader:
@@ -2073,6 +3568,7 @@ def dequantize_model(
                         scale_semantics=fp8_scale_semantics,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                         source_config=config,
                     )
             elif fmt == "bitsandbytes":
@@ -2082,6 +3578,7 @@ def dequantize_model(
                         target_dtype,
                         quant_cfg=quant_cfg,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                     )
             elif fmt == "nvfp4":
                 with safe_open(path, framework="pt", device=open_device) as reader:
@@ -2090,6 +3587,8 @@ def dequantize_model(
                         target_dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
+                        raw_e4m3_scales=raw_e4m3_scales,
                     )
             elif fmt in {"mxfp4", "mxfp8", "mixed-mx"}:
                 with safe_open(path, framework="pt", device=open_device) as reader:
@@ -2098,7 +3597,58 @@ def dequantize_model(
                         target_dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                     )
+            elif fmt == "vptq":
+                tensors = convert_vptq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                    shapes=vptq_shapes,
+                )
+            elif fmt == "qqq":
+                tensors = convert_qqq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
+                    tensor_lookup=tensor_lookup,
+                )
+            elif fmt == METHOD.MACAQ.value:
+                tensors = convert_macaq_file(
+                    path,
+                    target_dtype,
+                    macaq_config,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
+                    tensor_lookup=tensor_lookup,
+                )
+            elif fmt == "nf12":
+                tensors = convert_nf12_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
+                    tensor_lookup=tensor_lookup,
+                )
+            elif fmt == "paro":
+                tensors = convert_paro_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
+                    tensor_lookup=tensor_lookup,
+                )
             elif fmt == "awq":
                 tensors = convert_awq_file(
                     path,
@@ -2106,14 +3656,19 @@ def dequantize_model(
                     open_device,
                     config=quant_cfg,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
+                    tensor_lookup=tensor_lookup,
                 )
-            elif fmt == "gptq":
+            elif fmt in {"gptq", "sinq"}:
                 tensors = convert_gptq_file(
                     path,
                     target_dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
+                    tensor_lookup=tensor_lookup,
+                    sinq=fmt == "sinq",
                     preserved_prefixes=("model.mtp.",) if (
                         config.get("model_type") == "mimo_v2"
                         and config.get("mimo_mtp_source_quantization_config")
@@ -2129,22 +3684,35 @@ def dequantize_model(
                     module_to_scheme=compressed_module_to_scheme,
                     compressor=compressed_compressor,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                 )
             else:
                 raise ValueError(f"Unsupported format {fmt}")
 
+            if fusion_collector is not None:
+                tensors = fusion_collector.process_shard(tensors)
             if tensors:
+                tensors = _remap_export_tensors(tensors, export_key_fn)
                 save_file(tensors, str(output_file))
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())
+                completed_shards.append(filename)
+                _write_resume_manifest(output_path, resume_identity, completed_shards)
             else:
                 # Auxiliary-only shards disappear once dense weights are emitted elsewhere.
                 LOG.debug("Skipping empty output shard '%s' after dequantization", filename)
             pb.subtitle(filename).next().draw()
+        if fusion_collector is not None:
+            fusion_collector.finish()
     finally:
+        if fusion_collector is not None:
+            fusion_collector.close()
         if tensor_lookup is not None:
             tensor_lookup.close()
         pb.close()
+
+    # Publish the final set even when every shard was auxiliary-only.
+    _write_resume_manifest(output_path, resume_identity, completed_shards)
 
     if index is not None:
         new_index = dict(index)
@@ -2156,6 +3724,18 @@ def dequantize_model(
     new_index["weight_map"] = weight_map
     write_json(output_path / "model.safetensors.index.json", new_index)
 
+    # Publish the new layout first, then drop the files only the previous one
+    # used. Deleting after the index exists means an interrupted rebuild keeps
+    # the old files instead of losing them before the new export is complete.
+    output_root = output_path.resolve()
+    for stale_name in sorted(previous_resume_files - set(completed_shards)):
+        stale_path = output_root / stale_name
+        if stale_path.resolve().is_relative_to(output_root) and stale_path.is_file():
+            stale_path.unlink()
+            LOG.info(
+                "Removed stale export shard `%s` left by the previous layout", stale_name
+            )
+
     new_config = dict(config)
     from .mimo import is_mimo_mixed_source
 
@@ -2166,5 +3746,9 @@ def dequantize_model(
     new_config["dtype"] = str(target_dtype).split(".")[-1]
     write_json(output_path / "config.json", new_config)
 
-    skip_files = set(files) | {"config.json", "model.safetensors.index.json"}
+    skip_files = (
+        set(files)
+        | {"config.json", "model.safetensors.index.json"}
+        | _DENSE_OUTPUT_EXCLUDED_FILES
+    )
     copy_aux_files(model_path, output_path, skip_files, dirs_exist_ok=resume)

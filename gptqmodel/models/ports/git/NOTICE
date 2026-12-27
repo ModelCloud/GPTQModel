@@ -1,0 +1,5 @@
+GIT is Microsoft's generative image-to-text transformer. This independent
+implementation combines local CLIP vision and RoBERTa decoder layers according
+to the published image-prefix attention geometry and parameter layout.
+Architecture: https://arxiv.org/abs/2205.14100
+Checkpoint: https://huggingface.co/microsoft/git-base

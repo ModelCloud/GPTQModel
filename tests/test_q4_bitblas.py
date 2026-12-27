@@ -15,22 +15,30 @@ import unittest  # noqa: E402
 import pytest  # noqa: E402
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
+from gptqmodel.nn_modules.qlinear import bitblas as bitblas_module  # noqa: E402
 from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
 
 
+@pytest.mark.skipif(
+    not bitblas_module.BITBLAS_AVAILABLE,
+    reason="BitBLAS backend is not available",
+)
 class TestQ4BitBLAS(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         """Load one small BitBLAS-backed fixture for both coverage checks."""
         cls.model_id = "/monster/data/model/opt-125M-autoround-lm_head-false-symTrue"
         cls.model_q = GPTQModel.load(cls.model_id, device="cuda:0", backend=BACKEND.BITBLAS)
-        cls.tokenizer = AutoTokenizer.from_pretrained(cls.model_id)
+        cls.tokenizer = Tokenizer.load(src=cls.model_id)
 
     def test_generation(self):
         prompt = "The capital city of France is named"
@@ -61,11 +69,11 @@ class TestQ4BitBLAS(unittest.TestCase):
             self.assertNotEqual(param.device, torch.device("meta"))
 
         self.assertGreater(
-            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].self_attn.q_proj.bias),
+            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].self_attn.q.bias),
             0,
         )
         self.assertGreater(
-            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].fc1.bias),
+            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].up.bias),
             0,
         )
 

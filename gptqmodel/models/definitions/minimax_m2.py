@@ -4,19 +4,24 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from ..base import BaseQModel
-from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class MiniMaxM2GPTQ(BaseQModel):
     """
-    GPTQ config for MiniMax-M2 (HF: MiniMaxM2*), featuring:
+    Native Transformers 5 MiniMax-M2:
       - Per-layer RMSNorm before/after attention
       - Standard attention with q/k normalization parameters
       - Sparse MoE block (MiniMaxM2SparseMoeBlock) with up to 256 experts
     """
-    fusable = FusableConfig("minimax_m2").merge(LlamaFusableConfig(), profiles=("qkv",))
 
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
+    fusable = None
 
     pre_lm_head_norm_module = "model.norm"
 
@@ -24,7 +29,7 @@ class MiniMaxM2GPTQ(BaseQModel):
 
     dynamic_expert_index = "num_local_experts"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -34,35 +39,48 @@ class MiniMaxM2GPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
-                "v_proj:0",
-                "o_proj:1",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {  # MoE module
-                "gate": ("gate:!",),
+                "router": ("router:!",),
+                "e_score_correction_bias": ("e_score_correction_bias:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
     ]
 
 
+
 class MiniMaxQModel(BaseQModel):
     """GPTQ config for the original MiniMax-Text-01 family (HF: ``MiniMax*``).
 
     Unlike MiniMax-M2, this architecture interleaves full-attention layers
-    (``q_proj``/``k_proj``/``v_proj``/``o_proj``) with linear-attention
-    ("lightning") layers that expose a fused ``qkv_proj`` plus ``out_proj`` and
+    (``q``/``k``/``v``/``out``) with linear-attention
+    ("lightning") layers that expose a fused ``qkv`` plus ``out`` and
     ``output_gate``. Both variants keep their routed experts under
-    ``mlp.experts`` with per-expert ``gate_proj``/``up_proj``/``down_proj``
+    ``mlp.experts`` with per-expert ``gate``/``up``/``down``
     leaves after Defuser expansion.
     """
-    fusable = FusableConfig("minimax").merge(LlamaFusableConfig(), profiles=("qkv",))
+
+    # Lightning attention's 3-D decay buffers look like fused expert weights to Defuser.
+    defuser_module_filter = [r"(?:^|\.)mlp\.experts$"]
+
+    awq_groups_from_tree_order = True
+
+    fusable = None
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.minimax_m2.configuration_minimax.MiniMaxText01Config",
+        model_class="gptqmodel.models.ports.minimax_m2.modeling_minimax.MiniMaxText01ForCausalLM",
+    )
 
 
     pre_lm_head_norm_module = "model.norm"
@@ -85,25 +103,35 @@ class MiniMaxQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!:nosrc",),
             "self_attn": (
                 # full-attention layers
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
                 # linear-attention ("lightning") layers
-                "qkv_proj:0",
-                # `output_gate` reads the same normed input as qkv_proj, so it
+                "fused_qkv:0",
+                # `output_gate` reads the same normed input as qkv, so it
                 # belongs in that group and receives the folded scale. Its own
-                # output feeds `out_proj` through a sigmoid, so it is a
-                # non-source and `out_proj` keeps its own group.
+                # output feeds `out` through a sigmoid, so it is a
+                # non-source and `out` keeps its own group.
                 "output_gate:0:nosrc",
-                "out_proj:2",
+                "norm:!:nosrc",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+            "shared_experts": ("gate:0", "up:0", "down:1"),
+            "coefficient": ("coefficient:!",),
             "mlp:moe": {  # MoE module
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
     ]
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return name.replace(".shared_mlp.", ".shared_experts.")
+
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        return name.replace(".shared_experts.", ".shared_mlp.")

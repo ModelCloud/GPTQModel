@@ -192,9 +192,10 @@ def test_triton_dequant_partial_word_eligibility(
     assert module.qzeros.shape[0] == 2
     monkeypatch.setattr("gptqmodel.nn_modules.qlinear.torch._TRITON_DEQUANT_AVAILABLE", True)
 
-    # Device metadata stand-ins exercise the real eligibility check without CUDA.
+    # Non-trainable device metadata stand-ins exercise the real eligibility check without CUDA.
     class CudaBuffer:
         device = torch.device("cuda:0")
+        requires_grad = False
 
         def is_contiguous(self) -> bool:
             return True

@@ -61,6 +61,8 @@ public:
     ~QMatrix();
 
     void reconstruct(half* out);
+    void reconstruct_gptq(float* out) const;
+    void repair_gptq_prefill(const half* input, half* out, float* wide_out, int rows) const;
     bool make_sequential(const uint32_t* cpu_g_idx);
 
 private:

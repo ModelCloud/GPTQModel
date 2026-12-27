@@ -8,9 +8,9 @@ m16n8k16, none of which exist on RDNA4; this module builds the HIP port in
 ``gptqmodel_ext/allspark_hip`` instead.
 
 Supported configuration: bits=8 with fp16 or bf16 activations, for both
-GPTQ 8-bit (neutral zero point) and AWQ 8-bit. The kernel loads one scale and
-one zero point per output channel (``group_size=-1`` or ``group_size=K``, a single group over
-all of K) once, outside the k-loop, so AWQ checkpoints must be per-channel.
+GPTQ 8-bit (neutral zero point) and AWQ 8-bit.  Per-channel (``group_size=-1``
+or ``K``) and grouped (``32``/``64``/``128``) scales and zero points are
+stored group-major with the output axis padded to a multiple of 128.
 """
 
 from __future__ import annotations
@@ -30,7 +30,11 @@ _ALLSPARK_HIP_NAMESPACE = "gptqmodel_allspark_hip"
 # 128-column tile; the CUDA kernel only needed 32.
 ALLSPARK_HIP_N_ALIGN = 128
 ALLSPARK_HIP_K_ALIGN = 16
-ALLSPARK_HIP_MAX_M = 16
+# The native register-resident kernel wins for small/medium batches and for
+# narrow outputs at any batch size; only large-M prefill with a wide output
+# falls back to the dense BLAS path, where rocBLAS reaches higher throughput.
+ALLSPARK_HIP_MAX_M = 256
+ALLSPARK_HIP_FALLBACK_MIN_N = 8192
 
 
 def _root() -> Path:
@@ -195,21 +199,38 @@ def _n32(n: int) -> int:
 
 
 def allspark_hip_repack(qweight_codes: torch.Tensor, scales: torch.Tensor, n: int, k: int,
-                        zeros: torch.Tensor | None = None):
+                        zeros: torch.Tensor | None = None,
+                        group_size: int = -1):
     """Repack (K, N) uint8 codes into the RDNA4 WMMA fragment order.
 
-    ``scales`` is ``(N,)`` and per-output-channel: the kernel keeps one scale
-    row per N (one group over all of K). ``zeros`` has the same shape and holds
-    the zero-point **codes** (AWQ qzeros), so the weight is
-    ``(code - zero) * scale``.
+    ``scales`` is ``(N,)`` for per-channel or ``(groups, N)`` for grouped
+    layouts; ``group_size=-1`` is the per-channel alias for ``K``. ``zeros``
+    has the same shape and holds the zero-point **codes** (AWQ qzeros), so the
+    weight is ``(code - zero) * scale``.
+
+    The returned scale/zero arrays keep the one-dimensional shape for a single
+    group and use ``(groups, N128)`` for grouped layouts.
     """
+    if group_size == -1:
+        group_size = k
+    if group_size <= 0 or k % group_size:
+        raise ValueError(
+            f"AllSpark HIP requires group_size to be -1 or a positive divisor of "
+            f"K={k}, got {group_size}"
+        )
+    if group_size != k and group_size % 32:
+        raise ValueError(
+            f"AllSpark HIP grouped metadata advances in 16-K tiles; group_size "
+            f"must be K or a multiple of 32 dividing K={k}, got {group_size}"
+        )
+    groups = k // group_size
     n32 = _n32(n)
     packed = torch.empty((n32 // 4, k * 4), dtype=torch.uint8, device=qweight_codes.device)
-    scales_2d = scales.reshape(n)
-    scales_packed = torch.empty(n32, dtype=scales.dtype, device=scales.device)
+    scales_2d = scales.reshape(groups, n)
+    scales_packed = torch.empty((groups, n32), dtype=scales.dtype, device=scales.device)
     if zeros is not None:
-        zeros_packed = torch.empty(n32, dtype=scales.dtype, device=scales.device)
-        zeros_2d = zeros.reshape(n).to(scales.dtype)
+        zeros_packed = torch.empty((groups, n32), dtype=scales.dtype, device=scales.device)
+        zeros_2d = zeros.reshape(groups, n).to(scales.dtype)
     else:
         zeros_packed = None
         zeros_2d = None
@@ -224,7 +245,12 @@ def allspark_hip_repack(qweight_codes: torch.Tensor, scales: torch.Tensor, n: in
         k,
         n,
         n32,
+        group_size,
     )
+    if groups == 1:
+        scales_packed = scales_packed[0]
+        if zeros_packed is not None:
+            zeros_packed = zeros_packed[0]
     return packed.view(n32, k), scales_packed, zeros_packed
 
 
@@ -238,8 +264,8 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
     GPTQ 8-bit. Both are unpacked here with the shared AWQ helpers, so the
     kernel only ever sees ``(K, N)`` codes plus one scale/zero row per N.
 
-    ``group_size`` must be -1 or K (one group over all of K): per-output-channel
-    zeros are the shape the kernel loads once outside the k-loop.
+    ``group_size`` may be -1 (or K) for a single full-K group, or a multiple of
+    32 dividing K (the supported grouped layouts are 32/64/128).
     """
     from ..quantization.awq.utils.packing_utils import (
         reverse_awq_order,
@@ -248,35 +274,56 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
 
     # bits=8 means ``_pack_contiguous`` was used, which is a plain little-endian
     # 4-codes-per-int32 stream; AWQ_ORDER only applies to the 4-bit layout.
-    _validate_group_size(group_size, k)
+    if group_size == -1:
+        group_size = k
+    if group_size <= 0 or k % group_size:
+        raise ValueError(
+            f"AllSpark HIP AWQ requires group_size to be -1 or a positive "
+            f"divisor of K={k}, got {group_size}"
+        )
+    if group_size != k and group_size % 32:
+        raise ValueError(
+            f"AllSpark HIP AWQ grouped metadata advances in 16-K tiles; "
+            f"group_size must be K or a multiple of 32 dividing K={k}, got "
+            f"{group_size}"
+        )
+    groups = k // group_size
     if k <= 0 or k % 16 or n <= 0 or n % 16:
         raise ValueError("K and N must be positive multiples of 16")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("AWQ qweight and qzeros must be int32")
-    if qweight.shape != (k, n // 4) or qzeros.shape != (1, n // 4):
-        raise ValueError("AWQ needs (K, N/4) qweight and one (1, N/4) zero row")
-    if scales.numel() != n or not allspark_hip_dtype_supported(scales.dtype):
-        raise ValueError("AWQ needs one fp16/bf16 scale row per output channel")
+    if qweight.shape != (k, n // 4) or qzeros.shape != (groups, n // 4):
+        raise ValueError(
+            f"AWQ needs (K, N/4) qweight and a ({groups}, N/4) zero block"
+        )
+    if scales.numel() != groups * n or not allspark_hip_dtype_supported(scales.dtype):
+        raise ValueError(
+            f"AWQ needs {groups} fp16/bf16 scale row(s) per output channel"
+        )
     if qweight.device != qzeros.device or qweight.device != scales.device:
         raise ValueError("AWQ weights, scales and zeros must be on the same device")
     iweights, izeros = unpack_awq(qweight, qzeros, 8, n)
     iweights, izeros = reverse_awq_order(iweights, izeros, 8)
     codes = (iweights.to(torch.int64) & 0xFF).to(torch.uint8).contiguous()
     zeros = (izeros.to(torch.int64) & 0xFF).reshape(-1, n)
-    scales_1d = scales.reshape(-1, n)
-    if zeros.shape[0] != 1 or scales_1d.shape[0] != 1:
+    scales_2d = scales.reshape(-1, n)
+    if zeros.shape[0] != groups or scales_2d.shape[0] != groups:
         raise ValueError(
-            "AWQ AllSpark needs one scale/zero row per output channel, got "
-            f"{scales_1d.shape[0]} scale rows and {zeros.shape[0]} zero rows"
+            f"AWQ AllSpark needs {groups} scale/zero row(s) for "
+            f"group_size={group_size}, got {scales_2d.shape[0]} scale rows and "
+            f"{zeros.shape[0]} zero rows"
         )
-    return allspark_hip_repack(codes, scales_1d.reshape(n), n, k,
-                               zeros=zeros.reshape(n))
+    return allspark_hip_repack(codes, scales_2d, n, k,
+                               zeros=zeros, group_size=group_size)
 
 
 def _validate_group_size(group_size: int, k: int) -> None:
-    if group_size not in (-1, k):
+    if group_size == -1 or group_size == k:
+        return
+    if group_size not in (32, 64, 128) or k % group_size:
         raise ValueError(
-            f"AllSpark HIP supports group_size=-1 or K ({k}), got {group_size}"
+            f"AllSpark HIP supports group_size in {{-1, 32, 64, 128}} or K={k}, "
+            f"got {group_size}"
         )
 
 
@@ -322,7 +369,7 @@ def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.
     """W8A16 GEMM against weights already in the HIP packed layout.
 
     ``b_qzeros`` is the packed zero-point buffer (AWQ). Scale and zero are
-    per-output-channel; ``group_size`` accepts -1 or K for one full-K group.
+    per-channel (``group_size`` -1 or K) or grouped (32/64/128).
     ``bias`` is added inside the FP32 epilogue before the single cast to the
     activation dtype, so a partial sum that only the bias brings back into range
     never overflows the low-precision output first.
@@ -335,7 +382,7 @@ def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.
     bias = _prepare_bias(a, bias, n)
     props = torch.cuda.get_device_properties(a.device)
     m = a.shape[0]
-    if m <= ALLSPARK_HIP_MAX_M:
+    if m <= ALLSPARK_HIP_MAX_M or n <= ALLSPARK_HIP_FALLBACK_MIN_N:
         return torch.ops.gptqmodel_allspark_hip.allspark_w8a16_gemm(
             a,
             b_qweight,
@@ -353,7 +400,7 @@ def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.
     # Prefill fallback: unpack per call and hand off to torch.matmul. The dense
     # tensor is a local temporary; nothing is cached on the module.
     w = torch.ops.gptqmodel_allspark_hip.allspark_hip_unpack(
-        b_qweight, b_scales, n, k, b_qzeros
+        b_qweight, b_scales, n, k, b_qzeros, group_size
     )
     if bias is None:
         return torch.matmul(a, w)
@@ -366,12 +413,14 @@ def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.
 
 
 def allspark_hip_gemm_f32(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tensor,
-                          n: int, b_qzeros: torch.Tensor | None = None, group_size: int = -1):
-    """fp32-accumulator output (test/diagnostic path; M<=16)."""
+                          n: int, b_qzeros: torch.Tensor | None = None,
+                          group_size: int = -1):
+    """fp32-accumulator output (test/diagnostic path)."""
     _validate_activation(a, group_size)
     props = torch.cuda.get_device_properties(a.device)
     return torch.ops.gptqmodel_allspark_hip.allspark_hip_gemm_f32(
-        a, b_qweight, b_scales, n, props.multi_processor_count, b_qzeros
+        a, b_qweight, b_scales, n, props.multi_processor_count, b_qzeros,
+        group_size,
     )
 
 
@@ -380,6 +429,7 @@ def allspark_hip_dtype_supported(dtype: torch.dtype) -> bool:
 
 
 __all__ = [
+    "ALLSPARK_HIP_FALLBACK_MIN_N",
     "ALLSPARK_HIP_K_ALIGN",
     "ALLSPARK_HIP_MAX_M",
     "ALLSPARK_HIP_N_ALIGN",

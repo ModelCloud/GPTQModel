@@ -1,0 +1,49 @@
+--- a/phi3/configuration_phi3.py
++++ b/phi3/configuration_phi3.py
+@@ -17,15 +17,17 @@
+ """Phi-3 model configuration"""
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
++
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="microsoft/Phi-3-mini-4k-instruct")
+ @strict
+-class Phi3Config(ConfigBase):
++class Phi3Config(InferredHeadDim, TokenClassificationConfig):
+     r"""
+     original_max_position_embeddings (`int`, *optional*, defaults to 4096):
+         The maximum sequence length that this model was trained with. This is used to determine the size of the
+@@ -48,13 +50,13 @@
+ 
+     model_type = "phi3"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.qkv_proj": "colwise_gather_output",  # we need to replicate here due to the slicing of qkv
+-        "layers.*.self_attn.o_proj": "rowwise_split_input",  # input is replicated due to the slicing of qkv
++        "layers.*.self_attn.fused_qkv": "colwise_gather_output",  # we need to replicate here due to the slicing of qkv
++        "layers.*.self_attn.out": "rowwise_split_input",  # input is replicated due to the slicing of qkv
+         "layers.*.mlp.gate_up_proj": "colwise_gather_output",  # we need to replicate here due to the `chunk` operation
+-        "layers.*.mlp.down_proj": "rowwise_split_input",  # input is replicated due to the `chunk` operation
++        "layers.*.mlp.down": "rowwise_split_input",  # input is replicated due to the `chunk` operation
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -64,6 +66,7 @@
+     intermediate_size: int = 8192
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
++    head_dim: int | None = None
+     num_key_value_heads: int | None = None
+     resid_pdrop: float | int = 0.0
+     embd_pdrop: float | int = 0.0

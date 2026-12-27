@@ -1,0 +1,6 @@
+Zyphra ZONOS3-Small
+Independent PyTorch implementation reusing native ZONOS3-Mini and ZAC modules.
+Published configuration, tokenizer, checkpoint index and tensors
+https://huggingface.co/Zyphra/ZONOS3-Small/tree/39209811e793187767dc8cd633aee2314c5b44ae
+Architecture description and black-box reference
+https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/docs/source/en/model_doc/zonos3_small.md

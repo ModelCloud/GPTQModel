@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 # -- do not touch
 import copy
+import gc
 import os
 import sys
 
@@ -12,7 +13,11 @@ if sys.platform == "darwin":
     os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True,max_split_size_mb:256,garbage_collection_threshold:0.7" #"expandable_segments:True"
+# Do not pin the allocator here. ``gptqmodel`` installs the documented
+# per-backend default at import (``gptqmodel/_alloc_conf.py``: expandable
+# segments on CUDA, never on ROCm, where it corrupts results) and defers to a
+# value the caller already set. Setting it in the harness instead overrode both
+# for every test that imports ``ModelTest`` (#4821).
 
 # Following makes test results more deterministic but much slower
 # # the CUBLAS env is required for use_deterministic_algorithms
@@ -98,7 +103,7 @@ def _env_optional_flag(*names: str) -> Optional[bool]:
 
 
 try:  # noqa: E402
-    from datasets import load_dataset as hf_load_dataset  # noqa: E402
+    from gptqmodel.utils.dataset_loader import load_dataset as hf_load_dataset  # noqa: E402
 except Exception as exc:  # pragma: no cover - depends on test environment
     hf_load_dataset = None
     DATASETS_IMPORT_ERROR = exc
@@ -111,25 +116,17 @@ try:
 except BaseException:
     pass
 
-from transformers import AutoProcessor, AutoTokenizer  # noqa: E402
-
-
-try:  # noqa: E402
-    from transformers.utils import is_flash_attn_2_available  # noqa: E402
-except Exception:  # pragma: no cover - availability check
-    def is_flash_attn_2_available():  # type: ignore
-        return False
-
-from gptqmodel import BACKEND, DEBUG_ON, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, SinkTokenPolicy  # noqa: E402
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
+from gptqmodel.models.ports.native.auto import NativeProcessor  # noqa: E402
+from gptqmodel.models.ports.runtime import is_flash_attn_2_available  # noqa: E402
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 from gptqmodel.quantization import FORMAT, METHOD  # noqa: E402
 from gptqmodel.quantization.config import (  # noqa: E402
     BitsAndBytesConfig,
     Fallback,
     FOEMConfig,
-    FP8Config,
     GGUFConfig,
     GPTAQConfig,
     HessianConfig,
@@ -141,13 +138,16 @@ from gptqmodel.quantization.config import (  # noqa: E402
     WeightOnlyConfig,
     resolve_quant_format,
 )
+from gptqmodel.utils.hf import load_hf_tokenizer  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.model import MODALITY  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 from tests.eval import (  # noqa: E402
     evaluate,
     format_eval_result_table,
     get_eval_task_results,
+    resolve_eval_batch_size,
     resolve_eval_metric_alias,
 )
 
@@ -186,6 +186,173 @@ def is_eval_task_metadata_key(metric_name) -> bool:
     return metric_name in EVAL_TASK_METADATA_KEYS or str(metric_name).startswith("evalution_")
 
 
+def resolve_attn_implementation(
+    preferred: str = "paged|flash_attention_2",
+    fallback: Optional[str] = None,
+) -> str:
+    """Resolve an attention implementation against the optional flash-attn package.
+
+    Per-task ``evalution_model_args`` are passed straight to Evalution and
+    therefore bypass the ``USE_FLASH_ATTN`` gate in :meth:`quantModel` and
+    :meth:`loadQuantModel`. Call sites that want FlashAttention must resolve the
+    implementation here instead of hard-coding it: keep the flash-attn variant
+    as first choice when the package is importable, and fall back to the
+    portable SDPA variant when it is not. ``fallback`` overrides the default
+    ``flash_attention_2`` -> ``sdpa`` substitution.
+    """
+    if "flash_attention_2" not in preferred:
+        return preferred
+    if is_flash_attn_2_available():
+        return preferred
+    if fallback is not None:
+        return fallback
+    return preferred.replace("flash_attention_2", "sdpa")
+
+
+_SINGLE_GPU_QUANTIZE_MEMORY_FACTOR = 2.5
+_SINGLE_GPU_QUANTIZE_OVERHEAD_BYTES = 4 * 1024**3
+_SINGLE_GPU_EVAL_MEMORY_FACTOR = 1.5
+_SINGLE_GPU_EVAL_OVERHEAD_BYTES = 2 * 1024**3
+
+
+def _local_checkpoint_weight_bytes(src: Any) -> Optional[int]:
+    """Return the total size of local weight files, or None when unknown."""
+    if not isinstance(src, (str, os.PathLike)):
+        return None
+    path = Path(src)
+    try:
+        if path.is_file():
+            return path.stat().st_size
+        if not path.is_dir():
+            return None
+        total = 0
+        for pattern in ("*.safetensors", "*.bin", "*.gguf"):
+            for weight_file in path.glob(pattern):
+                try:
+                    total += weight_file.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return total or None
+
+
+def _first_cuda_device_filter(devices: Iterable[torch.device]) -> List[torch.device]:
+    """Keep only the first CUDA device from a candidate pool."""
+    devices = list(devices)
+    for device in devices:
+        if device.type == "cuda":
+            return [device]
+    return devices[:1]
+
+
+def _checkpoint_fits_single_gpu(
+    src: Any,
+    *,
+    memory_factor: float,
+    overhead_bytes: int,
+) -> bool:
+    """Whether a local checkpoint fits on the first visible accelerator."""
+    if not torch.cuda.is_available() or torch.cuda.device_count() <= 1:
+        return False
+    weight_bytes = _local_checkpoint_weight_bytes(src)
+    if weight_bytes is None:
+        return False
+    try:
+        free_bytes, _total_bytes = torch.cuda.mem_get_info(0)
+    except Exception:
+        return False
+    required_bytes = int(weight_bytes * memory_factor) + overhead_bytes
+    return required_bytes <= int(free_bytes * 0.9)
+
+
+def _is_eval_oom_error(exc: BaseException) -> bool:
+    """Detect torch and CUDA driver OOM errors raised during evaluation."""
+    if isinstance(exc, torch.OutOfMemoryError):
+        return True
+    if isinstance(exc, RuntimeError):
+        message = str(exc).lower()
+        return "out of memory" in message and ("cuda" in message or "hip" in message)
+    return False
+
+
+def _checkpoint_is_prequantized(
+    src,
+    *,
+    trust_remote_code: bool = False,
+    load_kwargs: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Whether the selected checkpoint already carries quantization metadata.
+
+    ``ModelTest.quantModel`` must not hand a ``quantize_config`` to a
+    checkpoint that already has one: the loader rejects that by design and the
+    ``_loaded_model_was_prequantized`` evaluation branch stays unreachable
+    (#5325 A7). Mirror the loader's own ``is_gptqmodel_quantized`` decision
+    instead of waiting for its ``ValueError``: a native FP8/NVFP4 checkpoint is
+    still a *source* for a new quantization when a config is supplied, so it
+    must keep receiving one.
+
+    The probe is best effort. A checkpoint whose metadata cannot be read is
+    treated as not pre-quantized, which preserves the previous load attempt and
+    lets the loader raise its own diagnostic.
+    """
+
+    if not src:
+        return False
+
+    # Imported lazily: the harness is imported by every ModelTest, and these
+    # are private loader helpers that must not add import-time work.
+    from gptqmodel.models.auto import (
+        _get_config_load_kwargs,
+        _has_legacy_quant_sidecar,
+        _is_supported_quantization_config,
+    )
+    from gptqmodel.models.loader import native_floatx_source_format
+    from gptqmodel.utils.hf import load_model_config
+
+    try:
+        src = os.fspath(src).strip()
+    except TypeError:
+        return False
+    if not src:
+        return False
+
+    config_kwargs = _get_config_load_kwargs(dict(load_kwargs or {}))
+    treat_as_local_path = os.path.isdir(src) or os.path.isabs(src)
+
+    config = None
+    if not (treat_as_local_path and not os.path.isdir(src)):
+        try:
+            config = load_model_config(
+                src,
+                trust_remote_code=trust_remote_code,
+                **config_kwargs,
+            )
+        except Exception:
+            config = None
+
+    if config is not None:
+        try:
+            if native_floatx_source_format(config, model_local_path=src) is not None:
+                # The loader treats a native floatx checkpoint as the source for
+                # the caller's new quantization, so keep passing the config.
+                return False
+            if _is_supported_quantization_config(config):
+                return True
+        except ValueError:
+            # Unsupported activation/KV metadata: let the loader report it.
+            return False
+
+    try:
+        return _has_legacy_quant_sidecar(
+            src,
+            config_kwargs,
+            treat_as_local_path=treat_as_local_path,
+        )
+    except Exception:
+        return False
+
+
 class ModelTest(unittest.TestCase):
     DEBUG = True # enable extra debug output
 
@@ -196,6 +363,10 @@ class ModelTest(unittest.TestCase):
     TRUST_REMOTE_CODE = False
     TORCH_DTYPE = "auto"
     EVAL_BATCH_SIZE = "auto"
+    # Upper bound on OOM-driven eval batch-size reductions per `evaluate_model`
+    # call. Each retry halves the batch actually attempted, so a handful of
+    # retries is enough to reach batch 1 from the largest auto estimate.
+    EVAL_OOM_MAX_RETRIES = 6
     QUANT_BATCH_SIZE = 1
     LOAD_BACKEND = BACKEND.MARLIN
     QUANT_BACKEND = BACKEND.AUTO
@@ -206,6 +377,10 @@ class ModelTest(unittest.TestCase):
     DATASET_SIZE = 512
     DATASET_SIZE_FAST = None
     DATASET_SIZE_SLOW = None
+    # Image-to-text models normally calibrate on the shared image conversations.
+    # Set True when only the text decoder is quantized and the model should
+    # instead calibrate on the text corpus returned by `load_dataset`.
+    USE_TEXT_CALIBRATION = False
     DATASET_CONCAT_SIZE = None
     DATASET_CONCAT_SIZE_FAST = None
     DATASET_CONCAT_SIZE_SLOW = None
@@ -247,14 +422,17 @@ class ModelTest(unittest.TestCase):
     MSE = 0.0
     DYNAMIC = None
     HESSIAN_CHUNK_SIZE = None
+    # Calibration opt-in (#4393): drop every attended BOS attention-sink token from every
+    # processor's calibration statistics via `CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`.
+    EXCLUDE_ATTENTION_SINKS = False
     WEIGHT_ONLY = None
     BNB_FORMAT = None
     BNB_BLOCK_SIZE = None
     BNB_COMPRESS_STATISTICS = None
 
-    PAROQUANT_ROTATION_EPOCHS = None
-    PAROQUANT_FINETUNE_EPOCHS = None
-    PAROQUANT_TRAIN_SAMPLES = None
+    PARO_ROTATION_EPOCHS = None
+    PARO_FINETUNE_EPOCHS = None
+    PARO_TRAIN_SAMPLES = None
 
     SAVE_PATH = None  # default is temp folder
     SPLIT_BY: Optional[str] = None
@@ -402,13 +580,26 @@ class ModelTest(unittest.TestCase):
         if isinstance(layers_node, (list, tuple)):
             if not layers_node:
                 return None, None
-            layers_node = layers_node[0]
+            candidates = layers_node
+        else:
+            candidates = [layers_node]
 
-        layers = model.model
-        for part in layers_node.split("."):
-            layers = getattr(layers, part)
+        # A definition can declare more than one complete module-tree variant
+        # (for example Qwen3-Omni keeps the pre-5.22 `thinker.model.layers`
+        # and the nested `thinker.model.language_model.layers`). Only the
+        # variant the loaded checkpoint actually uses exists on the runtime
+        # model, so resolve the first candidate that is present instead of
+        # assuming the first declaration matches this Transformers layout.
+        for candidate in candidates:
+            layers = model.model
+            try:
+                for part in candidate.split("."):
+                    layers = getattr(layers, part)
+            except AttributeError:
+                continue
+            return candidate, layers
 
-        return layers_node, layers
+        return None, None
 
     @staticmethod
     def _layer_type_signature(layer) -> tuple:
@@ -1005,6 +1196,20 @@ class ModelTest(unittest.TestCase):
         effective = getattr(self, "_effective_load_backend", None)
         if effective is not None and self.LOAD_BACKEND == BACKEND.MARLIN:
             return effective
+        if self.LOAD_BACKEND == BACKEND.MARLIN and not requires_nvidia_cuda():
+            # Marlin is CUDA-only. Reload paths that skip
+            # ``perform_post_quant_validation`` (e.g. a test calling
+            # ``quantModel(..., call_perform_post_quant_validation=False)``)
+            # still have to select a kernel this host can execute.
+            torch_backend = self._torch_backend()
+            # ``perform_post_quant_validation`` logs the same substitution, so
+            # this path must too: otherwise a run can look like it measured
+            # Marlin when it measured the portable torch kernel.
+            log.info(
+                f"LOAD_BACKEND `{BACKEND.MARLIN.name}` is unavailable on this host; "
+                f"reloading with `{torch_backend.name}` instead"
+            )
+            return torch_backend
         return self.LOAD_BACKEND
 
     def _torch_backend(self) -> BACKEND:
@@ -1039,7 +1244,7 @@ class ModelTest(unittest.TestCase):
             compare_backends = (torch_backend,)
         elif format_family == FORMAT.EXL3:
             compare_backends = (self.LOAD_BACKEND,)
-        elif format_family in (FORMAT.PAROQUANT, FORMAT.VPTQ, FORMAT.MXFP4_MACAQ):
+        elif format_family in (FORMAT.PARO, FORMAT.VPTQ, FORMAT.MXFP4_MACAQ):
             compare_backends = (self.LOAD_BACKEND,)
         elif format_family == FORMAT.GPTQ:
             if self.LOAD_BACKEND == BACKEND.MARLIN:
@@ -1050,6 +1255,16 @@ class ModelTest(unittest.TestCase):
             compare_backends = (self.LOAD_BACKEND,)
         else:
             compare_backends = (BACKEND.MARLIN, BACKEND.GEMM)
+            if not requires_nvidia_cuda():
+                # `BACKEND.GEMM` is the native CUDA AWQ extension
+                # (`AwqGEMMLinear`), which refuses ROCm and CPU. Validate the
+                # same FORMAT.GEMM checkpoint with the portable Triton GEMM on
+                # ROCm; a CPU-only host keeps only the Marlin slot, which the
+                # fallback below turns into the torch reader.
+                if torch.cuda.is_available():
+                    compare_backends = (BACKEND.MARLIN, BACKEND.AWQ_GEMM_TRITON)
+                else:
+                    compare_backends = (BACKEND.MARLIN,)
         fallback_backend = None
         if BACKEND.MARLIN in compare_backends:
             try:
@@ -1064,20 +1279,31 @@ class ModelTest(unittest.TestCase):
             requested_group_size = getattr(self, "GROUP_SIZE", None)
             requested_sym = getattr(self, "SYM", None)
 
-            marlin_supported = True
-            if marlin_group_sizes and requested_group_size not in marlin_group_sizes:
-                marlin_supported = False
-            if marlin_sym and requested_sym not in marlin_sym:
-                marlin_supported = False
+            marlin_unsupported_reason = None
+            if not requires_nvidia_cuda():
+                # Marlin is a CUDA-only kernel, and `torch.cuda.is_available()`
+                # is also true on ROCm, where Marlin raises
+                # "Marlin kernel is not supported on ROCm". A CPU-only or HIP
+                # host must validate through the portable torch kernel instead
+                # of failing every ModelTest at the post-quant reload.
+                marlin_unsupported_reason = (
+                    "ROCm (HIP) is not supported by Marlin"
+                    if torch.cuda.is_available()
+                    else "CUDA is not available"
+                )
+            elif marlin_group_sizes and requested_group_size not in marlin_group_sizes:
+                marlin_unsupported_reason = f"group_size={requested_group_size} is unsupported"
+            elif marlin_sym and requested_sym not in marlin_sym:
+                marlin_unsupported_reason = f"sym={requested_sym} is unsupported"
 
-            if not marlin_supported:
+            if marlin_unsupported_reason is not None:
                 fallback_backend = torch_backend
                 compare_backends = tuple(
                     torch_backend if backend == BACKEND.MARLIN else backend
                     for backend in compare_backends
                 )
                 log.info(
-                    f"Marlin backend unsupported for current quant config (group_size={requested_group_size}, sym={requested_sym}); "
+                    f"Marlin backend unavailable ({marlin_unsupported_reason}); "
                     f"falling back to {torch_backend} for validation."
                 )
 
@@ -1103,11 +1329,11 @@ class ModelTest(unittest.TestCase):
                         model_path,
                         trust_remote_code=trust_remote_code,
                         backend=backend,
-                        device_map={"": "cuda:0"},
+                        placement="cuda:0",
                     )
                 except torch.OutOfMemoryError:
                     log.warn(
-                        "Post-quant load with device_map={'': 'cuda:0'} OOMed for backend `%s`; retrying with loader defaults.",
+                        "Post-quant load with placement='cuda:0' OOMed for backend `%s`; retrying with loader defaults.",
                         backend.name,
                     )
                     torch_empty_cache()
@@ -1376,9 +1602,8 @@ class ModelTest(unittest.TestCase):
         )
 
     @classmethod
-    def load_tokenizer(cls, model_id_or_path, trust_remote_code=False):
-        tokenizer = AutoTokenizer.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code)
-        return tokenizer
+    def load_tokenizer(cls, src, trust_remote_code=False):
+        return load_hf_tokenizer(src, trust_remote_code=trust_remote_code)
 
     @classmethod
     def load_dataset(cls, tokenizer=None, rows: int = 0):
@@ -1418,36 +1643,10 @@ class ModelTest(unittest.TestCase):
         if not parquet_path.exists():
             raise FileNotFoundError(f"Calibration parquet not found at {parquet_path}")
 
-        if rows > 0:
-            try:
-                import pyarrow.parquet as pq
-            except ImportError:
-                pass
-            else:
-                parquet = pq.ParquetFile(parquet_path)
-                first_batch = next(parquet.iter_batches(batch_size=rows), None)
-                records = [] if first_batch is None else first_batch.to_pylist()
-                return ModelTest._LocalCalibrationDataset(records)
+        from datashoal import Parquet
 
-        try:
-            import pandas as pd
-        except ImportError:  # pragma: no cover - depends on test environment
-            pd = None
-
-        if pd is not None:
-            records = pd.read_parquet(parquet_path).to_dict(orient="records")
-            return ModelTest._LocalCalibrationDataset(records)
-
-        try:
-            import pyarrow.parquet as pq
-        except ImportError as err:
-            raise RuntimeError(
-                "Neither pandas nor pyarrow is available to load calibration parquet"
-            ) from err
-
-        table = pq.read_table(parquet_path)
-        records = table.to_pylist()
-        return ModelTest._LocalCalibrationDataset(records)
+        records = Parquet.load(parquet_path)
+        return ModelTest._LocalCalibrationDataset(records.take(rows) if rows > 0 else records)
 
     class _LocalCalibrationDataset:
         __slots__ = ("_records",)
@@ -1513,10 +1712,10 @@ class ModelTest(unittest.TestCase):
                 return ParoConfig(
                     bits=self.BITS,
                     method=METHOD.PARO,
-                    format=FORMAT.PAROQUANT,
-                    opt_rotation_epochs=self.PAROQUANT_ROTATION_EPOCHS,
-                    opt_finetune_epochs=self.PAROQUANT_FINETUNE_EPOCHS,
-                    opt_train_samples=self.PAROQUANT_TRAIN_SAMPLES,
+                    format=FORMAT.PARO,
+                    opt_rotation_epochs=self.PARO_ROTATION_EPOCHS,
+                    opt_finetune_epochs=self.PARO_FINETUNE_EPOCHS,
+                    opt_train_samples=self.PARO_TRAIN_SAMPLES,
                     adapter=self.EORA,
                     dense_vram_strategy=self.DENSE_VRAM_STRATEGY,
                     dense_vram_strategy_devices=self.DENSE_VRAM_STRATEGY_DEVICES,
@@ -1534,21 +1733,6 @@ class ModelTest(unittest.TestCase):
             if format_family == FORMAT.GGUF or self.WEIGHT_ONLY.method.value == "gguf":
                 return GGUFConfig(
                     bits=self.BITS,
-                    adapter=self.EORA,
-                    pack_impl="cpu",
-                    dense_vram_strategy=self.DENSE_VRAM_STRATEGY,
-                    dense_vram_strategy_devices=self.DENSE_VRAM_STRATEGY_DEVICES,
-                    moe_vram_strategy=self.MOE_VRAM_STRATEGY,
-                    moe_vram_strategy_devices=self.MOE_VRAM_STRATEGY_DEVICES,
-                    dynamic=self.DYNAMIC,
-                    moe=self.MOE_CONFIG,
-                    smoother=self.WEIGHT_ONLY.smooth,
-                )
-
-            if format_family == FORMAT.FP8 or self.WEIGHT_ONLY.method.value == "fp8":
-                return FP8Config(
-                    bits=self.BITS,
-                    format=self.FORMAT,
                     adapter=self.EORA,
                     pack_impl="cpu",
                     dense_vram_strategy=self.DENSE_VRAM_STRATEGY,
@@ -1604,7 +1788,31 @@ class ModelTest(unittest.TestCase):
             offload_to_disk=self._mode_specific_test_setting("OFFLOAD_TO_DISK"),
         )
 
-    def quantModel(self, model_id_or_path, trust_remote_code=False, dtype="auto", need_eval=True, batch_size: int = QUANT_BATCH_SIZE, call_perform_post_quant_validation: bool = True, reload_after_save: bool = True, **kwargs):
+    @staticmethod
+    def _load_declared_processor(loaded_model, src, trust_remote_code=False):
+        """Load the processor the model definition declares, not only the package fallback.
+
+        Some checkpoints ship a processor that requires their custom code (which
+        GPT-QModel never executes) or that has no package-owned processor entry at all.
+        The model definition already carries the package-owned equivalent, so
+        prefer it and fall back to NativeProcessor for definitions that rely on it.
+        """
+        try:
+            processor = loaded_model.load_processor()
+        except Exception as exc:
+            log.warning(
+                f"Definition-declared processor load failed for `{src}` ({exc}); "
+                "falling back to NativeProcessor.load"
+            )
+            processor = None
+        if processor is not None:
+            return processor
+        return NativeProcessor.load(
+            src,
+            trust_remote_code=trust_remote_code,
+        )
+
+    def quantModel(self, src, trust_remote_code=False, dtype="auto", need_eval=True, batch_size: int = QUANT_BATCH_SIZE, call_perform_post_quant_validation: bool = True, reload_after_save: bool = True, **kwargs):
         """Return `(model, tokenizer, processor)`; `processor` is `None` for text-only models."""
         if not reload_after_save and not self.SAVE_PATH:
             raise ValueError("reload_after_save=False requires a persistent SAVE_PATH")
@@ -1626,18 +1834,43 @@ class ModelTest(unittest.TestCase):
 
         log.info(f"args: {args}")
         torch_fused_backend = self._torch_fused_backend()
-        model = GPTQModel.load(
-            model_id_or_path,
-            quantize_config=quantize_config,
-            trust_remote_code=trust_remote_code,
-            dtype=dtype,
-            device_map=(
-                {"": "cpu"}
-                if self.LOAD_BACKEND == torch_fused_backend
-                else "auto"
-            ),
-            **args,
+        pin_single_gpu = (
+            self.EVAL_SINGLE_GPU
+            and getattr(quantize_config, "compute_device_filter", None) is None
+            and "placement" not in args
+            and "device" not in args
+            and _checkpoint_fits_single_gpu(
+                src,
+                memory_factor=_SINGLE_GPU_QUANTIZE_MEMORY_FACTOR,
+                overhead_bytes=_SINGLE_GPU_QUANTIZE_OVERHEAD_BYTES,
+            )
         )
+        if pin_single_gpu:
+            # Multi-GPU quantization enables PyTorch peer access. On devices
+            # with a peer-mapping allocation ceiling, that ceiling can sit
+            # below the continuous-batching cache budget used during
+            # evaluation, so keep small models on one device end to end.
+            quantize_config.compute_device_filter = _first_cuda_device_filter
+        load_kwargs = dict(trust_remote_code=trust_remote_code, dtype=dtype, **args)
+        if "placement" not in load_kwargs and "device" not in load_kwargs:
+            if self.LOAD_BACKEND == torch_fused_backend:
+                load_kwargs["placement"] = "cpu"
+            else:
+                load_kwargs["placement"] = "cuda:0" if pin_single_gpu else "accel"
+        # A pre-quantized checkpoint carries its own quantization settings and
+        # rejects a caller config by design. Probe the checkpoint metadata
+        # before loading so ``quantize_config`` is never passed for it; the
+        # ``_loaded_model_was_prequantized`` eval branch in
+        # ``quantize_and_evaluate`` then stays reachable for every ModelTest
+        # with a quantized NATIVE_MODEL_ID (#5325 A7).
+        load_call_kwargs = dict(load_kwargs)
+        if not _checkpoint_is_prequantized(
+            src,
+            trust_remote_code=trust_remote_code,
+            load_kwargs=load_kwargs,
+        ):
+            load_call_kwargs["quantize_config"] = quantize_config
+        model = GPTQModel.load(src, **load_call_kwargs)
 
         self._layer_stop_callback = None
         if DEBUG_ON and self.STOP_AFTER_LAYER is not None:
@@ -1666,9 +1899,15 @@ class ModelTest(unittest.TestCase):
         is_quantized = model.quantized
         is_image_to_text_model = MODALITY.IMAGE_TO_TEXT in model.modality
         if not is_quantized and quantize_config.requires_calibration_dataset():
+            use_text_calibration = is_image_to_text_model and self.USE_TEXT_CALIBRATION
+            if use_text_calibration:
+                # Keep the vision tower out of the calibration path: the text
+                # decoder consumes the text corpus directly, so the processor
+                # conversation path is not needed.
+                model.conversation_calibration = False
             calibration_dataset = (
                 get_calib_dataset(model)
-                if is_image_to_text_model
+                if is_image_to_text_model and not use_text_calibration
                 else self.load_dataset(tokenizer, dataset_size)
             )
         else:
@@ -1682,7 +1921,7 @@ class ModelTest(unittest.TestCase):
 
         self._loaded_model_was_prequantized = bool(is_quantized)
 
-        # Some image-to-text checkpoints do not provide an AutoProcessor implementation.
+        # Some image-to-text checkpoints do not provide a package-owned processor.
         is_ovis_model = model.config.model_type == "ovis"
         need_create_processor = (
             is_image_to_text_model and not is_ovis_model and self.LOAD_PROCESSOR
@@ -1692,12 +1931,15 @@ class ModelTest(unittest.TestCase):
             temp_dir_context = None
             try:
                 model.quantize(
-                    calibration_dataset,
-                    calibration_concat_size=dataset_concat_size,
-                    calibration_concat_separator=self.DATASET_CONCAT_SEPARATOR,
-                    calibration_sort=self.DATASET_SORT,
+                    CalibrationConfig(
+                        dataset=calibration_dataset,
+                        concat_size=dataset_concat_size,
+                        concat_separator=self.DATASET_CONCAT_SEPARATOR,
+                        sort=self.DATASET_SORT,
+                        batch_size=batch_size,
+                        attention_sink=[SinkTokenPolicy(exclude=self.EXCLUDE_ATTENTION_SINKS)],
+                    ),
                     backend=self.QUANT_BACKEND,
-                    batch_size=batch_size,
                 )
 
                 self.check_kernel(model, self.KERNEL_QUANT)
@@ -1768,7 +2010,7 @@ class ModelTest(unittest.TestCase):
                                 path,
                                 trust_remote_code=trust_remote_code,
                                 backend=target_backend,
-                                device_map={"": "cuda:0"},
+                                placement="cuda:0",
                             )
                         else:
                             q_model = self.loadQuantModel(path, trust_remote_code=trust_remote_code, backend=target_backend)
@@ -1777,7 +2019,7 @@ class ModelTest(unittest.TestCase):
 
                     q_tokenizer = q_model.tokenizer or self.load_tokenizer(path, trust_remote_code=trust_remote_code)
                     if need_create_processor:
-                        processor = AutoProcessor.from_pretrained(path, trust_remote_code=trust_remote_code)
+                        processor = self._load_declared_processor(q_model, path, trust_remote_code=trust_remote_code)
                     if temp_dir_context is not None:
                         setattr(q_model, "_temp_dir_context", temp_dir_context)
                         temp_dir_context = None
@@ -1791,10 +2033,7 @@ class ModelTest(unittest.TestCase):
 
         else:
             if need_create_processor:
-                processor = AutoProcessor.from_pretrained(
-                    model_id_or_path,
-                    trust_remote_code=trust_remote_code,
-                )
+                processor = self._load_declared_processor(model, src, trust_remote_code=trust_remote_code)
         if not is_quantized:
             del model
             torch_empty_cache()
@@ -1802,7 +2041,7 @@ class ModelTest(unittest.TestCase):
         else:
             return model, tokenizer, processor
 
-    def loadQuantModel(self, model_id_or_path, trust_remote_code=False, tokenizer_path=None, backend=None, **args):
+    def loadQuantModel(self, src, trust_remote_code=False, tokenizer_path=None, backend=None, **args):
 
         load_kwargs = dict(args)
         if self.LOAD_MODEL_EXTRA_ARGS:
@@ -1820,16 +2059,16 @@ class ModelTest(unittest.TestCase):
         active_backend = backend if backend is not None else self._current_load_backend()
         torch_fused_backend = self._torch_fused_backend()
 
-        default_device_map = {"": "cpu"} if active_backend == torch_fused_backend else "auto"
+        default_placement = "cpu" if active_backend == torch_fused_backend else "accel"
         explicit_device = "device" in load_kwargs
-        inserted_device_map = False
-        if "device_map" not in load_kwargs and not explicit_device:
-            load_kwargs["device_map"] = default_device_map
-            inserted_device_map = True
+        inserted_placement = False
+        if "placement" not in load_kwargs and not explicit_device:
+            load_kwargs["placement"] = default_placement
+            inserted_placement = True
 
         # Post-quant CI runs may expose multiple GPUs; pin loading to the first one to avoid spread-out auto maps.
         if (
-            (inserted_device_map or load_kwargs.get("device_map") == "auto")
+            (inserted_placement or load_kwargs.get("placement") == "accel")
             and not explicit_device
             and active_backend != torch_fused_backend
             and torch.cuda.is_available()
@@ -1843,10 +2082,10 @@ class ModelTest(unittest.TestCase):
 
             if multi_device:
                 if self.EVAL_SINGLE_GPU:
-                    load_kwargs["device_map"] = {"": "cuda:0"}
+                    load_kwargs["placement"] = "cuda:0"
 
         model = GPTQModel.load(
-            model_id_or_path,
+            src,
             trust_remote_code=trust_remote_code,
             backend=active_backend,
             adapter=self.EORA,
@@ -1855,7 +2094,17 @@ class ModelTest(unittest.TestCase):
 
         return model
 
-    def evaluate_model(self, model, trust_remote_code=False, delete_quantized_model=False, extra_args:dict=None):
+    def evaluate_model(self, model, trust_remote_code=False, delete_quantized_model=False, extra_args:dict=None, _oom_retries_left:Optional[int]=None):
+        if _oom_retries_left is None:
+            # Fresh top-level evaluation: clear any retry state left over from
+            # an earlier call on this instance.
+            _oom_retries_left = int(self.EVAL_OOM_MAX_RETRIES)
+            self._eval_batch_size_overrides = {}
+            self._eval_max_batch_tokens_overrides = {}
+
+        last_batch = None
+        last_max_batch_tokens = None
+        failing_task = None
         try:
             task_names = self._normalize_task_list()
             aggregated_results = {}
@@ -1890,7 +2139,10 @@ class ModelTest(unittest.TestCase):
                     # into sampling or an engine backend introduces RNG-sensitive paths.
                     task_model_args.setdefault("seed", RAND_SEED)
                     task_suite_kwargs = dict(suite_kwargs_lookup.get(normalized_name, {}) or {})
-                    task_batch_size = eval_batch_size_lookup.get(normalized_name)
+                    batch_size_override = self._eval_batch_size_overrides.get(normalized_name)
+                    task_batch_size = batch_size_override
+                    if task_batch_size is None:
+                        task_batch_size = eval_batch_size_lookup.get(normalized_name)
                     if task_batch_size is None:
                         task_batch_size = self.EVAL_BATCH_SIZE
                     use_model_path = bool(use_model_path_lookup.get(normalized_name, False))
@@ -1905,6 +2157,41 @@ class ModelTest(unittest.TestCase):
                     if eval_target is None:
                         raise ValueError("Model evaluation target could not be determined.")
 
+                    if (
+                        self.EVAL_SINGLE_GPU
+                        and task_model_args.get("device") == "cuda"
+                        and task_model_args.get("device_map") is None
+                        and task_model_args.get("placement") is None
+                        and _checkpoint_fits_single_gpu(
+                            eval_target,
+                            memory_factor=_SINGLE_GPU_EVAL_MEMORY_FACTOR,
+                            overhead_bytes=_SINGLE_GPU_EVAL_OVERHEAD_BYTES,
+                        )
+                    ):
+                        task_model_args["device"] = "cuda:0"
+
+                    resolved_batch_size = resolve_eval_batch_size(
+                        task_batch_size,
+                        model_or_id_or_path=eval_target,
+                        model_args=task_model_args,
+                        suite_kwargs=task_suite_kwargs,
+                    )
+                    suite_batch_size = task_suite_kwargs.get("batch_size")
+                    last_batch = resolved_batch_size
+                    if suite_batch_size is not None:
+                        last_batch = min(int(suite_batch_size), int(resolved_batch_size))
+                        if batch_size_override is not None:
+                            task_suite_kwargs["batch_size"] = last_batch
+
+                    # The paged cache sizes its static buffers from this token
+                    # budget independently of the number of requests in a batch.
+                    if normalized_name in self._eval_max_batch_tokens_overrides:
+                        task_model_args["max_batch_tokens"] = self._eval_max_batch_tokens_overrides[normalized_name]
+                    last_max_batch_tokens = (
+                        task_model_args.get("max_batch_tokens") if isinstance(eval_target, str) else None
+                    )
+                    failing_task = normalized_name
+
                     results = evaluate(
                         model_or_id_or_path=eval_target,
                         model_args=task_model_args,
@@ -1913,7 +2200,7 @@ class ModelTest(unittest.TestCase):
                         tasks=[normalized_name],
                         apply_chat_template=apply_chat_template,
                         trust_remote_code=trust_remote_code,
-                        batch_size=task_batch_size,
+                        batch_size=resolved_batch_size,
                         gen_kwargs="do_sample=false,temperature=0.0,top_p=1.0,top_k=50",
                         suite_kwargs=task_suite_kwargs,
                     )
@@ -1934,29 +2221,52 @@ class ModelTest(unittest.TestCase):
 
                 self._cleanup_quantized_model(model, enabled=delete_quantized_model)
                 return aggregated_results
-        except BaseException as e:
-            if isinstance(e, torch.OutOfMemoryError):
-                old_batch = self.EVAL_BATCH_SIZE
-                if self.EVAL_BATCH_SIZE == "auto":
-                    self.EVAL_BATCH_SIZE = "8"
-                else:
-                    self.EVAL_BATCH_SIZE = f"{int(int(self.EVAL_BATCH_SIZE) / 2)}"
-                    self.MODEL_MAX_LEN = max(1024, self.MODEL_MAX_LEN - 1024)
+        except RuntimeError as exc:
+            if not _is_eval_oom_error(exc):
+                raise
 
-                print(f"batch {old_batch} OOM, retrying with batch {self.EVAL_BATCH_SIZE}")
-
-                if int(self.EVAL_BATCH_SIZE) > 0:
-                    results = self.evaluate_model(model=model,
-                                           trust_remote_code=trust_remote_code,
-                                           delete_quantized_model=delete_quantized_model,
-                                           extra_args=extra_args)
-                    print(f"set batch size to {self.EVAL_BATCH_SIZE}, passed")
-                    return results
-                else:
-                    print(f"set batch size to {self.EVAL_BATCH_SIZE}, failed")
-                    raise e
+            # Record the last attempted batch so task-specific options cannot
+            # restore the original batch on the next attempt.
+            old_batch = self.EVAL_BATCH_SIZE if last_batch is None else last_batch
+            if last_batch is None and self.EVAL_BATCH_SIZE == "auto":
+                next_batch = 8
             else:
-                raise e
+                next_batch = int(old_batch) // 2
+            if self.EVAL_BATCH_SIZE != "auto":
+                self.MODEL_MAX_LEN = max(1024, self.MODEL_MAX_LEN - 1024)
+
+            next_max_batch_tokens = None
+            if last_max_batch_tokens is not None and last_max_batch_tokens > 1:
+                next_max_batch_tokens = last_max_batch_tokens // 2
+                next_batch = max(1, next_batch)
+
+            if next_batch <= 0 or _oom_retries_left <= 0:
+                self.EVAL_BATCH_SIZE = str(max(0, next_batch))
+                print(
+                    f"batch {old_batch} OOM; eval batch size cannot be reduced further "
+                    f"(next={max(0, next_batch)}, retries_left={max(0, _oom_retries_left)}), giving up"
+                )
+                raise
+
+            if failing_task is not None:
+                self._eval_batch_size_overrides[failing_task] = next_batch
+                if next_max_batch_tokens is not None:
+                    self._eval_max_batch_tokens_overrides[failing_task] = next_max_batch_tokens
+
+            self.EVAL_BATCH_SIZE = str(next_batch)
+            print(f"batch {old_batch} OOM, retrying with batch {self.EVAL_BATCH_SIZE}")
+
+        # Exit the exception handler before retrying so the old traceback cannot
+        # hold the failed session and its buffers alive through the next attempt.
+        results = self.evaluate_model(
+            model=model,
+            trust_remote_code=trust_remote_code,
+            delete_quantized_model=delete_quantized_model,
+            extra_args=extra_args,
+            _oom_retries_left=_oom_retries_left - 1,
+        )
+        print(f"set batch size to {self.EVAL_BATCH_SIZE}, passed")
+        return results
 
     def calculatorPer(self, task_name, metric_name, value, expected):
         diff_pct = (value / expected) * 100
@@ -1973,6 +2283,22 @@ class ModelTest(unittest.TestCase):
     def _current_native_backend(self) -> BACKEND:
         return BACKEND.TORCH
 
+    def _release_quantized_model_for_native_eval(self):
+        """Free the quantized checkpoint before a second full-precision copy is loaded.
+
+        The reconciliation only runs once the metrics have been collected, so the
+        quantized model is no longer needed. Keeping it resident forces the host to
+        hold two checkpoints at once; on devices that cannot, the reload fails with
+        an out-of-memory error and the stale expectation is reported as a
+        regression instead of being verified against the current reference.
+        """
+        if getattr(self, "model", None) is None:
+            return
+        self.model = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def _get_current_native_eval_results(self):
         cached = getattr(self, "_current_native_eval_results", None)
         if cached is not None:
@@ -1986,6 +2312,7 @@ class ModelTest(unittest.TestCase):
         previous_effective_backend = getattr(self, "_effective_load_backend", None)
         self.LOAD_BACKEND = self._current_native_backend()
         self._effective_load_backend = None
+        self._release_quantized_model_for_native_eval()
         try:
             log.warn(
                 "Baseline fallback: evaluating current native model `%s` to verify whether stored expectations are stale.",
@@ -2051,6 +2378,10 @@ class ModelTest(unittest.TestCase):
 
     def quantize_and_evaluate(self):
         self.model = None
+        # Counts entries into the pre-quantized eval branch below so a test can
+        # assert the branch was reached instead of only that evaluation passed
+        # (#5325 A7).
+        self._prequantized_eval_branch_hits = 0
         # TODO fix me: LOAD_QUANTIZED_MODEL doesn't make any sense when we have QUANT_SAVE_PATH
         #if self.QUANT_SAVE_PATH:
         #    self.model, _, _ = self.quantModel(self.QUANT_SAVE_PATH, batch_size=self.QUANT_BATCH_SIZE, trust_remote_code=self.TRUST_REMOTE_CODE, dtype=self.TORCH_DTYPE)
@@ -2079,6 +2410,7 @@ class ModelTest(unittest.TestCase):
                         "Loaded checkpoint was already quantized; running Evalution directly for backend `%s`.",
                         target_backend.name,
                     )
+                    self._prequantized_eval_branch_hits += 1
                     with self.model_compat_test_context():
                         task_results = self.evaluate_model(
                             # Reuse the loaded checkpoint so a prequantized test
@@ -2093,11 +2425,13 @@ class ModelTest(unittest.TestCase):
                         "Post-quant eval results were not produced. "
                         "The Stage-2 evaluation fallback is disabled."
                     )
-        self.check_results(task_results)
         if self.ASSERT_INFERENCE and self.model is not None:
             # Quantize+ARC passes even when `generate()` cannot run at all;
             # assert real generated text before the model is released.
             self.assertInference(self.model)
+        # Metric validation runs last: reconciling a stale stored expectation
+        # reloads the native checkpoint, which releases the quantized model.
+        self.check_results(task_results)
         self._cleanup_quantized_model(self.model, enabled=self.DELETE_QUANTIZED_MODEL)
 
     def check_results(self, task_results):

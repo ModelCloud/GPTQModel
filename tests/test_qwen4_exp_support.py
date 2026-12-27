@@ -5,14 +5,30 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+import gptqmodel.utils.model as model_utils
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
-from gptqmodel.utils.model import apply_no_placement_to_device_map, simple_dispatch_model
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.weight_loader import Placement, Target
+from gptqmodel.weight_loader.source import CheckpointSource
 
+
+@pytest.fixture(autouse=True)
+def _pin_eager_torch_ssm_kernels():
+    """Run this module's CPU forwards on the Torch SSM/DeltaNet reference.
+
+    ``transformers`` binds ``causal_conv1d``/``mamba_ssm``/``fla`` at import time
+    when the distribution is installed, and those implementations are CUDA-only.
+    The invariants here feed CPU tensors, so pin the reference kept on
+    ``__wrapped__`` (upstream precedent #5537) instead of failing on the device.
+    """
+
+    with eager_torch_ssm_kernels():
+        yield
 
 def _outer_config(num_experts=3):
     return SimpleNamespace(text_config=SimpleNamespace(num_experts=num_experts))
@@ -34,20 +50,16 @@ class _TinyNoPlacementModel(nn.Module):
         layer.ple.key_proj = nn.Linear(4, 4)
 
 
-def test_qwen4_exp_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="qwen4_exp")
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+def test_qwen4_exp_model_type_selects_definition(tmp_path):
+    CONFIG_MAPPING["qwen4_exp"]().save(tmp_path)
 
-    assert auto.check_and_get_model_definition("/tmp/qwen3.8-flash-next") is Qwen4ExpQModel
+    assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen4ExpQModel
 
 
-def test_qwen4_exp_text_model_type_selects_standalone_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="qwen4_exp_text")
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+def test_qwen4_exp_text_model_type_selects_standalone_definition(tmp_path):
+    CONFIG_MAPPING["qwen4_exp_text"]().save(tmp_path)
 
-    assert auto.check_and_get_model_definition("/tmp/whittle-next") is Qwen4ExpTextQModel
+    assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen4ExpTextQModel
 
 
 def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
@@ -55,12 +67,12 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
     layer_name = "model.language_model.layers.1"
     embedding_name = f"{layer_name}.ple.ple_embedding.ngram_embedding"
 
-    device_map = apply_no_placement_to_device_map(model, {layer_name: "cuda:1"})
+    device_map = model_utils.apply_no_placement(model, {layer_name: Target.parse("cuda:1")})
 
     assert layer_name not in device_map
-    assert device_map[f"{layer_name}.proj"] == "cuda:1"
-    assert device_map[f"{layer_name}.ple.key_proj"] == "cuda:1"
-    assert device_map[embedding_name] == "cpu"
+    assert device_map[f"{layer_name}.proj"] == Target.parse("cuda:1")
+    assert device_map[f"{layer_name}.ple.key_proj"] == Target.parse("cuda:1")
+    assert device_map[embedding_name] == Target.parse("cpu")
     assert not any(
         embedding_name.startswith(f"{name}.")
         for name in device_map
@@ -69,7 +81,6 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
 
 
 def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
-    import accelerate
 
     model = _TinyNoPlacementModel()
     layer_name = "model.language_model.layers.1"
@@ -77,20 +88,20 @@ def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
     device_map = {layer_name: "cuda:1", embedding_name: "cpu"}
     added_hooks = []
 
-    monkeypatch.setattr(accelerate.utils.modeling, "find_tied_parameters", lambda model: [])
-    monkeypatch.setattr(accelerate.utils.modeling, "retie_parameters", lambda model, tied: None)
+    monkeypatch.setattr(model_utils, "find_tied_parameters", lambda model: [])
+    monkeypatch.setattr(model_utils, "retie_parameters", lambda model, tied: None)
     monkeypatch.setattr(
-        accelerate,
+        model_utils,
         "cpu_offload_with_hook",
         lambda *args, **kwargs: pytest.fail("no-placement PLE must remain resident on CPU"),
     )
     monkeypatch.setattr(
-        accelerate.hooks,
+        model_utils,
         "add_hook_to_module",
         lambda module, hook: added_hooks.append((module, hook)),
     )
 
-    simple_dispatch_model(model, device_map)
+    model_utils.simple_dispatch_model(model, Placement(device_map))
 
     assert len(added_hooks) == 1
     assert added_hooks[0][0] is model.model.language_model.layers[1]
@@ -118,54 +129,54 @@ def test_qwen4_exp_module_tree_quantizes_selected_attention_and_mlp_linears():
     assert Qwen4ExpQModel.hf_conversion_model_type_alias == "qwen4_exp_text"
 
     assert modules[:7] == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z"],
         ["linear_attn.out_proj"],
-        ["mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"],
-        ["mlp.shared_expert.down_proj"],
+        ["mlp.shared_expert.gate", "mlp.shared_expert.up"],
+        ["mlp.shared_expert.down"],
     ]
     assert len(modules) == 9
     assert flat == {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
         "linear_attn.in_proj_qkv",
         "linear_attn.in_proj_z",
         "linear_attn.out_proj",
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
-        "mlp.shared_expert.down_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.0.up_proj",
-        "mlp.experts.0.down_proj",
-        "mlp.experts.1.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.experts.1.down_proj",
-        "mlp.experts.2.gate_proj",
-        "mlp.experts.2.up_proj",
-        "mlp.experts.2.down_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
+        "mlp.shared_expert.down",
+        "mlp.experts.0.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.0.down",
+        "mlp.experts.1.gate",
+        "mlp.experts.1.up",
+        "mlp.experts.1.down",
+        "mlp.experts.2.gate",
+        "mlp.experts.2.up",
+        "mlp.experts.2.down",
     }
 
     for name in (
         "self_attn.indexer.index_qk_proj:!",
-        "self_attn.indexer.q_layernorm:!",
+        "self_attn.indexer.q_norm:!",
         "linear_attn.conv1d:!",
         "linear_attn.in_proj_b:!",
         "linear_attn.in_proj_a:!",
         "linear_attn.norm:!",
-        "mlp.gate:!",
+        "mlp.router:!",
         "mlp.shared_expert_gate:!",
     ):
         assert name in captured
 
     shared = [name for block in modules for name in block if name.startswith("mlp.shared_expert.")]
     assert shared == [
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
-        "mlp.shared_expert.down_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
+        "mlp.shared_expert.down",
     ]
 
 
@@ -175,14 +186,14 @@ def test_qwen4_exp_text_uses_causal_lm_paths_and_same_decoder_tree():
         SimpleNamespace(dynamic=None),
     )
 
-    assert Qwen4ExpTextQModel.loader.__name__ == "AutoModelForCausalLM"
+    assert Qwen4ExpTextQModel.loader.model_class == "gptqmodel.models.ports.native.auto.NativeForCausalLM"
     assert Qwen4ExpTextQModel.require_load_processor is False
     assert Qwen4ExpQModel.module_tree[-1] == Qwen4ExpTextQModel.module_tree[-1]
     assert Qwen4ExpTextQModel.extract_layers_node() == ["model.layers"]
     assert Qwen4ExpTextQModel.pre_lm_head_norm_module == "model.hyper_connection_mixer"
     assert Qwen4ExpTextQModel.rotary_embedding == "model.rotary_emb"
-    assert modules[0] == ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
-    assert modules[-1][-1] == "mlp.experts.2.down_proj"
+    assert modules[0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
+    assert modules[-1][-1] == "mlp.experts.2.down"
 
 
 def _tiny_qwen4_exp_text_model():
@@ -308,18 +319,28 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
     )
     source = model_cls(config).eval()
     expected = source.model.language_model.layers[1].ple.ple_embedding.ngram_embedding.weight.detach().clone()
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
 
     with torch.device("meta"):
         shell = model_cls(config).eval()
     assert _convert_model_with_defuser(Qwen4ExpQModel, shell, cleanup_original=False)
-    turtle = LazyTurtle.maybe_create(
+    # CheckpointSource zero-pads any concat source ending in a declared suffix, params
+    # and buffers alike; the suffix must name the n-gram table, a parameter.
+    suffixes = Qwen4ExpQModel.lazy_zero_pad_row_suffixes
+    assert Qwen4ExpTextQModel.lazy_zero_pad_row_suffixes == suffixes
+    assert [name for name, _ in shell.named_parameters() if name.endswith(suffixes)] == [
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
+    ]
+    assert not [name for name, _ in shell.named_buffers() if name.endswith(suffixes)]
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=Qwen4ExpQModel.module_tree,
         hf_conversion_map_reversed=Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=shell),
         target_model=shell,
+        checkpoint_aliases=Qwen4ExpQModel.lazy_checkpoint_aliases,
+        zero_pad_row_suffixes=Qwen4ExpQModel.lazy_zero_pad_row_suffixes,
     )
     assert turtle is not None
 
@@ -353,9 +374,9 @@ def test_qwen4_exp_defuser_preserves_model_type_and_forward():
 
     assert model.config.model_type == original_model_type
     assert not hasattr(experts, "gate_up_proj")
-    assert isinstance(experts[0].gate_proj, torch.nn.Linear)
-    assert isinstance(experts[0].up_proj, torch.nn.Linear)
-    assert isinstance(experts[0].down_proj, torch.nn.Linear)
+    assert isinstance(experts[0].gate, torch.nn.Linear)
+    assert isinstance(experts[0].up, torch.nn.Linear)
+    assert isinstance(experts[0].down, torch.nn.Linear)
 
     with torch.inference_mode():
         actual = model(input_ids=input_ids, use_cache=False).logits

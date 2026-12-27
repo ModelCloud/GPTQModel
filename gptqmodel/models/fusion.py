@@ -15,23 +15,23 @@ import gc
 import inspect
 import math
 import textwrap
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import lru_cache
-from types import FunctionType, MethodType
+from functools import lru_cache, update_wrapper
+from types import CellType, FunctionType, MethodType
 
 import torch
 
+from ..nn_modules.qlinear import _check_forward_dtype
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
-from ..nn_modules.qlinear.marlin import MarlinLinear
-from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-from ..nn_modules.qlinear.torch import TorchLinear
-from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
-from ..utils.marlin import replace_parameter
+from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
+from ..utils.torch import dynamo_is_compiling
 from ._const import DEVICE, normalize_device
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
+from .ports.runtime.decorators import forward_wrapper_callback
 
 
 _FIELDS = (
@@ -41,6 +41,7 @@ _FIELDS = (
 )
 _TENSORS = ("qweight", "qzeros", "scales", "bias", "g_idx", "g_idx_sort_indices")
 _SHARED_OPERANDS = (("qweight", 1), ("qzeros", 1), ("scales", 1), ("bias", 0))
+
 
 
 def _set_operand(module, name, tensor):
@@ -54,14 +55,49 @@ def _retired_guard():
     return False
 
 
-@lru_cache(maxsize=32)
-def _parent_template(original, names):
-    """Replace only declared projection calls in the installed native forward.
+class _Published:
+    """One coherent fusion publication plus its live reader lease count.
 
-    Everything after projection -- RoPE, cache updates, attention selection,
-    activation, multiplication and output projection -- remains upstream code.
-    An unfamiliar/decorated forward fails closed instead of guessing its flow.
+    ``_FusionGroup`` swaps this record atomically and only mutates the record's
+    fields through the compatibility properties. A retired record keeps its
+    operands and guard intact until the last caller that leased it finishes.
     """
+
+    __slots__ = ("guard", "forward", "packed", "key", "input_dtype", "input_device",
+                 "widths", "activation_dtype", "users", "retired", "released")
+
+    def __init__(self, *, guard, forward, packed, key, input_dtype, input_device,
+                 widths, activation_dtype):
+        self.guard = guard
+        self.forward = forward
+        self.packed = packed
+        self.key = key
+        self.input_dtype = input_dtype
+        self.input_device = input_device
+        self.widths = widths
+        self.activation_dtype = activation_dtype
+        self.users = 0
+        self.retired = False
+        self.released = False
+
+
+@lru_cache(maxsize=32)
+def _parent_template(forward, names):
+    """Find the parent body and rewrite only its declared projection calls."""
+    original = forward
+    wrappers = []
+    while True:
+        callback = forward_wrapper_callback(original)
+        if callback is None:
+            break
+        inner = getattr(original, "__wrapped__", None)
+        cells = dict(zip(original.__code__.co_freevars, original.__closure__ or ()))
+        cell = cells.get(callback)
+        # The wrapper must dispatch to the advertised function.
+        if not isinstance(inner, FunctionType) or cell is None or cell.cell_contents is not inner:
+            return None
+        wrappers.append((original, callback))
+        original = inner
     if original.__closure__ or hasattr(original, "__wrapped__"):
         return None
     try:
@@ -69,7 +105,9 @@ def _parent_template(original, names):
     except (OSError, TypeError, SyntaxError):
         return None
     node = tree.body[0]
-    if not isinstance(node, ast.FunctionDef) or node.decorator_list or len(node.args.args) < 2:
+    if not isinstance(node, ast.FunctionDef) or len(node.args.args) < 2:
+        return None
+    if node.decorator_list and (len(node.decorator_list) != 1 or not wrappers or wrappers[-1][1] != "func"):
         return None
     if any(isinstance(n, ast.Name) and n.id.startswith("__gptq_") for n in ast.walk(node)):
         return None
@@ -179,13 +217,14 @@ def _parent_template(original, names):
     prelude[1].orelse = node.body[first_statement:]
     node.body = [entry, *node.body[:first_statement], *prelude]
     node.name = "__gptq_direct_forward"
+    node.decorator_list = []
     # Resolve annotations lazily, as upstream modules using future annotations do.
     import __future__
 
     namespace = original.__globals__.copy()
     exec(compile(ast.fix_missing_locations(tree), original.__code__.co_filename,
                  "exec", flags=__future__.annotations.compiler_flag), namespace)
-    return namespace[node.name].__code__
+    return original, namespace[node.name].__code__, tuple(wrappers)
 
 
 def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tensors=_TENSORS,
@@ -302,6 +341,10 @@ def _effective_config(config, path):
 
 
 def _incompatible(modules):
+    from ..nn_modules.qlinear.marlin import MarlinLinear
+    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+    from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+
     first = modules[0]
     spec = kernel_spec(first)
     if spec is None or any(type(m) is not type(first) for m in modules):
@@ -374,6 +417,8 @@ def _incompatible(modules):
                 return "activation-order group indices differ"
             continue
         if marlin:
+            if getattr(module, "_marlin_scale_fallback", False):
+                return "Marlin checkpoint scales require wide reconstruction"
             if (normalize_device(module.qweight.device) != DEVICE.CUDA
                     or getattr(module, "_marlin_tile_padding", True) is not None or module.out_features % 64
                     or module.g_idx.numel() or module.g_idx_sort_indices.numel()
@@ -422,14 +467,67 @@ class _FusionGroup:
         self.native_forward = self.parent_forward
         self.names = tuple(path.rsplit(".", 1)[-1] for path in decision.paths)
         self.widths = tuple(module.out_features for module in modules)
-        self.guard = None
-        self.packed_forward = None
+        self._lock = threading.RLock()
+        self._published = None
         self.parent_state = vars(parent)
         self.active = False
+        self.installed_forward = None
         self.installed_clears = []
-        self.packed = None
-        self.packed_key = None
         self.calls = 0
+
+    # The published record is the execution contract. These properties keep the
+    # historical attribute surface for tests, benchmarks and callers that read
+    # or (in cold-path tooling) rebind the current guard/forward.
+    @property
+    def guard(self):
+        state = self._published
+        return None if state is None else state.guard
+
+    @guard.setter
+    def guard(self, value):
+        state = self._published
+        if state is None:
+            raise AttributeError("guard is only assignable while a fusion state is published")
+        state.guard = value
+
+    @property
+    def packed_forward(self):
+        state = self._published
+        return None if state is None else state.forward
+
+    @packed_forward.setter
+    def packed_forward(self, value):
+        state = self._published
+        if state is None:
+            raise AttributeError("packed_forward is only assignable while a fusion state is published")
+        state.forward = value
+
+    @property
+    def packed(self):
+        state = self._published
+        return None if state is None else state.packed
+
+    @property
+    def packed_key(self):
+        state = self._published
+        return None if state is None else state.key
+
+    @packed_key.setter
+    def packed_key(self, value):
+        state = self._published
+        if state is None:
+            raise AttributeError("packed_key is only assignable while a fusion state is published")
+        state.key = value
+
+    @property
+    def input_dtype(self):
+        state = self._published
+        return None if state is None else state.input_dtype
+
+    @property
+    def input_device(self):
+        state = self._published
+        return None if state is None else state.input_device
 
     def _key(self):
         return (id(getattr(self.parent, "_hf_hook", None)), tuple(
@@ -449,11 +547,18 @@ class _FusionGroup:
             sizes = [getattr(module, name).shape[dim] for module in self.modules]
             for module, view in zip(self.modules, tensor.split(sizes, dim=dim)):
                 _set_operand(module, name, view)
+                if name == "bias" and hasattr(module, "_marlin_bias_padding"):
+                    # Fused views are already padded and permuted.
+                    module._marlin_bias_padding = (view.numel(), view.numel())
         suppress_restore = self.kernel.layout in ("cpu_aten", "cpu_legacy", "cpu_avx512")
         try:
             if suppress_restore:
                 for module in self.modules:
                     module._suspend_fused_train_restore = True
+                    # The source operands are now views of the fused
+                    # allocation. Its cache rebuild must not re-point
+                    # ``qzeros`` at a private ``scales_and_zeros`` copy.
+                    module._fused_operands_shared = True
             if self.kernel.layout != "exllamav2":
                 for clear in self.original_clears:
                     if clear is not None:
@@ -464,21 +569,26 @@ class _FusionGroup:
             if suppress_restore:
                 for module in self.modules:
                     module.__dict__.pop("_suspend_fused_train_restore", None)
+                    module.__dict__.pop("_fused_operands_shared", None)
         # Sources and the executor now consume the fused views. A native
         # descriptor's per-call operand snapshot would still own the replaced
         # standalone allocations; keep the descriptors, release the snapshots.
         self.kernel.release_operand_snapshots((*self.modules, fused))
-        self.invalidate()
-        self.packed = fused
-        self.packed_key = self._key()
+        return fused
 
     @torch.inference_mode(False)
     @torch.no_grad()
     def _operand(self, key):
+        from ..nn_modules.qlinear.marlin import MarlinLinear
+        from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+        from ..nn_modules.qlinear.torch import TorchLinear
+        from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+
         # Inference tensors use the kernels' explicit clear_weight_cache contract
         # for writes without version counters (installed on every source below).
-        if self.packed is not None and key == self.packed_key:
-            return self.packed
+        state = self._published
+        if state is not None and key == state.key:
+            return state.packed
         first = self.modules[0]
         if self.kernel.layout not in ("marlin", "gptq", "awq") or type(first) not in (TorchLinear, AwqTorchLinear, MarlinLinear, AwqMarlinLinear):
             fused = self.kernel.combine(self.modules)
@@ -502,7 +612,20 @@ class _FusionGroup:
             if first.qzeros.numel():
                 replace_parameter(fused, "qzeros", torch.cat([m.qzeros for m in self.modules], dim=1))
             if first.bias is not None:
-                fused.bias = torch.cat([m.bias for m in self.modules])
+                # Every source bias is stored in checkpoint order and padded to
+                # its own aligned N width when its launch operand is derived.
+                # Pad each term before concatenating so the fused executor
+                # permutes one already-padded vector; ``_kernel_bias`` then sees
+                # ``numel() == padded`` and does not pad a second time.
+                fused.bias = torch.cat([
+                    marlin_pad_dim(
+                        m.bias.reshape(-1),
+                        m.out_features,
+                        getattr(m, "_marlin_bias_padding", (m.out_features, m.out_features))[1],
+                    )
+                    for m in self.modules
+                ])
+                fused._marlin_bias_padding = (fused.bias.numel(), fused.bias.numel())
             # Marlin's reduction barriers require zero-initialized scratch.
             fused.workspace = torch.zeros_like(first.workspace)
             self._share_operands(fused)
@@ -531,91 +654,195 @@ class _FusionGroup:
         self._share_operands(fused)
         return fused
 
-    def invalidate(self):
-        if self.guard is not None:
+    def _retire(self, state):
+        """Release a record's storage; caller holds ``self._lock`` and ``users == 0``."""
+        if state.released:
+            return
+        state.released = True
+        if state.guard is not None:
             # Free-threaded Python may defer destroying a function even after
             # its final reference is dropped. Release generated operand bindings
             # explicitly; retained callers see a safely retired guard.
-            self.guard.__code__ = _retired_guard.__code__
-            self.guard.__globals__.clear()
-        self.guard = self.packed_forward = None
+            state.guard.__code__ = _retired_guard.__code__
+            state.guard.__globals__.clear()
+        state.guard = None
+        state.forward = None
+        packed = state.packed
+        state.packed = None
+        if packed is not None:
+            clear = getattr(packed, "clear_weight_cache", None)
+            if clear is not None:
+                clear()
+            # nn.Module hooks can form cycles. Drop storage bindings eagerly
+            # rather than waiting for cyclic GC to release a retired executor.
+            packed._parameters.clear()
+            packed._buffers.clear()
+            packed._modules.clear()
+            packed.__dict__.pop("workspace", None)
+            self.kernel.release(packed)
         # Completed Dynamo traces can leave unreachable LazyCache cycles with
         # borrowed packed inputs. Collect at this cold storage-lifecycle boundary
         # so retired allocations do not wait for the next automatic GC cycle.
         if any(hasattr(getattr(module, "dequantize_weight", None), "_torchdynamo_orig_callable")
                for module in self.modules):
             gc.collect()
-        if self.packed is not None:
-            clear = getattr(self.packed, "clear_weight_cache", None)
-            if clear is not None:
-                clear()
-            # nn.Module hooks can form cycles. Drop storage bindings eagerly
-            # rather than waiting for cyclic GC to release a retired executor.
-            self.packed._parameters.clear()
-            self.packed._buffers.clear()
-            self.packed._modules.clear()
-            self.packed.__dict__.pop("workspace", None)
-            self.kernel.release(self.packed)
-        self.packed = self.packed_key = None
+
+    def _invalidate_locked(self):
+        state = self._published
+        if state is None:
+            return
+        self._published = None
+        state.retired = True
+        if state.users == 0:
+            self._retire(state)
+
+    def invalidate(self):
+        """Retire the published record without mutating storage in flight."""
+        with self._lock:
+            self._invalidate_locked()
+
+    def _lease(self):
+        with self._lock:
+            state = self._published
+            if state is not None:
+                state.users += 1
+            return state
+
+    def _release(self, state):
+        with self._lock:
+            state.users -= 1
+            if state.retired and state.users == 0:
+                self._retire(state)
 
     def _refresh(self, activation_dtype=None):
         """Cold path: validate the live owners, rebuild operands and descriptors."""
-        if (any(self.parent._modules.get(name) is not module for name, module in zip(self.names, self.modules))
-                or any(module.training for module in self.modules) or hasattr(self.parent, "_hf_hook")
-                or _incompatible(self.modules)):
-            self.invalidate()
-            return False
-        activation_dtype = activation_dtype or self.activation_dtype
-        self.kernel.prepare(self.modules, activation_dtype)
-        if _incompatible(self.modules):
-            self.invalidate()
-            return False
-        if self.kernel.combined_shape_error(self.modules, activation_dtype):
-            self.invalidate()
-            return False
-        # A failed guard may concern executor-owned scratch rather than source
-        # tensors. Rebuild even when the checkpoint key itself did not change.
-        self.invalidate()
-        self._operand(self._key())
-        self.packed_forward = self.packed.forward
-        self.activation_dtype = activation_dtype
-        self.input_dtype = activation_dtype or self.kernel.input_dtype(self.modules[0])
-        self.input_device = getattr(self.modules[0], self.kernel.scale_name).device
-        self.widths = tuple(module.out_features for module in self.modules)
-        self.guard = _mutation_guard(self.parent, self.modules, self.names, self.packed,
-                                     fields=self.fields, tensors=self.tensors, axes=self.axes,
-                                     mappings=self.kernel.private_mappings)
-        return True
+        with self._lock:
+            if not self.active:
+                self._invalidate_locked()
+                return False
+            if (any(self.parent._modules.get(name) is not module for name, module in zip(self.names, self.modules))
+                    or any(module.training for module in self.modules) or hasattr(self.parent, "_hf_hook")
+                    or _incompatible(self.modules)):
+                self._invalidate_locked()
+                return False
+            activation_dtype = activation_dtype or self.activation_dtype
+            # A sibling cold path may have published the record this caller
+            # needs while it waited for the lock. Reuse it instead of rebuilding
+            # the same operands and rebinding every source leaf again.
+            state = self._published
+            if (state is not None and state.activation_dtype == activation_dtype
+                    and state.guard is not None and state.guard()):
+                return True
+            self.kernel.prepare(self.modules, activation_dtype)
+            if _incompatible(self.modules):
+                self._invalidate_locked()
+                return False
+            if self.kernel.combined_shape_error(self.modules, activation_dtype):
+                self._invalidate_locked()
+                return False
+            # A failed guard may concern executor-owned scratch rather than
+            # source tensors. Rebuild even when the checkpoint key itself did
+            # not change.
+            self._invalidate_locked()
+            key = self._key()
+            packed = self._operand(key)
+            guard = _mutation_guard(self.parent, self.modules, self.names, packed,
+                                    fields=self.fields, tensors=self.tensors, axes=self.axes,
+                                    mappings=self.kernel.private_mappings)
+            self.activation_dtype = activation_dtype
+            self.widths = tuple(module.out_features for module in self.modules)
+            self._published = _Published(
+                guard=guard,
+                forward=packed.forward,
+                packed=packed,
+                key=key,
+                input_dtype=activation_dtype or self.kernel.input_dtype(self.modules[0]),
+                input_device=getattr(self.modules[0], self.kernel.scale_name).device,
+                widths=self.widths,
+                activation_dtype=activation_dtype,
+            )
+            return True
 
     def execute(self, x):
-        if (not self.active or self.parent_state["training"] or x.requires_grad or torch.compiler.is_compiling()
+        if (not self.active or self.parent_state["training"] or x.requires_grad or dynamo_is_compiling()
                 or self.parent_forward is not self.native_forward
                 or torch.nn.modules.module._global_forward_pre_hooks
                 or torch.nn.modules.module._global_forward_hooks):
             return None
-        if self.guard is None or not self.guard():
+        # The fused executor stands in for the source projections, so it
+        # carries their forward dtype lock (contracts/kernel/forward-dtype.md).
+        # Check before any refresh: a second dtype must raise, not rebuild.
+        for module in self.modules:
+            _check_forward_dtype(module, (x,), {})
+        # Lease one coherent record. A cache clear or refresh can retire it at
+        # any point, but retirement is deferred until this caller releases it,
+        # so the local forward and its operand storage stay valid.
+        state = self._lease()
+        if state is None:
             if not self._refresh(x.dtype):
                 return None
-        if x.dtype != self.input_dtype or x.device != self.input_device:
-            return None
-        output = self.packed_forward(x)
-        self.calls += 1
-        return output.split(self.widths, dim=-1)
+            state = self._lease()
+            if state is None:
+                return None
+        try:
+            guard = state.guard
+            if guard is None or not guard():
+                self._release(state)
+                state = None
+                if not self._refresh(x.dtype):
+                    return None
+                state = self._lease()
+                if state is None or state.guard is None or not state.guard():
+                    return None
+            if x.dtype != state.input_dtype or x.device != state.input_device:
+                return None
+            output = state.forward(x)
+            self.calls += 1
+            return output.split(state.widths, dim=-1)
+        finally:
+            if state is not None:
+                self._release(state)
 
     def _fallback(self, *args, **kwargs):
         return self.parent_forward(*args, **kwargs)
 
     def install(self):
-        original = self.native_forward.__func__
-        code = _parent_template(original, self.names)
+        forward = self.parent.forward
+        if self.installed_forward is not None:
+            return self.active and forward is self.installed_forward
+        # The live forward can change between planning and installation.
+        if not isinstance(forward, MethodType) or forward != self.native_forward:
+            return False
+        template = _parent_template(forward.__func__, self.names)
+        if template is None:
+            return False
+        original, code, wrappers = template
         namespace = original.__globals__.copy()
         namespace.update(__gptq_execute=self.execute, __gptq_fallback=self._fallback,
                          __gptq_group_state=vars(self), __gptq_native_forward=self.native_forward)
-        direct = FunctionType(code, namespace, original.__name__, original.__defaults__)
+        # Dynamo caches transformed bytecode per code object and, on a graph
+        # break, writes its resume helpers into the frame's globals. Every
+        # group has its own namespace, so a shared template code object would
+        # reuse layer 0's resume functions with layers 1..N's globals and raise
+        # `NameError: name '__resume_at_...' is not defined` (#6196). Give each
+        # installed group its own code object so the cache and its helpers stay
+        # with the globals they were traced against.
+        direct = FunctionType(code.replace(), namespace, original.__name__, original.__defaults__)
         direct.__kwdefaults__ = original.__kwdefaults__
         direct.__annotations__ = original.__annotations__.copy()
         direct.__doc__ = original.__doc__
         direct.__qualname__ = original.__qualname__
+        for wrapper, callback in reversed(wrappers):
+            # Preserve wrapper behavior and give this group its own function cell.
+            closure = tuple(
+                CellType(direct) if name == callback else cell
+                for name, cell in zip(wrapper.__code__.co_freevars, wrapper.__closure__)
+            )
+            wrapped = FunctionType(wrapper.__code__, wrapper.__globals__, wrapper.__name__, wrapper.__defaults__, closure)
+            wrapped.__kwdefaults__ = wrapper.__kwdefaults__
+            update_wrapper(wrapped, wrapper)
+            wrapped.__wrapped__ = direct
+            direct = wrapped
         self.installed_forward = MethodType(direct, self.parent)
         self.parent.forward = self.installed_forward
         self.active = True
@@ -648,10 +875,17 @@ class _FusionGroup:
         # Build before serving tokens. Training/offloaded/partial models keep
         # the original path until their operands become eligible.
         self._refresh()
+        return True
 
     def remove(self):
+        with self._lock:
+            self._remove_locked()
+
+    def _remove_locked(self):
         self.active = False
-        if self.parent.forward is self.installed_forward:
+        if self.installed_forward is None and self._published is None:
+            return
+        if self.installed_forward is not None and self.parent.forward is self.installed_forward:
             self.parent.forward = self.native_forward
         for module, clear, installed in zip(self.modules, self.original_clears, self.installed_clears):
             if vars(module).get("clear_weight_cache") is not installed:
@@ -668,6 +902,11 @@ class _FusionGroup:
                     tensor = getattr(module, name)
                     if tensor is not None and tensor.numel():
                         _set_operand(module, name, tensor.clone(memory_format=torch.contiguous_format))
+                if hasattr(module, "_marlin_bias_padding"):
+                    # The fused split view is already padded; report it so the
+                    # standalone derivation reuses the padding instead of
+                    # doubling it. The permutation is re-applied either way.
+                    module._marlin_bias_padding = (module.bias.numel(), module.bias.numel())
                 # An export may have restored the checkpoint layout while the
                 # group was still installed. Rebuilding a CPU runtime descriptor
                 # from checkpoint-shaped operands would reinterpret GPTQ codes as
@@ -679,7 +918,11 @@ class _FusionGroup:
                 for clear in self.original_clears:
                     if clear is not None:
                         clear()
-        self.invalidate()
+        self._invalidate_locked()
+        # Keep the installation recorded until cleanup succeeds so a retry
+        # can finish restoring source operands after cache invalidation.
+        self.installed_forward = None
+        self.installed_clears = []
 
 
 class FusionPlanner:

@@ -23,7 +23,7 @@ if str(REPO_ROOT) not in sys.path:
 import torch
 import torch.nn as nn
 
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.linalg_warmup import run_torch_linalg_warmup
 from gptqmodel.utils.threadx import DeviceThreadPool, WarmUpCtx, WarmupTask
@@ -150,7 +150,7 @@ def _prepare_gptq_task(
     group_size: int,
 ) -> GPTQ:
     module = nn.Linear(spec.in_features, spec.out_features, bias=False, dtype=torch.float16).to(device).eval()
-    qcfg = QuantizeConfig(
+    qcfg = GPTQConfig(
         bits=bits,
         group_size=min(max(1, group_size), spec.in_features),
         desc_act=False,

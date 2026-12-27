@@ -21,9 +21,8 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import AutoTokenizer
 
-from gptqmodel import GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, Tokenizer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig, RTNConfig
@@ -56,10 +55,10 @@ def _calibration_texts(count: int) -> list[str]:
                     texts.append(text)
         return texts
 
-    datasets = pytest.importorskip("datasets", reason="C4 calibration needs `datasets`")
-    split = datasets.load_dataset(
+    from gptqmodel.utils.dataset_loader import load_dataset
+    split = load_dataset(
         "allenai/c4",
-        data_files="en/c4-train.00000-of-01024.json.gz",
+        local_only=False, data_files="en/c4-train.00000-of-01024.json.gz",
         split="train",
     ).select(range(count))
     return [row for row in split["text"] if row and row.strip()]
@@ -73,11 +72,11 @@ def _wikitext_text() -> str:
             pytest.skip(f"{WIKITEXT_TEXT_ENV} does not point to a file: {path}")
         return path.read_text(encoding="utf-8")
 
-    datasets = pytest.importorskip("datasets", reason="wikitext-2 needs `datasets`")
-    split = datasets.load_dataset(
+    from gptqmodel.utils.dataset_loader import load_dataset
+    split = load_dataset(
         "Salesforce/wikitext",
         "wikitext-2-raw-v1",
-        split="test",
+        local_only=False, split="test",
     )
     return "\n\n".join(split["text"])
 
@@ -111,7 +110,7 @@ def _perplexity(model, chunks: torch.Tensor, device: torch.device) -> float:
 def _quantize_and_measure(model_path, quantize_config, calibration, chunks, tmp_path, label) -> float:
     device = torch.device("cuda:0")
     model = GPTQModel.load(model_path, quantize_config=quantize_config, dtype=torch.float16)
-    model.quantize(calibration, batch_size=1, calibration_sort="desc")
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, sort="desc"))
 
     save_path = tmp_path / label
     model.save(str(save_path))
@@ -131,7 +130,7 @@ def test_awq_beats_rtn_with_variable_length_calibration(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for the AWQ/RTN perplexity comparison")
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+    tokenizer = Tokenizer.load(src=MODEL_PATH, local_files_only=True)
     calibration = _calibration_texts(CALIBRATION_DOCS)
     lengths = {len(tokenizer(text, add_special_tokens=False)["input_ids"]) for text in calibration}
     assert len(lengths) > 1, "calibration must contain variable-length documents"
@@ -181,7 +180,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for the AWQ batched replay test")
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+    tokenizer = Tokenizer.load(src=MODEL_PATH, local_files_only=True)
     calibration = _calibration_texts(32)
     chunks = _ppl_chunks(tokenizer, count=8)
 
@@ -200,8 +199,8 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
     )
     save_path = tmp_path / "awq-batch-size-4"
     try:
-        model.quantize(calibration, batch_size=4)
-        quantized = model.model.model.layers[0].self_attn.q_proj
+        model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
+        quantized = model.model.model.layers[0].self_attn.q
         assert isinstance(quantized, BaseQuantLinear), type(quantized)
         model.save(str(save_path))
     finally:

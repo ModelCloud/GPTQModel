@@ -2254,6 +2254,11 @@ the 1B acceptance test deliberately hard-sets `GPTAQ = None`. The experiment
 test `tests/models/test_w4a_nvfp4_gptaq_experiment.py` leaves that acceptance
 test untouched and records `meta.gptaq` with `meta.foem is None`.
 
+Run the checkpoint-only experiment under the GB10 memory guard:
+
+    export GPTQMODEL_W4A_TEST_PHASE=quant-save
+    tests/models/run_w4a_gb10_safe.sh tests/models/test_w4a_nvfp4_gptaq_experiment.py
+
 The queued chain `/tmp/w4a4-gptaq-validate.sh` waits for the producer
 calibration to release the GB10 lock, builds the GPTAQ checkpoint from the same
 disjoint `wikitext103-disjoint-4096-v1` artifact and 64/16 split, verifies the
@@ -2361,9 +2366,10 @@ through the 4-bit grid.
 
 GPTAQ is out of scope for W4A4. Its activation-aware cross term retains extra
 per-module state through the solve and pushes host memory past the 2 GiB
-headroom contract every GB10 W4A run must hold, so it will not be tested or
-supported as an A4 path. The allowlist entry was removed again, restoring
-`run_w4a_gb10_safe.sh` to ten supported test paths.
+headroom contract every GB10 W4A run must hold, so it is not an accepted A4
+path. The wrapper still accepts
+`tests/models/test_w4a_nvfp4_gptaq_experiment.py` so the experiment can run
+under the GB10 memory guard; that is not acceptance.
 
 The experiment did finish once before being stopped: a valid checkpoint with
 `quant_method=gptq`, `bits=4`, `pack_dtype=int32`, `activation={version:4,

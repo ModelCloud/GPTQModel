@@ -762,6 +762,7 @@ def test_rocm_rejects_the_w4a_backend(monkeypatch, cls):
 
 def test_rocm_kernels_refuse_before_lowering(monkeypatch):
     """Direct kernel calls must report the platform, not a PassManager crash."""
+    pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton as nvfp4_triton
     from gptqmodel.nn_modules.qlinear import w4a_triton
 
@@ -1201,6 +1202,43 @@ def test_nvfp4_fp8_staging_cannot_launder_a_stale_packed_cache():
         module.fp8_weight_operand().view(torch.uint8),
         mutated.to(torch.float8_e4m3fn).view(torch.uint8),
     )
+
+
+@pytest.mark.parametrize("method", ["pack", "pack_block", "pack_original", "pack_gpu"])
+@pytest.mark.parametrize("cls", [
+    W4AFP8Linear,
+    pytest.param(
+        W4ANVFP4Linear,
+        marks=pytest.mark.skipif(
+            not hasattr(torch, "float4_e2m1fn_x2"),
+            reason="W4ANVFP4 operand caches need native PyTorch FP4 support",
+        ),
+    ),
+])
+def test_w4a_affine_rejection_preserves_initialized_layout(cls, method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    module = _module(cls)
+    expected = _decode_centered_codes(module).float()
+    source = torch.nn.Linear(K, N, bias=False)
+    with torch.no_grad():
+        source.weight.fill_(1.0)
+    scales = torch.ones((N, K // 128))
+    zeros = torch.full_like(scales, 8.0)
+    g_idx = torch.arange(K, dtype=torch.int32) // 128
+    pack = getattr(module, method)
+
+    scales[0, 0] = 0.0
+    with pytest.raises(ValueError, match="strictly positive scales"):
+        pack(source, scales, zeros, g_idx)
+    torch.testing.assert_close(module.fp8_weight_operand().float(), expected, rtol=0, atol=0)
+
+    scales[0, 0] = 1.0
+    pack(source, scales, zeros, g_idx)
+    with pytest.raises(RuntimeError, match="post_init"):
+        module.fp8_weight_operand()
+    module.post_init()
+    torch.testing.assert_close(module.fp8_weight_operand().float(), torch.ones_like(expected), rtol=0, atol=0)
 
 
 def test_failed_repost_init_clears_w4a_readiness():

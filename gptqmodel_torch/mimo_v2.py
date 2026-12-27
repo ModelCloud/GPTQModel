@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""MiMo V2's fused-projection text decoder and release checkpoint format."""
+
+from .mimo_v2_config import mimo_v2_fused_config
+from .mimo_v2_flash import _MiMoV2Attention, _MiMoV2Layer, _MiMoV2TextDecoder
+
+
+class _MiMoV2FusedAttention(_MiMoV2Attention):
+    is_fused_qkv = True
+
+
+class _MiMoV2FusedLayer(_MiMoV2Layer):
+    attention_class = _MiMoV2FusedAttention
+
+
+def _has_media(config):
+    return any(config.get(key) is not None for key in (
+        "audio_config", "vision_config", "vision_model_type", "audio_token_id", "image_token_id", "video_token_id",
+    ))
+
+
+def resolve_mimo_v2(config):
+    if _has_media(config):
+        from .mimo_v2_media import StandaloneMiMoV2Media
+
+        return StandaloneMiMoV2Media
+    return StandaloneMiMoV2
+
+
+class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
+    family = "mimo_v2"
+    layer_class = _MiMoV2FusedLayer
+
+    normalize_config = staticmethod(mimo_v2_fused_config)
+
+    def __init__(self, config):
+        super().__init__(config)
+        tp = self.config["key_value_heads"]
+        self.fp8_row_segments = {}
+        self.fp8_row_orders = {}
+        # The release stores rank-local Q, K, and V rows together. Packed
+        # checkpoints use one canonical Q/K/V split after the fused projection.
+        for index, layer in enumerate(self.model.layers):
+            sizes = layer.self_attn.fused_qkv_sizes
+            geometry = self.config[layer.self_attn.kind]
+            if geometry.attention_heads % tp or geometry.key_value_heads % tp:
+                raise ValueError("MiMo V2 Q and KV heads must divide the release tensor-parallel layout")
+            widths = tuple(size // tp for size in sizes)
+            rank_rows = sum(widths)
+            name = f"model.layers.{index}.self_attn.fused_qkv.weight"
+            self.fp8_row_segments[name] = rank_rows
+            self.fp8_row_orders[name] = tuple(
+                (offset * tp + rank * width, rank * rank_rows + offset, width)
+                for offset, width in zip((0, widths[0], widths[0] + widths[1]), widths)
+                for rank in range(tp)
+            )
+
+
+class StandaloneMiMoV2(_MiMoV2FusedDecoder):
+    def __init__(self, config):
+        if _has_media(config):
+            raise ValueError("Standalone MiMo V2 text decoding requires a checkpoint without audio or vision encoders")
+        super().__init__(config)

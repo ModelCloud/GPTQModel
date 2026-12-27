@@ -1,0 +1,81 @@
+{
+  "bos_token_id": 0,
+  "eos_token_id": [
+    1,
+    2
+  ],
+  "fp32_residual_connection": true,
+  "head_dim": 8,
+  "hidden_size": 16,
+  "intermediate_size": 24,
+  "layer_types": [
+    "full_attention"
+  ],
+  "max_position_embeddings": 128,
+  "model_type": "step5",
+  "moe_intermediate_size": 1536,
+  "moe_layer_list": [],
+  "moe_num_experts": 352,
+  "moe_router_scaling_factor": 3.0,
+  "moe_top_k": 8,
+  "need_fp32_gate": true,
+  "norm_dtype": "float32",
+  "norm_expert_weight": true,
+  "num_attention_groups": 2,
+  "num_attention_heads": 4,
+  "num_hidden_layers": 1,
+  "num_nextn_predict_layers": 0,
+  "partial_rotary_factors": [
+    0.5
+  ],
+  "rms_norm_eps": 1e-05,
+  "rope_scaling": {
+    "factor": 2.0,
+    "high_freq_factor": 8.0,
+    "low_freq_factor": 1.0,
+    "original_max_position_embeddings": 64,
+    "rope_theta": [
+      10000.0
+    ],
+    "rope_type": "llama3"
+  },
+  "rope_theta": [
+    10000.0
+  ],
+  "share_expert_dim": 1536,
+  "sliding_window": 8,
+  "sparse_config": {
+    "apply_to_layer_types": [
+      "full_attention"
+    ],
+    "attention_impl": "sparse_gqa",
+    "compression_method": "csa_block_compress",
+    "enabled": false,
+    "num_provider_groups": 2,
+    "proxy_dim": 256,
+    "region_block_size": 8,
+    "sparse_indexer_csa_z_norm_type": "none",
+    "sparse_indexer_k_norm_type": "layernorm",
+    "sparse_indexer_num_heads": 16,
+    "sparse_indexer_num_k_heads": 1,
+    "sparse_indexer_q_norm_type": "rmsnorm",
+    "sparse_indexer_rope_dim": 32,
+    "sparse_indexer_softmax_variant": "ssmax",
+    "sparse_indexer_ssmax_s_granularity": "q_head",
+    "sparse_indexer_use_rope": true,
+    "topk": 512
+  },
+  "swiglu_limits": [
+    7.0
+  ],
+  "swiglu_limits_shared": [
+    7.0
+  ],
+  "use_head_wise_attn_gate": true,
+  "use_moe": false,
+  "use_moe_router_bias": true,
+  "vocab_size": 32,
+  "yarn_only_types": [
+    "full_attention"
+  ]
+}

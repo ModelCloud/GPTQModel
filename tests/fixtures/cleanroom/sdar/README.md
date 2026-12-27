@@ -1,0 +1,14 @@
+# SDAR frozen replay
+
+Use config.json in evaluation mode with strict released-key weights.safetensors. Synthetic initialization seed 783. Inputs and outputs are detached CPU snapshots. Only inventory, chat and filter checks are CPU portable. Numerical replay requires CUDA BF16, native fused RMSNorm, noncausal FlashAttention for all-visible rows as a group and grouped SDPA for a mask containing any zero. Use one host thread, deterministic algorithms in warning mode and disabled convolution benchmarking.
+
+Read inputs.safetensors as batch-first int64 ids and absolute positions plus Boolean visible [1,24,24]. Slice rows to current queries and columns through their end. Outputs in expected.safetensors use these names.
+
+* prefix stores tokens 0 through 15 into an empty cache. trial reads this cache for 16 through 23 without changing it. commit appends the finalized uncached suffix to that same prefix. Each layer number identifies post-rotary k and projected v snapshots.
+* full is the original 24-token input without cache. tail requests only the last two logits on that input. hidden always means the full current final normalized state. logits are raw vocabulary scores.
+* cached is JetAstra generation with first 16 IDs, mask 101, eight new tokens, block length and steps both eight, sequential transfer, temperature one, top-k one, top-p one, no stop. Seed Torch with 391 immediately beforehand. Sample every position in each current block, including resolved slots. dynamic follows immediately with the same RNG stream and prompt, five requested tokens and dynamic confidence threshold 0.85. It returns the entire rounded block. Trial row 6 has tied maxima at 109 and 84. Both survive filtering, so its sampled confidence is 0.5 and it remains masked on the first dynamic pass. Preserve the seeded sampling path.
+* uncached uses eight independent whole-sequence evaluations. step16 through step23 capture the state before filling that index with its unique maximum score token. No cache. Compare both complete sequences exactly.
+* filtered uses FP32 scores [4,3,2,1] in one batch and one position, top-k three followed by top-p 0.8. Check exact finite scores and negative infinities.
+* chat.json maps exact text to IDs and attention. The first key is a single user message Hi with assistant generation prompt. Use the pinned release tokenizer assets and chat template, without checkpoint Python.
+
+Three fresh runs matched bitwise on all 42 outputs. Require exact shapes, dtypes, discrete values, chat results and unchanged cache bytes. For each BF16 logits, hidden, k and v tensor require zero absolute and relative tolerance on the specified reference path. No empirical variation justified slack. Compare each path to its own golden. The maximum trial versus full suffix logit difference is 0.009765625, consistent with distinct attention reductions. Do not use it to widen replay bounds.

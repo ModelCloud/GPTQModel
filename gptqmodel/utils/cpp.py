@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 import traceback
@@ -24,7 +26,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX hosts fall back to process-local locking
     fcntl = None
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -33,8 +35,11 @@ import pcre
 import torch
 from torch.utils.cpp_extension import CUDA_HOME, _get_build_directory, _get_cuda_arch_flags, load
 
+from .arch import normalize_arch
+from .cache import gptqmodel_cache_dir
 from .env import env_flag
 from .jit_compile_baselines import get_jit_compile_baseline_seconds
+from .kernel import get_kernel_config
 from .logger import setup_logger
 from .rocm import IS_ROCM
 
@@ -79,18 +84,142 @@ _NVCC_VERSION_LOCK = threading.Lock()
 _NVCC_VERSION_CACHE: tuple[int, int] | None = None
 # Default NVCC internal threading for JIT builds. This is based on clean-build
 # timings collected on an AMD Zen 3 CPU running at 2.2 GHz, where 8 threads was
-# the best overall tradeoff across Marlin, AWQ, QQQ, ExLlama, and ParoQuant.
+# the best overall tradeoff across Marlin, AWQ, QQQ, ExLlama, and Paro.
 _DEFAULT_NVCC_THREADS = "8"
-_GLOBAL_KERNEL_REBUILD_ENV = "GPTQMODEL_KERNEL_REBUILD"
 _TORCH_OPS_BUILD_ROOT_ENV = "GPTQMODEL_TORCH_EXTENSIONS_DIR"
 _CUDA_BUILD_SCHEDULING_FLAGS_WITH_VALUE = frozenset(("--threads", "--split-compile"))
 _CUDA_BUILD_SCHEDULING_FLAG_PREFIXES = ("--threads=", "--split-compile=")
 # Cross-process JIT build lock tuning. The lock itself is a kernel-released
 # flock, so a killed holder can never leave the cache permanently locked; the
 # timeout only bounds how long a process waits for another's in-flight build.
-_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV = "GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT"
 _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS = 600.0
 _TORCH_OPS_FILE_LOCK_POLL_SECONDS = 0.1
+# torch's opt-out for the ccache/sccache launcher it prepends to the compiler.
+_TORCH_NO_COMPILER_WRAPPER_ENV = "TORCH_NO_COMPILER_WRAPPER"
+# A failed JIT build is recorded in its fingerprinted build root so later
+# processes take the fallback path at once instead of paying the full failed
+# compile again. The record only holds while the build environment is the one
+# that failed and for this long, so a transient failure is eventually retried.
+_BUILD_FAILURE_MARKER = ".gptqmodel_build_failed.json"
+_BUILD_FAILURE_RETRY_SECONDS = 24 * 60 * 60.0
+
+
+def _torch_compiler_wrapper() -> str | None:
+    """Return the ccache/sccache launcher torch will prepend to the compiler, if any.
+
+    Mirrors `torch.utils.cpp_extension._wrap_compiler` (torch >= 2.13). Older
+    torch has no such hook and never wraps the compiler.
+    """
+
+    if not hasattr(torch.utils.cpp_extension, "_wrap_compiler"):
+        return None
+    if os.environ.get(_TORCH_NO_COMPILER_WRAPPER_ENV) or sys.platform == "win32" or torch.version.hip is not None:
+        return None
+    for wrapper in ("ccache", "sccache"):
+        if shutil.which(wrapper):
+            return wrapper
+    return None
+
+
+@contextmanager
+def _without_torch_compiler_wrapper():
+    """Make torch invoke the compiler directly for the duration of one build."""
+
+    previous = os.environ.get(_TORCH_NO_COMPILER_WRAPPER_ENV)
+    os.environ[_TORCH_NO_COMPILER_WRAPPER_ENV] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_TORCH_NO_COMPILER_WRAPPER_ENV, None)
+        else:
+            os.environ[_TORCH_NO_COMPILER_WRAPPER_ENV] = previous
+
+
+# GPT-QModel never compiles through sccache older than 0.18.0. sccache
+# rebuilds an nvcc compile from `nvcc --dryrun` and, before 0.18.0, found
+# cicc's input by position (third argument from the end). CUDA 13.3 appends
+# `--simt-only` after that input, so the lookup misses and sccache silently
+# drops the cicc (CUDA C++ -> PTX) and ptxas (PTX -> cubin) steps; `fatbinary`
+# then fails on the missing `.cubin`. Fixed upstream in mozilla/sccache#2722,
+# released in 0.18.0.
+_SCCACHE_MIN_VERSION = (0, 18, 0)
+_SCCACHE_VERSION_PATTERN = pcre.compile(r"sccache\s+(\d+)\.(\d+)\.(\d+)")
+
+
+@lru_cache(maxsize=8)
+def _sccache_version(executable: str) -> tuple[int, int, int] | None:
+    try:
+        proc = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = _SCCACHE_VERSION_PATTERN.search((proc.stdout or "") + (proc.stderr or ""))
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _disallowed_launcher_reason(wrapper: str) -> str | None:
+    """Why GPT-QModel will not compile through `wrapper`, or None when it may.
+
+    Only sccache older than 0.18.0 is disallowed (see above). An sccache whose
+    version cannot be read is disallowed too: skipping it costs only the
+    compile cache. ccache runs the compiler whole and is always allowed.
+    """
+
+    if wrapper != "sccache":
+        return None
+    executable = shutil.which(wrapper)
+    version = _sccache_version(executable) if executable else None
+    minimum = ".".join(map(str, _SCCACHE_MIN_VERSION))
+    if version is None:
+        return f"cannot read the version of `{executable or wrapper}`; sccache >= {minimum} is required"
+    if version < _SCCACHE_MIN_VERSION:
+        found = ".".join(map(str, version))
+        return (
+            f"`{executable}` is sccache {found}; sccache < {minimum} drops the cicc/ptxas steps "
+            f"of CUDA 13.3+ nvcc builds. Upgrade to sccache >= {minimum}"
+        )
+    return None
+
+
+def _torch_jit_lock_is_file_baton() -> bool:
+    """True when torch's JIT build lock is a FileBaton whose mere existence blocks.
+
+    torch >= 2.14 holds a kernel-released `FileLock` instead, so the `lock` file
+    it leaves behind after every build is inert.
+    """
+
+    return "FileBaton" in vars(torch.utils.cpp_extension)
+
+
+def _build_environment_key() -> str:
+    """Hash the host build inputs a failed build depends on but the cache fingerprint does not.
+
+    Installing a missing tool, fixing PATH, pointing CUDA_HOME elsewhere, or
+    changing the compiler-launcher policy (`TORCH_NO_COMPILER_WRAPPER` or
+    `RuntimeConfig.compiler_cache`) changes this key and invalidates a
+    recorded build failure.
+    """
+
+    parts = [
+        f"{name}={os.environ.get(name, '')}"
+        for name in ("PATH", "CC", "CXX", "CUDA_HOME", "CUDA_PATH", "ROCM_PATH", _TORCH_NO_COMPILER_WRAPPER_ENV)
+    ]
+    parts.append(f"compiler_cache={get_kernel_config().compiler_cache}")
+    tools = ["ninja", "cmake", "ccache", "sccache", "c++", "g++", "nvcc"]
+    if CUDA_HOME:
+        tools.append(str(Path(CUDA_HOME) / "bin" / "nvcc"))
+    for tool in tools:
+        path = shutil.which(tool)
+        try:
+            stamp = os.stat(path).st_mtime_ns if path else ""
+        except OSError:
+            stamp = ""
+        parts.append(f"{tool}={path or ''}@{stamp}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+class JitCacheWriteError(RuntimeError):
+    """A JIT kernel cache needs a write but the cache is not writable."""
 
 
 def _python_abi_tag() -> str:
@@ -170,6 +299,18 @@ def _nvcc_path() -> Optional[str]:
     if os.path.isfile(candidate):
         return candidate
     return None
+
+
+def cuda_toolkit_available() -> bool:
+    """Whether a CUDA toolkit ``nvcc`` is resolvable for a JIT build.
+
+    Mirrors the resolution the extension builder uses (``CUDA_HOME``, then
+    ``PATH``, then the conventional install location), so callers can gate on
+    the same toolkit the library will actually compile with instead of a
+    stricter ``PATH``-only probe.
+    """
+
+    return _nvcc_path() is not None
 
 
 def _nvcc_text(*args: str) -> str:
@@ -380,7 +521,7 @@ def default_torch_ops_build_root(subdir: str) -> Path:
     override_root = os.getenv(_TORCH_OPS_BUILD_ROOT_ENV)
     if override_root:
         return Path(override_root).expanduser() / subdir
-    return Path.home() / ".cache" / "gptqmodel" / "torch_extensions" / subdir
+    return gptqmodel_cache_dir() / "torch_extensions" / subdir
 
 
 def _source_checkout_root() -> Path:
@@ -397,41 +538,39 @@ def _path_is_within(path: Path, root: Path) -> bool:
     return True
 
 
+def _replace_staged_tree(source_root: Path, target_root: Path) -> None:
+    """Replace *target_root* with an exact copy of *source_root*.
+
+    A merge copy (``dirs_exist_ok=True``) refreshes files that still exist but
+    never removes files deleted from the authoritative tree. A deleted header
+    therefore stayed visible to the staged compiler and its obsolete contents
+    stayed in the cache fingerprint. Build the copy aside and swap it in so the
+    staged generation is exactly the current source tree.
+    """
+
+    target_root.parent.mkdir(parents=True, exist_ok=True)
+    temp_root = Path(tempfile.mkdtemp(prefix=f".{target_root.name}.tmp-", dir=target_root.parent))
+    try:
+        shutil.copytree(source_root, temp_root, dirs_exist_ok=True)
+        shutil.rmtree(target_root, ignore_errors=True)
+        os.replace(temp_root, target_root)
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+
 def _torch_ops_file_lock_timeout_seconds() -> float:
     """Resolve how long one process waits on another's in-flight JIT build."""
 
-    raw_timeout = os.getenv(_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV)
-    if raw_timeout is None:
+    timeout = get_kernel_config().torch_ops_lock_timeout
+    if timeout is None:
         return _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS
-    try:
-        return max(0.0, float(raw_timeout))
-    except ValueError:
-        return _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS
+    return max(0.0, float(timeout))
 
 
 @contextmanager
-def _cross_process_build_lock(lock_path: Path, *, timeout_seconds: float):
-    """Serialize on-disk JIT cache mutation across OS processes.
+def _flock_build_lock(lock_fd: int, timeout_seconds: float):
+    """Hold an exclusive `flock` on an already-open build-lock descriptor."""
 
-    The process-local `_TORCH_OPS_JIT_LOCK` cannot see other interpreters, so
-    two independent processes sharing one cache directory can race the same
-    build. This holds an exclusive `flock` on `lock_path` instead. The lock
-    belongs to this process's open file descriptor, so the kernel releases it
-    automatically when the holder exits or is killed — a dead process can
-    never leave the cache permanently locked.
-
-    Yields True when the lock was acquired within `timeout_seconds`, else
-    False so the caller can degrade loudly instead of blocking forever. Hosts
-    without `fcntl` keep the existing process-local-only behavior and yield
-    True.
-    """
-
-    if fcntl is None:
-        yield True
-        return
-
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     acquired = False
     try:
         deadline = time.monotonic() + max(0.0, timeout_seconds)
@@ -452,6 +591,52 @@ def _cross_process_build_lock(lock_path: Path, *, timeout_seconds: float):
             except OSError:  # pragma: no cover - closing the fd still releases the lock
                 pass
         os.close(lock_fd)
+
+
+def _cross_process_build_lock(
+    lock_path: Path,
+    *,
+    timeout_seconds: float,
+    display_name: str = "JIT extension",
+    cache_root: Path | None = None,
+):
+    """Return a context manager that serializes on-disk JIT cache mutation.
+
+    The process-local `_TORCH_OPS_JIT_LOCK` cannot see other interpreters, so
+    two independent processes sharing one cache directory can race the same
+    build. This holds an exclusive `flock` on `lock_path` instead. The lock
+    belongs to this process's open file descriptor, so the kernel releases it
+    automatically when the holder exits or is killed — a dead process can
+    never leave the cache permanently locked.
+
+    The lock file is opened eagerly, before the caller enters the context, so
+    an unwritable cache fails with an actionable `JitCacheWriteError` instead
+    of a bare `OSError`. The returned context manager yields True when the
+    lock was acquired within `timeout_seconds`, else False so the caller can
+    degrade loudly instead of blocking forever. Hosts without `fcntl` keep
+    the existing process-local-only behavior and yield True.
+    """
+
+    if fcntl is None:
+        return nullcontext(True)
+
+    writable_root = cache_root if cache_root is not None else lock_path.parent
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+    except OSError as exc:
+        raise JitCacheWriteError(
+            f"{display_name}: the JIT kernel cache `{writable_root}` is not writable, so the "
+            f"cross-process build lock `{lock_path}` cannot be created: {exc}. "
+            f"Pre-build the kernels while the cache is writable (for example "
+            f"`python -c \"from gptqmodel import extension; extension.load('all')\"`), "
+            f"point `{_TORCH_OPS_BUILD_ROOT_ENV}` at a writable directory, or make the cache writable."
+        ) from exc
+    # The descriptor's ownership transfers to `_flock_build_lock`, whose
+    # `finally` closes it on every path (acquired, timed out, or raised).
+    # Opening eagerly here is what turns an unwritable cache into the
+    # actionable `JitCacheWriteError` above instead of a later bare `OSError`.
+    return _flock_build_lock(lock_fd, timeout_seconds)
 
 
 def _dedupe_path_strings(paths: Sequence[str]) -> list[str]:
@@ -577,6 +762,62 @@ def detected_cuda_wheel_include_paths() -> list[str]:
             if candidate.is_dir():
                 include_paths.append(str(candidate))
     return _dedupe_path_strings(include_paths)
+
+
+def detected_cuda_wheel_library_paths() -> list[str]:
+    """Discover CUDA runtime libraries shipped via NVIDIA Python wheels.
+
+    CUDA 13 moved the math libraries out of the toolkit into per-component
+    wheels (``nvidia/cu13/lib/libcublas.so.13``). A host that installs CUDA
+    that way has the library but not the unversioned ``libcublas.so``
+    development symlink, so ``-lcublas`` fails to link even though the kernel
+    is buildable.
+    """
+
+    if IS_ROCM:
+        return []
+
+    try:
+        import nvidia  # type: ignore
+    except Exception:
+        return []
+
+    library_paths: list[str] = []
+    for base_text in getattr(nvidia, "__path__", []):
+        base_path = Path(base_text)
+        candidate_paths = list(base_path.glob("cu*/lib"))
+        candidate_paths.extend(base_path.glob("*/lib"))
+        for candidate in sorted(candidate_paths):
+            if candidate.is_dir():
+                library_paths.append(str(candidate))
+    return _dedupe_path_strings(library_paths)
+
+
+def resolve_cuda_library(name: str) -> Optional[str]:
+    """Absolute path of a CUDA math library, or ``None`` when it is not found.
+
+    ``-l<name>`` only links when the development symlink (``libcublas.so``)
+    exists. Prefer the toolkit copy when it is complete, then the NVIDIA wheel
+    copy, and accept the versioned ``lib<name>.so.<major>`` when that is all
+    the host installed.
+    """
+
+    search_roots: list[Path] = []
+    if CUDA_HOME:
+        search_roots.extend(
+            [Path(CUDA_HOME) / "lib64", Path(CUDA_HOME) / "lib"]
+        )
+    search_roots.extend(Path(path) for path in detected_cuda_wheel_library_paths())
+
+    for root in search_roots:
+        candidate = root / f"lib{name}.so"
+        if candidate.is_file():
+            return str(candidate)
+    for root in search_roots:
+        for candidate in sorted(root.glob(f"lib{name}.so.*")):
+            if candidate.is_file():
+                return str(candidate)
+    return None
 
 
 def _resolve_local_include_path(
@@ -1008,6 +1249,77 @@ def resolved_cuda_arch_flags() -> list[str]:
     return _effective_cuda_arch_flags(merge_visible_caps=True)
 
 
+def _normalize_rocm_arch_list(value: str) -> list[str]:
+    """Canonicalize a ``PYTORCH_ROCM_ARCH`` value.
+
+    Torch turns spaces into ``;`` and splits on ``;`` before emitting one
+    ``--offload-arch`` per entry, so mirror that split and sort/dedupe the
+    result. Target feature suffixes (``:xnack+``/``:sramecc-``) are preserved:
+    torch passes them to hipcc verbatim, so they change the emitted code
+    objects and must not collapse two builds onto one cache key.
+    """
+
+    targets = {
+        token.strip().lower()
+        for token in value.replace(" ", ";").split(";")
+        if token.strip()
+    }
+    return sorted(targets)
+
+
+def _visible_rocm_arch_list() -> list[str]:
+    """Return the sorted, suffix-stripped ``gcnArchName`` of the visible devices.
+
+    This mirrors torch's ``_get_rocm_arch_flags`` fallback when
+    ``PYTORCH_ROCM_ARCH`` is unset. A host without a visible GPU, or a device
+    that cannot report properties, contributes nothing instead of raising: the
+    cache key must still be computable.
+    """
+
+    try:
+        if not torch.cuda.is_available():
+            return []
+        device_count = torch.cuda.device_count()
+    except Exception:
+        return []
+
+    targets: set[str] = set()
+    for device_index in range(device_count):
+        try:
+            properties = torch.cuda.get_device_properties(device_index)
+        except Exception:
+            continue
+        arch = normalize_arch(getattr(properties, "gcnArchName", None))
+        if arch:
+            targets.add(arch)
+    return sorted(targets)
+
+
+def _hip_cache_fingerprint_payload(hip_version: str) -> list[str]:
+    """Return the HIP target payload for the JIT cache key.
+
+    ``PYTORCH_ROCM_ARCH`` wins because torch passes it to hipcc verbatim;
+    otherwise torch compiles for every visible device's ``gcnArchName``. The
+    payload is sorted so device enumeration order cannot fork the cache, and it
+    replaces the CUDA capability pair, which cannot tell ROCm targets apart.
+    """
+
+    payload = ["cuda_ext=1", f"hip={hip_version}"]
+    override = os.getenv("PYTORCH_ROCM_ARCH")
+    if override:
+        targets = _normalize_rocm_arch_list(override)
+    else:
+        targets = _visible_rocm_arch_list()
+
+    if targets:
+        payload.append(f"rocm_arch_list={';'.join(targets)}")
+    else:
+        # Keep a stable marker so a key built without a target is never
+        # mistaken for a key built for a real one.
+        payload.append("rocm_arch_list=none")
+    return payload
+
+
 def torch_cxx11_abi_flag() -> int:
     """Return the ABI mode local JIT extensions must match for this torch build."""
 
@@ -1023,7 +1335,7 @@ def torch_cxx11_abi_define() -> str:
 def resolved_jit_opt_level(opt_level: str | None = "O3") -> str | None:
     """Resolve the effective JIT optimization level, honoring the global env override."""
 
-    override = os.getenv("GPTQMODEL_NVCC_COMPILE_LEVEL")
+    override = get_kernel_config().nvcc_compile_level
     raw_level = override if override is not None else opt_level
     if raw_level is None:
         return None
@@ -1040,7 +1352,7 @@ def resolved_jit_opt_level(opt_level: str | None = "O3") -> str | None:
     if normalized in {"O0", "O1", "O2", "O3"}:
         return normalized
     raise ValueError(
-        "GPTQMODEL_NVCC_COMPILE_LEVEL must be one of O0/O1/O2/O3 or NONE/NOOPT/OFF."
+        "KernelConfig.nvcc_compile_level must be one of O0/O1/O2/O3 or NONE/NOOPT/OFF."
     )
 
 
@@ -1048,9 +1360,7 @@ def _jit_cxx_standard() -> str:
     """Return the C++ standard required by the installed PyTorch headers."""
 
     try:
-        import re
-
-        match = re.match(r"(\d+)\.(\d+)", torch.__version__)
+        match = pcre.match(r"(\d+)\.(\d+)", torch.__version__)
         major, minor = int(match.group(1)), int(match.group(2)) if match else (0, 0)
         return "c++20" if (major, minor) >= (2, 14) else "c++17"
     except Exception:
@@ -1159,6 +1469,7 @@ class TorchOpsJitExtension:
         verbose_env: Optional[str] = None,
         requires_cuda: bool = False,
         merge_visible_cuda_arch_override: bool = True,
+        build_env_scope: Optional[Callable[[], AbstractContextManager]] = None,
         binary_names: Optional[Sequence[str]] = None,
         python_abi_dependent: bool | None = None,
         torch_stable_abi_target: tuple[int, int] | None = None,
@@ -1180,6 +1491,10 @@ class TorchOpsJitExtension:
         self.verbose_env = verbose_env
         self.requires_cuda = bool(requires_cuda)
         self.merge_visible_cuda_arch_override = bool(merge_visible_cuda_arch_override)
+        # Optional process-environment scope installed only around the
+        # torch cpp_extension.load() call, so an extension can pass build
+        # overrides without leaking them to other JIT extensions.
+        self.build_env_scope = build_env_scope
         self.binary_names = tuple(binary_names or (name,))
         self.python_abi_dependent = python_abi_dependent
         self.torch_stable_abi_target = tuple(torch_stable_abi_target) if torch_stable_abi_target else None
@@ -1229,7 +1544,12 @@ class TorchOpsJitExtension:
         return cuda_include_paths_with_fallback(include_paths)
 
     def _staging_root(self) -> Path:
-        """Writable directory that receives a copy of the HIP kernel sources."""
+        """Writable directory that receives a copy of the HIP kernel sources.
+
+        The path is shared by every fingerprint of this extension, so it is
+        written only while holding the cross-process build lock (see
+        ``_stage_hip_sources``).
+        """
 
         return self.base_build_root() / "_src"
 
@@ -1255,6 +1575,12 @@ class TorchOpsJitExtension:
         checkout but outside the staged source root (for example Machete's
         ``gptqmodel_ext`` headers) are staged too, because hipify rewrites
         every header under its include roots.
+
+        The staged tree is replaced with an exact copy of the authoritative
+        tree, never merged into it, so a deleted header disappears from the
+        staged generation. Callers must run this only while holding the
+        cross-process build lock: another process sharing the cache must not
+        overwrite ``_src`` while a build is compiling it.
         """
 
         resolved_sources = [str(source) for source in sources]
@@ -1300,8 +1626,7 @@ class TorchOpsJitExtension:
                     f"{self.display_name}: the JIT build root `{staging_root}` is inside the "
                     f"source tree `{source_root}`; choose a build root outside the checkout."
                 )
-            staging_root.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source_root, staging_root, dirs_exist_ok=True)
+            _replace_staged_tree(source_root, staging_root)
 
         def staged(path: Path) -> Path | None:
             try:
@@ -1324,22 +1649,31 @@ class TorchOpsJitExtension:
             if resolved.exists() and _path_is_within(resolved, checkout):
                 # An include root inside the checkout outside the staged source
                 # root is still hipified in place; stage it under the cache.
-                # Refresh on every call: the cache fingerprint hashes the
-                # *staged* copy, so a stale stage would hide a header edit and
-                # reuse a binary built against the old header.
+                # The cache fingerprint hashes the authoritative tree, so this
+                # exact replacement keeps the staged headers (including
+                # deletions) aligned with the key that selected this build.
                 external = staging_root / "_checkout" / resolved.relative_to(checkout)
-                external.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(resolved, external, dirs_exist_ok=True)
+                _replace_staged_tree(resolved, external)
                 staged_includes.append(str(external))
                 continue
             staged_includes.append(include)
         return staged_sources, _dedupe_path_strings(staged_includes)
 
-    def _resolved_sources_and_include_paths(self) -> tuple[list[str], list[str]]:
-        """Resolve sources and includes, staging HIP sources when requested."""
+    def _resolved_source_inputs(self) -> tuple[list[str], list[str]]:
+        """Resolve sources and includes without writing a staged copy."""
 
         sources = self._resolve_sequence(self.sources)
         include_paths = self._resolved_extra_include_paths()
+        return sources, include_paths
+
+    def _resolved_sources_and_include_paths(self) -> tuple[list[str], list[str]]:
+        """Resolve sources and includes, staging HIP sources when requested.
+
+        This writes the shared staging directory and must therefore run while
+        holding the cross-process build lock.
+        """
+
+        sources, include_paths = self._resolved_source_inputs()
         return self._stage_hip_sources(sources, include_paths)
 
     def _with_stable_abi_target(self, flags: Sequence[str]) -> list[str]:
@@ -1388,7 +1722,7 @@ class TorchOpsJitExtension:
         while the builder is still legitimately compiling.
         """
 
-        if os.getenv(_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV) is not None:
+        if get_kernel_config().torch_ops_lock_timeout is not None:
             return _torch_ops_file_lock_timeout_seconds()
         baseline_seconds = self.compile_baseline_seconds or 0.0
         return max(_TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS, 5.0 * baseline_seconds)
@@ -1402,26 +1736,145 @@ class TorchOpsJitExtension:
     def _remove_stale_torch_build_lock(self, build_root: Path) -> None:
         """Drop a leftover torch FileBaton lock file so a dead build cannot hang new ones.
 
-        torch's `_jit_compile` waits on `<build_root>/lock` with no timeout and
-        no owner check, so a lock file left behind by a killed process would
-        otherwise block every later build in this directory forever. Only safe
-        while holding the exclusive cross-process build lock, which proves no
-        live process is compiling here.
+        Before torch 2.14, `_jit_compile` waits on `<build_root>/lock` with no
+        timeout and no owner check, so a lock file left behind by a killed
+        process would otherwise block every later build in this directory
+        forever. Newer torch holds a kernel-released `FileLock` on that path
+        and leaves the file behind after every build; there it is inert and is
+        left alone. Only safe while holding the exclusive cross-process build
+        lock, which proves no live process is compiling here.
         """
 
         baton_path = build_root / "lock"
-        if not baton_path.exists():
+        if not _torch_jit_lock_is_file_baton() or not baton_path.exists():
             return
+        # The baton is an empty file: the process that left it is not recorded.
         log.warning(
-            "%s: removing stale torch JIT build lock left by a dead process: pid=%s path=%s",
+            "%s: removing a torch JIT build lock left by an earlier build that did not finish: path=%s",
             self.display_name,
-            os.getpid(),
             baton_path,
         )
         try:
             baton_path.unlink()
         except FileNotFoundError:  # pragma: no cover - already gone
             pass
+
+    def _recorded_build_failure(self, build_root: Path) -> str | None:
+        """Return the error of a recent failed build in this environment, else None."""
+
+        marker = build_root / _BUILD_FAILURE_MARKER
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+            failed_at = float(record["failed_at"])
+            environment_key = str(record["environment_key"])
+            error = str(record.get("error", ""))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if environment_key != _build_environment_key():
+            return None
+        if not 0.0 <= time.time() - failed_at < _BUILD_FAILURE_RETRY_SECONDS:
+            return None
+        return error or f"{self.display_name}: an earlier torch.ops JIT build failed."
+
+    def _record_build_failure(self, build_root: Path, error: str) -> None:
+        """Remember a failed build so other processes skip the same doomed compile."""
+
+        record = {"failed_at": time.time(), "environment_key": _build_environment_key(), "error": error}
+        try:
+            marker = build_root / _BUILD_FAILURE_MARKER
+            staged = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+            staged.write_text(json.dumps(record), encoding="utf-8")
+            os.replace(staged, marker)
+        except OSError as exc:  # pragma: no cover - cache write races/permissions
+            log.debug("%s: could not record JIT build failure: %s", self.display_name, exc)
+
+    def _clear_recorded_build_failure(self, build_root: Path) -> None:
+        try:
+            (build_root / _BUILD_FAILURE_MARKER).unlink()
+        except OSError:
+            pass
+
+    def _skip_recorded_build_failure(self, build_root: Path) -> bool:
+        """Take the fallback path when this exact build already failed here recently."""
+
+        error = self._recorded_build_failure(build_root)
+        if error is None:
+            return False
+        self._load_attempted = True
+        self._load_result = False
+        self._last_error = error
+        hint = "Set `KernelConfig(kernel_rebuild=True)` to retry now."
+        if self.force_rebuild_env:
+            hint = (
+                "Set `KernelConfig(kernel_rebuild=True)` or "
+                f"`{self.force_rebuild_env}=1` to retry now."
+            )
+        setup_logger().info(
+            f"{self.display_name}: torch.ops JIT build failed earlier in this environment; "
+            f"using fallback path. {hint}"
+        )
+        return True
+
+    def _invoke_torch_build(self, kwargs: dict, logger) -> None:
+        """Run torch's JIT build under the `RuntimeConfig.compiler_cache` policy.
+
+        torch >= 2.13 silently routes every compile through ccache/sccache when
+        either is on PATH. sccache < 0.18 drops the `cicc`/`ptxas` steps of a
+        CUDA 13.3+ nvcc compile (see `_disallowed_launcher_reason`), so
+        `fatbinary` fails with `Could not open input file '<x>.cubin'` on a
+        source plain nvcc compiles. The launcher only speeds up rebuilds, so
+        it is not worth losing the kernel over:
+
+        - ``None`` (default): never use sccache < 0.18 (or one whose version
+          cannot be read); use any other launcher, and retry once without it
+          when a build through it fails.
+        - ``False``: never use the launcher.
+        - ``True``: always use torch's launcher; a failure is final.
+        """
+
+        wrapper = _torch_compiler_wrapper()
+        if wrapper is None:
+            load(**kwargs)
+            return
+
+        policy = get_kernel_config().compiler_cache
+        if policy is False:
+            log.debug("%s: compiler launcher `%s` disabled by RuntimeConfig", self.display_name, wrapper)
+            with _without_torch_compiler_wrapper():
+                load(**kwargs)
+            return
+        disallowed = _disallowed_launcher_reason(wrapper) if policy is None else None
+        if disallowed is not None:
+            logger.info(
+                f"{self.display_name}: not compiling through `{wrapper}`: {disallowed}. "
+                "Set `RuntimeConfig(compiler_cache=True)` to use it anyway."
+            )
+            with _without_torch_compiler_wrapper():
+                load(**kwargs)
+            return
+
+        try:
+            load(**kwargs)
+            return
+        except Exception as exc:
+            if policy is True:
+                raise
+            log.debug("%s: build through `%s` failed: %s", self.display_name, wrapper, exc, exc_info=True)
+            logger.info(
+                f"{self.display_name}: torch.ops JIT build through compiler launcher `{wrapper}` failed; "
+                f"retrying without it. Set `RuntimeConfig(compiler_cache=False)` to skip it."
+            )
+        # torch records the build inputs before compiling and treats an
+        # unchanged record as "already built", so the retry would skip the
+        # compile and load a library that was never produced. The launcher is
+        # not part of that record; forget it so the retry really builds.
+        versioner_entries = getattr(
+            getattr(torch.utils.cpp_extension, "JIT_EXTENSION_VERSIONER", None), "entries", None
+        )
+        if isinstance(versioner_entries, dict):
+            versioner_entries.pop(kwargs["name"], None)
+        with _without_torch_compiler_wrapper():
+            load(**kwargs)
 
     def _source_cache_fingerprint_payload(self, source: str, include_paths: Sequence[str]) -> list[str]:
         """Hash one source file plus recursively discovered local includes."""
@@ -1601,10 +2054,16 @@ class TorchOpsJitExtension:
         )
 
     def _cache_fingerprint(self) -> str:
-        """Hash the effective op surface and source metadata to avoid stale cache reuse."""
+        """Hash the effective op surface and authoritative source graph.
+
+        This is read-only: it never stages sources. Hashing the authoritative
+        tree (rather than a mutable staged copy) means a deleted include changes
+        the key, and computing a fingerprint cannot overwrite another process's
+        in-flight staged build.
+        """
 
         payload: list[str] = [self.name, self.namespace, *self.required_ops]
-        sources, include_paths = self._resolved_sources_and_include_paths()
+        sources, include_paths = self._resolved_source_inputs()
         extra_cflags = self._resolved_extra_cflags()
         extra_cuda_cflags = self._resolved_extra_cuda_cflags()
         python_abi_dependent, torch_stable_abi = self._resolved_abi_flags(sources, include_paths)
@@ -1632,10 +2091,19 @@ class TorchOpsJitExtension:
         return digest[:16]
 
     def _cuda_cache_fingerprint_payload(self) -> list[str]:
-        """Capture the effective CUDA target set so cached binaries stay device-compatible."""
+        """Capture the effective CUDA/ROCm target set so cached binaries stay device-compatible."""
 
         if not self.requires_cuda:
             return ["cuda_ext=0"]
+
+        hip_version = getattr(torch.version, "hip", None)
+        if hip_version:
+            # hipcc ignores ``TORCH_CUDA_ARCH_LIST`` and the coarse
+            # ``get_device_capability()`` pair cannot distinguish gfx1200 from
+            # gfx1201 (or gfx908 from gfx90a). ``PYTORCH_ROCM_ARCH``, else the
+            # visible devices' ``gcnArchName``, is what torch compiles for, so
+            # it has to identify the cached binary (#4815).
+            return _hip_cache_fingerprint_payload(str(hip_version))
 
         payload = ["cuda_ext=1"]
         override = os.getenv("TORCH_CUDA_ARCH_LIST")
@@ -1675,7 +2143,7 @@ class TorchOpsJitExtension:
     def force_rebuild_enabled(self) -> bool:
         """Check whether this extension should ignore and replace cached binaries."""
 
-        if env_flag(_GLOBAL_KERNEL_REBUILD_ENV, default=False):
+        if get_kernel_config().kernel_rebuild:
             return True
         if not self.force_rebuild_env:
             return False
@@ -1895,7 +2363,10 @@ class TorchOpsJitExtension:
             if build_root.exists():
                 lock_timeout_seconds = self._build_lock_timeout_seconds()
                 with _cross_process_build_lock(
-                    self._cross_process_lock_path(), timeout_seconds=lock_timeout_seconds
+                    self._cross_process_lock_path(),
+                    timeout_seconds=lock_timeout_seconds,
+                    display_name=self.display_name,
+                    cache_root=build_root,
                 ) as build_lock_acquired:
                     if not build_lock_acquired:
                         log.warning(
@@ -1993,24 +2464,67 @@ class TorchOpsJitExtension:
                 return True
             if self._load_attempted and not force_rebuild:
                 return self._load_result
-            build_root = self.build_root()
             base_build_root = self.base_build_root()
 
+            # Read-only fast path: a complete cached binary needs no cache
+            # mutation, so it must be usable without creating a lock file or
+            # any other directory. Only a build takes the cross-process lock.
+            if not force_rebuild:
+                try:
+                    cached_build_root = self.build_root()
+                except JitCacheWriteError as exc:
+                    self._load_attempted = True
+                    self._load_result = False
+                    self._last_error = str(exc)
+                    log.warning("%s", self._last_error)
+                    setup_logger().info(
+                        f"{self.display_name}: kernel cache is not writable; using fallback path."
+                    )
+                    return False
+                if self._try_load_prebuilt_library(cached_build_root):
+                    self._load_attempted = True
+                    self._load_result = True
+                    self._last_error = ""
+                    return True
+                if self._skip_recorded_build_failure(cached_build_root):
+                    return False
+
             lock_timeout_seconds = self._build_lock_timeout_seconds()
-            with _cross_process_build_lock(
-                self._cross_process_lock_path(), timeout_seconds=lock_timeout_seconds
-            ) as build_lock_acquired:
+            try:
+                build_lock = _cross_process_build_lock(
+                    self._cross_process_lock_path(),
+                    timeout_seconds=lock_timeout_seconds,
+                    display_name=self.display_name,
+                    cache_root=base_build_root,
+                )
+            except JitCacheWriteError as exc:
+                self._load_attempted = True
+                self._load_result = False
+                self._last_error = str(exc)
+                log.warning("%s", self._last_error)
+                setup_logger().info(
+                    f"{self.display_name}: kernel cache is not writable; using fallback path."
+                )
+                return False
+
+            with build_lock as build_lock_acquired:
                 if not build_lock_acquired:
                     self._load_attempted = True
                     self._load_result = False
                     self._last_error = (
                         f"{self.display_name}: timed out after {lock_timeout_seconds:.0f}s waiting for the "
                         f"cross-process JIT build lock `{self._cross_process_lock_path()}`; another process "
-                        f"may be stuck building this extension. Adjust via `{_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV}`."
+                        "may be stuck building this extension. Adjust via "
+                        "`KernelConfig(torch_ops_lock_timeout=...)`."
                     )
                     log.warning("%s", self._last_error)
                     setup_logger().info(f"{self.display_name}: JIT build lock wait timed out; using fallback path.")
                     return False
+
+                # Recompute the fingerprint after the lock is held so the
+                # build directory and the staged sources compiled below name
+                # the same source snapshot.
+                build_root = self.build_root()
 
                 if force_rebuild and base_build_root.exists():
                     setup_logger().info(f"{self.display_name}: clearing cached JIT extension at `{base_build_root}`.")
@@ -2027,6 +2541,10 @@ class TorchOpsJitExtension:
                     self._load_result = True
                     self._last_error = ""
                     return True
+                # Another process may have failed this build while we waited.
+                if not force_rebuild and self._skip_recorded_build_failure(build_root):
+                    return False
+                self._clear_recorded_build_failure(build_root)
 
                 self._remove_stale_torch_build_lock(build_root)
 
@@ -2071,7 +2589,9 @@ class TorchOpsJitExtension:
                         # expansion; never mutate TORCH_CUDA_ARCH_LIST for the
                         # duration of a multi-minute JIT build.
                         kwargs["extra_cuda_cflags"] = [*extra_cuda_cflags, *arch_flags]
-                    load(**kwargs)
+                    build_env_scope = self.build_env_scope
+                    with build_env_scope() if build_env_scope is not None else nullcontext():
+                        self._invoke_torch_build(kwargs, logger)
                     build_invocation_succeeded = True
                 except Exception as exc:  # pragma: no cover - build depends on host toolchain
                     elapsed = time.perf_counter() - started
@@ -2102,6 +2622,7 @@ class TorchOpsJitExtension:
                     except OSError as snapshot_exc:
                         diagnostic_lines.append(f"build_root_entries=<unavailable: {snapshot_exc}>")
                     self._last_error = " | ".join(diagnostic_lines)
+                    self._record_build_failure(build_root, self._last_error)
                     log.debug("%s", self._last_error, exc_info=True)
                     logger.info(
                         f"{self.display_name}: torch.ops JIT compilation failed "

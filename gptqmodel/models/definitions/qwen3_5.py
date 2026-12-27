@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
-from transformers import AutoModelForImageTextToText
 
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from . import LlamaQModel
 
 
@@ -14,10 +14,17 @@ class Qwen3_5QModel(LlamaQModel):
     ahead of the attention projections. We mark those helper modules as
     non-quantized so the layer walker captures the complete structure.
     """
+
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("qwen3_5").merge(LlamaFusableConfig())
 
-
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.qwen3_5_tokenizer.Qwen3_5TokenizerLoader",
+    )
 
     require_load_processor = True
 
@@ -39,7 +46,7 @@ class Qwen3_5QModel(LlamaQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "q_proj:0:in=x", "k_norm:!", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q_norm:!", "q:0:in=x", "k_norm:!", "k:0:in=x", "v:0:in=x", "out:1"),
             "linear_attn:!": (
                 "norm:!",
                 "conv1d:!",
@@ -50,6 +57,6 @@ class Qwen3_5QModel(LlamaQModel):
                 "out_proj:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

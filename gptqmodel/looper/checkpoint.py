@@ -1,16 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint policy composed with looper boundaries and a state adapter."""
 
+import hashlib
 import logging
 from dataclasses import asdict
 from pathlib import Path
 from typing import Protocol
 
+import torch
+
 from ..utils.device_telemetry import emit_device_telemetry
 from .checkpoint_devices import checkpoint_identity_without_physical_gpu_ids
-from .checkpoint_store import CheckpointConfig, CheckpointError, CheckpointStore
+from .checkpoint_store import (
+    CheckpointConfig,
+    CheckpointError,
+    CheckpointStore,
+    _json,
+)
 from .continuation import ContinuationCodec
 from .extension import LoopBoundary, LoopPlan
+
+
+def _tensor_sha256(tensor) -> str:
+    data = tensor.detach().to(device="cpu").contiguous().reshape(-1).view(torch.uint8)
+    return hashlib.sha256(data.numpy()).hexdigest()
 
 
 class CheckpointAdapter(Protocol):
@@ -39,7 +52,14 @@ class CheckpointExtension:
     no handler and recover using the store's published generations.
     """
 
-    def __init__(self, config: CheckpointConfig, adapter: CheckpointAdapter):
+    def __init__(
+        self,
+        config: CheckpointConfig,
+        adapter: CheckpointAdapter,
+        *,
+        calibration_batch_size: int | None = None,
+        adapter_calibration_batch_size: int | None = None,
+    ):
         self.store = CheckpointStore(
             config,
             identity_projection=checkpoint_identity_without_physical_gpu_ids
@@ -47,6 +67,8 @@ class CheckpointExtension:
             else None,
         )
         self.adapter = adapter
+        self._calibration_batch_size = calibration_batch_size
+        self._adapter_calibration_batch_size = adapter_calibration_batch_size
         self.plan = None
         self.next_step = 0
         self._committed_cursor = 0
@@ -72,7 +94,12 @@ class CheckpointExtension:
             device_topology=identity.get("device_topology"),
         )
         try:
-            manifest = self.store.load(self.identity)
+            manifest = self.store.load(
+                self.identity,
+                identity_compat=getattr(
+                    self.adapter, "compatible_identity", None
+                ),
+            )
         except CheckpointError as exc:
             emit_device_telemetry(
                 "checkpoint_prepare_rejected",
@@ -107,8 +134,9 @@ class CheckpointExtension:
                 continuation=manifest["continuation"],
             )
             try:
-                continuation = ContinuationCodec.loads(
-                    self.store.get(manifest["continuation"])
+                continuation = ContinuationCodec.load_file(
+                    self.store.continuation_path(manifest["continuation"]),
+                    object_resolver=self.store.object_path,
                 )
                 artifacts = {
                     name: self.store.object_path(ref)
@@ -127,8 +155,51 @@ class CheckpointExtension:
         self.plan = plan
         return self.next_step
 
+    @property
+    def subset_steps(self) -> bool:
+        return self.store.config.subset_steps
+
     def on_start(self, context):
+        if self.subset_steps and not (
+            len(context.processors) == 1
+            and context.processors[0].checkpoint_subset_boundaries
+        ):
+            raise NotImplementedError(
+                "checkpoint interval 'subset:<n>' needs a single processor that "
+                "declares checkpoint_subset_boundaries"
+            )
         return self.prepare(context.plan, self.adapter.bind(context))
+
+    def restored_result(self, name: str):
+        """Pop the result of a module whose subset finished before the resumed step."""
+        return getattr(self.adapter, "restored_results", {}).pop(name, None)
+
+    def result_key(self, processor, named_module) -> str | None:
+        """Address a module result by everything ``process()`` reads.
+
+        The key covers the run identity, the module, its input weight and the
+        processor statistic (for GPTQ the Hessian), so a changed calibration
+        or an earlier change to the layer can never reuse a stale result.
+        """
+        if not self.store.config.module_results:
+            return None
+        statistic = processor.module_result_statistic(named_module)
+        if statistic is None:
+            return None
+        material = [
+            hashlib.sha256(_json(self.identity)).hexdigest(),
+            named_module.full_name,
+            _tensor_sha256(named_module.module.weight),
+            _tensor_sha256(statistic),
+        ]
+        return hashlib.sha256(_json(material)).hexdigest()
+
+    def load_result(self, key: str):
+        path = self.store.result_path(key)
+        return None if path is None else ContinuationCodec.load_file(path)
+
+    def save_result(self, key: str, state) -> None:
+        self.store.put_result(key, ContinuationCodec.dumps(state))
 
     def request_stop(self):
         self._stop_requested = True
@@ -140,26 +211,49 @@ class CheckpointExtension:
         if cursor != self.next_step + 1:
             raise CheckpointError("boundary does not follow the execution cursor")
         due = (
-            cursor - self._committed_cursor >= self.store.config.interval_layers
+            cursor - self._committed_cursor >= self.store.config.interval_steps
             or cursor == len(self.plan.steps)
             or self._stop_requested
         )
         if due:
             boundary.quiesce()
             emit_device_telemetry("checkpoint_capture_begin", cursor=cursor)
-            continuation, artifacts = self.adapter.capture()
-            continuation_ref = self.store.put(ContinuationCodec.dumps(continuation))
+            continuation, artifacts = (
+                self.adapter.capture(boundary.pending)
+                if self.subset_steps
+                else self.adapter.capture()
+            )
+            with self.store.stage() as staged:
+                shards = ContinuationCodec.dump_file(continuation, staged)
+                continuation_ref = self.store.put_file(staged)
+            # Spilled calibration shards are checkpoint-owned objects, so a
+            # resume never depends on a temporary spill directory surviving.
+            shard_refs = {}
+            for digest, source in shards:
+                # dump_file already hashed the shard; let put_file reuse a
+                # verified object without rewriting unchanged bytes (#7899).
+                stored = self.store.put_file(source, digest=digest)
+                if stored != digest:
+                    raise CheckpointError(
+                        "spilled calibration shard changed during checkpoint"
+                    )
+                shard_refs[f"__spill__/{digest}"] = digest
             artifact_refs = {
                 name: self.store.put_file(data)
                 if isinstance(data, Path)
                 else self.store.put(data)
                 for name, data in artifacts.items()
             }
+            # Listing the shards as artifacts makes them reachable for the
+            # store's garbage collection and integrity checks.
+            artifact_refs.update(shard_refs)
             self.store.commit(
                 identity=self.identity,
                 cursor=cursor,
                 continuation=continuation_ref,
                 artifacts=artifact_refs,
+                calibration_batch_size=self._calibration_batch_size,
+                adapter_calibration_batch_size=self._adapter_calibration_batch_size,
             )
             self._committed_cursor = cursor
             emit_device_telemetry(
@@ -177,6 +271,9 @@ class CheckpointExtension:
                     }
                 )
             try:
+                if self.store.config.module_results:
+                    # This commit holds every result the cache could serve.
+                    self.store.drop_results()
                 self.store.collect()
             except (OSError, CheckpointError):
                 # Publication already succeeded; retry cleanup later.

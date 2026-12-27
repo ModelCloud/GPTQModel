@@ -1,0 +1,82 @@
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# Copyright 2026 The LG AI Research and HuggingFace Inc. team. All rights reserved.
+#
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from huggingface_hub.dataclasses import strict
+
+from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
+
+from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
+from ..configuration_vision_geometry import AxialVisionConfig
+
+
+@auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
+@strict
+class Exaone4_5_VisionConfig(GroupedConfigMixin, AxialVisionConfig, ModelingConfig):
+    r"""
+    window_size (`int`, *optional*, defaults to 11):
+        Size of windows.
+    out_hidden_size (`int`, *optional*, defaults to 3584):
+        The output hidden size of the vision model.
+    fullatt_block_indexes (`int`, *optional*, defaults to `[7, 15, 23, 31]`):
+        Indices of layers with full attention
+    """
+
+    VisionWindowConfig = VisionWindowConfig
+    config_groups = {"attention_window": VisionWindowConfig}
+    model_type = "exaone4_5_vision"
+    base_config_key = "vision_config"
+    default_rope_type = "axial"
+    attribute_map = {"num_attention_heads": "num_heads", "num_hidden_layers": "depth"}
+
+    depth: int = 32
+    hidden_size: int = 3584
+    hidden_act: str = "silu"
+    intermediate_size: int = 3420
+    num_heads: int = 16
+    in_channels: int = 3
+    patch_size: int | list[int] | tuple[int, int] = 14
+    spatial_merge_size: int = 2
+    temporal_patch_size: int | list[int] | tuple[int, int] = 2
+    window_size: int = VisionWindowConfig.pixels
+    out_hidden_size: int = 3584
+    fullatt_block_indexes: list[int] | tuple[int, ...] = VisionWindowConfig.full_attention_layers
+    initializer_range: float = 0.02
+    rope_parameters: dict | None = None
+    num_key_value_heads: int = 8
+
+
+@auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
+@strict
+class Exaone4_5_Config(ModelingConfig):
+    model_type = "exaone4_5"
+    _subconfig_type_aliases = {"text_config": {"exaone4_5_text": "exaone4"}}
+    sub_configs_defaults = {
+        "vision_config": Exaone4_5_VisionConfig,
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="exaone4"),
+    }
+
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
+    image_token_id: int = 67
+    video_token_id: int = 68
+    tie_word_embeddings: bool = False
+
+
+
+__all__ = ["Exaone4_5_Config", "Exaone4_5_VisionConfig"]

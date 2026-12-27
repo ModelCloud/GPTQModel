@@ -155,6 +155,24 @@ the processor fallback *under* the override.
 * Precedence is `dynamic` override > processor fallback > config fallback, for
   GPTQ, MACaQ, QQQ and VPTQ.
 
+## Partial clip tiles
+
+`AWQProcessor._compute_best_clip` allocates its search workspace at the full
+tile geometry. A partial final tile reinterprets contiguous prefixes at its
+actual row count. The previous tail branch allocated a second workspace.
+A row slice across multiple candidates would leave gaps between candidates
+and break the quantizer's write-through reshape.
+
+```mermaid
+flowchart LR
+    A["Allocate one full clip workspace"] --> B{"Full output tile?"}
+    B -- "Yes" --> C["Use the workspace at full shape"]
+    B -- "No" --> D["Reinterpret contiguous prefixes"]
+    C --> E["Clamp, quantize, and score"]
+    D --> E
+```
+
+
 ## Validation
 
 Regression tests:
@@ -188,3 +206,59 @@ exercise the sizing helper with the issue's capture shape.
 Perplexity on the same 1B model (wikitext-2 test, 8 x 2048 chunks) keeps the
 expected ordering after the fix: FP 12.575, RTN 15.891, GPTQ 14.036, AWQ
 13.752. AWQ is 13.5% below RTN and 2.0% below GPTQ.
+
+## CUDA weight statistics
+
+For a large group of FP16 or BF16 projections on the same CUDA device,
+`weight_mean` processes contiguous slices of output rows. It normalizes the
+same weight groups in FP32, sums their channel values in FP64, and rounds only
+the completed mean to the source dtype. Row slicing works even with one
+weight group spanning the whole input row. CPU, mixed-device, and FP32
+statistics continue through the ordinary reduction.
+
+```mermaid
+flowchart LR
+    A["weight_mean"] --> B{"Large same-device CUDA group in FP16 or BF16?"}
+    B -- "Yes" --> C["Normalize an output-row tile in FP32"]
+    C --> D["Reduce into a channel vector in FP64"]
+    D --> E["Release tile and continue"]
+    E --> F["Divide and cast the completed mean"]
+    B -- "No" --> G["Reduce each full weight in FP32"]
+    G --> F
+```
+
+The old path reduced the full normalized matrix at once. A 4,096 × 4,096
+projection could allocate another 96 MiB of reduction workspace above its
+normalized matrix. Tiling limits the normal FP32 scratch to two million
+elements at a time, in addition to the backend's reduction workspace.
+
+## 3. Scale-search scratch allocation
+
+`activation_mean` takes magnitudes one chunk at a time and requests FP32
+accumulation from the reduction. A finite BF16 or FP32 sum that overflows
+still retries with FP64.
+
+`_compute_best_scale` keeps one pristine master per projection. The
+combined size of the masters determines whether they reside with the
+projection or on the host. Each candidate uses those weights and the
+final restore copies the masters directly back into their projections.
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Activation statistics | Widened a complete magnitude tile before reducing it | The reduction accumulates in FP32 |
+| Host master creation | Copied each weight on its device and then moved the copy to the host | Copies the master directly to the host |
+| Host-backed candidate or final restore | Allocated a fresh device tensor for the uploaded weight | Copies directly into the existing projection |
+
+```mermaid
+flowchart TD
+    A["_search_best_scale"] --> B["activation_mean reduces each magnitude chunk in FP32"]
+    B --> C["_compute_best_scale measures the master weight size"]
+    C --> D{"Master size exceeds budget?"}
+    D -- Yes --> E["Copy each master directly to the host"]
+    D -- No --> F["Copy each master on the projection device"]
+    E --> G["apply_scaled_weights copies into the projection and then multiplies"]
+    F --> H["apply_scaled_weights multiplies the master into the projection"]
+    G --> I["Quantize and score the candidate"]
+    H --> I
+    I --> J["restore_weights copies each master into its projection"]
+```

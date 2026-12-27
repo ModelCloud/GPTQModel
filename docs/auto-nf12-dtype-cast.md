@@ -9,9 +9,9 @@ supported BF16 matrix as NF12 and restores its exact BF16 values before the
 quantizer consumes it.
 
 ```python
-from gptqmodel import AutoDtypeCast, QuantizeConfig
+from gptqmodel import AutoDtypeCast, GPTQConfig
 
-config = QuantizeConfig(auto_dtype_cast=AutoDtypeCast.AUTO_NF12)
+config = GPTQConfig(auto_dtype_cast=AutoDtypeCast.AUTO_NF12)
 ```
 
 `AutoDtypeCast.OFF` keeps the existing dense source representation.
@@ -197,7 +197,7 @@ executes the same forward behavior as the original source.
 | Quantizer input | The dense module was already present. | Exact source dtype and bits are restored before `process()`. |
 | Native floatx source | Native or decoded path selected by `AutoModuleDecoderConfig`. | Native execution remains; decoded BF16 is eligible for NF12. |
 | FP16 source | Stayed dense. | Stays dense unless the BF16 round trip is bit exact. |
-| Row-major embedding layout | Assumed from compute capability; the first cast attempted a JIT build and could raise `_MissingBuildTools`. | Probed with `gptqmodel_nf12.available()`; an unavailable extension keeps the generic packed layout. |
+| Row-major embedding layout | Assumed from compute capability; the first cast attempted a JIT build and could raise `_MissingBuildTools`. | Probed with `gptqmodel_nfx.nf12.available()`; an unavailable extension keeps the generic packed layout. |
 
 ## Failure and ambiguity path
 
@@ -234,6 +234,30 @@ context for the rest of the process.
 
 Valid IDs always select the exact decoded BF16 row, including signed zero and
 subnormal escapes.
+
+## Canonical CPU embedding lookup
+
+`AutoNF12Embedding.forward` gathers the canonical 16-row NF12 tiles needed
+by a narrow eager CPU lookup. The selected tiles keep their global escape
+indices and use the existing codec. Duplicate IDs share decoded tiles.
+The output returns to the query shape and uses the requested dtype. Invalid
+IDs yield positive zero rows.
+
+```mermaid
+flowchart LR
+    A["AutoNF12Embedding.forward"] --> B{"Narrow eager CPU lookup?"}
+    B -->|"Yes"| C["_gather_cpu_tiles"]
+    C --> D["Gather canonical tiles and decode with global escapes"]
+    D --> E["Select rows and mask invalid IDs"]
+    B -->|"Wide or compiled CPU lookup"| F["Decode canonical table then gather"]
+```
+
+| Canonical CPU path | Previous | Current |
+| --- | --- | --- |
+| Narrow eager lookup | Decode the whole table | Decode only the selected tiles |
+| Broad lookup or compiled execution | Decode the whole table | Decode the whole table |
+
+The checkpoint stays in the canonical packed layout between calls.
 
 ## Measured validation
 

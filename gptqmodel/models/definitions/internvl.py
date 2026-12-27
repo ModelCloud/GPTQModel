@@ -7,19 +7,13 @@ from types import SimpleNamespace
 from typing import Any, Dict
 
 import torch
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
 
-from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from gptqmodel.models.ports.runtime import ProcessorMixin
+
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
+from ..local import LocalModelLoader
 from .qwen2 import Qwen2QModel
 
 
@@ -31,7 +25,7 @@ class InternVLQModel(BaseQModel):
     # InternVL checkpoints keep the text model under ``language_model.model``
     # while the Transformers runtime exposes it as ``model.language_model``.
     # The generic conversion registry only removes the outer prefix, leaving
-    # the extra ``model`` segment unresolved for LazyTurtle materialization.
+    # the extra ``model`` segment unresolved for CheckpointSource materialization.
     HF_CONVERSION_MAP_REVERSED = (
         SimpleNamespace(
             source_patterns=[r"^lm_head"],
@@ -55,8 +49,14 @@ class InternVLQModel(BaseQModel):
         ),
     )
 
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
     require_load_processor = True
+    conversation_calibration = True
     support_batch_quantize = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
@@ -72,87 +72,25 @@ class InternVLQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(core_model.multi_modal_projector, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            for module in (
-                language_model.embed_tokens,
-                language_model.norm,
-                language_model.rotary_emb,
-            ):
-                offload_to_disk(
-                    model=language_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            for module in (core_model.vision_tower, core_model.multi_modal_projector):
-                offload_to_disk(
-                    model=core_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
-        core_model.multi_modal_projector = move_to(core_model.multi_modal_projector, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
+    calibration_device_modules = (
+        "model.language_model.token_embedding",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
 
     def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path, trust_remote_code=False)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(
-            conversations,
-            batch_size,
-            process_func=self.preprocess_dataset,
-        ):
-            calib_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
+        return self.__dict__.get("processor") or type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
         )
 
     def move_input_capture_example(

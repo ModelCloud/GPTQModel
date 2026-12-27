@@ -1,0 +1,777 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""The checkpoint-conversion seam keeps modeling code off framework imports."""
+
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+import transformers.conversion_mapping as framework_conversion
+import transformers.core_model_loading as framework_core
+from torch import nn
+
+from gptqmodel.models.ports import runtime
+from gptqmodel.models.ports.runtime import (
+    checkpoint,
+    checkpoint_engine,
+    conversion_mapping,
+    conversion_ops,
+    conversion_utils,
+)
+
+
+_OWNED_OPERATIONS = (
+    "Chunk",
+    "Concatenate",
+    "ConversionOps",
+    "ErnieFuseAndSplitTextVisionExperts",
+    "ErnieSplitAndDecoupleTextVisionExperts",
+    "Inkling2LoopDequantizeExperts",
+    "Inkling2LoopMergeMessageQueries",
+    "Inkling2UnpadVocab",
+    "Interleave",
+    "MergeModulelist",
+    "PermuteForRope",
+    "Split",
+    "Transpose",
+)
+
+_OWNED_TRANSFORMS = (
+    "GroupWeightRename",
+    "Inkling2IndexOffsetWeightRename",
+    "LayerPairCollapse",
+    "PrefixChange",
+    "WeightConverter",
+    "WeightRenaming",
+)
+
+_OWNED_MAPPING_NAMES = (
+    "get_checkpoint_conversion_mapping",
+    "register_checkpoint_conversion_mapping",
+)
+
+_OWNED_HELPERS = (
+    "apply_converters",
+    "apply_renamings",
+    "build_glob_alternation",
+    "dot_natural_key",
+)
+
+# Molmo3's package port uses canonical vocabulary names, so its conversion
+# table intentionally diverges from Transformers' legacy spellings.
+_CANONICAL_VOCABULARY_MAPPINGS = frozenset({"molmo3", "Molmo3VisionModel", "Molmo3TextModel"})
+
+
+def test_checkpoint_seam_owns_conversion_operations():
+    for name in _OWNED_OPERATIONS:
+        assert hasattr(checkpoint, name), name
+        assert hasattr(runtime, name), name
+        assert getattr(checkpoint, name) is getattr(conversion_ops, name), name
+        assert getattr(runtime, name) is getattr(conversion_ops, name), name
+        assert getattr(framework_core, name) is not getattr(conversion_ops, name), name
+
+
+def test_checkpoint_seam_owns_conversion_mapping():
+    for name in _OWNED_MAPPING_NAMES:
+        assert hasattr(checkpoint, name), name
+        assert hasattr(runtime, name), name
+        owned_object = getattr(conversion_mapping, name)
+        assert getattr(checkpoint, name) is owned_object, name
+        assert getattr(runtime, name) is owned_object, name
+        assert getattr(framework_conversion, name) is not owned_object, name
+    assert checkpoint.USER_REGISTERED_MAPPINGS is conversion_mapping.USER_REGISTERED_MAPPINGS
+    assert framework_conversion.USER_REGISTERED_MAPPINGS is not conversion_mapping.USER_REGISTERED_MAPPINGS
+
+
+def test_owned_conversion_mapping_matches_framework_table():
+    owned = conversion_mapping._build_checkpoint_conversion_mapping()
+    framework = framework_conversion._build_checkpoint_conversion_mapping()
+    assert set(owned) == set(framework)
+
+    def signature(transform):
+        return (
+            type(transform).__name__,
+            list(transform.source_patterns),
+            list(transform.target_patterns),
+            [type(op).__name__ for op in getattr(transform, "operations", ())],
+        )
+
+    for model_type, transforms in owned.items():
+        if model_type in _CANONICAL_VOCABULARY_MAPPINGS:
+            continue
+        assert [signature(t) for t in transforms] == [signature(t) for t in framework[model_type]], model_type
+
+
+def test_checkpoint_seam_owns_transform_classes_and_engine():
+    for name in _OWNED_TRANSFORMS:
+        assert hasattr(checkpoint, name), name
+        assert hasattr(runtime, name), name
+        assert getattr(checkpoint, name) is getattr(checkpoint_engine, name), name
+        assert getattr(framework_core, name) is not getattr(checkpoint_engine, name), name
+
+    engine = checkpoint.convert_and_load_state_dict_in_model
+    assert engine is checkpoint_engine.convert_and_load_state_dict_in_model
+    assert framework_core.convert_and_load_state_dict_in_model is not engine
+
+
+def test_checkpoint_transform_helpers_classify_owned_and_framework_transforms():
+    for module in (checkpoint, framework_core):
+        renaming = module.WeightRenaming("^old\\.", "new.")
+        prefix_change = module.PrefixChange(prefix_to_add="base_model.")
+        converter = module.WeightConverter(
+            "packed.weight",
+            "target.weight",
+            operations=[module.Transpose(dim0=0, dim1=1)],
+        )
+        assert checkpoint.is_weight_renaming(renaming)
+        assert not checkpoint.is_weight_converter(renaming)
+        assert not checkpoint.is_prefix_change(renaming)
+        assert checkpoint.is_weight_renaming(prefix_change)
+        assert checkpoint.is_prefix_change(prefix_change)
+        assert checkpoint.is_weight_converter(converter)
+        assert not checkpoint.is_weight_renaming(converter)
+        assert not checkpoint.is_prefix_change(converter)
+
+
+_FRAMEWORK_CHECKPOINT_IMPORT_ALLOWLIST = {}
+
+
+def _framework_checkpoint_imports(path):
+    """Yield framework checkpoint conversion module names imported by ``path``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in (
+                    "transformers.core_model_loading",
+                    "transformers.conversion_mapping",
+                ):
+                    yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module in (
+                "transformers.core_model_loading",
+                "transformers.conversion_mapping",
+            ):
+                yield node.lineno, node.module
+            elif node.module == "transformers":
+                for alias in node.names:
+                    if alias.name in ("core_model_loading", "conversion_mapping"):
+                        yield node.lineno, f"transformers.{alias.name}"
+
+
+def test_runtime_checkpoint_modules_do_not_import_the_framework_engine():
+    runtime_dir = Path("gptqmodel/models/ports/runtime")
+    offenders = []
+    allowed = set()
+    for path in sorted(runtime_dir.glob("*.py")):
+        relative = path.relative_to(runtime_dir).as_posix()
+        for lineno, module in _framework_checkpoint_imports(path):
+            key = (relative, module)
+            if key in _FRAMEWORK_CHECKPOINT_IMPORT_ALLOWLIST:
+                allowed.add(key)
+                continue
+            offenders.append(f"{path}:{lineno} {module}")
+    assert offenders == []
+    stale = sorted(
+        f"{path} {module}"
+        for path, module in _FRAMEWORK_CHECKPOINT_IMPORT_ALLOWLIST
+        if (path, module) not in allowed
+    )
+    assert stale == [], f"Remove stale checkpoint import allowlist entries: {stale}"
+
+
+def test_checkpoint_seam_owns_conversion_helpers():
+    for name in _OWNED_HELPERS:
+        assert hasattr(checkpoint, name), name
+        assert getattr(checkpoint, name) is getattr(conversion_utils, name), name
+        assert getattr(framework_core, name) is not getattr(conversion_utils, name), name
+    assert runtime.apply_renamings is conversion_utils.apply_renamings
+    assert runtime.build_glob_alternation is conversion_utils.build_glob_alternation
+
+
+def test_owned_apply_renamings_and_converters_match_framework_objects():
+    rename = framework_core.WeightRenaming(r"^old\.(.*)", r"new.\1")
+    converter = framework_core.WeightConverter(
+        "source.weight",
+        "target.weight",
+        operations=[checkpoint.Transpose(dim0=0, dim1=1)],
+    )
+
+    key = "old.model.weight"
+    assert checkpoint.apply_renamings(key, [rename]) == framework_core.apply_renamings(key, [rename])
+
+    key = "source.weight"
+    assert checkpoint.apply_converters(key, [converter]) == framework_core.apply_converters(key, [converter])
+    assert checkpoint.apply_converters("other.weight", [converter]) == ("other.weight", None)
+
+
+def test_owned_build_glob_alternation_accepts_transforms_and_strings():
+    rename = framework_core.WeightRenaming(r"^old\.", "new.")
+    alternation, sources, targets = checkpoint.build_glob_alternation([rename, "literal.*.weight"])
+    assert alternation.search("old.layer.weight") is not None
+    assert alternation.search("literal.layer.weight") is not None
+    assert set(sources.values()) == {r"^old\.", "literal.*.weight"}
+    assert set(targets.values()) == {"new.", "literal.*.weight"}
+
+
+def test_owned_dot_natural_key_orders_numeric_parts():
+    names = ["layers.10.mlp.weight", "layers.2.mlp.weight", "layers.1.mlp.weight"]
+    assert sorted(names, key=checkpoint.dot_natural_key) == [
+        "layers.1.mlp.weight",
+        "layers.2.mlp.weight",
+        "layers.10.mlp.weight",
+    ]
+
+
+def test_owned_weight_renaming_and_prefix_change_match_framework():
+    source = "model.layers.0.self_attn.q_proj.weight"
+    for ours, theirs in (
+        (
+            checkpoint.WeightRenaming(r"\.q_proj\.", ".q."),
+            framework_core.WeightRenaming(r"\.q_proj\.", ".q."),
+        ),
+        (
+            checkpoint.PrefixChange(prefix_to_remove="base_model."),
+            framework_core.PrefixChange(prefix_to_remove="base_model."),
+        ),
+        (
+            checkpoint.PrefixChange(prefix_to_add="base_model."),
+            framework_core.PrefixChange(prefix_to_add="base_model."),
+        ),
+    ):
+        assert ours.rename_source_key(source) == theirs.rename_source_key(source)
+        assert ours.reverse_transform().rename_source_key(ours.rename_source_key(source)[0]) == (
+            theirs.reverse_transform().rename_source_key(theirs.rename_source_key(source)[0])
+        )
+
+
+def test_owned_weight_converter_matches_framework():
+    tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    for op_cls, framework_op_cls in (
+        (checkpoint.Chunk, framework_core.Chunk),
+        (checkpoint.Transpose, framework_core.Transpose),
+    ):
+        kwargs = {"dim": 0} if op_cls is checkpoint.Chunk else {"dim0": 0, "dim1": 1}
+        ours = checkpoint.WeightConverter(
+            "packed.weight",
+            ["first.weight", "second.weight"] if op_cls is checkpoint.Chunk else "transposed.weight",
+            operations=[op_cls(**kwargs)],
+        )
+        theirs = framework_core.WeightConverter(
+            "packed.weight",
+            ["first.weight", "second.weight"] if framework_op_cls is framework_core.Chunk else "transposed.weight",
+            operations=[framework_op_cls(**kwargs)],
+        )
+        ours.add_tensor("first.weight", "packed.weight", "packed.weight", tensor)
+        theirs.add_tensor("first.weight", "packed.weight", "packed.weight", tensor)
+        ours_out = ours.convert("packed.weight")
+        theirs_out = theirs.convert("packed.weight")
+        assert ours_out.keys() == theirs_out.keys()
+        for key in ours_out:
+            assert torch.equal(ours_out[key], theirs_out[key])
+
+
+def _engine_model():
+    class Model(nn.Module):
+        base_model_prefix = ""
+
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace()
+            self.first = nn.Parameter(torch.zeros(2, 2))
+            self.second = nn.Parameter(torch.zeros(2, 2))
+
+    return Model()
+
+
+def _engine_load_config(weight_mapping):
+    return SimpleNamespace(
+        device_map=None,
+        hf_quantizer=None,
+        dtype=torch.float32,
+        disk_offload_folder=None,
+        offload_buffers=False,
+        dtype_plan={},
+        weight_mapping=weight_mapping,
+    )
+
+
+def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
+    tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    state_dict = {
+        "old.first": tensor[:2],
+        "old.second": tensor[2:],
+    }
+
+    ours_model, theirs_model = _engine_model(), _engine_model()
+    ours_mapping = [
+        checkpoint.WeightRenaming(r"^old\.", ""),
+    ]
+    theirs_mapping = [
+        framework_core.WeightRenaming(r"^old\.", ""),
+    ]
+    ours_info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        ours_model, state_dict, _engine_load_config(ours_mapping)
+    )
+    theirs_info, _ = framework_core.convert_and_load_state_dict_in_model(
+        theirs_model, state_dict, _engine_load_config(theirs_mapping)
+    )
+    assert ours_info.missing_keys == theirs_info.missing_keys == set()
+    assert ours_info.unexpected_keys == theirs_info.unexpected_keys == set()
+    for name in ("first", "second"):
+        assert torch.equal(getattr(ours_model, name), getattr(theirs_model, name))
+
+    packed_model, packed_reference = _engine_model(), _engine_model()
+    packed_state = {"packed.weight": tensor}
+    ours_info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        packed_model,
+        packed_state,
+        _engine_load_config(
+            [
+                checkpoint.WeightConverter(
+                    "packed.weight",
+                    ["first", "second"],
+                    operations=[checkpoint.Chunk(dim=0)],
+                )
+            ]
+        ),
+    )
+    theirs_info, _ = framework_core.convert_and_load_state_dict_in_model(
+        packed_reference,
+        packed_state,
+        _engine_load_config(
+            [
+                framework_core.WeightConverter(
+                    "packed.weight",
+                    ["first", "second"],
+                    operations=[framework_core.Chunk(dim=0)],
+                )
+            ]
+        ),
+    )
+    assert ours_info.missing_keys == theirs_info.missing_keys == set()
+    assert ours_info.unexpected_keys == theirs_info.unexpected_keys == set()
+    for name in ("first", "second"):
+        assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
+
+
+def test_owned_conversion_engine_accepts_framework_transforms():
+    tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    model = _engine_model()
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        model,
+        {"old.first": tensor[:2], "old.second": tensor[2:]},
+        _engine_load_config([framework_core.WeightRenaming(r"^old\.", "")]),
+    )
+    assert info.missing_keys == set()
+    assert info.unexpected_keys == set()
+    assert torch.equal(model.first, tensor[:2])
+    assert torch.equal(model.second, tensor[2:])
+
+    model = _engine_model()
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        model,
+        {"packed.weight": tensor},
+        _engine_load_config(
+            [
+                framework_core.WeightConverter(
+                    "packed.weight",
+                    ["first", "second"],
+                    operations=[framework_core.Chunk(dim=0)],
+                )
+            ]
+        ),
+    )
+    assert info.missing_keys == set()
+    assert info.unexpected_keys == set()
+    assert torch.equal(model.first, tensor[:2])
+    assert torch.equal(model.second, tensor[2:])
+
+
+def test_revert_weight_conversion_handles_mixed_framework_and_owned_renamings():
+    from gptqmodel.models.ports.runtime import checkpoint_io
+
+    model = SimpleNamespace(
+        config=SimpleNamespace(),
+        _weight_conversions=[
+            framework_core.WeightRenaming(r"^old\.", "new."),
+            checkpoint.WeightRenaming(r"^new\.", "final."),
+        ],
+    )
+    tensor = torch.arange(4)
+    restored = checkpoint_io.revert_weight_conversion(model, {"final.weight": tensor})
+    assert set(restored) == {"old.weight"}
+    assert torch.equal(restored["old.weight"], tensor)
+
+
+def test_modeling_code_imports_checkpoint_conversions_from_the_runtime():
+    offenders = []
+    seam = Path("gptqmodel/models/ports/runtime/checkpoint.py").resolve()
+    for root in ("gptqmodel/models", "gptqmodel/utils"):
+        for path in sorted(Path(root).rglob("*.py")):
+            if path.resolve() == seam:
+                continue
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ImportFrom) or node.module is None:
+                    continue
+                if node.module in ("transformers.core_model_loading", "transformers.conversion_mapping"):
+                    offenders.append(f"{path}:{node.lineno} {node.module}")
+    assert offenders == []
+
+
+def test_chunk_and_concatenate_round_trip():
+    tensor = torch.arange(12).reshape(6, 2)
+    chunked = checkpoint.Chunk(dim=0).convert(
+        {"source.weight": tensor},
+        ["source.weight"],
+        ["target.0.weight", "target.1.weight"],
+    )
+    assert [tuple(value.shape) for value in chunked.values()] == [(3, 2), (3, 2)]
+    restored = checkpoint.Concatenate(dim=0).convert(
+        {name: [value] for name, value in chunked.items()},
+        ["target.0.weight", "target.1.weight"],
+        ["source.weight"],
+    )
+    assert torch.equal(restored["source.weight"], tensor)
+
+
+def test_chunk_reads_num_shards_from_text_config():
+    class Config:
+        num_shards = 2
+
+        def get_text_config(self):
+            return self
+
+    tensor = torch.arange(8)
+    chunked = checkpoint.Chunk(dim=0, num_shards_attribute="num_shards").convert(
+        {"source.weight": tensor},
+        ["source.weight"],
+        ["target.*.weight"],
+        config=Config(),
+    )
+    assert list(chunked) == ["target.0.weight", "target.1.weight"]
+    assert torch.equal(chunked["target.0.weight"], tensor[:4])
+    assert torch.equal(chunked["target.1.weight"], tensor[4:])
+
+
+def test_interleave_round_trip():
+    tensor = torch.arange(24).reshape(2, 6, 2)
+    interleaved = checkpoint.Interleave(dim=1).convert(
+        {"source.weight": tensor},
+        ["source.weight"],
+        ["target.weight"],
+    )["target.weight"]
+    restored = checkpoint.Interleave(dim=1, inverse=True).convert(
+        {"target.weight": interleaved},
+        ["target.weight"],
+        ["source.weight"],
+    )["source.weight"]
+    assert torch.equal(restored, tensor)
+
+
+def test_merge_modulelist_and_split_modulelist_round_trip():
+    tensors = [torch.arange(4).reshape(2, 2), torch.arange(4, 8).reshape(2, 2)]
+    merged = checkpoint.MergeModulelist(dim=0).convert(
+        {"source.*.weight": tensors},
+        ["source.*.weight"],
+        ["target.weight"],
+    )["target.weight"]
+    assert torch.equal(merged, torch.stack(tensors, dim=0))
+
+    split_op = checkpoint.MergeModulelist(dim=0).reverse_op
+    split = split_op.convert(
+        {"target.weight": merged},
+        ["target.weight"],
+        ["source.*.weight"],
+    )
+    assert list(split) == ["source.0.weight", "source.1.weight"]
+    for index, tensor in enumerate(tensors):
+        assert torch.equal(split[f"source.{index}.weight"], tensor)
+
+
+def test_split_uses_target_parameter_shapes():
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = nn.Linear(3, 2, bias=False)
+            self.second = nn.Linear(3, 4, bias=False)
+
+    tensor = torch.arange(18, dtype=torch.float32).reshape(6, 3)
+    split = checkpoint.Split(dim=0).convert(
+        {"source.weight": tensor},
+        ["source.weight"],
+        ["first.weight", "second.weight"],
+        full_layer_name="first.weight",
+        model=Model(),
+    )
+    assert torch.equal(split["first.weight"], tensor[:2])
+    assert torch.equal(split["second.weight"], tensor[2:])
+
+
+def test_transpose_round_trip_and_check_dims():
+    tensor = torch.arange(6).reshape(2, 3)
+    transposed = checkpoint.Transpose(dim0=0, dim1=1).convert(
+        {"source.weight": tensor},
+        ["source.weight"],
+        ["target.weight"],
+    )["target.weight"]
+    assert tuple(transposed.shape) == (3, 2)
+    restored = checkpoint.Transpose(dim0=1, dim1=0).convert(
+        {"target.weight": transposed},
+        ["target.weight"],
+        ["source.weight"],
+    )["source.weight"]
+    assert torch.equal(restored, tensor)
+
+    class Model(nn.Module):
+        def __init__(self, shape):
+            super().__init__()
+            self.weight = nn.Parameter(torch.empty(shape))
+
+    checked = checkpoint.Transpose(dim0=0, dim1=1, check_dims=True).convert(
+        {"source.weight": tensor},
+        ["source.weight"],
+        ["weight"],
+        full_layer_name="weight",
+        model=Model(tensor.shape),
+    )["weight"]
+    assert checked is tensor
+
+
+def test_framework_converter_accepts_owned_operations():
+    converter = framework_core.WeightConverter(
+        "source.weight",
+        ["target.0.weight", "target.1.weight"],
+        operations=[checkpoint.Chunk(dim=0)],
+    )
+    converter.collected_tensors["source.weight"].append(lambda: torch.arange(8).reshape(4, 2))
+    converted = converter.convert("source.weight")
+    assert set(converted) == {"target.0.weight", "target.1.weight"}
+
+    reverse = converter.reverse_transform()
+    assert isinstance(reverse.operations[0], checkpoint.Concatenate)
+
+
+def test_owned_operation_reverse_is_owned():
+    operations = (
+        checkpoint.Chunk(dim=0),
+        checkpoint.Concatenate(dim=0),
+        checkpoint.Interleave(dim=0),
+        checkpoint.MergeModulelist(dim=0),
+        checkpoint.Split(dim=0),
+        checkpoint.Transpose(dim0=0, dim1=1),
+    )
+    for operation in operations:
+        assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
+
+
+def _assert_nested_close(left, right):
+    if isinstance(left, dict):
+        assert set(left) == set(right)
+        for key in left:
+            _assert_nested_close(left[key], right[key])
+    elif isinstance(left, (list, tuple)):
+        assert len(left) == len(right)
+        for a, b in zip(left, right):
+            _assert_nested_close(a, b)
+    else:
+        assert torch.equal(left, right)
+
+
+def test_owned_permute_for_rope_matches_framework():
+    config = SimpleNamespace(num_attention_heads=2)
+    config.vision_config = SimpleNamespace(num_attention_heads=1)
+    tensor_2d = torch.arange(24, dtype=torch.float32).reshape(8, 3)
+    tensor_1d = torch.arange(8, dtype=torch.float32)
+    for inverse in (False, True):
+        for subconfig_key in (None, "vision_config"):
+            for tensor in (tensor_2d, tensor_1d):
+                ours = checkpoint.PermuteForRope(subconfig_key=subconfig_key, inverse=inverse)
+                theirs = framework_core.PermuteForRope(subconfig_key=subconfig_key, inverse=inverse)
+                _assert_nested_close(
+                    ours.convert({"q.weight": tensor}, ["q.weight"], ["q.weight"], config=config),
+                    theirs.convert({"q.weight": tensor}, ["q.weight"], ["q.weight"], config=config),
+                )
+                assert type(ours.reverse_op) is checkpoint.PermuteForRope
+                assert ours.reverse_op.inverse is (not inverse)
+
+    ours = checkpoint.PermuteForRope(permute_layer_names=["q_proj"])
+    theirs = framework_core.PermuteForRope(permute_layer_names=["q_proj"])
+    for name in ("q_proj.weight", "k_proj.weight"):
+        _assert_nested_close(
+            ours.convert({name: tensor_2d}, [name], [name], config=config),
+            theirs.convert({name: tensor_2d}, [name], [name], config=config),
+        )
+
+
+def test_owned_ernie_expert_fusion_matches_framework():
+    tensors = {
+        "experts.*.gate.weight": [torch.arange(4, dtype=torch.float32).reshape(2, 2) + i for i in range(4)],
+        "experts.*.up.weight": [torch.arange(4, dtype=torch.float32).reshape(2, 2) + 10 + i for i in range(4)],
+    }
+    source_patterns = ["experts.*.gate.weight", "experts.*.up.weight"]
+    target_patterns = ["text.weight", "vision.weight"]
+    ours = checkpoint.ErnieFuseAndSplitTextVisionExperts(stack_dim=0, concat_dim=1)
+    theirs = framework_core.ErnieFuseAndSplitTextVisionExperts(stack_dim=0, concat_dim=1)
+    fused_ours = ours.convert(tensors, source_patterns, target_patterns, config=None)
+    fused_theirs = theirs.convert(tensors, source_patterns, target_patterns, config=None)
+    _assert_nested_close(fused_ours, fused_theirs)
+
+    split_ours = ours.reverse_op
+    split_theirs = theirs.reverse_op
+    assert isinstance(split_ours, checkpoint.ErnieSplitAndDecoupleTextVisionExperts)
+    decoded_ours = split_ours.convert(
+        {name: [value] for name, value in fused_ours.items()}, target_patterns, source_patterns, config=None
+    )
+    decoded_theirs = split_theirs.convert(
+        {name: [value] for name, value in fused_theirs.items()}, target_patterns, source_patterns, config=None
+    )
+    _assert_nested_close(decoded_ours, decoded_theirs)
+    assert set(decoded_ours) == {
+        f"{pattern.replace('*', str(index))}"
+        for pattern in tensors
+        for index in range(len(tensors[pattern]))
+    }
+    for pattern, values in tensors.items():
+        for index, value in enumerate(values):
+            assert torch.equal(decoded_ours[f"{pattern.replace('*', str(index))}"], value)
+
+
+def _dequantize_inputs():
+    torch.manual_seed(0)
+    # MXFP8 layout: weight [E, rows, cols], scale [E, rows, cols // 32]
+    mx_weight = torch.randn(2, 2, 32, dtype=torch.float32)
+    mx_scale = torch.randint(120, 130, (2, 2, 1), dtype=torch.uint8)
+    # NVFP4 layout: weight [E, rows, cols // 2], scale [E, rows, cols // 16]
+    nv_weight = torch.randint(0, 255, (2, 2, 16), dtype=torch.uint8)
+    nv_scale = torch.rand(2, 2, 2, dtype=torch.float32)
+    nv_amax = torch.tensor([1.0, 2.0], dtype=torch.float32)
+    nv_denom = torch.tensor([448.0, 448.0], dtype=torch.float32)
+    return mx_weight, mx_scale, nv_weight, nv_scale, nv_amax, nv_denom
+
+
+def test_owned_inkling2_dequantize_experts_matches_framework():
+    mx_weight, mx_scale, nv_weight, nv_scale, nv_amax, nv_denom = _dequantize_inputs()
+    model = nn.Module()
+    model.weight = nn.Parameter(torch.zeros(1, dtype=torch.float32))
+
+    for source_patterns, input_dict in (
+        (["w", "s", "amax", "denom"], {"w": [mx_weight], "s": [mx_scale]}),
+        (["w", "s", "amax", "denom"], {"w": [nv_weight], "s": [nv_scale], "amax": [nv_amax], "denom": [nv_denom]}),
+    ):
+        ours = checkpoint.Inkling2LoopDequantizeExperts().convert(
+            input_dict, source_patterns, ["out"], model=model, full_layer_name="weight"
+        )
+        theirs = framework_core.Inkling2LoopDequantizeExperts().convert(
+            input_dict, source_patterns, ["out"], model=model, full_layer_name="weight"
+        )
+        _assert_nested_close(ours, theirs)
+
+    # Single-tensor pass-through
+    passthrough = {"w": [torch.arange(3, dtype=torch.float32)]}
+    assert torch.equal(
+        checkpoint.Inkling2LoopDequantizeExperts().convert(passthrough, ["w"], ["out"])["out"],
+        framework_core.Inkling2LoopDequantizeExperts().convert(passthrough, ["w"], ["out"])["out"],
+    )
+
+
+def test_owned_inkling2_message_queries_match_framework():
+    torch.manual_seed(1)
+    queries = torch.randn(4, 8)
+    kv_queries = torch.randn(4, 8)
+    ours = checkpoint.Inkling2LoopMergeMessageQueries()
+    theirs = framework_core.Inkling2LoopMergeMessageQueries()
+    ours_out = ours.convert({"q": [queries], "kv": [kv_queries]}, ["q", "kv"], ["merged"])
+    theirs_out = theirs.convert({"q": [queries], "kv": [kv_queries]}, ["q", "kv"], ["merged"])
+    _assert_nested_close(ours_out, theirs_out)
+
+    inverse_input = {"merged": [ours_out["merged"]]}
+    _assert_nested_close(
+        ours.reverse_op.convert(inverse_input, ["merged"], ["q", "kv"]),
+        theirs.reverse_op.convert(inverse_input, ["merged"], ["q", "kv"]),
+    )
+
+
+def test_owned_inkling2_unpad_vocab_matches_framework():
+    text_config = SimpleNamespace(vocab_size=8, unpadded_vocab_size=5)
+    config = SimpleNamespace(get_text_config=lambda: text_config)
+    model = nn.Module()
+    model.weight = nn.Parameter(torch.zeros(8, 3, dtype=torch.float16))
+
+    padded = torch.arange(24, dtype=torch.float32).reshape(8, 3)
+    ours = checkpoint.Inkling2UnpadVocab()
+    theirs = framework_core.Inkling2UnpadVocab()
+    ours_out = ours.convert({"w": [padded]}, ["w"], ["w"], config=config, model=model, full_layer_name="weight")
+    theirs_out = theirs.convert({"w": [padded]}, ["w"], ["w"], config=config, model=model, full_layer_name="weight")
+    _assert_nested_close(ours_out, theirs_out)
+
+    unpadded = ours_out["w"]
+    _assert_nested_close(
+        ours.reverse_op.convert({"w": [unpadded]}, ["w"], ["w"], config=config),
+        theirs.reverse_op.convert({"w": [unpadded]}, ["w"], ["w"], config=config),
+    )
+
+
+def test_owned_group_weight_rename_matches_framework():
+    source = [r"^norm0\.", r"^norm1\."]
+    target = ["norm1.", "norm2."]
+    ours = checkpoint.GroupWeightRename(source, target)
+    theirs = framework_core.GroupWeightRename(source, target)
+    for key in ("norm0.weight", "norm1.weight", "norm2.weight", "other.weight"):
+        assert ours.rename_source_key(key) == theirs.rename_source_key(key)
+
+    # A fresh pair loading an already-converted checkpoint must skip dependent renames.
+    ours_fresh = checkpoint.GroupWeightRename(source, target)
+    theirs_fresh = framework_core.GroupWeightRename(source, target)
+    assert ours_fresh.rename_source_key("norm1.weight") == theirs_fresh.rename_source_key("norm1.weight")
+
+    assert ours.reverse_transform().rename_source_key("norm2.weight") == (
+        theirs.reverse_transform().rename_source_key("norm2.weight")
+    )
+
+
+def test_owned_inkling2_index_offset_rename_matches_framework():
+    for offset in (1, -1):
+        ours = checkpoint.Inkling2IndexOffsetWeightRename(
+            r"^attn_queries\.(\d+)\.", r"layers.\1.attn_queries.", offset=offset
+        )
+        theirs = framework_core.Inkling2IndexOffsetWeightRename(
+            r"^attn_queries\.(\d+)\.", r"layers.\1.attn_queries.", offset=offset
+        )
+        for key in ("attn_queries.0.weight", "attn_queries.3.bias", "layers.1.attn_queries.weight"):
+            assert ours.rename_source_key(key) == theirs.rename_source_key(key)
+        reverse_ours = ours.reverse_transform()
+        reverse_theirs = theirs.reverse_transform()
+        assert isinstance(reverse_ours, checkpoint.Inkling2IndexOffsetWeightRename)
+        assert reverse_ours.offset == -offset
+        key = "layers.1.attn_queries.weight"
+        assert reverse_ours.rename_source_key(key) == reverse_theirs.rename_source_key(key)
+
+
+def test_owned_layer_pair_collapse_matches_framework():
+    ours = checkpoint.LayerPairCollapse()
+    theirs = framework_core.LayerPairCollapse()
+    for key in (
+        "layers.3.mixer.q_proj.weight",
+        "layers.4.mixer.up_proj.weight",
+        "layers.1.mlp_alpha",
+        "layers.2.attn_alpha",
+        "layers.0.self_attn.q_proj.weight",
+    ):
+        assert ours.rename_source_key(key) == theirs.rename_source_key(key)
+    assert ours.reverse_transform() is ours
+
+
+def test_owned_special_operations_reverse_is_owned():
+    for operation in (
+        checkpoint.PermuteForRope(),
+        checkpoint.ErnieFuseAndSplitTextVisionExperts(),
+        checkpoint.ErnieSplitAndDecoupleTextVisionExperts(),
+        checkpoint.Inkling2LoopDequantizeExperts(),
+        checkpoint.Inkling2LoopMergeMessageQueries(),
+        checkpoint.Inkling2UnpadVocab(),
+    ):
+        assert isinstance(operation, checkpoint.ConversionOps)
+        assert isinstance(operation.reverse_op, checkpoint.ConversionOps)

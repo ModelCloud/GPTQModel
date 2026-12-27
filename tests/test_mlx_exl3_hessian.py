@@ -300,3 +300,23 @@ def test_exl3_finalize_hessian_rejects_invalid_inputs():
         invalid[3, 3] = value
         with pytest.raises(ValueError, match="finite"):
             exl3_finalize_hessian_mlx(mx.array(invalid), signs, sample_count=1)
+
+
+def test_projection_scale_congruence_matches_direct_activation_transform():
+    rng = np.random.default_rng(413)
+    x = rng.normal(size=(256, 128)).astype(np.float32)
+    x[:, ::4] = 0
+    gram = x.T @ x
+    scale = rng.normal(size=128).astype(np.float32)
+    scale[1::8] *= 1e-5
+    fallback, transformed, _, _ = exl3_finalize_hessian_mlx(
+        mx.array(gram), mx.ones((128,), dtype=mx.float32), sample_count=len(x),
+        sigma_reg=0.125, input_scales=mx.array(scale[:, None]),
+    )
+    assert not fallback
+    signed = scale.astype(np.float64)
+    signed /= np.sqrt(np.mean(signed**2))
+    scaled_x = x.astype(np.float64) * signed
+    rotated_x = scaled_x @ _torch_hadamard_128(torch.float64).numpy()
+    expected = rotated_x.T @ rotated_x / len(x) + np.eye(128) * (0.125 * np.square(scaled_x).mean())
+    np.testing.assert_allclose(np.asarray(transformed), expected, rtol=2e-5, atol=1e-6)

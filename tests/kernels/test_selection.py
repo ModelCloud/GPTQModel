@@ -14,6 +14,8 @@ from gptqmodel.adapter.adapter import Adapter
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+from gptqmodel.nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
+from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.nn_modules.qlinear.gguf_cpp import GGUFCppKernel, GGUFCudaKernel
 from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel
@@ -31,6 +33,7 @@ from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqL
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND, normalize_backend
@@ -42,9 +45,12 @@ from gptqmodel.utils.importer import (
     clear_validation_cache,
     expand_selector_device_family,
     iter_quant_linear_kernels,
-    normalize_device_device_map,
+    normalize_device_placement,
     select_quant_linear,
     validate_quant_linear,
+)
+from gptqmodel.utils.importer import (
+    _normalize_device_selection as normalize_device_device_map,  # shared core; HF bridge vocabulary
 )
 from gptqmodel.utils.rocm import IS_ROCM
 from gptqmodel.utils.threadx import _coerce_device
@@ -461,6 +467,384 @@ def test_cpu_auto_select_prioritizes_avx512_then_torch_aten_for_awq(monkeypatch)
         )
     else:
         assert candidates[0] is TorchAtenAwqLinear
+
+
+def test_select_quant_linear_defaults_pack_dtype_for_cpu():
+    """Omitting ``pack_dtype`` resolves the layout default instead of failing."""
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        pack=False,
+    )
+
+    assert torch.int32 in selected.SUPPORTS_PACK_DTYPES
+    # The AVX512-BF16 kernel is optional; without it the portable Torch-Aten
+    # kernel is the CPU AUTO result.
+    if not TorchCpuAvx512Linear.cached_validate_once()[0]:
+        assert selected is TorchAtenLinear
+
+
+def test_select_quant_linear_defaults_tt_blockfloat_pack_dtype():
+    selected = select_quant_linear(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        format=FORMAT.TT_BLOCKFLOAT,
+        quant_method=METHOD.TT_BLOCKFLOAT,
+        in_features=128,
+        out_features=128,
+    )
+
+    assert selected is TTBlockfloatLinear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt", "expected"),
+    [
+        (METHOD.GPTQ, FORMAT.GPTQ, torch.int32),
+        (METHOD.AWQ, FORMAT.GEMM, torch.int32),
+        (METHOD.AWQ, FORMAT.GEMV_FAST, torch.int16),
+        (METHOD.AWQ, FORMAT.LLM_AWQ, torch.int16),
+        (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, torch.uint8),
+        (METHOD.MACAQ, FORMAT.MXFP4, torch.uint8),
+        (METHOD.SINQ, FORMAT.SINQ, torch.int32),
+    ],
+)
+def test_default_pack_dtype_matches_on_disk_layout(method, fmt, expected):
+    assert importer._default_pack_dtype(method, fmt) is expected
+
+
+def test_select_quant_linear_explicit_pack_dtype_wins_over_default():
+    """An explicit ``pack_dtype`` is still validated as given."""
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        pack=False,
+        pack_dtype=torch.int8,
+    )
+
+    assert torch.int8 in selected.SUPPORTS_PACK_DTYPES
+    # The int32-only Torch-Aten kernel cannot read int8 words.
+    assert selected is not TorchAtenLinear
+
+
+def test_hf_v2_llm_awq_ignores_stale_meta_pack_dtype():
+    """llm-awq stores int16 words; a stale meta value must not override it."""
+
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.LLM_AWQ,
+        quant_method=METHOD.AWQ,
+        meta={"pack_dtype": "int32"},
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected.SUPPORTS_PACK_DTYPES == [torch.int16]
+
+
+@pytest.fixture
+def default_torch_dtype():
+    """Set the process default dtype for one test and restore it afterwards."""
+
+    original = torch.get_default_dtype()
+
+    def _set(dtype):
+        torch.set_default_dtype(dtype)
+        return dtype
+
+    try:
+        yield _set
+    finally:
+        torch.set_default_dtype(original)
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt", "bf16_only_cls"),
+    [
+        (METHOD.GPTQ, FORMAT.GPTQ, TorchCpuAvx512Linear),
+        (METHOD.AWQ, FORMAT.GEMM, TorchCpuAvx512AwqLinear),
+    ],
+)
+def test_hf_bridge_cpu_auto_resolves_default_dtype_6169(
+    monkeypatch, default_torch_dtype, method, fmt, bf16_only_cls
+):
+    """The HF bridge must not load an FP16 model on a BF16-only CPU kernel.
+
+    transformers/optimum never pass the model dtype, but they call the
+    selector inside transformers' ``local_torch_dtype`` window, which sets the
+    process default dtype to the model dtype. Before #6169 the bridge dropped
+    that signal, so AUTO on an AVX512-BF16 host returned the BF16-only kernel
+    for an FP16 checkpoint and every forward used its dense dequant fallback.
+    """
+
+    recorded = []
+    real_select = importer.select_quant_linear
+
+    def recording_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return real_select(**kwargs)
+
+    monkeypatch.setattr(importer, "select_quant_linear", recording_select)
+
+    default_torch_dtype(torch.float16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=method == METHOD.GPTQ,
+        format=fmt,
+        quant_method=method,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    # The bridge resolved the dtype it never received, and AUTO honoured the
+    # kernels' SUPPORTS_DTYPES instead of taking the BF16-only AVX512 kernel.
+    # A shape-blind AUTO selection may add the pre-selected padding fallback
+    # (#6336); every selection must still receive the resolved dtype.
+    assert recorded and all(dtype is torch.float16 for dtype in recorded)
+    assert selected.supports_dtype(torch.float16)
+    assert selected is not bf16_only_cls
+
+
+def test_hf_bridge_cpu_auto_keeps_bf16_kernel(default_torch_dtype):
+    """The BF16 default dtype keeps the AVX512-BF16 fast path (#6169)."""
+
+    default_torch_dtype(torch.bfloat16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        device_map={"": "cpu"},
+        pack=False,
+        in_features=128,
+    )
+
+    assert selected.supports_dtype(torch.bfloat16)
+    if TorchCpuAvx512Linear.cached_validate_once()[0]:
+        assert selected is TorchCpuAvx512Linear
+
+
+def test_hf_bridge_v1_cpu_auto_resolves_default_dtype_6169(
+    monkeypatch, default_torch_dtype
+):
+    """The legacy GPTQ bridge entry point resolves the same dtype (#6169)."""
+
+    recorded = []
+    real_select = importer.select_quant_linear
+
+    def recording_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return real_select(**kwargs)
+
+    monkeypatch.setattr(importer, "select_quant_linear", recording_select)
+
+    default_torch_dtype(torch.float16)
+    selected = importer.hf_select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        checkpoint_format="gptq",
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    # The dispatcher may add the pre-selected padding fallback (#6336); every
+    # selection must still receive the resolved dtype.
+    assert recorded and all(dtype is torch.float16 for dtype in recorded)
+    assert selected.supports_dtype(torch.float16)
+    assert selected is not TorchCpuAvx512Linear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt"),
+    [(METHOD.GPTQ, FORMAT.GPTQ), (METHOD.AWQ, FORMAT.GEMM)],
+)
+def test_hf_bridge_selects_inside_transformers_dtype_window_6169(method, fmt):
+    """The production call context is transformers' dtype window (#6169).
+
+    ``from_pretrained`` calls ``hf_quantizer.preprocess_model`` inside
+    ``local_torch_dtype(model_dtype)``. The bridge must resolve that dtype and
+    still work while the window holds the global-state writer.
+    """
+
+    from transformers.modeling_utils import local_torch_dtype
+
+    before = torch.get_default_dtype()
+    with local_torch_dtype(torch.float16):
+        assert torch.get_default_dtype() is torch.float16
+        selected = importer.hf_select_quant_linear_v2(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=method == METHOD.GPTQ,
+            format=fmt,
+            quant_method=method,
+            device_map={"": "cpu"},
+            pack=False,
+        )
+
+    assert torch.get_default_dtype() is before
+    assert selected.supports_dtype(torch.float16)
+
+
+def test_hf_bridge_cpu_explicit_dtype_wins_over_default(default_torch_dtype):
+    """An explicit ``dtype`` still overrides the process default (#6169)."""
+
+    default_torch_dtype(torch.bfloat16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        dtype=torch.float16,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected.supports_dtype(torch.float16)
+    assert selected is not TorchCpuAvx512Linear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt"),
+    [(METHOD.GPTQ, FORMAT.GPTQ), (METHOD.AWQ, FORMAT.GEMM)],
+)
+def test_hf_bridge_fp16_cpu_kernel_forwards_6169(
+    default_torch_dtype, method, fmt
+):
+    """The bridge-selected FP16 CPU kernel runs an FP16 forward (#6169).
+
+    Before the fix the bridge returned a kernel that declares itself BF16-only,
+    so an FP16 model fell into that kernel's dense dequant fallback. The
+    selected kernel must both declare FP16 support and serve the activation.
+    """
+
+    default_torch_dtype(torch.float16)
+    kernel_cls = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=True,
+        format=fmt,
+        quant_method=method,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+    assert kernel_cls.supports_dtype(torch.float16)
+
+    layer = kernel_cls(
+        bits=4,
+        group_size=32,
+        sym=True,
+        desc_act=False,
+        in_features=128,
+        out_features=64,
+        bias=False,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    )
+    layer.post_init()
+    layer.qweight.zero_()
+    layer.qzeros.zero_()
+    layer.scales.fill_(0.01)
+    if method == METHOD.GPTQ:
+        layer.g_idx = torch.arange(128, dtype=torch.int32) // 32
+
+    out = layer(torch.randn(2, 128, dtype=torch.float16))
+
+    assert tuple(out.shape) == (2, 64)
+    assert out.dtype is torch.float16
+    assert torch.isfinite(out).all()
+
+
+def test_hf_bridge_does_not_default_dtype_for_non_cpu(monkeypatch, default_torch_dtype):
+    """Non-CPU placements keep the previous dtype-free selection (#6169)."""
+
+    recorded = []
+
+    def stub_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return TorchLinear
+
+    monkeypatch.setattr(importer, "select_quant_linear", stub_select)
+
+    default_torch_dtype(torch.float16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        device_map={"": "cuda:0"},
+        pack=False,
+    )
+
+    assert selected is TorchLinear
+    assert recorded == [None]
+
+
+@pytest.mark.parametrize("ambient", [torch.float32, torch.float64])
+def test_hf_bridge_leaves_non_half_default_dtype_alone(
+    monkeypatch, default_torch_dtype, ambient
+):
+    """FP32/FP64 defaults keep the previous CPU AUTO ranking (#6169).
+
+    Only the half dtypes are resolved from the ambient default. FP32 has a
+    single CPU candidate (``TorchFusedLinear``) whose availability is narrower
+    than the half kernels', and a caller-set default such as ``float64`` is not
+    a model dtype at all, so neither may turn into a selection error.
+    """
+
+    recorded = []
+
+    def stub_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return TorchLinear
+
+    monkeypatch.setattr(importer, "select_quant_linear", stub_select)
+
+    default_torch_dtype(ambient)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected is TorchLinear
+    assert recorded == [None]
 
 
 def test_cpu_auto_select_prioritizes_cpp_kernel_for_gguf(monkeypatch):
@@ -1353,6 +1737,190 @@ def test_select_quant_linear_single_select_keeps_model_wide_kernel(monkeypatch):
     assert selected is TorchLinear
 
 
+def test_auto_portable_fallback_tries_later_reader_after_validation_failure(monkeypatch):
+    """A rejected portable reader must not mask the next eligible reader."""
+
+    calls = []
+
+    class InvalidAutoKernel:
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+
+        @classmethod
+        def validate(cls, **_):
+            return False, NotImplementedError("AUTO candidate unavailable")
+
+    class FirstFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return False, ImportError("FirstFallback unavailable")
+
+    class SecondFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return True, None
+
+    monkeypatch.setitem(
+        AUTO_BACKEND_KERNEL_MAPPING[METHOD.QQQ],
+        FORMAT.QQQ,
+        OrderedDict([(BACKEND.QQQ_TORCH, InvalidAutoKernel)]),
+    )
+    monkeypatch.setattr(
+        importer,
+        "_registry_kernel_classes",
+        lambda: [FirstFallback, SecondFallback],
+    )
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.QQQ,
+        quant_method=METHOD.QQQ,
+        pack_dtype=torch.int32,
+    )
+
+    assert selected is SecondFallback
+    assert calls == ["FirstFallback", "SecondFallback"]
+
+
+def test_auto_portable_fallback_reports_every_rejected_reader(monkeypatch):
+    """When every portable reader fails, name each rejected candidate."""
+
+    class InvalidAutoKernel:
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+
+        @classmethod
+        def validate(cls, **_):
+            return False, NotImplementedError("AUTO candidate unavailable")
+
+    class FirstFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            return False, ImportError("first rejected")
+
+    class SecondFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            return False, ImportError("second rejected")
+
+    monkeypatch.setitem(
+        AUTO_BACKEND_KERNEL_MAPPING[METHOD.QQQ],
+        FORMAT.QQQ,
+        OrderedDict([(BACKEND.QQQ_TORCH, InvalidAutoKernel)]),
+    )
+    monkeypatch.setattr(
+        importer,
+        "_registry_kernel_classes",
+        lambda: [FirstFallback, SecondFallback],
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        select_quant_linear(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            device=DEVICE.CPU,
+            backend=BACKEND.AUTO,
+            format=FORMAT.QQQ,
+            quant_method=METHOD.QQQ,
+            pack_dtype=torch.int32,
+        )
+
+    message = str(exc_info.value)
+    assert "No portable fallback passed validation" in message
+    assert "FirstFallback" in message
+    assert "first rejected" in message
+    assert "SecondFallback" in message
+    assert "second rejected" in message
+
+
+def test_auto_portable_fallback_uses_priority_before_registry_order(monkeypatch):
+    """A higher-priority eligible reader is validated before lower-priority peers."""
+
+    calls = []
+
+    class InvalidAutoKernel:
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+
+        @classmethod
+        def validate(cls, **_):
+            return False, NotImplementedError("AUTO candidate unavailable")
+
+    class LowerPriorityFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return True, None
+
+    class HigherPriorityFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 10}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return True, None
+
+    monkeypatch.setitem(
+        AUTO_BACKEND_KERNEL_MAPPING[METHOD.QQQ],
+        FORMAT.QQQ,
+        OrderedDict([(BACKEND.QQQ_TORCH, InvalidAutoKernel)]),
+    )
+    monkeypatch.setattr(
+        importer,
+        "_registry_kernel_classes",
+        lambda: [LowerPriorityFallback, HigherPriorityFallback],
+    )
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.QQQ,
+        quant_method=METHOD.QQQ,
+        pack_dtype=torch.int32,
+    )
+
+    assert selected is HigherPriorityFallback
+    assert calls == ["HigherPriorityFallback"]
+
+
 def test_sharded_select_tolerates_kernel_without_shard_attrs(monkeypatch):
     class BareKernel:
         # Defines neither SUPPORTS_SHARDED_LOAD nor SUPPORTS_SHARDS; the
@@ -1450,6 +2018,40 @@ def test_auto_device_map_rejects_mixed_visible_capabilities(monkeypatch, nvidia_
 
     with pytest.raises(ValueError, match=r"cuda:0=8\.0, cuda:1=9\.0"):
         normalize_device_device_map(None, "auto")
+
+
+@pytest.mark.parametrize("keyword", ["auto", "balanced", "sequential", "balanced_low_0"])
+def test_keyword_device_map_falls_back_to_cpu_without_a_visible_device(
+    monkeypatch, nvidia_runtime, keyword
+):
+    """#6165: a CUDA wheel on a GPU-less host must not resolve a keyword to CUDA.
+
+    ``current_accelerator()`` reports the accelerator the wheel was built for
+    even when ``device_count()`` is 0. A keyword map is not an explicit device
+    request, so it must resolve to CPU instead of selecting a CUDA-only kernel
+    and then building a layer-wise map over zero devices.
+    """
+
+    monkeypatch.setattr(
+        importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda")
+    )
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_device_map(None, keyword) is DEVICE.CPU
+
+
+def test_explicit_cuda_requests_still_target_cuda_without_a_visible_device(
+    monkeypatch, nvidia_runtime
+):
+    """#6165: only keyword maps fall back; explicit requests keep failing loudly."""
+
+    monkeypatch.setattr(
+        importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda")
+    )
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_device_map("cuda", None) == torch.device("cuda")
+    assert normalize_device_device_map(None, {"": "cuda:0"}) == torch.device("cuda:0")
 
 
 def test_expand_selector_device_family_preserves_all_visible_ordinals(monkeypatch):
@@ -1963,6 +2565,37 @@ def test_exllamav2_auto_priority_demotes_dense_non_fp16_fallback():
     assert ExllamaV2Linear.supports_dtype(torch.float32)
 
 
+def test_awq_exllamav2_auto_priority_demotes_dense_non_fp16_fallback():
+    """#5732: AUTO must rank the native-BF16 AWQ GEMM above the dense fallback.
+
+    ``ext_awq.cpp`` has a native quantized GEMM only for FP16 activations.
+    BF16/FP32 inputs rebuild the dense weight per forward, so AUTO must not
+    prefer ``AwqExllamaV2Linear`` over ``AwqGEMMLinear`` (native BF16 kernel)
+    for BF16.
+    """
+
+    fmt = FORMAT.GEMM
+    assert AwqExllamaV2Linear.auto_select_priority(fmt, torch.float16) == 80
+    assert AwqExllamaV2Linear.auto_select_priority(fmt, torch.bfloat16) < 80
+    assert AwqExllamaV2Linear.auto_select_priority(fmt, torch.float32) < 80
+    assert AwqGEMMLinear.supports_dtype(torch.bfloat16)
+    assert AwqGEMMLinear.auto_select_priority(fmt, torch.bfloat16) > (
+        AwqExllamaV2Linear.auto_select_priority(fmt, torch.bfloat16)
+    )
+    # ``AwqGEMMLinear`` has no FP32 kernel, but its declared rank still
+    # documents that the dense fallback is last.
+    assert AwqGEMMLinear.auto_select_priority(fmt, torch.float32) > (
+        AwqExllamaV2Linear.auto_select_priority(fmt, torch.float32)
+    )
+    # FP16 still prefers the ExLlamaV2 kernel.
+    assert AwqExllamaV2Linear.auto_select_priority(fmt, torch.float16) > (
+        AwqGEMMLinear.auto_select_priority(fmt, torch.float16)
+    )
+    # The dense fallback stays reachable through an explicit backend.
+    assert AwqExllamaV2Linear.supports_dtype(torch.bfloat16)
+    assert AwqExllamaV2Linear.supports_dtype(torch.float32)
+
+
 class _DenseFallbackKernel:
     SUPPORTS_DEVICES = [DEVICE.CUDA]
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_EXLLAMA_V2]
@@ -2040,11 +2673,196 @@ def test_auto_bf16_prefers_a_native_kernel_over_exllamav2_dense_fallback():
             multi_select=True,
         )
 
+    # Asymmetric GPTQ now selects Marlin first for both dtypes. #4213 remains
+    # pinned: BF16 must rank the native Triton kernel ahead of ExLlamaV2's
+    # dense fallback instead of selecting it outright.
+    for dtype in (torch.bfloat16, torch.float16):
+        candidates = _candidates(dtype)
+        assert candidates[0] is MarlinLinear
+        assert ExllamaV2Linear in candidates
+
     candidates = _candidates(torch.bfloat16)
-    assert ExllamaV2Linear in candidates
-    assert candidates[0] is not ExllamaV2Linear
     if TritonV2Linear in candidates:
         assert candidates.index(TritonV2Linear) < candidates.index(ExllamaV2Linear)
 
-    # FP16 keeps the native ExLlamaV2 kernel first.
-    assert _candidates(torch.float16)[0] is ExllamaV2Linear
+    # FP16 keeps ExLlamaV2 ahead of Triton behind the higher-priority Marlin.
+    candidates = _candidates(torch.float16)
+    if TritonV2Linear in candidates:
+        assert candidates.index(ExllamaV2Linear) < candidates.index(TritonV2Linear)
+
+
+def test_cuda_auto_select_prioritizes_vptq_cuda_over_torch(monkeypatch, nvidia_runtime):
+    """AUTO must load a VPTQ checkpoint on the fused kernel, not the reference.
+
+    Both VPTQ kernels declare ``FORMAT.VPTQ``; the selector's stable sort keeps
+    the registry order for equal ranks, which lists the portable kernel first.
+    On an NVIDIA host with the extension available the native kernel must win,
+    and on ROCm the native kernel's ``validate_once`` must send AUTO back to the
+    portable one (issue #4591).
+    """
+
+    from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
+    from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
+
+    assert VPTQCudaLinear.auto_select_priority(FORMAT.VPTQ) > VPTQLinear.auto_select_priority(FORMAT.VPTQ)
+    _force_auto_candidates_valid(monkeypatch, METHOD.VPTQ, FORMAT.VPTQ)
+
+    selected = select_quant_linear(
+        bits=2,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CUDA,
+        backend=BACKEND.AUTO,
+        format=FORMAT.VPTQ,
+        quant_method=METHOD.VPTQ,
+        pack_dtype=torch.int32,
+        dtype=torch.float16,
+    )
+    assert selected is VPTQCudaLinear
+
+    monkeypatch.setattr(VPTQCudaLinear, "validate_device", classmethod(lambda cls, _device: None))
+    monkeypatch.setattr(importer, "IS_ROCM", True)
+    monkeypatch.setattr(model_const, "IS_ROCM", True)
+    monkeypatch.setattr(
+        VPTQCudaLinear,
+        "cached_validate_once",
+        classmethod(lambda cls: (False, NotImplementedError("VPTQ_CUDA is not available on ROCm"))),
+    )
+    clear_validation_cache()
+    try:
+        selected = select_quant_linear(
+            bits=2,
+            group_size=-1,
+            desc_act=False,
+            sym=True,
+            device=DEVICE.ROCM,
+            backend=BACKEND.AUTO,
+            format=FORMAT.VPTQ,
+            quant_method=METHOD.VPTQ,
+            pack_dtype=torch.int32,
+            dtype=torch.float16,
+        )
+    finally:
+        clear_validation_cache()
+
+    assert selected is VPTQLinear
+
+
+def test_cuda_auto_select_keeps_vptq_torch_when_the_native_probe_fails(monkeypatch, nvidia_runtime):
+    """A failed native build must fall back instead of failing the load."""
+
+    from gptqmodel.nn_modules.qlinear import vptq_cuda as vptq_cuda_module
+    from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
+    from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
+
+    monkeypatch.setattr(vptq_cuda_module, "vptq_cuda_runtime_available", lambda: False)
+    monkeypatch.setattr(
+        vptq_cuda_module,
+        "vptq_cuda_runtime_error",
+        lambda: "VPTQ CUDA requires an NVIDIA CUDA device: its torch.ops extension is built from CUDA sources.",
+    )
+    VPTQCudaLinear.cached_validate_once.cache_clear()
+    clear_validation_cache()
+    try:
+        selected = select_quant_linear(
+            bits=2,
+            group_size=-1,
+            desc_act=False,
+            sym=True,
+            device=DEVICE.CUDA,
+            backend=BACKEND.AUTO,
+            format=FORMAT.VPTQ,
+            quant_method=METHOD.VPTQ,
+            pack_dtype=torch.int32,
+            dtype=torch.float16,
+        )
+    finally:
+        VPTQCudaLinear.cached_validate_once.cache_clear()
+        clear_validation_cache()
+
+    assert selected is VPTQLinear
+
+
+
+def test_gptqmodel_placement_normalization_uses_execution_devices(monkeypatch, nvidia_runtime):
+    """GPT-QModel paths normalize a Placement: offloaded targets select on their execution device."""
+
+    from gptqmodel.weight_loader import Placement
+
+    monkeypatch.setattr(importer.torch.cuda, "get_device_capability", lambda device=None: (8, 0))
+    assert normalize_device_placement(None, Placement({"": "cuda:0", "lm_head": "cpu>cuda:0"})) == torch.device("cuda:0")
+    assert normalize_device_placement(None, {"a": "cuda:0", "b": "cuda:1"}) == (
+        torch.device("cuda:0"),
+        torch.device("cuda:1"),
+    )
+    assert normalize_device_placement(None, "cpu") == torch.device("cpu")
+    assert normalize_device_placement(None, Placement.budget({"cpu": "1GiB"})) == torch.device("cpu")
+
+
+def test_auto_placement_without_a_visible_device_falls_back_to_cpu(monkeypatch, nvidia_runtime):
+    """#6165 for the ``accel:auto`` policy: no visible accelerator means CPU kernels."""
+
+    monkeypatch.setattr(importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_placement(None, "accel") is DEVICE.CPU
+
+
+def test_mlx_auto_selection_honors_model_dtype(monkeypatch):
+    """MLX AUTO must not commit to a holder that rejects the model dtype."""
+
+    import sys
+    from types import ModuleType
+
+    from gptqmodel.models import loader
+    from gptqmodel.nn_modules.qlinear.mlx import GPTQMarlinMlxQuantLinear
+
+    mlx_lm = ModuleType("mlx_lm")
+    mlx_lm_utils = ModuleType("mlx_lm.utils")
+    mlx_lm_utils._get_classes = lambda _config: (object, object)
+    mlx_lm.utils = mlx_lm_utils
+    monkeypatch.setitem(sys.modules, "mlx_lm", mlx_lm)
+    monkeypatch.setitem(sys.modules, "mlx_lm.utils", mlx_lm_utils)
+
+    # Keep this policy regression runnable on non-Apple CI. The real selector
+    # still performs its dtype check; only the host/runtime availability gates
+    # are replaced with the conditions present on supported Metal hardware.
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        GPTQMarlinMlxQuantLinear,
+        "cached_validate_once",
+        classmethod(lambda cls: (True, None)),
+    )
+
+    qcfg = SimpleNamespace(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        pack_dtype=torch.int32,
+        dynamic=None,
+        rotation=None,
+    )
+
+    def select(dtype):
+        config = SimpleNamespace(
+            dtype=dtype,
+            to_dict=lambda: {"model_type": "qwen3_5"},
+        )
+        return loader._auto_select_mlx_backend(
+            BACKEND.AUTO,
+            DEVICE.MPS,
+            config,
+            qcfg,
+            METHOD.GPTQ,
+            FORMAT.MARLIN,
+            None,
+        )
+
+    clear_validation_cache()
+    try:
+        assert select(torch.float16) is BACKEND.MLX
+        assert select(torch.bfloat16) is BACKEND.AUTO
+    finally:
+        clear_validation_cache()

@@ -108,5 +108,5 @@ def test_llama32_checkpoint_fusion_on_actual_device(family, method, dtype, recor
     record_property("extra_packed_bytes", 0)
     record_property("baseline_repeat_max_abs", repeat_max)
     record_property("unfuse_max_abs", drift(restored, before)["max_abs"])
-    record_property("torch", torch.__version__)
+    record_property("torch", str(torch.__version__))
     record_property("hip", str(torch.version.hip))

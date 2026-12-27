@@ -5,6 +5,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 #
 # Triton kernels for MACaQ W4A4 / W4A16 MXFP4 Linear layers.
+# Activation packing contract: docs/macaq.md#w4a4-activation-packing
 #
 # These kernels are a port of Huawei CSL's MACaQ reference kernels:
 #   https://github.com/huawei-csl/MACaQ        (Apache License 2.0)
@@ -27,15 +28,15 @@
 
 from __future__ import annotations
 
-import math
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import Optional
 
 import torch
 
-from ..nn_modules.qlinear._numerics import linear_fp32_reduce
+from ..nn_modules.qlinear._numerics import linear_fp32_reduce, linear_wide_bias
 from .logger import setup_logger
+from .macaq_hadamard import make_hadamard as _make_hadamard
 from .rocm import IS_ROCM
 
 
@@ -44,6 +45,8 @@ log = setup_logger()
 try:  # pragma: no cover - import availability is environment dependent
     import triton
     import triton.language as tl
+
+    from .triton_jit import jit as triton_jit
     TRITON_AVAILABLE = True
 except Exception:  # pragma: no cover
     triton = None
@@ -115,12 +118,8 @@ def triton_mxfp4_available(device=None) -> bool:
 
 
 def make_hadamard(block: int, device="cpu") -> torch.Tensor:
-    """Normalized ``block x block`` Sylvester Hadamard matrix."""
-
-    if block <= 0 or block & (block - 1):
-        raise ValueError(f"MACaQ: Hadamard size must be a positive power of two, got {block}.")
-    rows = [[(-1.0) ** (i & j).bit_count() for j in range(block)] for i in range(block)]
-    return torch.tensor(rows, dtype=torch.float32, device=device) / math.sqrt(block)
+    """Return the read-only float32 Sylvester template for this block."""
+    return _make_hadamard(block, device=device, dtype=torch.float32)
 
 
 def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
@@ -133,10 +132,51 @@ def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
 
 if TRITON_AVAILABLE:
 
-    @triton.jit
+    @triton_jit
+    def _e2m1_magnitude(abs_scaled, RNE: tl.constexpr):
+        if RNE:
+            return ((abs_scaled > 0.25).to(tl.int32) + (abs_scaled >= 0.75)
+                    + (abs_scaled > 1.25) + (abs_scaled >= 1.75) + (abs_scaled > 2.5)
+                    + (abs_scaled >= 3.5) + (abs_scaled > 5.0))
+        return ((abs_scaled >= 0.25).to(tl.int32) + (abs_scaled >= 0.75)
+                + (abs_scaled >= 1.25) + (abs_scaled >= 1.75) + (abs_scaled >= 2.5)
+                + (abs_scaled >= 3.5) + (abs_scaled >= 5.0))
+
+    @triton_jit
+    def _pack_e2m1_pairs(lo, hi, amax, RNE: tl.constexpr):
+        if RNE:
+            # Extract floor(log2(amax)) exactly for normal FP32 peaks.
+            # Subnormal peaks always clamp to the smallest E8M0 exponent.
+            peak_bits = amax.to(tl.int32, bitcast=True)
+            exponent = (peak_bits >> 23) - 127 - 2
+            # For an all-zero block use the Torch path's scale, 2**-42.
+            exponent = tl.where(peak_bits == 0, -42, tl.maximum(exponent, -127))
+        else:
+            # Keep the reference path's historical zero-block scale (#5627).
+            amax = tl.where(amax == 0.0, 1e-20, amax)
+            exponent = tl.floor(tl.log2(amax)) - 2.0
+            # log2 of a finite FP32 peak can round up to 128. The packed
+            # scale for a non-finite block is replaced by byte 255.
+            exponent = tl.minimum(tl.maximum(exponent, -127.0), 126.0)
+            exponent = exponent.to(tl.int32)
+        # The inverse of every reachable scale is a normal FP32 number,
+        # including 2**127 at the E8M0 floor. Build it directly so the
+        # multiply preserves subnormal inputs without using ldexp.
+        inv_scale = ((127 - exponent) << 23).to(tl.float32, bitcast=True)[:, None]
+        abs_lo = tl.abs(lo) * inv_scale
+        abs_hi = tl.abs(hi) * inv_scale
+
+        code_lo = _e2m1_magnitude(abs_lo, RNE)
+        code_hi = _e2m1_magnitude(abs_hi, RNE)
+        nibble_lo = ((lo < 0).to(tl.int32) << 3) | code_lo
+        nibble_hi = ((hi < 0).to(tl.int32) << 3) | code_hi
+        return (nibble_lo | (nibble_hi << 4)).to(tl.uint8), exponent
+
+
+    @triton_jit
     def _quant_mxfp4_kernel(x_ptr, pk_ptr, sc_ptr, K,
                             stride_xr, stride_pr, stride_sr,
-                            BLOCK_G: tl.constexpr):
+                            BLOCK_G: tl.constexpr, RNE: tl.constexpr = False):
         """One program = ``BLOCK_G`` scale groups (of 32) of one row."""
 
         # rows * K can exceed 2^31 for one large prefill batch; a 32-bit row
@@ -158,30 +198,17 @@ if TRITON_AVAILABLE:
         nonfinite = (tl.max(((xl != xl) | (xh != xh)).to(tl.int32), axis=1) > 0) | (
             amax == float("inf")
         )
-        amax = tl.maximum(amax, 1e-20)
-        e = tl.floor(tl.log2(amax)) - 2.0
-        e = tl.minimum(tl.maximum(e, -127.0), 127.0)
-        scale = tl.exp2(e)[:, None]
-
-        al = tl.abs(xl) / scale
-        clo = ((al >= 0.25).to(tl.int32) + (al >= 0.75) + (al >= 1.25) + (al >= 1.75)
-               + (al >= 2.5) + (al >= 3.5) + (al >= 5.0))
-        nlo = ((xl < 0).to(tl.int32) << 3) | clo
-        ah = tl.abs(xh) / scale
-        chi = ((ah >= 0.25).to(tl.int32) + (ah >= 0.75) + (ah >= 1.25) + (ah >= 1.75)
-               + (ah >= 2.5) + (ah >= 3.5) + (ah >= 5.0))
-        nhi = ((xh < 0).to(tl.int32) << 3) | chi
-        packed = (nlo | (nhi << 4)).to(tl.uint8)
+        packed, e = _pack_e2m1_pairs(xl, xh, amax, RNE)
 
         pk_off = row * stride_pr + gid[:, None] * 16 + half[None, :]
         tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
         sc_byte = tl.where(nonfinite, 255.0, e + 127.0).to(tl.uint8)
         tl.store(sc_ptr + row * stride_sr + gid, sc_byte, mask=gid < K // 32)
 
-    @triton.jit
+    @triton_jit
     def _rot_scale_quant_kernel(x_ptr, ps_ptr, bh_ptr, pk_ptr, sc_ptr, K,
                                 stride_xr, stride_pr, stride_sr,
-                                BLOCK_G: tl.constexpr):
+                                BLOCK_G: tl.constexpr, RNE: tl.constexpr = False):
         """Fused ``(x * pre_scale) @ blkdiag(BH)`` then MXFP4 RTN."""
 
         row = tl.program_id(0).to(tl.int64)
@@ -202,19 +229,7 @@ if TRITON_AVAILABLE:
         nonfinite = (tl.max(((rl != rl) | (rh != rh)).to(tl.int32), axis=1) > 0) | (
             amax == float("inf")
         )
-        amax = tl.maximum(amax, 1e-20)
-        e = tl.floor(tl.log2(amax)) - 2.0
-        e = tl.minimum(tl.maximum(e, -127.0), 127.0)
-        scale = tl.exp2(e)[:, None]
-        al = tl.abs(rl) / scale
-        clo = ((al >= 0.25).to(tl.int32) + (al >= 0.75) + (al >= 1.25) + (al >= 1.75)
-               + (al >= 2.5) + (al >= 3.5) + (al >= 5.0))
-        nlo = ((rl < 0).to(tl.int32) << 3) | clo
-        ah = tl.abs(rh) / scale
-        chi = ((ah >= 0.25).to(tl.int32) + (ah >= 0.75) + (ah >= 1.25) + (ah >= 1.75)
-               + (ah >= 2.5) + (ah >= 3.5) + (ah >= 5.0))
-        nhi = ((rh < 0).to(tl.int32) << 3) | chi
-        packed = (nlo | (nhi << 4)).to(tl.uint8)
+        packed, e = _pack_e2m1_pairs(rl, rh, amax, RNE)
         half = tl.arange(0, 16)
         pk_off = row * stride_pr + gid[:, None] * 16 + half[None, :]
         tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
@@ -224,25 +239,32 @@ if TRITON_AVAILABLE:
             mask=gid < K // 32,
         )
 
-    @triton.jit
-    def _dense_w4a4_kernel(
+    @triton_jit
+    def _dense_mx_gemm_kernel(
         a_ptr, b_ptr, asc_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
         stride_am, stride_bn, stride_asm, stride_bsn, stride_cm,
         OUT_SCALE: tl.constexpr, HAS_BIAS: tl.constexpr,
         BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+        A_FORMAT: tl.constexpr = "e2m1", B_FORMAT: tl.constexpr = "e2m1",
+        SCALE_ROWS: tl.constexpr = 1, FP4_AS_FP8: tl.constexpr = False,
     ):
         pid_m = tl.program_id(0)
         pid_n = tl.program_id(1)
+        group = tl.program_id(2).to(tl.int64)
+        A_PACK: tl.constexpr = 2 if A_FORMAT == "e2m1" else 1
+        B_PACK: tl.constexpr = 2 if B_FORMAT == "e2m1" else 1
         offs_m = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
         offs_n = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)).to(tl.int64)
         m_mask = offs_m < M
         n_mask = offs_n < N
-        offs_kb = tl.arange(0, BLOCK_K // 2)
+        offs_n_grouped = group * N + offs_n
+        offs_ka = tl.arange(0, BLOCK_K // A_PACK)
+        offs_kb = tl.arange(0, BLOCK_K // B_PACK)
         offs_ks = tl.arange(0, BLOCK_K // 32)
-        a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_kb[None, :]
-        b_ptrs = b_ptr + offs_n[:, None] * stride_bn + offs_kb[None, :]
-        asc_ptrs = asc_ptr + offs_m[:, None] * stride_asm + offs_ks[None, :]
-        bsc_ptrs = bsc_ptr + offs_n[:, None] * stride_bsn + offs_ks[None, :]
+        a_ptrs = a_ptr + group * (K // A_PACK) + offs_m[:, None] * stride_am + offs_ka[None, :]
+        b_ptrs = b_ptr + offs_n_grouped[:, None] * stride_bn + offs_kb[None, :]
+        asc_ptrs = asc_ptr + group * (K // 32) + offs_m[:, None] * stride_asm + offs_ks[None, :]
+        bsc_ptrs = bsc_ptr + (offs_n_grouped[:, None] // SCALE_ROWS) * stride_bsn + offs_ks[None, :]
 
         acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
         for block in range(0, tl.cdiv(K, BLOCK_K)):
@@ -250,28 +272,44 @@ if TRITON_AVAILABLE:
             # with the loop offset, as the upstream MoE kernel does; a mask
             # built once from offs_kb alone only clips the first tile and lets
             # later tiles read the next row's packed bytes and E8M0 exponents.
-            kb_mask = block * (BLOCK_K // 2) + offs_kb < K // 2
+            ka_mask = block * (BLOCK_K // A_PACK) + offs_ka < K // A_PACK
+            kb_mask = block * (BLOCK_K // B_PACK) + offs_kb < K // B_PACK
             ks_mask = block * (BLOCK_K // 32) + offs_ks < K // 32
-            a = tl.load(a_ptrs, mask=m_mask[:, None] & kb_mask[None, :], other=0)
+            a = tl.load(a_ptrs, mask=m_mask[:, None] & ka_mask[None, :], other=0)
             b = tl.load(b_ptrs, mask=n_mask[:, None] & kb_mask[None, :], other=0)
             asc = tl.load(asc_ptrs, mask=m_mask[:, None] & ks_mask[None, :], other=127)
             bsc = tl.load(bsc_ptrs, mask=n_mask[:, None] & ks_mask[None, :], other=127)
-            acc = tl.dot_scaled(a, asc, "e2m1", b.T, bsc, "e2m1", acc)
-            a_ptrs += BLOCK_K // 2
-            b_ptrs += BLOCK_K // 2
+            if FP4_AS_FP8:
+                # The SM12x Triton lowering takes its hardware path for equal
+                # formats. All E2M1 values have an exact E4M3 encoding.
+                b = _fp4_to_fp8_codes(b)
+                acc = tl.dot_scaled(a, asc, A_FORMAT, b.T, bsc, "e4m3", acc)
+            else:
+                acc = tl.dot_scaled(a, asc, A_FORMAT, b.T, bsc, B_FORMAT, acc)
+            a_ptrs += BLOCK_K // A_PACK
+            b_ptrs += BLOCK_K // B_PACK
             asc_ptrs += BLOCK_K // 32
             bsc_ptrs += BLOCK_K // 32
 
         acc = acc * OUT_SCALE
         if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
+            bias = tl.load(bias_ptr + offs_n_grouped, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
-        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
+        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n_grouped[None, :]
         tl.store(c_ptrs, acc, mask=m_mask[:, None] & n_mask[None, :])
 
-    @triton.jit
+    @triton_jit
+    def _fp4_to_fp8_codes(packed):
+        codes = tl.interleave(packed & 15, packed >> 4)
+        magnitude = codes & 7
+        # 0x30 encodes 0.5 in E4M3. E2M1 magnitudes 2–7 step by four.
+        fp8_magnitude = tl.where(magnitude > 1, 0x30 + 4 * magnitude, tl.where(magnitude == 1, 0x30, 0))
+        sign = (codes & 8) << 4
+        return (sign | fp8_magnitude).to(tl.uint8)
+
+    @triton_jit
     def _dequant_w4_to_bf16_kernel(pk_ptr, sc_ptr, out_ptr, K, BLOCK_G: tl.constexpr):
-        """Packed MXFP4 row -> bf16.  ``value = magnitude * 2 ** (e8m0 - 127)``."""
+        """Decode a packed MXFP4 row to the output dtype.  ``value = magnitude * 2 ** (e8m0 - 127)``."""
 
         row = tl.program_id(0).to(tl.int64)
         gid = tl.program_id(1) * BLOCK_G + tl.arange(0, BLOCK_G)
@@ -293,15 +331,26 @@ if TRITON_AVAILABLE:
         vlo = tl.where((lo >> 3) == 1, -1.0, 1.0) * maglo * factor
         vhi = tl.where((hi >> 3) == 1, -1.0, 1.0) * maghi * factor
         base = out_ptr + row * K + gid[:, None] * 32 + half[None, :] * 2
-        tl.store(base, vlo.to(tl.bfloat16), mask=mask)
-        tl.store(base + 1, vhi.to(tl.bfloat16), mask=mask)
+        tl.store(base, vlo, mask=mask)
+        tl.store(base + 1, vhi, mask=mask)
 
 
-def quantize_mxfp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _validate_rounding(rounding: str) -> str:
+    if rounding not in ("reference", "rne"):
+        raise ValueError(
+            f"MACaQ: `rounding` must be `reference` or `rne`, got {rounding!r}."
+        )
+    return rounding
+
+
+def quantize_mxfp4(
+    x: torch.Tensor, *, rounding: str = "reference"
+) -> tuple[torch.Tensor, torch.Tensor]:
     """MXFP4-quantize a 2-D activation matrix with the ported Triton kernel."""
 
     if not TRITON_AVAILABLE:
         raise RuntimeError("MACaQ: Triton is not available.")
+    _validate_rounding(rounding)
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
         raise ValueError("MACaQ: activation quantization expects [rows, K] with K divisible by 32.")
     rows, k = x.shape
@@ -314,7 +363,7 @@ def quantize_mxfp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         _quant_mxfp4_kernel[grid](
             x, packed, e8m0, k,
             x.stride(0), packed.stride(0), e8m0.stride(0),
-            BLOCK_G=block_groups,
+            BLOCK_G=block_groups, RNE=rounding == "rne",
         )
     return packed, e8m0
 
@@ -323,11 +372,14 @@ def rot_scale_quantize_mxfp4(
     x: torch.Tensor,
     pre_scale: Optional[torch.Tensor] = None,
     bh: Optional[torch.Tensor] = None,
+    *,
+    rounding: str = "reference",
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused ``(x * pre_scale) @ blkdiag(BH)`` then MXFP4 quantization."""
 
     if not TRITON_AVAILABLE:
         raise RuntimeError("MACaQ: Triton is not available.")
+    _validate_rounding(rounding)
     if bh is None or bh.shape[0] != MXFP4_BLOCK:
         raise ValueError("MACaQ: the fused kernel requires a 32x32 block-Hadamard.")
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
@@ -347,7 +399,7 @@ def rot_scale_quantize_mxfp4(
         _rot_scale_quant_kernel[grid](
             x, scale, bh.contiguous(), packed, e8m0, k,
             x.stride(0), packed.stride(0), e8m0.stride(0),
-            BLOCK_G=block_groups,
+            BLOCK_G=block_groups, RNE=rounding == "rne",
         )
     return packed, e8m0
 
@@ -364,17 +416,23 @@ def dequantize_mxfp4(packed: torch.Tensor, e8m0: torch.Tensor, k: int) -> torch.
     scale_bytes = e8m0.view(torch.uint8)[:rows, :k // MXFP4_BLOCK].to(torch.float32)
     # E8M0 0xFF is the format's NaN, written for a block that held a NaN/Inf
     # value; `exp2(255 - 127)` would be a finite-range overflow instead.
+    # `2 ** exponent` is bit-exact at the E8M0 floor (2**-127); `exp2` rounds
+    # that one ulp low on CUDA (#5627).
     scale = torch.where(
         scale_bytes == 255.0,
         torch.full_like(scale_bytes, float("nan")),
-        torch.exp2(scale_bytes - 127.0),
+        torch.pow(2.0, scale_bytes - 127.0),
     ).repeat_interleave(32, dim=1)
     return value * scale
 
 
 def dequant_w4_to_bf16(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
-    """Decode packed MXFP4 weights to the exact bf16 rotated-frame matrix."""
+    """Decode packed MXFP4 weights to the BF16 rotated-frame matrix."""
 
+    return _dequant_w4(packed, scales, dtype=torch.bfloat16)
+
+
+def _dequant_w4(packed: torch.Tensor, scales: torch.Tensor, *, dtype: torch.dtype) -> torch.Tensor:
     if not TRITON_AVAILABLE:
         raise RuntimeError("MACaQ: Triton is not available.")
     if packed.dtype != torch.uint8 or packed.ndim != 2:
@@ -384,7 +442,7 @@ def dequant_w4_to_bf16(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tens
     if k % MXFP4_BLOCK:
         raise ValueError("MACaQ: MXFP4 requires 32-wide groups.")
     scale_bytes = scales.view(torch.uint8)[:rows, : k // MXFP4_BLOCK].contiguous()
-    out = torch.empty(rows, k, dtype=torch.bfloat16, device=packed.device)
+    out = torch.empty(rows, k, dtype=dtype, device=packed.device)
     with _launch_device(packed.device):
         _dequant_w4_to_bf16_kernel[(rows, triton.cdiv(k // MXFP4_BLOCK, 16))](
             packed.contiguous(), scale_bytes, out, k, BLOCK_G=16
@@ -432,16 +490,23 @@ def mxfp4_w4a4_linear(
     block_k: Optional[int] = None,
     num_warps: Optional[int] = None,
     num_stages: Optional[int] = None,
+    rounding: str = "reference",
 ) -> torch.Tensor:
     """Packed MXFP4 weights x MXFP4 activations (native block-scaled GEMM)."""
 
     if not triton_mxfp4_available(x.device):
         raise RuntimeError("MACaQ: Triton MXFP4 requires NVIDIA CUDA or ROCm gfx1201.")
+    _validate_rounding(rounding)
     lead = x.shape[:-1]
     k = x.shape[-1]
     x2 = x.reshape(-1, k).contiguous()
-    if bh is not None and bh.shape[0] == MXFP4_BLOCK:
-        a_packed, a_scales = rot_scale_quantize_mxfp4(x2, pre_scale, bh)
+    if bh is None and pre_scale is None:
+        # The activation grid is BF16 even when the caller supplies FP16.
+        a_packed, a_scales = quantize_mxfp4(x2.to(torch.bfloat16), rounding=rounding)
+    elif bh is not None and bh.shape[0] == MXFP4_BLOCK:
+        a_packed, a_scales = rot_scale_quantize_mxfp4(
+            x2, pre_scale, bh, rounding=rounding
+        )
     else:
         work = x2.float()
         if pre_scale is not None:
@@ -449,7 +514,7 @@ def mxfp4_w4a4_linear(
         work = work.to(torch.bfloat16).float()
         if bh is not None:
             work = rotate_blocks(work, bh.float()).to(torch.bfloat16).float()
-        a_packed, a_scales = quantize_mxfp4(work.contiguous())
+        a_packed, a_scales = quantize_mxfp4(work.contiguous(), rounding=rounding)
 
     rows = x2.shape[0]
     n = w_packed.shape[0]
@@ -473,7 +538,7 @@ def mxfp4_w4a4_linear(
     w_scales_bytes = w_scales.view(torch.uint8)
     bias_tensor = bias.contiguous() if bias is not None else w_scales_bytes
     with _launch_device(x.device):
-        _dense_w4a4_kernel[grid](
+        _dense_mx_gemm_kernel[grid](
             a_packed, w_packed, a_scales, w_scales_bytes, out, bias_tensor, rows, n, k,
             a_packed.stride(0), w_packed.stride(0), a_scales.stride(0), w_scales_bytes.stride(0),
             out.stride(0),
@@ -482,6 +547,41 @@ def mxfp4_w4a4_linear(
             num_warps=num_warps, num_stages=num_stages,
         )
     return out.reshape(*lead, n)
+
+
+def native_mx_launch_config(capability: tuple[int, int], rows: int, fp4: bool) -> dict:
+    """GEMM tiles that lower to hardware block-scaled MMA on Blackwell."""
+    warp_mma = capability[0] == 12
+    return {
+        "BLOCK_M": (16 if rows <= 16 else 64) if warp_mma else 128,
+        "BLOCK_N": 64 if warp_mma else 128,
+        "BLOCK_K": 128,
+        "FP4_AS_FP8": warp_mma and fp4,
+        "num_warps": 4,
+        "num_stages": 2,
+    }
+
+
+def mxfp8_scaled_linear(activations, activation_scales, weight, weight_scales, *, groups, dtype):
+    """Native MXFP8 activations against E2M1 or E4M3 checkpoint weights."""
+    k = activations.size(-1)
+    n = weight.size(0) // groups
+    rows = activations.numel() // (k * groups)
+    out = activations.new_empty((*activations.shape[:-1], n), dtype=dtype)
+    if not rows:
+        return out
+    fp4 = weight.dtype == torch.int8
+    config = native_mx_launch_config(torch.cuda.get_device_capability(activations.device), rows, fp4)
+    grid = (triton.cdiv(rows, config["BLOCK_M"]), triton.cdiv(n, config["BLOCK_N"]), groups)
+    scales = weight_scales.view(torch.uint8)
+    with _launch_device(activations.device):
+        _dense_mx_gemm_kernel[grid](
+            activations.view(torch.uint8), weight.view(torch.uint8), activation_scales, scales, out, scales,
+            rows, n, k, groups * k, weight.stride(0), groups * (k // 32), scales.stride(0), groups * n,
+            OUT_SCALE=1.0, HAS_BIAS=False, A_FORMAT="e4m3",
+            B_FORMAT="e2m1" if fp4 else "e4m3", SCALE_ROWS=1 if fp4 else 32, **config,
+        )
+    return out
 
 
 def mxfp4_w4a16_linear(
@@ -493,6 +593,7 @@ def mxfp4_w4a16_linear(
     bh: Optional[torch.Tensor] = None,
     bias: Optional[torch.Tensor] = None,
     compute_dtype: Optional[torch.dtype] = None,
+    wide_weight: bool = False,
 ) -> torch.Tensor:
     """Packed MXFP4 weights with full-precision activations in ``compute_dtype``."""
 
@@ -504,5 +605,12 @@ def mxfp4_w4a16_linear(
         xb = xb * pre_scale.to(compute_dtype)
     if bh is not None:
         xb = rotate_blocks(xb, bh)
-    weight = dequant_w4_to_bf16(w_packed, w_scales).to(compute_dtype)
-    return linear_fp32_reduce(xb, weight, None if bias is None else bias.to(xb.dtype))
+    weight_dtype = torch.float32 if wide_weight else compute_dtype
+    if weight_dtype == torch.bfloat16:
+        weight = dequant_w4_to_bf16(w_packed, w_scales)
+    else:
+        weight = _dequant_w4(w_packed, w_scales, dtype=weight_dtype)
+    if wide_weight:
+        # The packed scale range can exceed FP16 in either direction.
+        return linear_wide_bias(xb, weight, bias)
+    return linear_fp32_reduce(xb, weight, bias)

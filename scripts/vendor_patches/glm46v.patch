@@ -1,0 +1,104 @@
+--- a/glm46v/configuration_glm46v.py
++++ b/glm46v/configuration_glm46v.py
+@@ -16,14 +16,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
+ @strict
+-class Glm46VConfig(ConfigBase):
++class Glm46VConfig(ModelingConfig):
+     r"""
+     image_start_token_id (`int`, *optional*, defaults to 151339):
+         The image start token index to encode the start of image.
+@@ -49,8 +49,8 @@
+ 
+     model_type = "glm46v"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="glm4v_text"),
+-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="glm4v_vision"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="glm4v_text"),
++        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="glm4v_vision"),
+     }
+ 
+     text_config: dict | ConfigBase | None = None
+--- a/glm46v/image_processing_glm46v.py
++++ b/glm46v/image_processing_glm46v.py
+@@ -22,9 +22,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Glm46VImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/glm46v/image_processing_pil_glm46v.py
++++ b/glm46v/image_processing_pil_glm46v.py
+@@ -20,9 +20,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Glm46VImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/glm46v/processing_glm46v.py
++++ b/glm46v/processing_glm46v.py
+@@ -16,8 +16,10 @@
+ 
+ import numpy as np
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/glm46v/video_processing_glm46v.py
++++ b/glm46v/video_processing_glm46v.py
+@@ -21,9 +21,13 @@
+ from torchvision.transforms.v2 import functional as tvF
+ 
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

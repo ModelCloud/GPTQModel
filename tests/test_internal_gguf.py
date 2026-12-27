@@ -11,6 +11,7 @@ import torch
 
 from gptqmodel.nn_modules.qlinear import gguf as gguf_qlinear
 from gptqmodel.utils import internal_gguf
+from gptqmodel.utils.kernel import KernelConfig
 
 
 def test_internal_gguf_types_match_current_upstream_assignments():
@@ -171,10 +172,13 @@ def test_internal_gguf_dequantize_uses_torch_sign_only_path_when_requested(monke
         calls["count"] += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setenv("GPTQMODEL_INTERNAL_GGUF_DEQUANT_DEVICE", "cpu")
     monkeypatch.setattr(internal_gguf, "_dequantize_sign_only_torch_to_numpy", _wrapped)
 
-    actual = internal_gguf.dequantize(row, internal_gguf.GGMLQuantizationType.Q1_0_g128)
+    actual = internal_gguf.dequantize(
+        row,
+        internal_gguf.GGMLQuantizationType.Q1_0_g128,
+        policy=KernelConfig(gguf_dequant_device="cpu"),
+    )
 
     assert calls["count"] == 1
     np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
@@ -337,3 +341,98 @@ def test_internal_gguf_inspect_quantized_checkpoint_detects_qwen3_spec(tensor_qt
     assert spec.bits_alias == bits_alias
     assert spec.tensor_qtype == tensor_qtype
     assert spec.lm_head_quantized is True
+
+
+@pytest.mark.parametrize("tail", [b"", bytes(28), b"marker", bytes(32), bytes(27) + b"x"])
+def test_gguf_accepts_only_tensor_data_and_final_alignment(tmp_path, tail):
+    path = _write_minimal_gguf_tensor(
+        tmp_path, tensor_type=internal_gguf.GGMLQuantizationType.F32,
+        shape=(1,), data=struct.pack("<f", 1.25) + tail,
+    )
+    if tail in (b"", bytes(28)):
+        assert internal_gguf.GGUFReader(path).get_tensor(0).data.item() == 1.25
+    else:
+        with pytest.raises(ValueError, match="Unsafe GGUF"):
+            internal_gguf.GGUFReader(path)
+
+
+@pytest.mark.parametrize("policy", [True, False])
+def test_public_gguf_refuses_overlay_before_transformers(tmp_path, monkeypatch, policy):
+    from transformers import PreTrainedConfig
+
+    from gptqmodel import GPTQModel
+
+    path = _write_minimal_gguf_tensor(
+        tmp_path, tensor_type=internal_gguf.GGMLQuantizationType.F32, shape=(1,), data=bytes(4),
+    )
+    internal_gguf.validate_gguf_file(path)
+    with path.open("ab") as stream:
+        stream.write(b"marker")
+    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", lambda *a, **kw: pytest.fail("read unsafe GGUF"))
+    with pytest.raises(ValueError, match="Unsafe GGUF"):
+        GPTQModel.load(str(path), device="cpu", kernel=KernelConfig(gguf_native_quantized_loader=policy))
+
+
+@pytest.mark.parametrize("key", ["tokenizer.chat_template", "tokenizer.chat_template.tool_use"])
+def test_gguf_template_checked_even_without_tensors(tmp_path, key):
+    template = "{{ messages[0].content }}\u2063"
+    field = _encode_gguf_string(key) + struct.pack("<I", 8) + _encode_gguf_string(template)
+    path = tmp_path / "metadata.gguf"
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + field)
+    with pytest.raises(ValueError, match="Unsafe chat template"):
+        internal_gguf.validate_gguf_file(path)
+
+
+def test_gguf_padding_and_extents_follow_physical_order(tmp_path):
+    # Independent two-tensor file with the descriptor order reversed.
+    path = tmp_path / "layout.gguf"
+    def descriptor(name, offset):
+        return _encode_gguf_string(name) + struct.pack("<IQIQ", 1, 1, 0, offset)
+
+    header = b"GGUF" + struct.pack("<IQQ", 3, 2, 0)
+    def write(second, *, metadata_pad=0, tensor_pad=0, truncate=False):
+        directory = header + descriptor("b", second) + descriptor("a", 0)
+        payload = struct.pack("<f", 2) + bytes([tensor_pad]) * 28 + struct.pack("<f", 3)
+        path.write_bytes(directory + bytes([metadata_pad]) * (-len(directory) % 32) + (payload[:-1] if truncate else payload))
+
+    write(32)
+    assert [t.data.item() for t in internal_gguf.GGUFReader(path).tensors] == [3, 2]
+    for offset, options in [(0, {}), (4, {}), (64, {}), (32, {"metadata_pad": 1}),
+                            (32, {"tensor_pad": 1}), (32, {"truncate": True})]:
+        write(offset, **options)
+        with pytest.raises(ValueError, match="Unsafe GGUF"):
+            internal_gguf.validate_gguf_file(path)
+
+
+def test_dequantize_to_torch_keeps_same_dtype_bits_and_owns_them():
+    # NaN payload, -0, +0 and -Inf must survive a same-dtype BF16 load.
+    bits = np.array([[0x7FC1, 0x8000, 0x0000, 0xFF80]], dtype=np.uint16)
+    actual = internal_gguf.dequantize_to_torch(
+        bits.view(np.uint8),
+        internal_gguf.GGMLQuantizationType.BF16,
+        device="cpu",
+        dtype=torch.bfloat16,
+    )
+    assert actual.dtype == torch.bfloat16
+    assert torch.equal(actual.view(torch.int16), torch.from_numpy(bits.view(np.int16)))
+
+    half = np.array([[1.0, -2.5]], dtype=np.float16)
+    actual_half = internal_gguf.dequantize_to_torch(
+        half,
+        internal_gguf.GGMLQuantizationType.F16,
+        device="cpu",
+        dtype=torch.float16,
+    )
+    assert actual_half.dtype == torch.float16
+    assert torch.equal(actual_half, torch.from_numpy(half))
+
+    # The result must not borrow the caller's buffer.
+    raw = np.array([[0x3F80, 0x3F80]], dtype=np.uint16).view(np.uint8).copy()
+    owned = internal_gguf.dequantize_to_torch(
+        raw,
+        internal_gguf.GGMLQuantizationType.BF16,
+        device="cpu",
+        dtype=torch.bfloat16,
+    )
+    raw[...] = 0
+    assert torch.equal(owned, torch.ones(1, 2, dtype=torch.bfloat16))

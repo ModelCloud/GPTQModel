@@ -1,0 +1,2 @@
+Independent adaptation of GPT-QModel's GPT-NeoX components to the Japanese
+decoder architecture and weight layout at https://huggingface.co/abeja/gpt-neox-japanese-2.7b.

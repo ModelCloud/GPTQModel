@@ -35,7 +35,9 @@ The per-Linear recipe is:
    [Rotation-free weight-only MXFP4](#rotation-free-weight-only-mxfp4)).
 3. **OCP MXFP4 round-to-nearest.** Per 32-value block, set the E8M0 exponent to
    `floor(log2(amax)) - 2 + offset` and round each value to the nearest E2M1
-   level.
+   level. `rounding="reference"` (the default) preserves the upstream MACaQ
+   weight/activation tie behavior bit-for-bit; `rounding="rne"` selects the
+   OCP MXFP4 round-to-nearest-even rule at exact midpoints.
 4. **Hessian-weighted exponent screen.** Evaluate a small set of exponent
    offsets (default `(1, 0, -1)`) and keep, per `(row, block)`, the one with the
    lowest diagonal-Hessian-weighted squared error.
@@ -48,6 +50,11 @@ The packed artifact is `W_packed` (`uint8`, two E2M1 nibbles per byte),
 block-Hadamard. The W4A4 Triton GEMM reads packed tiles directly. The Torch
 fallback and W4A16 path reconstruct a temporary dense weight for the current
 forward and release it afterward; no dense weight cache is retained.
+
+The W4A16 Triton decoder writes that temporary weight directly in the
+consuming dtype. Ordinary FP16 calls store FP16; the range-protected reduction
+stores FP32. Both paths retain the wide reduction and canonical bias and
+release the decoded weight after use.
 
 The W4A4 Triton path also ports Huawei's fused activation transform, native
 `tl.dot_scaled` GEMM, decode-aware launch tiles, and fused bias/output cast.
@@ -63,8 +70,9 @@ values and scales are generic; MACaQ does not define a new 4-bit number system.
 `FORMAT.MXFP4_MACAQ` names GPT-QModel's native **checkpoint contract** for the
 MACaQ-transformed Linear. In addition to the MXFP4 weight codes and scales,
 the checkpoint stores `pre_scale` and `BH`; its quantization config records
-`activation_precision` and the transform settings. The tensor names, nibble
-packing, and transform metadata are part of this implementation's layout.
+`activation_precision`, `rounding`, and the transform settings. The tensor
+names, nibble packing, and transform metadata are part of this implementation's
+layout.
 A generic MXFP4 checkpoint cannot be loaded as `FORMAT.MXFP4_MACAQ` without
 converting that layout and supplying the required transform state.
 
@@ -72,6 +80,57 @@ converting that layout and supplying the required transform state.
 `pre_mode="none"` leave only the MXFP4 weight codes and scales (plus an
 optional bias), so nothing MACaQ-specific is stored. See
 [Rotation-free weight-only MXFP4](#rotation-free-weight-only-mxfp4).
+
+### E2M1 midpoint rounding
+
+E2M1 magnitudes are `0, 0.5, 1, 1.5, 2, 3, 4, 6`. OCP MXFP4 specifies
+round-to-nearest-even (RNE): at an exact midpoint, the even encoded magnitude
+code wins. `MacaqConfig(rounding="rne")` applies RNE to weights, the exponent
+screen, and W4A4 activations on the Torch and Triton paths, matching
+`nvfp4.round_e2m1` in this repository.
+
+The default `rounding="reference"` preserves the upstream MACaQ reference
+implementation bit-for-bit: weights round every exact midpoint down (`>`), and
+activations round every exact midpoint up (`>=`). Checkpoints without a
+recorded `rounding` field load as `reference`.
+
+| Midpoint | RNE | MACaQ weight (`reference`) | MACaQ activation (`reference`) |
+|---:|---:|---:|---:|
+| 0.25 | 0.0 | 0.0 | 0.5 |
+| 0.75 | 1.0 | 0.5 | 1.0 |
+| 1.25 | 1.0 | 1.0 | 1.5 |
+| 1.75 | 2.0 | 1.5 | 2.0 |
+| 2.5 | 2.0 | 2.0 | 3.0 |
+| 3.5 | 4.0 | 3.0 | 4.0 |
+| 5.0 | 4.0 | 4.0 | 6.0 |
+
+The rounding option controls weight encoding before export. For W4A4
+inference on MLX, native `mx.quantize(mode="mxfp4")` and `mx.qqmm` use MLX's
+own activation scale and E2M1 conversion rules for either checkpoint setting.
+
+## Dense Hugging Face export
+
+`scripts/dequantize_model.py` recognizes MACaQ by its checkpoint method, including
+transform-free checkpoints stored as `mxfp4`. A dense linear represents the
+packed effective weight under W4A16 semantics. The export folds the saved
+MACaQ transforms into the weight and leaves the optional bias in its source
+shard. W4A4 activation rounding is input-dependent and is absent from the
+dense model. Use a native MACaQ checkpoint to retain W4A4 execution.
+
+| Step | Before | Dense export |
+| --- | --- | --- |
+| Format selection | Recognized MACaQ and raised a missing-decoder error | Routes to `convert_macaq_file` |
+| Shard ownership | No dense output | Emits the weight in the `W_packed` shard and preserves the bias in its source shard |
+| Effective weight | No dense output | Decodes output-row tiles, folds the saved transforms in FP64, and rounds to the requested output dtype |
+
+```mermaid
+flowchart TD
+    A["dequantize_model detects MACaQ"] --> B["convert_macaq_file finds W_packed owners"]
+    B --> C["Resolve and validate packed tensors and configured transforms"]
+    C -->|Missing or invalid tensors| E["Fail with module and tensor names"]
+    C -->|Valid tensors| D["dequantize_mxfp4 and restore_weight_frame in FP64"]
+    D --> F["Round to target dtype and publish dense safetensors shard"]
+```
 
 ## Quantization and runtime flow
 
@@ -102,8 +161,8 @@ flowchart TD
     FB -->|yes| RTN["MXFP4 RTN + exponent screen<br/>identity H, no D1"]
     FB2 -->|yes| RTN
     RTN --> R
-    Q --> CF{"compile_flip on<br/>NVIDIA CUDA with GIL<br/>or ROCm gfx1201?"}
-    CF -->|yes| KC["_compiled_flip_sweep<br/>serialized Inductor call"]
+    Q --> CF{"compile_flip on<br/>NVIDIA CUDA (GIL build)<br/>or ROCm gfx1201?"}
+    CF -->|yes| KC["_compiled_flip_sweep<br/>serialized first use"]
     CF -->|no| KE["_flip_sweep eager"]
     KC --> R["MacaqProcessor.process<br/>_install_packed_replay"]
     KE --> R
@@ -136,6 +195,16 @@ forward for block replay. `prepare_layer_post_quantize` removes that child
 before the final checkpoint module is created.
 
 ## Runtime and edge-case contracts
+
+### W4A4 activation packing
+
+| Field | Contract |
+|---|---|
+| Operation | Apply the configured pre-scale and rotation, round the transformed activation to BF16, then pack E2M1 values and E8M0 scales. The GEMM uses FP32 accumulation and adds bias before casting to the input dtype. |
+| Dispatch | Decode and prefill both use groups of 32 contiguous columns. The Triton runtime accepts FP16, BF16 and FP32 inputs on its supported NVIDIA and ROCm devices. It uses the direct packer for plain inputs, the fused packer for a 32-wide rotation, and the direct packer after a Torch transform for wider rotations. The portable Torch kernel is also selectable. |
+| Layout and lifetime | Activations use low nibble first with one scale byte per group. The packed activations are per-forward scratch. The stored weight layout and transform tensors are shared by both rounding modes. |
+| Numerics | Both modes normalize by multiplying by the exact FP32 inverse power of two, including `2**127` for scale byte 0. RNE extracts the exact peak exponent and uses nearest-even midpoint comparisons. Reference mode uses the floored log2 of the peak and rounds midpoint magnitudes up. Exact-zero groups use scale byte 85 for RNE and 58 for reference. Non-finite groups use byte 255. |
+| Execution | All launches use the operand device and its current stream. The rounding mode is a compile-time specialization of the Triton packers. Warmed kernels support graph capture. |
 
 ### Activation row offsets are 64-bit
 
@@ -218,26 +287,140 @@ are present, so the MLX difference does not cost activation accuracy.
   to the base `-:pattern` rule before shared normalization, so it no longer
   crashes `MacaqConfig`.
 
+### Ridge mean has a wide recovery
+
+`macaq_quantize_weight` first computes the original FP32 ridge damping from
+the Hessian diagonal. If the FP32 result is nonfinite, it uses a wide mean on
+CPU and CUDA or a normalized mean on other accelerators. The selection stays
+on the operand device. The previous FP32 reduction could overflow on a finite
+diagonal even when the mean, damping and final diagonal all fit in FP32.
+
+```mermaid
+flowchart LR
+    A["macaq_quantize_weight diagonal"] --> B["FP32 ridge damping"]
+    A --> C["Wide or normalized ridge damping"]
+    B --> D{"FP32 damping finite?"}
+    C --> D
+    D -->|yes| E["Add FP32 damping"]
+    D -->|no| F["Add recovered damping"]
+```
+
+### Exponent screen is scored per block in a normalized domain
+
+`screen_block_exponents` compares candidate E8M0 exponents per `(row, block)`
+by `sum_j H_jj (w_j - deq_j)^2`. Scored in the block's own units, that sum
+scales with `2**(2k)` when the block is rescaled by `2**k`, and FP32 cannot
+hold the whole E8M0-representable range:
+
+- Small finite blocks underflowed every candidate to `0`, so all candidates
+  tied and the first configured offset won.
+- Large finite blocks overflowed every candidate to `+inf`, so the strict `<`
+  comparison again left the first offset in place.
+
+Both outcomes made the selected exponent depend on the block's absolute
+magnitude instead of its error distribution, and the wrong choice was written
+into the packed codes and E8M0 scale bytes. A 32-value BF16 row with a unit
+peak and 31 values of `0.13` under an identity Hessian selects exponent `-2`
+at `2**0`. Scaled by `2**-80` it selected `-81` instead of the FP64 optimum
+`-82`; scaled by `2**80` it selected `79` instead of `78`, with a normalized
+SSE of `0.447` instead of `0.000739` both times.
+
+The screen divides each candidate's residual by a common block power of two
+derived from the weight peak. The Hessian diagonal keeps its stored values.
+The previous FP32 weighted reduction could still overflow for a large finite
+diagonal. `screen_block_exponents` now checks the curvature bound once and
+uses FP64 scoring when a weighted sum could exceed FP32. This keeps a small
+curvature term alongside a dominant entry with zero residual.
+
+```mermaid
+flowchart TD
+    W["weight block<br/>[out, groups, 32]"] --> E1["frexp(amax) - 3<br/>residual exponent"]
+    E1 --> R["residual = ldexp(w - deq, -e1)<br/>exact power-of-two scaling"]
+    H["Hessian diagonal"] --> K{"Bounded weighted sum fits FP32?"}
+    K -- yes --> S["FP32: sum(residual * residual * H_jj)"]
+    K -- no --> Wide["FP64 weighted sum"]
+    R --> S
+    S --> C["strict less-than<br/>first offset wins ties"]
+    Wide --> C
+    C --> O["frozen exponent, packed codes and scale bytes"]
+    style E1 fill:#d1e7dd,stroke:#0f5132,color:#0f5132
+```
+
+The shift is one positive power of two per `(row, block)`, identical for every
+candidate, so the argmin and the first-minimum tie order cannot change.
+`ldexp` is exact for a power-of-two multiplicand, so a zero residual stays
+zero and equal candidates stay equal. The residual is scaled by the offset-0
+scale, which is at most `2**24` away from a clamped candidate, so the
+normalized square stays inside FP32 exactly when the unnormalized one could
+not. Non-finite inputs keep a zero shift, so the packer still emits its
+existing `0xFF`/NaN bytes.
+
+| Mechanism | Previous behavior | New behavior |
+| --- | --- | --- |
+| Residual before the square | Block's absolute units | Divided by the block's own power of two |
+| Hessian diagonal | Used as stored | Used as stored (its scale is already common) |
+| Common factor for candidates | None | Same positive factor for all |
+| Block at `2**-80` | All candidates score `0`; first offset wins | All candidates finite; the FP64 argmin wins |
+| Block at `2**80` | All candidates score `+inf`; first offset wins | All candidates finite; the FP64 argmin wins |
+| Ordinary block | Unchanged | Bit-identical selection |
+| Ties | First offset wins | First offset wins |
+
+`tests/test_macaq_exponent_screen_scale.py` pins this with an independent
+FP64 oracle that enumerates the same three E8M0 exponents and rounds from an
+explicit E2M1 table. It covers the control, `2**-80` and `2**80` scales, exact
+code equality across the rescale, zero blocks, a non-uniform positive
+diagonal, a block whose largest diagonal entry hides the real error in a
+`1e-38` column, a diagonal spanning `1e-30`..`1e30`, uniform diagonal
+magnitudes across `1e-44`..`1e38`, zero/inf/NaN diagonals, the clamped bottom
+of the E8M0 range, and the pack-to-decode round trip at the public entry point.
+
+Scope: this removes the magnitude dependence for finite blocks whose
+candidates stay inside FP32 after normalization. It does not add candidates
+outside the configured `exp_offsets`, and it does not change `flip_refine_levels`,
+which still runs on the frozen exponent. Kernel inference from the
+re-quantized packed payload was checked separately on accelerator hardware;
+the weight bytes are produced by the same packer.
+
+### D1 variance recovery
+
+`balance_pre_scale_from_diag` uses the original FP32 weight standard deviation
+when it is finite. If that reduction overflows, it recomputes the affected
+columns in FP64 on CPU or CUDA and uses a normalized reduction on other
+accelerators. The gain is clamped before casting back to FP32. Previously, a
+finite BF16 projection could abort quantization before applying its valid
+bounded gain.
+
+```mermaid
+flowchart LR
+    A["balance_pre_scale_from_diag"] --> B["FP32 column standard deviations"]
+    B --> C{"All finite?"}
+    C -->|yes| D["Compute and clamp D1 gain"]
+    C -->|no| E["Recompute affected columns"]
+    E --> F{"Recovered deviations finite?"}
+    F -->|yes| D
+    F -->|no| G["Reject nonfinite statistics"]
+    classDef error fill:#fdd,stroke:#c00,color:#000;
+    class G error;
+```
+
 ### Transformers interop
 
 Transformers 5.x only warns `Unknown quantization type` and then loads a
-plain model whose packed tensors were randomly initialized. GPT-QModel
-registers a refusing quantizer for every packed format transformers does
-not implement. The names live in one table
-(`gptqmodel/_quant_methods.py:REFUSED_HF_QUANT_METHODS`) so another format
-extends the same registration.
+plain model whose packed tensors were randomly initialized. GPT-QModel never
+registers into Transformers, so it registers no refusing quantizer; load these
+checkpoints with `GPTQModel.load`. The names live in one table
+(`gptqmodel/_quant_methods.py:REFUSED_HF_QUANT_METHODS`), and the writer's
+save-time `hf_compat_warnings` names the loader for every entry.
 
-| `quant_method` | Checkpoint | Transformers loader |
+| `quant_method` | Checkpoint | Plain Transformers |
 |---|---|---|
-| `gptqmodel_gguf` | packed GGUF | `GPTQModelGGUFHfQuantizer` refuses |
-| `exl3` | EXL3 trellis | `GPTQModelRefusingHfQuantizer` refuses |
-| `macaq` | MACaQ MXFP4 | `GPTQModelRefusingHfQuantizer` refuses |
-| `paroquant` | ParoQuant | `GPTQModelRefusingHfQuantizer` refuses |
-| `qqq` | QQQ | `GPTQModelRefusingHfQuantizer` refuses |
-| `nf12` | NF12 | `GPTQModelRefusingHfQuantizer` refuses |
-| `tt-blockfloat` | Tenstorrent block-float | `GPTQModelRefusingHfQuantizer` refuses |
-
-Each refusal names `GPTQModel.load` and vLLM as the supported loaders.
+| `gptqmodel_gguf` | packed GGUF | warns, random init |
+| `exl3` | EXL3 trellis | warns, random init |
+| `macaq` | MACaQ MXFP4 | warns, random init |
+| `paro` | Paro | warns, random init |
+| `qqq` | QQQ | warns, random init |
+| `nf12` | NF12 | warns, random init |
+| `tt-blockfloat` | Tenstorrent block-float | warns; the shipped `auto_map` modeling file loads it ([Tenstorrent](tenstorrent.md)) |
 
 ## Relationship to GPTQ
 
@@ -270,6 +453,12 @@ any projection is quantized. It then uses
 `stage_layer._replay_layer_outputs` for block propagation. Its temporary
 packed module makes W4A4 activation quantization part of that replay.
 
+Weight and Hessian transforms use FP32 arithmetic with the stored BF16
+Hadamard coefficients. Previously, surrounding autocast could narrow those
+matrix products and alter the selected codes. `macaq_quantize_weight` now
+sets the transform precision locally. `restore_weight_frame` uses the same
+FP32 policy to undo the transform for dense replay and reconstruction loss.
+
 The paper's quantization-time advantage comes from the local D1 and
 block-Hadamard transforms, screening three exponent candidates, and a
 row-parallel flip sweep that updates its Hessian gradient using one column per
@@ -278,12 +467,13 @@ column compensation. The upstream implementation compiles repeated flip
 sweeps and reuses the same `X.T @ X` result for projections sharing an input.
 `MacaqConfig`, `macaq_quantize_weight`, and `flip_refine_levels` default to
 `compile_flip=True`. GPT-QModel compiles the sweep on NVIDIA CUDA when the
-Python GIL is enabled and on ROCm `gfx1201`, including free-threaded Python.
-Compiled calls are serialized so Inductor first use and autotuning cannot
-race between quantization workers. `compile_flip=False` selects the eager
-sweep; CPU, other ROCm architectures, and free-threaded NVIDIA Python also
-use eager sweeps. GPT-QModel still accumulates each projection's Hessian
-separately.
+interpreter is a GIL build (not a free-threaded build) and on ROCm `gfx1201`,
+including free-threaded ROCm. The first compiled call is serialized so Inductor
+first use and autotuning cannot race between quantization workers; on GIL
+builds, later calls run concurrently. Free-threaded ROCm keeps the lock around
+every compiled call. `compile_flip=False` selects the eager sweep; CPU, other
+ROCm architectures, and free-threaded NVIDIA Python also use eager sweeps.
+GPT-QModel still accumulates each projection's Hessian separately.
 
 The paper's **11x quantization-time** result compares MACaQ against MR-GPTQ
 and DuQuant++ at matched W4A4 quality on Llama-3-8B. It does not compare
@@ -405,11 +595,11 @@ python scripts/benchmark_macaq_quantization.py \
 
 ```python
 import torch
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import MacaqConfig
 
 model = GPTQModel.load(
-    "meta-llama/Llama-3.2-1B-Instruct",
+    src="meta-llama/Llama-3.2-1B-Instruct",
     quantize_config=MacaqConfig(
         n_flip_iters=256,
         had_block=32,
@@ -419,10 +609,10 @@ model = GPTQModel.load(
     device="cuda:0",
     dtype=torch.bfloat16,
 )
-model.quantize(calibration_texts, batch_size=1, backend=BACKEND.AUTO)
-model.save("./llama-3.2-1b-macaq")
+model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1), backend=BACKEND.AUTO)
+model.save(dst="./llama-3.2-1b-macaq")
 
-quantized = GPTQModel.load("./llama-3.2-1b-macaq", backend=BACKEND.MACAQ_TRITON)
+quantized = GPTQModel.load(src="./llama-3.2-1b-macaq", backend=BACKEND.MACAQ_TRITON)
 ```
 
 `activation_precision="w4a16"` keeps full-precision activations and stores only the
@@ -456,9 +646,9 @@ and `pre_mode` from the quant config: it registers `BH` only for
 `rotation="hadamard"` and `pre_scale` only for `pre_mode="balance"`, so with
 both off a layer stores just `W_packed` (E2M1 nibbles), `W_scales` (E8M0
 bytes) and an optional `bias`. The W4A16 forward is then a plain MXFP4
-dequantize-matmul with no extra activation pass. Triton W4A4 rotates by an
-in-memory identity so it keeps its fused rotate+quantize kernel, which is
-cheaper than the unfused path.
+dequantize-matmul with no extra activation pass. When neither rotation nor
+D1 prescaling is requested, Triton W4A4 packs the BF16 activation grid directly.
+A prescale without a rotation still uses the fused kernel with an identity.
 
 The checkpoint format follows the stored tensors:
 
@@ -476,9 +666,11 @@ checkpoint from GGUF's `mxfp4` subtype: a config without `method` and with
 On MLX such a W4A16 layer is exactly a stock
 `mlx.nn.QuantizedLinear(mode="mxfp4", group_size=32, bits=4)`: the packed
 words and E8M0 bytes transfer unchanged, without requantization by MLX's own
-RTN. `GPTQModel.load(..., backend="mlx")` builds that stock layer, and
-`GPTQModel.export(..., format="mlx")` writes a checkpoint that stock
-`mlx_lm.load` reads, which rotated MACaQ checkpoints cannot do. Layers that
+RTN. `GPTQModel.load(..., backend="mlx")` builds that stock layer: its internal
+conversion (`gptqmodel.utils.mlx._convert_gptq_to_mlx_weights(..., stock_compatible=True)`)
+produces weights and a config that stock `mlx_lm.load` reads, which rotated
+MACaQ checkpoints cannot do. There is no public conversion API; the MLX backend
+is the only entry point. Layers that
 keep the D1 pre-scale or use W4A4 stay on the custom `MlxMACaQLinear`, which
 skips the rotate dispatch when the layer has no `BH`.
 
@@ -513,12 +705,13 @@ diagonal pre-scale.
 | `do_flip` | `True` | enable greedy level refinement |
 | `n_flip_iters` | 256 | maximum flip sweeps |
 | `fast_flip` | `True` | active-set sweep (bit-identical to the dense sweep) |
-| `compile_flip` | `True` | fuse sweeps on NVIDIA CUDA with GIL or ROCm `gfx1201`; eager elsewhere |
+| `compile_flip` | `True` | fuse sweeps on GIL-build NVIDIA CUDA or ROCm `gfx1201`; eager elsewhere (including free-threaded NVIDIA Python) |
 | `ridge` | 1.0 | uniform ridge added to the flip Hessian diagonal |
 | `pre_mode` | `"balance"` | `"none"` or D1 activation-aware balancing |
 | `pre_alpha` | 0.75 | D1 exponent (0.5 symmetric, 1.0 weight-std only) |
 | `exp_screen` | `True` | enable the H-weighted exponent screen |
 | `exp_offsets` | `(1, 0, -1)` | exponent offsets to screen |
+| `rounding` | `"reference"` | E2M1 midpoint rule: `"reference"` (upstream MACaQ weight/activation tie behavior) or `"rne"` (OCP round-to-nearest-even for weights and W4A4 activations) |
 | `activation_precision` | `"w4a4"` | `"w4a4"` or `"w4a16"` |
 
 ## Validation (Llama-3.2-1B-Instruct)
@@ -566,7 +759,9 @@ threads × four calls each after serial kernel prewarm. It does not qualify
 concurrent cold JIT compilation.
 The compiled flip probe passed three more two-R9700 free-threaded processes
 with eight threads × four calls each, including serialized first-use
-compilation and exact packed-code comparison to eager sweeps.
+compilation and exact packed-code comparison to eager sweeps. Free-threaded
+NVIDIA builds use the eager sweep because Dynamo's eval-frame wrapper is not
+qualified there.
 On fixed 128×512 and 256×2048 weight/Hessian fixtures with 64 flip sweeps,
 compiled and eager paths produced zero differing E2M1 codes and identical
 Hessian-weighted objectives.
@@ -606,4 +801,21 @@ headers for the per-file attribution.
   primaryClass  = {cs.LG},
   url           = {https://arxiv.org/abs/2611.10649}
 }
+```
+
+### W4A16 Triton decode range
+
+The packed scale check runs before selecting the reduction dtype. The
+Triton decoder reconstructs MXFP4 into BF16 in either case. A decoded
+weight outside the activation range goes to the shared wide reduction,
+which adds bias before rounding the output. The decoded weight lives
+only through the forward.
+
+```mermaid
+flowchart LR
+    A["MacaqLinear._forward_triton"] --> C{"Checkpoint range fits activation dtype?"}
+    C -- Yes --> D["Decode packed weight and reduce in the usual precision"]
+    C -- No --> E["Decode packed weight and preserve its range in FP32"]
+    D --> F["Apply bias before final rounding"]
+    E --> F
 ```

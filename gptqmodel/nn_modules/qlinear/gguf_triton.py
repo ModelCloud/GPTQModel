@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import threading
+import weakref
 from typing import Any, Callable, Optional, Tuple
 
 import torch
@@ -14,6 +16,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.python import has_gil_disabled
 from ...utils.rocm import IS_ROCM
+from ._compile_support import COMPILE_LEVEL
 from ._runtime_cache import tensor_cache_key
 from .gguf import GGUFTorchLinear, _unpack_q4_k_scale_min_torch, gguf_tensor_qtype
 
@@ -26,6 +29,8 @@ try:
     import triton.language as tl
     from packaging import version
 
+    from gptqmodel.utils.triton_jit import jit as triton_jit
+
     from ..triton_utils import custom_autotune
 
     _TRITON_AVAILABLE = True
@@ -37,52 +42,538 @@ except Exception:  # pragma: no cover - optional dependency
 
 _CUDA_DEVICE_CAPABILITY_CACHE: dict[int, tuple[int, int]] = {}
 
+# Q1_0 G128 fixed launch configs are plain data consumed by the launch
+# selectors below, which are importable (and unit-tested) without Triton.
+_Q1_0_G128_SM80_DECODE_NARROW_CONFIG = {
+    "BLOCK_SIZE_M": 4,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 2,
+}
+_Q1_0_G128_SM80_DECODE_WIDE_CONFIG = {
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM89_DECODE_NARROW_CONFIG = {
+    "BLOCK_SIZE_M": 8,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 8,
+    "num_stages": 2,
+}
+_Q1_0_G128_SM89_DECODE_2048_TO_2048_CONFIG = {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 2,
+}
+_Q1_0_G128_SM89_DECODE_2048_TO_6144_CONFIG = {
+    "BLOCK_SIZE_M": 8,
+    "BLOCK_SIZE_N": 64,
+    "num_warps": 8,
+    "num_stages": 2,
+}
+_Q1_0_G128_SM89_DECODE_WIDE_CONFIG = {
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 8,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM80_PREFILL_NARROW_CONFIG = {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 16,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM80_PREFILL_WIDE_CONFIG = {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM89_PREFILL_NARROW_CONFIG = {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 16,
+    "num_warps": 8,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM89_PREFILL_WIDE_CONFIG = {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 64,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM80_U32_DECODE_CONFIG = {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 16,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+_Q1_0_G128_SM80_U32_PREFILL_CONFIG = {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+# These exact-shape decode configs target the dominant post-down-proj A100 decode hotspots.
+_Q1_0_G128_SM80_U32_DECODE_2048_TO_1024_CONFIG = {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 16,
+    "num_warps": 2,
+    "num_stages": 2,
+}
+_Q1_0_G128_SM80_U32_DECODE_2048_TO_2048_CONFIG = {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 2,
+}
+_Q1_0_G128_SM80_U32_DECODE_2048_TO_6144_CONFIG = {
+    "BLOCK_SIZE_M": 8,
+    "BLOCK_SIZE_N": 32,
+    "num_warps": 4,
+    "num_stages": 4,
+}
+
+
+# The SM89 fixed Q4_K/Q5_K/Q6_K launch table is plain data read by the module-level
+# selectors below, which are importable (and unit-tested) without Triton.
+#
+# ------------------------------------------------------------------
+# SM89 (RTX 4090) fixed launch configs for the Q4_K/Q5_K/Q6_K fused
+# kernels.  Measured on one RTX 4090 (torch 2.15.0+cu132, Triton 3.9.0),
+# FP16, 4-bit group 128 (KxN), as ``hot / 256 MiB L2-flushed`` medians with
+# ``torch.cuda.synchronize`` around every launch, against the kernel's own
+# autotuned ``best_config``:
+#
+#   Q4_K  (1024,128)    blocks=4   rows 1/8/64/127: 1.10x-1.15x
+#   Q4_K  (2048,1024)   blocks=8   rows 1/8/64 all faster
+#   Q4_K  (2048,2048)   blocks=8   rows 1/8/64/127 all faster
+#   Q4_K  (4096,4096)   blocks=16  rows 8/64/127 faster; rows 1 slower
+#   Q4_K  (4096,11008)  blocks=16  rows 8/64/127 faster; rows 1 slower
+#   Q5_K  (2048,2048)   blocks=8   rows 1/8/64/127 all faster
+#   Q5_K  (4096,4096)   blocks=16  rows 8/64/127 faster; rows 1 slower
+#   Q5_K  (4096,11008)  blocks=16  rows 8/64/127 faster; rows 1 slower
+#   Q6_K  (1024,128)    blocks=4   rows 1/8/64/127: 1.07x-1.13x
+#   Q6_K  (2048,1024)   blocks=8   rows 1/8/64/127 all faster
+#   Q6_K  (2048,2048)   blocks=8   rows 1/8/64/127 all faster
+#   Q6_K  (4096,4096)   blocks=16  rows 8/64/127 faster; rows 1 slower
+#   Q6_K  (4096,11008)  blocks=16  rows 8/64/127 faster; rows 1 slower
+#
+# Keys are the *padded* in_features the dispatcher sees (GGUF blocks are
+# 256 wide, so a 896-wide projection is padded to 1024 before the kernel).
+# The narrow entries were re-measured on the padded 1024-wide input after
+# an unpadded 896-wide probe produced out-of-bounds reads: only the padded
+# numbers are claimed (1.07x-1.15x, bit-identical to autotuned).
+#
+# Only those exact (in_features, out_features) shapes are wired: a fixed
+# tile that was not measured on the exact shape could silently lose, and
+# the autotuned path is always available.  Rows 2..7 and rows > 127 were
+# not swept and stay autotuned.  Where the large-block decode tile lost in
+# both hot and flushed medians (rows 1 with >= 16 K blocks: the autotuner
+# picks a 2-stage tile that also survives the L2 flush, e.g. Q4_K
+# 4096x4096 auto 50.2/65.5 us vs the best fixed 53.2/83.8 us) it is
+# deliberately left on the autotuned generic kernel.
+_GGUF_SM89_QK_SHAPES = {
+    "Q4_K": {
+        1: {
+            (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
+            (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
+            (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
+        },
+        "mid": {
+            (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 4096): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 11008): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+        },
+        "large": {
+            (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 2048): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 4096): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 11008): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 64, "num_warps": 8, "num_stages": 2},
+        },
+    },
+    "Q5_K": {
+        1: {
+            (2048, 2048): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
+        },
+        "mid": {
+            (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 4096): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 11008): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+        },
+        "large": {
+            (2048, 2048): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 4096): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 11008): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+        },
+    },
+    "Q6_K": {
+        1: {
+            (1024, 128): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 8, "num_stages": 2},
+            (2048, 1024): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 8, "num_stages": 2},
+            (2048, 2048): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 8, "num_stages": 2},
+        },
+        "mid": {
+            (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 4096): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 11008): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+        },
+        "large": {
+            (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 1024): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (2048, 2048): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 4096): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+            (4096, 11008): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
+        },
+    },
+}
+
 
 def triton_available() -> bool:
     return _TRITON_AVAILABLE
 
 
 if _TRITON_AVAILABLE:
-    @triton.jit
-    def _gguf_cast_wide_input_kernel(
-        x_ptr, half_ptr, scale_ptr, K: tl.constexpr, BLOCK_K: tl.constexpr,
+    @triton_jit(do_not_specialize=["N", "ELEMENTS"])
+    def _gguf_bias_cast_output_kernel(
+        output_ptr, bias_ptr, result_ptr, N, ELEMENTS, BLOCK: tl.constexpr,
     ):
-        # rows * K can exceed 2^31 for a very large prefill batch; compute
-        # the row offset in 64-bit so the load/store addresses do not wrap.
-        row = tl.program_id(0).to(tl.int64)
-        columns = tl.arange(0, BLOCK_K)
-        values = tl.load(x_ptr + row * K + columns, columns < K, other=0).to(tl.float32)
-        maximum = tl.max(tl.abs(values), 0)
-        # FP16 cannot represent the full BF16/FP32 activation range. Keep the
-        # largest element inside FP16's finite range; for a tiny
-        # row, lift it out of the FP16 subnormal/underflow range instead.
-        # A power-of-two scale preserves BF16 activation values exactly when
-        # they are moved into FP16's exponent range.
-        wide_scale = tl.exp2(tl.ceil(tl.log2(maximum / 65504.0)))
-        scale = tl.where(maximum > 65504.0, wide_scale,
-                         tl.where((maximum > 0) & (maximum < 1.0 / 16384.0), maximum * 2.0, 1.0))
-        scale = tl.where((scale > 0) & (scale < 3.4028235e38), scale, 1.0)
-        tl.store(half_ptr + row * K + columns, values / scale, columns < K)
-        tl.store(scale_ptr + row, scale)
-
-    @triton.jit(do_not_specialize=["N", "ELEMENTS"])
-    def _gguf_restore_wide_output_kernel(
-        output_ptr, scale_ptr, bias_ptr, result_ptr,
-        N, ELEMENTS, HAS_BIAS: tl.constexpr,
-        BLOCK: tl.constexpr,
-    ):
-        # `N` and `ELEMENTS` depend on the token count. Keeping them as
-        # `tl.constexpr` forced a full recompile for every new M; as runtime
-        # ints the same binary serves every batch size.
         offsets = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         mask = offsets < ELEMENTS
         result = tl.load(output_ptr + offsets, mask, other=0).to(tl.float32)
-        scale = tl.load(scale_ptr + offsets // N, mask, other=1)
-        result = result * scale
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offsets % N, mask, other=0).to(tl.float32)
-            result = result + bias
-        tl.store(result_ptr + offsets, result, mask)
+        bias = tl.load(bias_ptr + offsets % N, mask, other=0).to(tl.float32)
+        tl.store(result_ptr + offsets, result + bias, mask)
+
+    # The bias epilogue below fuses the bias add with the overflow repair. A
+    # BF16/FP32 dot product can exceed the FP32 range and still be brought back
+    # into range by a finite bias; the matmul has already produced ``inf`` (or
+    # ``nan`` for cancelling infinities) by then. Rather than synchronizing
+    # with the host to decide whether a repair is needed, every program checks
+    # its own output tile and recomputes only non-finite entries in FP64 from
+    # the packed weights. Finite entries keep the exact FP32 result.
+    _GGUF_BIAS_REPAIR_BLOCK_N = 256
+
+    @triton_jit
+    def _gguf_bias_add_and_nonfinite(dot, bias, mask):
+        value = dot.to(tl.float32) + bias.to(tl.float32)
+        bits = value.to(tl.int32, bitcast=True)
+        nonfinite = (((bits & 0x7F800000) == 0x7F800000) & mask).to(tl.int32)
+        return value, nonfinite
+
+    # The repair kernels read the packed caches in the canonical layout
+    # ``_build_triton_cache`` produces after ``_permute_packed_weight``:
+    #   * ``dot``, ``x``, ``out``, and ``bias`` are contiguous;
+    #   * packed code and metadata views are ``(num_blocks, inner, N)`` with
+    #     strides ``(type_size * N, N, 1)`` for codes and
+    #     ``(inner * N, N, 1)`` for contiguous scale/min planes.
+    # Deriving those strides in the kernel keeps the launch argument list short,
+    # which keeps a decode-sized launch at host overhead comparable to the
+    # original bias-cast kernel.
+
+    @triton_jit
+    def _gguf_q4_k_bias_repair_kernel(
+        dot_ptr,
+        x_ptr,
+        qs_ptr,
+        scale_ptr,
+        min_ptr,
+        bias_ptr,
+        out_ptr,
+        N,
+        K,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        n64 = N.to(tl.int64)
+        row = pid_m.to(tl.int64)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < N
+        dot = tl.load(dot_ptr + row * n64 + offs_n, mask=n_mask, other=0.0)
+        bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0)
+        value, nonfinite = _gguf_bias_add_and_nonfinite(dot, bias, n_mask)
+        out_ptrs = out_ptr + row * n64 + offs_n
+        tl.store(out_ptrs, value, mask=n_mask)
+
+        if tl.sum(nonfinite, axis=0) != 0:
+            for j in range(0, BLOCK_N):
+                n = pid_n * BLOCK_N + j
+                if n < N:
+                    dot_j = tl.load(dot_ptr + row * n64 + n).to(tl.float32)
+                    bias_j = tl.load(bias_ptr + n).to(tl.float32)
+                    value_j = dot_j + bias_j
+                    bits_j = value_j.to(tl.int32, bitcast=True)
+                    if (bits_j & 0x7F800000) == 0x7F800000:
+                        acc = tl.zeros((), dtype=tl.float64)
+                        num_blocks = (K + 255) // 256
+                        for block_idx in range(0, num_blocks):
+                            for subblock in range(0, 8):
+                                offs_k = block_idx * 256 + subblock * 32 + tl.arange(0, 32)
+                                x = tl.load(
+                                    x_ptr + row * K + offs_k,
+                                    mask=offs_k < K,
+                                    other=0.0,
+                                ).to(tl.float64)
+                                byte_idx = (subblock // 2) * 32 + tl.arange(0, 32)
+                                packed = tl.load(
+                                    qs_ptr + block_idx * (144 * n64) + byte_idx * n64 + n
+                                )
+                                if subblock % 2 == 0:
+                                    q = packed & 0x0F
+                                else:
+                                    q = packed >> 4
+                                scale = tl.load(
+                                    scale_ptr + block_idx * (8 * n64) + subblock * n64 + n
+                                )
+                                min_value = tl.load(
+                                    min_ptr + block_idx * (8 * n64) + subblock * n64 + n
+                                )
+                                weight = (q.to(scale.dtype) * scale - min_value).to(tl.float64)
+                                acc += tl.sum(x * weight, axis=0)
+                        bias64 = tl.load(bias_ptr + n).to(tl.float64)
+                        tl.store(
+                            out_ptr + row * n64 + n,
+                            (acc + bias64).to(out_ptr.dtype.element_ty),
+                        )
+
+    @triton_jit
+    def _gguf_q5_k_bias_repair_kernel(
+        dot_ptr,
+        x_ptr,
+        qs_ptr,
+        qh_ptr,
+        scale_ptr,
+        min_ptr,
+        bias_ptr,
+        out_ptr,
+        N,
+        K,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        n64 = N.to(tl.int64)
+        row = pid_m.to(tl.int64)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < N
+        dot = tl.load(dot_ptr + row * n64 + offs_n, mask=n_mask, other=0.0)
+        bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0)
+        value, nonfinite = _gguf_bias_add_and_nonfinite(dot, bias, n_mask)
+        out_ptrs = out_ptr + row * n64 + offs_n
+        tl.store(out_ptrs, value, mask=n_mask)
+
+        if tl.sum(nonfinite, axis=0) != 0:
+            for j in range(0, BLOCK_N):
+                n = pid_n * BLOCK_N + j
+                if n < N:
+                    dot_j = tl.load(dot_ptr + row * n64 + n).to(tl.float32)
+                    bias_j = tl.load(bias_ptr + n).to(tl.float32)
+                    value_j = dot_j + bias_j
+                    bits_j = value_j.to(tl.int32, bitcast=True)
+                    if (bits_j & 0x7F800000) == 0x7F800000:
+                        acc = tl.zeros((), dtype=tl.float64)
+                        num_blocks = (K + 255) // 256
+                        for block_idx in range(0, num_blocks):
+                            for subblock in range(0, 8):
+                                offs_k = block_idx * 256 + subblock * 32 + tl.arange(0, 32)
+                                x = tl.load(
+                                    x_ptr + row * K + offs_k,
+                                    mask=offs_k < K,
+                                    other=0.0,
+                                ).to(tl.float64)
+                                byte_idx = (subblock // 2) * 32 + tl.arange(0, 32)
+                                packed = tl.load(
+                                    qs_ptr + block_idx * (176 * n64) + byte_idx * n64 + n
+                                )
+                                if subblock % 2 == 0:
+                                    ql = packed & 0x0F
+                                else:
+                                    ql = packed >> 4
+                                qh = tl.load(
+                                    qh_ptr
+                                    + block_idx * (176 * n64)
+                                    + tl.arange(0, 32) * n64
+                                    + n
+                                )
+                                q = ql | (((qh >> subblock) & 0x01) << 4)
+                                scale = tl.load(
+                                    scale_ptr + block_idx * (8 * n64) + subblock * n64 + n
+                                )
+                                min_value = tl.load(
+                                    min_ptr + block_idx * (8 * n64) + subblock * n64 + n
+                                )
+                                weight = (q.to(scale.dtype) * scale - min_value).to(tl.float64)
+                                acc += tl.sum(x * weight, axis=0)
+                        bias64 = tl.load(bias_ptr + n).to(tl.float64)
+                        tl.store(
+                            out_ptr + row * n64 + n,
+                            (acc + bias64).to(out_ptr.dtype.element_ty),
+                        )
+
+    @triton_jit
+    def _gguf_q6_k_bias_repair_kernel(
+        dot_ptr,
+        x_ptr,
+        ql_ptr,
+        qh_ptr,
+        scale_ptr,
+        bias_ptr,
+        out_ptr,
+        N,
+        K,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        n64 = N.to(tl.int64)
+        row = pid_m.to(tl.int64)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < N
+        dot = tl.load(dot_ptr + row * n64 + offs_n, mask=n_mask, other=0.0)
+        bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0)
+        value, nonfinite = _gguf_bias_add_and_nonfinite(dot, bias, n_mask)
+        out_ptrs = out_ptr + row * n64 + offs_n
+        tl.store(out_ptrs, value, mask=n_mask)
+
+        if tl.sum(nonfinite, axis=0) != 0:
+            for j in range(0, BLOCK_N):
+                n = pid_n * BLOCK_N + j
+                if n < N:
+                    dot_j = tl.load(dot_ptr + row * n64 + n).to(tl.float32)
+                    bias_j = tl.load(bias_ptr + n).to(tl.float32)
+                    value_j = dot_j + bias_j
+                    bits_j = value_j.to(tl.int32, bitcast=True)
+                    if (bits_j & 0x7F800000) == 0x7F800000:
+                        acc = tl.zeros((), dtype=tl.float64)
+                        num_blocks = (K + 255) // 256
+                        for block_idx in range(0, num_blocks):
+                            for subblock in range(0, 16):
+                                offs_k = block_idx * 256 + subblock * 16 + tl.arange(0, 16)
+                                x = tl.load(
+                                    x_ptr + row * K + offs_k,
+                                    mask=offs_k < K,
+                                    other=0.0,
+                                ).to(tl.float64)
+                                pair_row = subblock // 2
+                                half = subblock % 2
+                                row_group = pair_row // 4
+                                row_in_group = pair_row % 4
+                                pos32 = half * 16 + tl.arange(0, 16)
+                                ql_base = row_group * 64 + (
+                                    32 if row_in_group == 1 or row_in_group == 3 else 0
+                                )
+                                packed_ql = tl.load(
+                                    ql_ptr
+                                    + block_idx * 210 * n64
+                                    + (ql_base + pos32) * n64
+                                    + n
+                                )
+                                if row_in_group == 0 or row_in_group == 1:
+                                    low = packed_ql & 0x0F
+                                else:
+                                    low = packed_ql >> 4
+                                packed_qh = tl.load(
+                                    qh_ptr
+                                    + block_idx * 210 * n64
+                                    + (row_group * 32 + pos32) * n64
+                                    + n
+                                )
+                                high = (packed_qh >> (row_in_group * 2)) & 0x03
+                                q = (low | (high << 4)).to(tl.int16) - 32
+                                scale = tl.load(
+                                    scale_ptr
+                                    + block_idx * 16 * n64
+                                    + subblock * n64
+                                    + n
+                                )
+                                weight = (q.to(scale.dtype) * scale).to(tl.float64)
+                                acc += tl.sum(x * weight, axis=0)
+                        bias64 = tl.load(bias_ptr + n).to(tl.float64)
+                        tl.store(
+                            out_ptr + row * n64 + n,
+                            (acc + bias64).to(out_ptr.dtype.element_ty),
+                        )
+
+    @triton_jit
+    def _gguf_q1_0_g128_bias_repair_kernel(
+        dot_ptr,
+        x_ptr,
+        sign_ptr,
+        scale_ptr,
+        bias_ptr,
+        out_ptr,
+        N,
+        K,
+        USE_U32: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        n64 = N.to(tl.int64)
+        row = pid_m.to(tl.int64)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < N
+        dot = tl.load(dot_ptr + row * n64 + offs_n, mask=n_mask, other=0.0)
+        bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0)
+        value, nonfinite = _gguf_bias_add_and_nonfinite(dot, bias, n_mask)
+        out_ptrs = out_ptr + row * n64 + offs_n
+        tl.store(out_ptrs, value, mask=n_mask)
+
+        if tl.sum(nonfinite, axis=0) != 0:
+            for j in range(0, BLOCK_N):
+                n = pid_n * BLOCK_N + j
+                if n < N:
+                    dot_j = tl.load(dot_ptr + row * n64 + n).to(tl.float32)
+                    bias_j = tl.load(bias_ptr + n).to(tl.float32)
+                    value_j = dot_j + bias_j
+                    bits_j = value_j.to(tl.int32, bitcast=True)
+                    if (bits_j & 0x7F800000) == 0x7F800000:
+                        acc = tl.zeros((), dtype=tl.float64)
+                        num_blocks = (K + 127) // 128
+                        for block_idx in range(0, num_blocks):
+                            scale = tl.load(
+                                scale_ptr + block_idx * n64 + n
+                            ).to(tl.float64)
+                            for sign_group in range(0, 4):
+                                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
+                                x = tl.load(
+                                    x_ptr + row * K + offs_k,
+                                    mask=offs_k < K,
+                                    other=0.0,
+                                ).to(tl.float64)
+                                if USE_U32:
+                                    word = tl.load(
+                                        sign_ptr
+                                        + block_idx * (4 * n64)
+                                        + sign_group * n64
+                                        + n
+                                    ).to(tl.uint32)
+                                    sign_bits = (word >> tl.arange(0, 32)) & 1
+                                else:
+                                    packed = tl.load(
+                                        sign_ptr
+                                        + block_idx * (18 * n64)
+                                        + (sign_group * 4 + tl.arange(0, 4)) * n64
+                                        + n
+                                    )
+                                    sign_bits = (
+                                        packed[:, None] >> tl.arange(0, 8)[None, :]
+                                    ) & 0x01
+                                    sign_bits = tl.reshape(sign_bits, (32,))
+                                signs = sign_bits.to(tl.float64) * 2.0 - 1.0
+                                acc += tl.sum(x * signs, axis=0) * scale
+                        bias64 = tl.load(bias_ptr + n).to(tl.float64)
+                        tl.store(
+                            out_ptr + row * n64 + n,
+                            (acc + bias64).to(out_ptr.dtype.element_ty),
+                        )
 
     _GGUF_TRITON_SMALL_CONFIGS = [
         triton.Config(
@@ -202,194 +693,19 @@ if _TRITON_AVAILABLE:
         ),
     ]
     _GGUF_TRITON_LARGE_NUM_BLOCKS = 16
-    _Q1_0_G128_SM80_DECODE_NARROW_CONFIG = {
-        "BLOCK_SIZE_M": 4,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 2,
-    }
-    _Q1_0_G128_SM80_DECODE_WIDE_CONFIG = {
-        "BLOCK_SIZE_M": 2,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM89_DECODE_NARROW_CONFIG = {
-        "BLOCK_SIZE_M": 8,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 8,
-        "num_stages": 2,
-    }
-    _Q1_0_G128_SM89_DECODE_2048_TO_2048_CONFIG = {
-        "BLOCK_SIZE_M": 16,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 2,
-    }
-    _Q1_0_G128_SM89_DECODE_2048_TO_6144_CONFIG = {
-        "BLOCK_SIZE_M": 8,
-        "BLOCK_SIZE_N": 64,
-        "num_warps": 8,
-        "num_stages": 2,
-    }
-    _Q1_0_G128_SM89_DECODE_WIDE_CONFIG = {
-        "BLOCK_SIZE_M": 2,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 8,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM80_PREFILL_NARROW_CONFIG = {
-        "BLOCK_SIZE_M": 32,
-        "BLOCK_SIZE_N": 16,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM80_PREFILL_WIDE_CONFIG = {
-        "BLOCK_SIZE_M": 64,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM89_PREFILL_NARROW_CONFIG = {
-        "BLOCK_SIZE_M": 64,
-        "BLOCK_SIZE_N": 16,
-        "num_warps": 8,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM89_PREFILL_WIDE_CONFIG = {
-        "BLOCK_SIZE_M": 32,
-        "BLOCK_SIZE_N": 64,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM80_U32_DECODE_CONFIG = {
-        "BLOCK_SIZE_M": 32,
-        "BLOCK_SIZE_N": 16,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
-    _Q1_0_G128_SM80_U32_PREFILL_CONFIG = {
-        "BLOCK_SIZE_M": 64,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
-    # These exact-shape decode configs target the dominant post-down-proj A100 decode hotspots.
-    _Q1_0_G128_SM80_U32_DECODE_2048_TO_1024_CONFIG = {
-        "BLOCK_SIZE_M": 16,
-        "BLOCK_SIZE_N": 16,
-        "num_warps": 2,
-        "num_stages": 2,
-    }
-    _Q1_0_G128_SM80_U32_DECODE_2048_TO_2048_CONFIG = {
-        "BLOCK_SIZE_M": 16,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 2,
-    }
-    _Q1_0_G128_SM80_U32_DECODE_2048_TO_6144_CONFIG = {
-        "BLOCK_SIZE_M": 8,
-        "BLOCK_SIZE_N": 32,
-        "num_warps": 4,
-        "num_stages": 4,
-    }
 
-    # ------------------------------------------------------------------
-    # SM89 (RTX 4090) fixed launch configs for the Q4_K/Q5_K/Q6_K fused
-    # kernels.  Measured on one RTX 4090 (torch 2.15.0+cu132, Triton 3.9.0),
-    # FP16, 4-bit group 128 (KxN), as ``hot / 256 MiB L2-flushed`` medians with
-    # ``torch.cuda.synchronize`` around every launch, against the kernel's own
-    # autotuned ``best_config``:
-    #
-    #   Q4_K  (1024,128)    blocks=4   rows 1/8/64/127: 1.10x-1.15x
-    #   Q4_K  (2048,1024)   blocks=8   rows 1/8/64 all faster
-    #   Q4_K  (2048,2048)   blocks=8   rows 1/8/64/127 all faster
-    #   Q4_K  (4096,4096)   blocks=16  rows 8/64/127 faster; rows 1 slower
-    #   Q4_K  (4096,11008)  blocks=16  rows 8/64/127 faster; rows 1 slower
-    #   Q5_K  (2048,2048)   blocks=8   rows 1/8/64/127 all faster
-    #   Q5_K  (4096,4096)   blocks=16  rows 8/64/127 faster; rows 1 slower
-    #   Q5_K  (4096,11008)  blocks=16  rows 8/64/127 faster; rows 1 slower
-    #   Q6_K  (1024,128)    blocks=4   rows 1/8/64/127: 1.07x-1.13x
-    #   Q6_K  (2048,1024)   blocks=8   rows 1/8/64/127 all faster
-    #   Q6_K  (2048,2048)   blocks=8   rows 1/8/64/127 all faster
-    #   Q6_K  (4096,4096)   blocks=16  rows 8/64/127 faster; rows 1 slower
-    #   Q6_K  (4096,11008)  blocks=16  rows 8/64/127 faster; rows 1 slower
-    #
-    # Keys are the *padded* in_features the dispatcher sees (GGUF blocks are
-    # 256 wide, so a 896-wide projection is padded to 1024 before the kernel).
-    # The narrow entries were re-measured on the padded 1024-wide input after
-    # an unpadded 896-wide probe produced out-of-bounds reads: only the padded
-    # numbers are claimed (1.07x-1.15x, bit-identical to autotuned).
-    #
-    # Only those exact (in_features, out_features) shapes are wired: a fixed
-    # tile that was not measured on the exact shape could silently lose, and
-    # the autotuned path is always available.  Rows 2..7 and rows > 127 were
-    # not swept and stay autotuned.  Where the large-block decode tile lost in
-    # both hot and flushed medians (rows 1 with >= 16 K blocks: the autotuner
-    # picks a 2-stage tile that also survives the L2 flush, e.g. Q4_K
-    # 4096x4096 auto 50.2/65.5 us vs the best fixed 53.2/83.8 us) it is
-    # deliberately left on the autotuned generic kernel.
-    _GGUF_SM89_QK_SHAPES = {
-        "Q4_K": {
-            1: {
-                (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
-                (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
-                (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
-            },
-            "mid": {
-                (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 4096): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 11008): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-            },
-            "large": {
-                (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 2048): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 4096): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 11008): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 64, "num_warps": 8, "num_stages": 2},
-            },
-        },
-        "Q5_K": {
-            1: {
-                (2048, 2048): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 2},
-            },
-            "mid": {
-                (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 4096): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 11008): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-            },
-            "large": {
-                (2048, 2048): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 4096): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 11008): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-            },
-        },
-        "Q6_K": {
-            1: {
-                (1024, 128): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 8, "num_stages": 2},
-                (2048, 1024): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 8, "num_stages": 2},
-                (2048, 2048): {"BLOCK_SIZE_M": 8, "BLOCK_SIZE_N": 32, "num_warps": 8, "num_stages": 2},
-            },
-            "mid": {
-                (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 1024): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 2048): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 4096): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 11008): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-            },
-            "large": {
-                (1024, 128): {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 1024): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (2048, 2048): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 4096): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-                (4096, 11008): {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "num_warps": 4, "num_stages": 4},
-            },
-        },
-    }
 
-    @triton.jit
+    @triton_jit
+    def _gguf_dot_bf16(activation, weight, accumulator):
+        # BF16 activations use their original exponent range. Two BF16 weight
+        # fragments preserve the precision of the decoded FP32 coefficient.
+        high = weight.to(tl.bfloat16)
+        low = (weight.to(tl.float32) - high.to(tl.float32)).to(tl.bfloat16)
+        accumulator = tl.dot(activation, high, accumulator)
+        return tl.dot(activation, low, accumulator)
+
+
+    @triton_jit
     def _gguf_q1_0_g128_fused_matmul_kernel_impl(
         x_ptr,
         sign_ptr,
@@ -449,6 +765,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -458,7 +776,7 @@ if _TRITON_AVAILABLE:
             mask=m_mask[:, None] & n_mask[None, :],
         )
 
-    @triton.jit
+    @triton_jit
     def _gguf_q1_0_g128_u32_fused_matmul_kernel_impl(
         x_ptr,
         sign_ptr,
@@ -515,6 +833,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -524,7 +844,7 @@ if _TRITON_AVAILABLE:
             mask=m_mask[:, None] & n_mask[None, :],
         )
 
-    @triton.jit
+    @triton_jit
     def _gguf_q1_0_g128_k2048_fused_matmul_kernel_impl(
         x_ptr,
         sign_ptr,
@@ -583,6 +903,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -592,7 +914,7 @@ if _TRITON_AVAILABLE:
             mask=m_mask[:, None] & n_mask[None, :],
         )
 
-    @triton.jit
+    @triton_jit
     def _gguf_q1_0_g128_u32_k2048_fused_matmul_kernel_impl(
         x_ptr,
         sign_ptr,
@@ -648,6 +970,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -688,7 +1012,7 @@ if _TRITON_AVAILABLE:
         nearest_power_of_two=True,
     )(_gguf_q1_0_g128_u32_k2048_fused_matmul_kernel_impl)
 
-    @triton.jit
+    @triton_jit
     def _gguf_q4_k_fused_matmul_kernel_impl(
         x_ptr,
         qs_ptr,
@@ -756,7 +1080,9 @@ if _TRITON_AVAILABLE:
                 )
 
                 weight = tl.cast(q, scale.dtype) * scale[None, :] - min_value[None, :]
-                if scale_ptr.dtype.element_ty == tl.float32:
+                if x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
+                elif scale_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a.to(tl.float32), weight, input_precision="ieee")
                 else:
                     accumulator += tl.dot(a, weight)
@@ -778,7 +1104,7 @@ if _TRITON_AVAILABLE:
         nearest_power_of_two=True,
     )(_gguf_q4_k_fused_matmul_kernel_impl)
 
-    @triton.jit
+    @triton_jit
     def _gguf_q5_k_fused_matmul_kernel_impl(
         x_ptr,
         qs_ptr,
@@ -858,7 +1184,9 @@ if _TRITON_AVAILABLE:
                 )
 
                 weight = tl.cast(q, scale.dtype) * scale[None, :] - min_value[None, :]
-                if scale_ptr.dtype.element_ty == tl.float32:
+                if x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
+                elif scale_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a.to(tl.float32), weight, input_precision="ieee")
                 else:
                     accumulator += tl.dot(a, weight)
@@ -880,7 +1208,7 @@ if _TRITON_AVAILABLE:
         nearest_power_of_two=True,
     )(_gguf_q5_k_fused_matmul_kernel_impl)
 
-    @triton.jit
+    @triton_jit
     def _gguf_q6_k_fused_matmul_kernel_impl(
         x_ptr,
         ql_ptr,
@@ -956,11 +1284,12 @@ if _TRITON_AVAILABLE:
                     other=0.0,
                 )
 
-                if scale_ptr.dtype.element_ty == tl.float32:
-                    weight = tl.cast(q, tl.float32) * scale[None, :]
+                weight = tl.cast(q, scale.dtype) * scale[None, :]
+                if x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
+                elif scale_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a.to(tl.float32), weight, input_precision="ieee")
                 else:
-                    weight = tl.cast(q, tl.float16) * scale[None, :]
                     accumulator += tl.dot(a, weight)
 
         tl.store(
@@ -999,7 +1328,7 @@ def _launch(
         )
 
     # Triton launches into the current CUDA context. A layer placed on cuda:1
-    # by `device_map` must enter that device first or Triton raises
+    # by its placement must enter that device first or Triton raises
     # "Pointer argument cannot be accessed from Triton" while cuda:0 is current.
     with torch.cuda.device(x.device):
         kernel[grid](*args)
@@ -1729,7 +2058,167 @@ def fused_q6_k_matmul(
     )
 
 
+def _publish_triton_cache_ready(cache: dict[str, Any], device: torch.device) -> None:
+    """Order a freshly built cache against later forwards on other streams.
+
+    ``_build_triton_cache`` only *enqueues* the re-layout kernels that fill the
+    cache, and the dict is published as soon as it returns. A first forward of
+    the same module on another stream would then launch the fused matmul
+    against tensors that the building stream has not written yet, reading
+    uninitialized memory (#4797). Recording the building stream and an event
+    lets a consumer on a different stream wait for exactly that work.
+    """
+
+    # Snapshot the tensors a consumer stream must keep alive.  The forward path
+    # must never iterate the cache dict itself: a peer thread may retire the
+    # handshake (a ``dict.pop``) while this thread is iterating it, which raises
+    # "dictionary changed size during iteration" (#4962).  The cache is not
+    # visible to other threads until this returns, so the snapshot is safe here.
+    cache["tensors"] = tuple(
+        value for value in cache.values() if isinstance(value, torch.Tensor)
+    )
+    try:
+        stream = torch.cuda.current_stream(device)
+        event = torch.cuda.Event()
+        event.record(stream)
+    except Exception:
+        # No usable stream (CPU/meta placement or a runtime that cannot record
+        # events): nothing can be enqueued out of order either.
+        return
+    cache["ready_stream"] = stream
+    cache["ready_event"] = event
+
+
+def _is_current_stream_capturing() -> bool:
+    """True when the active stream is inside a CUDA graph capture."""
+
+    try:
+        return torch.cuda.is_current_stream_capturing()
+    except Exception:
+        return False
+
+
+_RAW_CURRENT_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+
+
+def _current_stream_key(device: torch.device) -> int | None:
+    """Identity of the active CUDA stream, without building a Python wrapper.
+
+    ``torch.cuda.current_stream()`` allocates a ``Stream`` object on every call
+    (~2 us on the hosts we measure), which is a large fraction of a decode-sized
+    launch; the raw handle is the same identity the kernel sees.  Mirrors
+    ``gptqmodel.utils.marlin.marlin_stream_key`` (#4956).
+    """
+
+    try:
+        index = device.index
+        if index is None:
+            index = torch.cuda.current_device()
+        if _RAW_CURRENT_STREAM is not None:
+            return int(_RAW_CURRENT_STREAM(index))
+        return int(torch.cuda.current_stream(index).cuda_stream)
+    except Exception:
+        return None
+
+
+def _retire_triton_cache_ready(cache: dict[str, Any]) -> None:
+    """Drop the build handshake: nothing is left to order."""
+
+    cache.pop("ready_event", None)
+    cache.pop("ready_stream", None)
+
+
+def _wait_for_triton_cache_ready(cache: dict[str, Any], device: torch.device) -> None:
+    """Make the caller's stream wait for the cache builder, when they differ."""
+
+    event = cache.get("ready_event")
+    if event is None:
+        # Retired: the build is complete and the cache is immutable from then
+        # on, so every later forward is a plain kernel launch.  Return before
+        # touching any stream API; this is the steady-state path (#4956).
+        return
+    if _is_current_stream_capturing():
+        # A captured stream may only wait on an event recorded inside the same
+        # capture, so an explicit ``torch.cuda.graph`` can never consume this
+        # one: the driver fails the capture with
+        # ``CUDA_ERROR_STREAM_CAPTURE_ISOLATION`` (#4867). Even ``Event.query()``
+        # is rejected while capturing, and ``torch.cuda.graph`` synchronizes the
+        # device before capture starts, so the build is already complete here:
+        # retire instead of waiting or querying.
+        _retire_triton_cache_ready(cache)
+        return
+    if event.query():
+        # The build finished, whichever stream is asking.  Retire the handshake
+        # so this stream - the builder included - pays nothing from now on
+        # (#4956).
+        _retire_triton_cache_ready(cache)
+        return
+    builder = cache.get("ready_stream")
+    if builder is not None and _current_stream_key(device) == builder.cuda_stream:
+        # Same stream: the build is already ordered before this forward, so the
+        # common single-stream path stays free of any bookkeeping.
+        return
+    try:
+        current = torch.cuda.current_stream(device)
+    except Exception:
+        return
+    current.wait_event(event)
+    # The cached tensors outlive every forward, but the allocator still has to
+    # know this stream reads them.  Iterate the publish-time snapshot, never the
+    # dict: a peer thread may retire the handshake concurrently (#4962).
+    for value in cache.get("tensors", ()):
+        value.record_stream(current)
+
+
+# One lock for every module's first-forward re-layout. The permute itself is a
+# single enqueue plus a short stream wait, so serializing it across modules is
+# cheap, and it makes "already permuted" a decision no two threads can race on
+# (#4879).
+_PACKED_WEIGHT_PERMUTE_LOCK = threading.Lock()
+
+# One cold-build lock per module. A published cache entry owns the
+# ``scale``/``min`` tensors that every consumer stream reads, so replacing it
+# while a consumer is still running drops the last reference and hands those
+# blocks back to the allocator under a pending kernel (#5008). Serializing the
+# cold build makes the entry a once-per-module decision, and it also removes
+# the N redundant builds of an N-thread cold burst.
+#
+# The lock lives in a weak map keyed by the module instead of on the module:
+# a ``threading.Lock`` attribute would make ``copy.deepcopy``/``torch.save`` of
+# a quantized model raise ``cannot pickle '_thread.lock' object``, while a
+# deep-copied replica (data-parallel forward) still gets its own lock here.
+_TRITON_CACHE_BUILD_LOCKS: "weakref.WeakKeyDictionary[torch.nn.Module, threading.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
+_TRITON_CACHE_BUILD_LOCKS_GUARD = threading.Lock()
+# Fallback for a module that cannot be a weak key; never
+# ``_PACKED_WEIGHT_PERMUTE_LOCK``, which the build itself acquires.
+_TRITON_CACHE_BUILD_FALLBACK_LOCK = threading.Lock()
+
+
+def _triton_cache_build_lock(module: torch.nn.Module) -> threading.Lock:
+    """Return the cold-build lock that belongs to ``module``."""
+
+    try:
+        with _TRITON_CACHE_BUILD_LOCKS_GUARD:
+            lock = _TRITON_CACHE_BUILD_LOCKS.get(module)
+            if lock is None:
+                lock = threading.Lock()
+                _TRITON_CACHE_BUILD_LOCKS[module] = lock
+            return lock
+    except TypeError:
+        # Not weak-referenceable (a test double built without ``__init__``):
+        # fall back to one lock for the process rather than fail the forward.
+        return _TRITON_CACHE_BUILD_FALLBACK_LOCK
+
+
 class GGUFTritonKernel(GGUFTorchLinear):
+    # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
+    # torch.cuda.graph capture succeeds, but dynamo breaks on
+    # `tensor.is_inference()` plus the raw Triton launches: EAGER only.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
+
     SUPPORTS_BACKENDS = [BACKEND.GGUF_TRITON]
     SUPPORTS_METHODS = [METHOD.GGUF]
     SUPPORTS_FORMATS = {FORMAT.GGUF: 45}
@@ -1738,6 +2227,18 @@ class GGUFTritonKernel(GGUFTorchLinear):
     # bit width is not enough to identify one (Q4_0 and Q4_K are both 4-bit),
     # so AUTO selection must consult the resolved qtype.
     SUPPORTS_GGUF_QTYPES = frozenset({"Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"})
+
+    #: GGUF tensor types whose fused Triton forward is safe under an explicit
+    #: ``torch.cuda.CUDAGraph`` capture (#5591). The fused kernels are pure
+    #: device work (``tl.load``/``tl.dot``) with no host copy, so every layout
+    #: the constructor accepts is capturable. The inherited
+    #: ``GGUFTorchLinear.GRAPH_CAPTURE_QTYPES`` is *not* this kernel's answer: it
+    #: lists Q4_0/Q8_0, which this constructor rejects, and omits the 1-bit
+    #: formats it does build, so the per-instance answer under-claimed them.
+    #: Measured on sm_120 (RTX 5090, torch 2.15.0+cu132, triton 3.9.0): capture,
+    #: replay and a changed-input replay are bitwise identical to eager for all
+    #: five layouts, including the Q6_K wide-scale path.
+    GRAPH_CAPTURE_QTYPES = frozenset({"Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"})
     SUPPORTS_SHARDS = True
     SUPPORTS_TRAINING = False
     SUPPORTS_AUTO_PADDING = True
@@ -1824,13 +2325,142 @@ class GGUFTritonKernel(GGUFTorchLinear):
         return True, None
 
     def clear_weight_cache(self) -> None:
-        self._gguf_triton_cache.clear()
+        # Mutate the cache only under the build lock: a concurrent cold build
+        # would otherwise re-publish an entry into the dict this just cleared.
+        with _triton_cache_build_lock(self):
+            self._gguf_triton_cache.clear()
         return super().clear_weight_cache()
 
-    def _triton_cache_key(self, device: torch.device, wide_dot: bool = False) -> tuple[int, str, bool]:
-        return (device.index if device.index is not None else -1, self.gguf_tensor_qtype, wide_dot)
+    def iter_runtime_weight_tensors(self):
+        """Yield the fused-kernel metadata tensors this module owns (#5810).
+
+        ``_gguf_triton_cache`` is a plain dict, so a budget walk that only
+        reads ``parameters()`` and ``buffers()`` misses the derived scale and
+        min planes the kernels read. The packed code bytes in each entry are
+        strided views of ``qweight``; the budget counts their storage once
+        through the registered buffer.
+        """
+
+        for entry in tuple(self._gguf_triton_cache.values()):
+            for value in entry.values():
+                if isinstance(value, torch.Tensor):
+                    yield value
+
+    def _packed_weight_is_permuted(self) -> bool:
+        """True when ``qweight`` holds the transposed runtime storage (#4811)."""
+        qweight = self.qweight
+        return (
+            qweight.numel() > 0
+            and qweight.stride(0) == 1
+            and qweight.stride(1) == qweight.shape[0]
+        )
+
+    def _permute_packed_weight(self) -> None:
+        """Re-lay out ``qweight`` once so the fused kernels read it coalesced.
+
+        ``qweight`` is stored output-feature-major, so the permuted
+        ``(k_blocks, bytes, out_features)`` code arrays the fused kernels want
+        are strided views whose ``offs_n`` axis moves by a whole packed row.
+        Materializing them keeps a second full copy of the weights resident
+        (#4748); reading the views uncoalesced costs up to +66% prefill
+        (#4811).  Transpose the storage once instead and expose the same
+        logical ``qweight`` as a transposed view, so there is still exactly one
+        resident copy and the code views become row-contiguous.  The extra
+        buffer is one module, not the whole model, and is released as soon as
+        the copy completes.
+        """
+        # Two cold builds of the same module can run concurrently on different
+        # streams (multi-threaded serving), so the re-layout is serialized and
+        # published only once the copy has actually run (#4879).
+        with _PACKED_WEIGHT_PERMUTE_LOCK:
+            qweight = self.qweight
+            if qweight.numel() == 0 or self._packed_weight_is_permuted():
+                return
+            # The first cache build runs under the caller's ``inference_mode``.
+            # ``qweight`` is a public buffer that callers may still mutate in place,
+            # so keep its storage a normal (non-inference) tensor.
+            with torch.inference_mode(False):
+                storage = torch.empty(
+                    (qweight.shape[1], qweight.shape[0]),
+                    dtype=qweight.dtype,
+                    device=qweight.device,
+                )
+            storage.copy_(qweight.t())
+            # ``copy_`` only *enqueues* the transpose on the calling stream. The
+            # permuted view is published below, and a second cold build on another
+            # stream would otherwise read bytes this copy has not written yet and
+            # bake them into its own cache -- silently wrong output (including
+            # NaN) for the rest of the session (#4879). Wait for this stream, so
+            # publishing ``self.qweight`` is the point of visibility. A cold build
+            # cannot happen inside a capture (allocations are not capturable), but
+            # ``synchronize`` would be illegal there, so keep the guard.
+            if storage.device.type == "cuda" and not _is_current_stream_capturing():
+                torch.cuda.current_stream(storage.device).synchronize()
+            self.qweight = storage.t()
+
+    def _reshape_blocks(
+        self,
+        *,
+        device: torch.device | str | None = None,
+    ) -> tuple[torch.Tensor, int, int]:
+        target_device = self.qweight.device if device is None else torch.device(device)
+        qweight = self.qweight if self.qweight.device == target_device else self.qweight.to(device=target_device)
+        rows = qweight.shape[0]
+        num_blocks = qweight.shape[1] // self.gguf_type_size
+        if self._packed_weight_is_permuted():
+            # Permuted storage (#4811): the canonical block view is a strided
+            # view of the same bytes, so no copy is needed.
+            blocks = qweight.as_strided(
+                (rows, num_blocks, self.gguf_type_size),
+                (1, self.gguf_type_size * rows, rows),
+            )
+        else:
+            blocks = qweight.contiguous().view(rows, num_blocks, self.gguf_type_size)
+        return blocks, rows, num_blocks
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars) -> None:
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        key = prefix + "qweight"
+        if key in destination and not destination[key].is_contiguous():
+            # The permuted storage (#4811) is an internal runtime layout; saved
+            # checkpoints must stay in the canonical GGUF order.
+            destination[key] = destination[key].contiguous()
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ) -> None:
+        key = prefix + "qweight"
+        if key in state_dict and self._packed_weight_is_permuted():
+            # Checkpoints are stored in canonical order, but the live buffer may
+            # still hold the permuted runtime layout (#4811).  The default
+            # implementation copies element-wise in logical order, so restore a
+            # canonical buffer first; the next cache build re-permutes it.
+            self.qweight = self.qweight.contiguous()
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+
+    def _triton_cache_key(self, device: torch.device, wide_dot: bool = False) -> tuple[int, str]:
+        # ``wide_dot`` is fixed by the module's locked activation dtype
+        # (contracts/kernel/forward-dtype.md), so one entry per device suffices.
+        del wide_dot
+        return (device.index if device.index is not None else -1, self.gguf_tensor_qtype)
 
     def _build_triton_cache(self, device: torch.device, wide_dot: bool = False) -> dict[str, Any]:
+        self._permute_packed_weight()
         blocks, _, _ = self._reshape_blocks(device=device)
 
         if self.gguf_tensor_qtype in {"Q1_0", "Q1_0_g128"}:
@@ -1841,7 +2471,8 @@ class GGUFTritonKernel(GGUFTorchLinear):
                 in_features=self.padded_in_features,
                 out_features=scale.shape[1],
             ):
-                sign_bytes = blocks[..., 2:].permute(1, 2, 0).contiguous()
+                # Strided view of the packed sign bits (no second copy, #4748).
+                sign_bytes = blocks[..., 2:].permute(1, 2, 0)
                 sign_words_src = sign_bytes.to(torch.int32)
                 sign_words = (
                     sign_words_src[:, 0::4, :]
@@ -1857,7 +2488,8 @@ class GGUFTritonKernel(GGUFTorchLinear):
                     "use_u32": True,
                 }
 
-            sign_bytes = blocks[..., 2:].permute(1, 2, 0).contiguous()
+            # Strided view of the packed sign bits (no second copy, #4748).
+            sign_bytes = blocks[..., 2:].permute(1, 2, 0)
             return {
                 "fixed_decode_config": _select_q1_0_g128_fixed_launch_config(
                     capability=capability,
@@ -1877,7 +2509,11 @@ class GGUFTritonKernel(GGUFTorchLinear):
             sc, mins = _unpack_q4_k_scale_min_torch(blocks[..., 4:16])
             scale = (d.unsqueeze(-1) * sc.to(scale_dtype)).permute(1, 2, 0).contiguous()
             min_value = (dmin.unsqueeze(-1) * mins.to(scale_dtype)).permute(1, 2, 0).contiguous()
-            qs = blocks[..., 16:].permute(1, 2, 0).contiguous()
+            # Packed code bytes are a strided view into `qweight`; the
+            # fused kernels index the block layout through the strides
+            # passed to them. Materializing this used to keep a second
+            # full copy of every packed weight resident (#4748).
+            qs = blocks[..., 16:].permute(1, 2, 0)
             return {
                 "qs": qs,
                 "scale": scale,
@@ -1891,8 +2527,12 @@ class GGUFTritonKernel(GGUFTorchLinear):
             sc, mins = _unpack_q4_k_scale_min_torch(blocks[..., 4:16])
             scale = (d.unsqueeze(-1) * sc.to(scale_dtype)).permute(1, 2, 0).contiguous()
             min_value = (dmin.unsqueeze(-1) * mins.to(scale_dtype)).permute(1, 2, 0).contiguous()
-            qh = blocks[..., 16:48].permute(1, 2, 0).contiguous()
-            qs = blocks[..., 48:].permute(1, 2, 0).contiguous()
+            # Packed code bytes are a strided view into `qweight`; the
+            # fused kernels index the block layout through the strides
+            # passed to them. Materializing this used to keep a second
+            # full copy of every packed weight resident (#4748).
+            qh = blocks[..., 16:48].permute(1, 2, 0)
+            qs = blocks[..., 48:].permute(1, 2, 0)
             return {
                 "qs": qs,
                 "qh": qh,
@@ -1901,8 +2541,12 @@ class GGUFTritonKernel(GGUFTorchLinear):
             }
 
         if self.gguf_tensor_qtype == "Q6_K":
-            ql = blocks[..., :128].permute(1, 2, 0).contiguous()
-            qh = blocks[..., 128:192].permute(1, 2, 0).contiguous()
+            # Packed code bytes are a strided view into `qweight`; the
+            # fused kernels index the block layout through the strides
+            # passed to them. Materializing this used to keep a second
+            # full copy of every packed weight resident (#4748).
+            ql = blocks[..., :128].permute(1, 2, 0)
+            qh = blocks[..., 128:192].permute(1, 2, 0)
             subscales = blocks[..., 192:208].contiguous().view(torch.int8).to(torch.float32)
             d = blocks[..., 208:210].contiguous().view(torch.float16).squeeze(-1).to(torch.float32)
             scale = d.unsqueeze(-1) * subscales
@@ -1923,20 +2567,48 @@ class GGUFTritonKernel(GGUFTorchLinear):
         raise NotImplementedError(f"Unsupported GGUF Triton qtype: {self.gguf_tensor_qtype}")
 
     def _get_triton_cache(self, device: torch.device, wide_dot: bool = False) -> dict[str, Any]:
+        """Return this module's published metadata cache, building it once.
+
+        The hit path is the steady state: a dict read, a key compare and a
+        retired handshake (#4956). A miss (cold build, or an invalidation that
+        changed ``qweight_key``) is serialized per module so a concurrent burst
+        cannot replace the entry a peer is already reading (#5008).
+        """
+
         key = self._triton_cache_key(device, wide_dot)
         qweight_key = tensor_cache_key(self.qweight)
         cached = self._gguf_triton_cache.get(key)
         if cached is not None and cached.get("qweight_key") == qweight_key:
+            _wait_for_triton_cache_ready(cached, device)
             return cached
 
-        cached = self._build_triton_cache(device, wide_dot)
-        cached["qweight_key"] = qweight_key
-        self._gguf_triton_cache[key] = cached
-        return cached
+        # Cold build, or a genuine invalidation: a weight write, a reload or a
+        # device/dtype move changed ``qweight_key``. Serialize it per module so
+        # two threads can never both build: the second store used to replace the
+        # entry a peer had already picked up, dropping the last reference to that
+        # entry's ``scale``/``min`` while a consumer stream was still reading
+        # them -- NaN/garbage from the first concurrent forward (#5008).
+        with _triton_cache_build_lock(self):
+            # Double-check under the lock: a peer may have published while this
+            # thread waited, and the first build re-lays out ``qweight`` (#4811),
+            # which changes the key it was resolved against above.
+            qweight_key = tensor_cache_key(self.qweight)
+            cached = self._gguf_triton_cache.get(key)
+            if cached is not None and cached.get("qweight_key") == qweight_key:
+                _wait_for_triton_cache_ready(cached, device)
+                return cached
+
+            cached = self._build_triton_cache(device, wide_dot)
+            # The first build re-lays out ``qweight`` (#4811), so key the cache by
+            # the tensor that is actually resident now or every forward rebuilds it.
+            cached["qweight_key"] = tensor_cache_key(self.qweight)
+            _publish_triton_cache_ready(cached, device)
+            self._gguf_triton_cache[key] = cached
+            return cached
 
     def _forward_triton(
         self, x_flat: torch.Tensor, output_dtype: torch.dtype | None = None,
-        wide_dot: bool = False,
+        wide_dot: bool = False, cache: dict[str, Any] | None = None,
     ) -> torch.Tensor:
         # HIP reuses the "cuda" device namespace, so this admits CUDA and ROCm
         # while still refusing CPU/MPS/XPU placements.
@@ -1951,10 +2623,8 @@ class GGUFTritonKernel(GGUFTorchLinear):
         else:
             x_work = x_flat.contiguous()
 
-        cache = (
-            self._get_triton_cache(x_work.device, wide_dot=True)
-            if wide_dot else self._get_triton_cache(x_work.device)
-        )
+        if cache is None:
+            cache = self._get_triton_cache(x_work.device, wide_dot=wide_dot)
         output_kwargs = {} if output_dtype is None else {"output_dtype": output_dtype}
 
         if self.gguf_tensor_qtype in {"Q1_0", "Q1_0_g128"}:
@@ -2070,6 +2740,102 @@ class GGUFTritonKernel(GGUFTorchLinear):
 
         raise NotImplementedError(f"Unsupported GGUF Triton qtype: {self.gguf_tensor_qtype}")
 
+    def _bias_epilogue(
+        self,
+        output: torch.Tensor,
+        x_work: torch.Tensor,
+        bias: torch.Tensor,
+        cache: dict[str, Any],
+        output_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Add the stored bias in FP32 and repair entries that overflowed.
+
+        A finite BF16/FP32 dot product can exceed the FP32 range and be
+        brought back into range by a finite bias. The matmul output is
+        non-finite in that case, so this kernel recomputes only those entries
+        from the packed weights in FP64. The decision is made on the device:
+        there is no host synchronization and the forward remains CUDA-graph
+        capturable. Every finite entry keeps the exact FP32 result.
+        """
+
+        result = torch.empty_like(output, dtype=output_dtype)
+        rows, cols = output.shape
+        if rows == 0 or cols == 0:
+            return result
+        block_n = _GGUF_BIAS_REPAIR_BLOCK_N
+        grid = (rows, (cols + block_n - 1) // block_n)
+        qtype = self.gguf_tensor_qtype
+        in_features = self.in_features
+        with torch.cuda.device(output.device):
+            if qtype == "Q4_K":
+                _gguf_q4_k_bias_repair_kernel[grid](
+                    output,
+                    x_work,
+                    cache["qs"],
+                    cache["scale"],
+                    cache["min"],
+                    bias,
+                    result,
+                    cols,
+                    in_features,
+                    BLOCK_N=block_n,
+                )
+            elif qtype == "Q5_K":
+                _gguf_q5_k_bias_repair_kernel[grid](
+                    output,
+                    x_work,
+                    cache["qs"],
+                    cache["qh"],
+                    cache["scale"],
+                    cache["min"],
+                    bias,
+                    result,
+                    cols,
+                    in_features,
+                    BLOCK_N=block_n,
+                )
+            elif qtype == "Q6_K":
+                _gguf_q6_k_bias_repair_kernel[grid](
+                    output,
+                    x_work,
+                    cache["ql"],
+                    cache["qh"],
+                    cache["scale"],
+                    bias,
+                    result,
+                    cols,
+                    in_features,
+                    BLOCK_N=block_n,
+                )
+            elif qtype in {"Q1_0", "Q1_0_g128"}:
+                use_u32 = bool(cache.get("use_u32")) and (
+                    _select_q1_0_g128_u32_fixed_launch_config(
+                        capability=_cuda_device_capability(output.device),
+                        rows=rows,
+                        in_features=self.padded_in_features,
+                        out_features=cache["scale"].shape[1],
+                    )
+                    is not None
+                )
+                sign = cache["sign_words"] if use_u32 else cache["sign_bytes"]
+                _gguf_q1_0_g128_bias_repair_kernel[grid](
+                    output,
+                    x_work,
+                    sign,
+                    cache["scale"],
+                    bias,
+                    result,
+                    cols,
+                    in_features,
+                    USE_U32=use_u32,
+                    BLOCK_N=block_n,
+                )
+            else:
+                raise NotImplementedError(
+                    f"Unsupported GGUF Triton qtype for the bias epilogue: {qtype}"
+                )
+        return result
+
     def forward(self, x: torch.Tensor):
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             actual = "scalar" if x.ndim == 0 else x.shape[-1]
@@ -2097,48 +2863,33 @@ class GGUFTritonKernel(GGUFTorchLinear):
         x_flat = x.reshape(-1, x.shape[-1])
 
         input_dtype = x_flat.dtype
-        wide_dot = input_dtype != torch.float16 and self.bias is not None
-        row_scales = None
-        if wide_dot:
-            # Bias can nearly cancel a large dot. In that case even a small
-            # FP16 weight reconstruction error dominates the visible result.
-            # Keep both activation and compact scale metadata in FP32.
-            x_work = x_flat.float().contiguous()
-        elif input_dtype != torch.float16:
-            # A plain .half() can turn a finite BF16/FP32 input into inf or
-            # zero. The unbiased fused matmul still receives FP16 activations,
-            # with a per-row scale restored before output rounding.
-            x_dense = x_flat.contiguous()
-            x_work = torch.empty(x_dense.shape, device=x_dense.device, dtype=torch.float16)
-            row_scales = torch.empty((x_dense.shape[0],), device=x_dense.device, dtype=torch.float32)
-            with torch.cuda.device(x_dense.device):
-                _gguf_cast_wide_input_kernel[(x_dense.shape[0],)](
-                    x_dense, x_work, row_scales, x_dense.shape[-1],
-                    triton.next_power_of_2(x_dense.shape[-1]),
-                    num_warps=4 if x_dense.shape[-1] <= 4096 else 8,
-                )
+        wide_dot = input_dtype in (torch.float32, torch.bfloat16)
+        if self.bias is not None:
+            # The repair epilogue reads the activation rows directly, so keep
+            # this operand contiguous. ``_forward_triton`` would otherwise
+            # materialize the same copy (or the padded copy).
+            x_work = x_flat.float().contiguous() if wide_dot else x_flat.contiguous()
         else:
             x_work = x_flat
 
-        output = self._forward_triton(
-            x_work, output_dtype=torch.float32 if row_scales is not None or self.bias is not None else None,
-            wide_dot=wide_dot,
+        cache = (
+            self._get_triton_cache(x_work.device, wide_dot=wide_dot)
+            if self.bias is not None
+            else None
         )
-
-        if row_scales is not None:
-            result = torch.empty(output.shape, device=output.device, dtype=input_dtype)
-            bias = None if self.bias is None else self.bias.to(device=output.device, dtype=torch.float32).contiguous()
-            with torch.cuda.device(output.device):
-                _gguf_restore_wide_output_kernel[(triton.cdiv(output.numel(), 256),)](
-                    output, row_scales, output if bias is None else bias, result,
-                    output.shape[-1], output.numel(), bias is not None, 256,
-                )
-            output = result
-        elif self.bias is not None:
-            bias = self.bias.to(device=output.device, dtype=torch.float32)
-            output = output + bias
-
-        if input_dtype != output.dtype:
+        output = self._forward_triton(
+            x_work, output_dtype=torch.float32 if self.bias is not None else None,
+            wide_dot=wide_dot, cache=cache,
+        )
+        if self.bias is not None:
+            # The epilogue widens each bias element to FP32 in-register and
+            # repairs entries whose FP32 dot overflowed, so the stored bias is
+            # the launch operand. Casting it to FP32 here would allocate and
+            # copy a full bias tensor on every decode step for no arithmetic
+            # difference.
+            bias = self.bias.to(device=output.device).contiguous()
+            output = self._bias_epilogue(output, x_work, bias, cache, input_dtype)
+        elif input_dtype != output.dtype:
             output = output.to(dtype=input_dtype)
 
         if self.adapter:

@@ -23,7 +23,7 @@ def _collect_strings(node):
 def test_expert_projections_use_up_proj(model_cls):
     tokens = {entry.split(":", 1)[0] for entry in _collect_strings(model_cls.module_tree)}
     # Regression: routed-expert entries carried a "upe_proj" typo while the
-    # shared-expert entries correctly used "up_proj" (ERNIE 4.5 MoE modeling
-    # names the expert projections gate_proj/up_proj/down_proj).
+    # shared-expert entries correctly used the canonical "up" slot (ERNIE 4.5
+    # MoE registers the expert projections as gate/up/down).
     assert "upe_proj" not in tokens
-    assert "up_proj" in tokens
+    assert {"gate", "up", "down"} <= tokens

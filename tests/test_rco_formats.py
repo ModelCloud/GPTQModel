@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.quantization.config import (
     FORMAT_FIELD_CODE,
     AWQConfig,
@@ -31,6 +32,7 @@ from gptqmodel.quantization.rco_formats import (
     awq_runtime_requirement,
     default_resolution,
     discover_projections,
+    enforce_budget,
     module_weights,
     relative_reconstruction_error,
     repair_overspend,
@@ -95,9 +97,9 @@ def test_module_weights_counts_the_quantised_matrix_only():
     names = discover_projections(model, model_definition=ExtendedLlama)
     weights, kept = module_weights(model, names)
     assert kept == names
-    # q_proj is 64x64 and gate_proj is 128x64 in this fixture.
-    assert float(weights[names.index("model.layers.0.self_attn.q_proj")]) == 64 * 64
-    assert float(weights[names.index("model.layers.0.mlp.gate_proj")]) == 128 * 64
+    # q is 64x64 and gate is 128x64 in this fixture.
+    assert float(weights[names.index("model.layers.0.self_attn.q")]) == 64 * 64
+    assert float(weights[names.index("model.layers.0.mlp.gate")]) == 128 * 64
 
 
 def test_awq_options_carry_the_scale_overhead():
@@ -268,6 +270,38 @@ def test_repair_overspend_reaches_the_budget_without_mutating_the_input():
     # One k4 -> k2 swap saves two bits for the same score loss as two k4 -> k3
     # swaps, so the greedy repair takes the single larger step.
     assert repaired.tolist() == [0, 2, 2, 0]
+
+
+def test_enforce_budget_repairs_an_overspent_assignment():
+    assignment = torch.tensor([1, 1, 1, 0])
+    scores = torch.tensor([[0.0, 10.0]] * 4)
+    weights = torch.ones(4)
+    costs = torch.tensor([2.0, 4.0])
+    enforced = enforce_budget(assignment, scores, weights, costs, 2.5)
+    achieved = float((costs[enforced].double() * weights).sum() / weights.sum())
+    assert achieved <= 2.5
+    assert int((enforced == 1).sum()) == 1
+
+
+def test_enforce_budget_leaves_a_feasible_assignment_unchanged():
+    assignment = torch.tensor([1, 0, 0, 0])
+    scores = torch.tensor([[0.0, 10.0]] * 4)
+    weights = torch.ones(4)
+    costs = torch.tensor([2.0, 4.0])
+    enforced = enforce_budget(assignment, scores, weights, costs, 2.5)
+    assert enforced.tolist() == assignment.tolist()
+
+
+def test_enforce_budget_refuses_an_infeasible_target():
+    with pytest.raises(RCOFormatError, match="cheapest feasible"):
+        enforce_budget(torch.zeros(2), torch.zeros(2, 2), torch.ones(2),
+                       torch.tensor([2.0, 4.0]), 1.5)
+
+
+def test_enforce_budget_rejects_misshaped_inputs():
+    with pytest.raises(RCOFormatError, match="agree in shape"):
+        enforce_budget(torch.zeros(2), torch.zeros(3, 2), torch.ones(2),
+                       torch.tensor([2.0, 4.0]), 3.0)
 
 
 def test_large_allocation_never_overspends_the_budget():
@@ -649,7 +683,9 @@ def test_measure_allocate_quantize_and_reload(tmp_path, method):
     from gptqmodel.utils.backend import BACKEND
 
     model_dir = tmp_path / 'dense'
-    tiny_model(layers=1, with_g_proj=False, hidden=128).save_pretrained(model_dir)
+    # Keep every GGUF K-quant option aligned with its 256-element block so the
+    # allocated type is also the packed type (no llama.cpp block fallback).
+    tiny_model(layers=1, with_g_proj=False, hidden=256).save(model_dir)
     tokenizer = Tokenizer(WordLevel({str(i): i for i in range(64)}, unk_token='0'))
     tokenizer.pre_tokenizer = Whitespace()
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token='0', pad_token='0').save_pretrained(model_dir)

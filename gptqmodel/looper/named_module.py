@@ -6,7 +6,6 @@
 from typing import Any, Dict, Optional
 
 import torch
-import transformers
 from torch import Tensor, nn
 from torch.nn import Parameter
 from torch.nn.modules.conv import _ConvNd
@@ -30,7 +29,16 @@ class NamedModule(torch.nn.Module):
 
         self._parent_lock = get_parent_lock(full_name)
         self.module = module  # wrapped module
-        self.module_dtype = next(module.parameters()).dtype
+        first_parameter = next(iter(module.parameters()), None)
+        if first_parameter is None:
+            # A bare ``next(module.parameters())`` raised ``StopIteration`` and
+            # surfaced as an unexplained ``quantize()`` abort; name the module
+            # and its type instead (#5270).
+            raise ValueError(
+                f"NamedModule `{full_name}` wraps {type(module).__name__}, "
+                "which has no parameters to quantize."
+            )
+        self.module_dtype = first_parameter.dtype
         self.name = name  # module name
         self.full_name = full_name  # full dotted path inside model
         self.layer_index = layer_index  # layer index for repeated blocks
@@ -45,6 +53,8 @@ class NamedModule(torch.nn.Module):
         # print(f"NamedModule init: name: `{name}, full-name: `{full_name}`")
 
         # store original in/out features since weight.data will changed later on
+        from ..models.ports.runtime import Conv1D
+
         if isinstance(module, nn.Linear):
             in_features = module.in_features
             out_features = module.out_features
@@ -57,7 +67,7 @@ class NamedModule(torch.nn.Module):
         # elif isinstance(module, nn.Conv2d):
         #     in_features = module.in_channels
         #     out_features = module.out_channels
-        elif isinstance(module, transformers.pytorch_utils.Conv1D):
+        elif isinstance(module, Conv1D):
             in_features = module.weight.shape[0]
             out_features = module.weight.shape[1]
         else:

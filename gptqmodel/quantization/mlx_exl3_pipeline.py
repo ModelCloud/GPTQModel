@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end native MLX orchestration for EXL3 weight quantization."""
+"""Reference MLX EXL3 encoder used by direct tests and benchmarks.
+
+Not imported by the quantization pipeline: EXL3 quantization through
+``GPTQModel.quantize()`` requires CUDA or HIP. See ``docs/mlx-runtime.md`` for
+the checkpoint-reproducibility reason it is not wired for Apple silicon.
+"""
 
 import math
 import platform
@@ -10,6 +15,8 @@ from functools import lru_cache
 
 import torch
 
+from ..utils.mlx_runtime import to_mx_many
+from ..utils.quant_metrics import relative_error_from_energies
 from .mlx_exl3 import exl3_pack_trellis_mlx
 from .mlx_exl3_fallback import exl3_fallback_quantize_mlx
 from .mlx_exl3_gss import exl3_global_scale_search_mlx
@@ -17,7 +24,6 @@ from .mlx_exl3_hadamard import exl3_hadamard_128_mlx
 from .mlx_exl3_hessian import exl3_finalize_hessian_mlx
 from .mlx_exl3_ldlq import exl3_ldlq_quantize_mlx
 from .mlx_exl3_regularize import exl3_regularize_transforms_mlx
-from .mlx_native import _accurate_matmul_mlx
 
 
 _EXL3_MCG_MARKER = 0xCBAC1FED
@@ -36,7 +42,9 @@ def exl3_mlx_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    return torch.from_dlpack(value).to(device=device).contiguous()
+    from gptqmodel_torch.linalg._bridge import move_to_torch
+
+    return move_to_torch(value, device=device).contiguous()
 
 
 def exl3_quantize_weight_mlx_to_torch(
@@ -51,10 +59,7 @@ def exl3_quantize_weight_mlx_to_torch(
     seed: int,
 ):
     """Bridge Torch processor tensors through the native MLX EXL3 pipeline."""
-    import mlx.core as mx
 
-    if weight.device.type == "mps":
-        torch.mps.synchronize()
     generator = torch.Generator(device="cpu").manual_seed(seed)
     input_signs = (
         (torch.randn(weight.shape[0], generator=generator).sign() + 1e-5)
@@ -67,11 +72,21 @@ def exl3_quantize_weight_mlx_to_torch(
         .sign()
         .float()
     )
+    # Keep the converted operands alive until the outputs have been copied
+    # back: an MLX view over an MPS tensor must outlive its in-flight GPU work.
+    (
+        weight_mx,
+        hessian_mx,
+        input_signs_mx,
+        output_signs_mx,
+    ), _backing = to_mx_many(
+        (weight, hessian, input_signs[:, None], output_signs[None, :])
+    )
     result = exl3_quantize_weight_mlx(
-        mx.from_dlpack(weight.contiguous()),
-        mx.from_dlpack(hessian.contiguous()),
-        mx.array(input_signs[:, None].numpy()),
-        mx.array(output_signs[None, :].numpy()),
+        weight_mx,
+        hessian_mx,
+        input_signs_mx,
+        output_signs_mx,
         sample_count=sample_count,
         bits=bits,
         codebook=codebook,
@@ -93,7 +108,7 @@ def exl3_quantize_weight_mlx_to_torch(
     return reconstructed, float(proxy_error.item()), out_tensors
 
 
-def _exl3_proxy_error_mlx(
+def _reconstruction_error(
     weight,
     quantized,
     hessian,
@@ -102,28 +117,30 @@ def _exl3_proxy_error_mlx(
     chunk_columns=1024,
 ):
     """Return normalized reconstruction error for the active EXL3 path."""
-    import mlx.core as mx
+    # MLX Metal accumulates in FP32. Use the CPU's FP64 arithmetic for
+    # this diagnostic, reducing by output chunks to bound dense workspace.
+    import numpy as np
 
-    numerator = mx.zeros((), dtype=mx.float32)
-    denominator = mx.zeros((), dtype=mx.float32)
-    error = weight - quantized
-    if fallback:
-        return mx.sum(error * error) / mx.maximum(
-            mx.sum(weight * weight),
-            mx.array(1e-8, dtype=mx.float32),
-        )
+    metric = None if fallback else np.asarray(hessian, dtype=np.float64)
+    numerator = denominator = 0.0
+    has_signal = False
     for start in range(0, weight.shape[1], chunk_columns):
-        stop = min(start + chunk_columns, weight.shape[1])
-        weight_chunk = weight[:, start:stop]
-        error_chunk = error[:, start:stop]
-        numerator = numerator + mx.sum(
-            error_chunk * _accurate_matmul_mlx(hessian, error_chunk)
-        )
-        denominator = denominator + mx.sum(
-            weight_chunk * _accurate_matmul_mlx(hessian, weight_chunk)
-        )
-        mx.eval(numerator, denominator)
-    return numerator / mx.maximum(denominator, mx.array(1e-8, dtype=mx.float32))
+        end = start + chunk_columns
+        source = np.asarray(weight[:, start:end], dtype=np.float64)
+        has_signal = has_signal or bool(np.any(source))
+        error = source - np.asarray(quantized[:, start:end], dtype=np.float64)
+        for matrix, is_reference in ((source, True), (error, False)):
+            applied = matrix if fallback else metric @ matrix
+            energy = float(np.einsum("ij,ij->", matrix, applied))
+            if is_reference:
+                denominator += energy
+            else:
+                numerator += energy
+    if not all(math.isfinite(v) and v >= 0 for v in (numerator, denominator)):
+        raise ValueError("EXL3 proxy energy is unreliable")
+    if has_signal and denominator == 0:
+        raise ValueError("EXL3 proxy has no measurable reference energy")
+    return relative_error_from_energies(numerator, denominator)
 
 
 def exl3_quantize_weight_mlx(
@@ -172,12 +189,10 @@ def exl3_quantize_weight_mlx(
     if not isinstance(workspace_bytes, int) or workspace_bytes <= 0:
         raise ValueError("workspace_bytes must be a positive integer")
 
-    fallback, transformed_hessian, factor, diagonal = exl3_finalize_hessian_mlx(
-        hessian,
-        input_signs[:, 0],
-        sample_count=sample_count,
-        sigma_reg=sigma_reg,
-    )
+    if not isinstance(sample_count, int) or isinstance(sample_count, bool) or sample_count < 0:
+        raise ValueError("sample_count must be a nonnegative integer")
+    diagonal = mx.diag(hessian) / max(1, sample_count)
+    raw_fallback = sample_count == 0 or float(mx.mean(diagonal).item()) < 1e-20
     apply_output_scales, regularized, input_scales, output_scales = (
         exl3_regularize_transforms_mlx(
             weight,
@@ -185,8 +200,12 @@ def exl3_quantize_weight_mlx(
             output_signs,
             force_output_scales=force_output_scales,
             hessian_diagonal=diagonal,
-            fallback=fallback,
+            fallback=raw_fallback,
         )
+    )
+    fallback, _, factor, _ = exl3_finalize_hessian_mlx(
+        hessian, input_signs[:, 0], sample_count=sample_count,
+        sigma_reg=sigma_reg, input_scales=input_scales,
     )
     global_scale, _ = exl3_global_scale_search_mlx(
         regularized,
@@ -213,15 +232,12 @@ def exl3_quantize_weight_mlx(
             codebook=codebook,
             workspace_bytes=workspace_bytes,
         )
-    proxy_error = _exl3_proxy_error_mlx(
-        regularized,
-        quantized,
-        transformed_hessian,
-        fallback=fallback,
-    )
-
     reconstructed = exl3_hadamard_128_mlx(quantized, axis=0) * input_scales
     reconstructed = exl3_hadamard_128_mlx(reconstructed, axis=1) * output_scales
+    proxy_error = mx.array(
+        _reconstruction_error(weight, reconstructed, hessian, fallback=fallback),
+        dtype=mx.float32,
+    )
     trellis = exl3_pack_trellis_mlx(encoded, bits=bits)
     input_scales = mx.contiguous(input_scales.reshape(-1).astype(mx.float16))
     output_scales = mx.contiguous(output_scales.reshape(-1).astype(mx.float16))

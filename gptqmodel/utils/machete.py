@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
 import os
 import shutil
@@ -14,14 +13,17 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import List, Optional
 
 import pcre
 import torch
-from filelock import FileLock
 
+from .._file_lock import FileLock
+from .cache import gptqmodel_cache_dir
 from .cpp import (
+    JitCacheWriteError,
     TorchOpsJitExtension,
     cuda_include_paths_with_fallback,
     default_jit_cflags,
@@ -31,7 +33,7 @@ from .cpp import (
     loaded_op,
     resolved_cuda_arch_flags,
 )
-from .env import env_flag
+from .kernel import get_kernel_config
 from .logger import setup_logger
 from .marlin_scalar_type import ScalarType, scalar_types
 from .rocm import IS_ROCM
@@ -92,13 +94,7 @@ def _repo_local_cutlass_root() -> Path:
 def _gptqmodel_cache_dir() -> Path:
     """Return the user cache root used by downloaded source artifacts."""
 
-    configured = os.getenv("GPTQMODEL_CACHE_DIR")
-    if configured:
-        return Path(configured).expanduser()
-    xdg_cache_home = os.getenv("XDG_CACHE_HOME")
-    if xdg_cache_home:
-        return Path(xdg_cache_home).expanduser() / "gptqmodel"
-    return Path.home() / ".cache" / "gptqmodel"
+    return gptqmodel_cache_dir()
 
 
 def _cutlass_cache_key() -> str:
@@ -122,7 +118,7 @@ def _machete_cache_lock_path(name: str) -> Path:
 
 
 def _offline_mode() -> bool:
-    return env_flag("GPTQMODEL_OFFLINE", default=False)
+    return get_kernel_config().machete_offline
 
 
 def _sha256(path: Path) -> str:
@@ -136,7 +132,28 @@ def _sha256(path: Path) -> str:
 def _acquire_machete_cache_lock(name: str) -> FileLock:
     lock_path = _machete_cache_lock_path(name)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    return FileLock(str(lock_path), timeout=_MACHETE_CACHE_LOCK_TIMEOUT_SECONDS)
+    return FileLock(lock_path, timeout=_MACHETE_CACHE_LOCK_TIMEOUT_SECONDS)
+
+
+@contextmanager
+def _machete_generation_guard():
+    """Acquire the generation lock only when generated sources need writing."""
+
+    lock_path = _machete_cache_lock_path("machete-generated")
+    try:
+        lock = _acquire_machete_cache_lock("machete-generated")
+        lock.acquire()
+    except OSError as exc:
+        raise JitCacheWriteError(
+            f"Machete: the generated kernel cache `{_gptqmodel_cache_dir()}` is not writable, so the "
+            f"generation lock `{lock_path}` cannot be created: {exc}. "
+            f"Pre-generate the kernels while the cache is writable, point `GPTQMODEL_CACHE_DIR` "
+            f"(or `XDG_CACHE_HOME`) at a writable directory, or make the cache writable."
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _cutlass_python_bindings_present(cutlass_root: Path) -> bool:
@@ -351,6 +368,16 @@ def _ensure_cutlass_source() -> Path:
         except RuntimeError:
             log.info("Machete: ignoring incompatible repo-local CUTLASS checkout `%s`.", repo_local_root)
 
+    # A populated, read-only CUTLASS cache needs no write, so probe it before
+    # taking (or creating) the download lock.
+    cached_checkout = _cutlass_cache_dir()
+    if cached_checkout.is_dir():
+        try:
+            _validate_cutlass_checkout(cached_checkout, require_marker=True)
+            return cached_checkout.resolve()
+        except RuntimeError:
+            log.warning("Machete: ignoring incomplete CUTLASS cache `%s`.", cached_checkout)
+
     with _acquire_machete_cache_lock(f"cutlass-{_CUTLASS_VERSION}"):
         cached_checkout = _cutlass_cache_dir()
         if cached_checkout.is_dir():
@@ -370,7 +397,7 @@ def _ensure_cutlass_source() -> Path:
                     else "is missing"
                 )
                 raise RuntimeError(
-                    "Machete: GPTQMODEL_OFFLINE=1 and no verified CUTLASS v%s source cache is available; "
+                    "Machete: KernelConfig(machete_offline=True) and no verified CUTLASS v%s source cache is available; "
                     "archive `%s` %s. Set GPTQMODEL_CUTLASS_DIR to a compatible checkout, or run "
                     "`python -c \"from gptqmodel import extension; extension.load('machete')\"` once "
                     "while online to populate the cache. To skip JIT entirely, set "
@@ -416,11 +443,13 @@ def _cutlass_python_binding_inputs(cutlass_root: Path) -> list[Path]:
 
 
 def _machete_generation_signature(cutlass_root: Path) -> str:
+    from tokenicer.chat_template import renderer_fingerprint
+
     payload = {
         "cache_version": _MACHETE_GENERATION_CACHE_VERSION,
         "cutlass_version": _CUTLASS_VERSION,
         "cutlass_archive_sha256": _CUTLASS_ARCHIVE_SHA256,
-        "jinja2_version": importlib.metadata.version("jinja2"),
+        "renderer_sha256": renderer_fingerprint(),
         "inputs": [],
     }
     for index, path in enumerate(_machete_generator_inputs(cutlass_root)):
@@ -519,7 +548,13 @@ def _ensure_generated_machete_sources() -> list[Path]:
     cutlass_root = _ensure_cutlass_source()
     fingerprint = _machete_generation_signature(cutlass_root)
     generated_dir = _machete_generated_dir(fingerprint)
-    with _acquire_machete_cache_lock("machete-generated"):
+
+    # A populated, read-only cache needs no write, so probe it before taking
+    # (or creating) the cross-process generation lock.
+    if _generated_machete_sources_current(cutlass_root, generated_dir):
+        return _generated_machete_sources(generated_dir)
+
+    with _machete_generation_guard():
         if _generated_machete_sources_current(cutlass_root, generated_dir):
             return _generated_machete_sources(generated_dir)
 

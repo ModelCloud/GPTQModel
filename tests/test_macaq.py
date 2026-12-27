@@ -17,9 +17,13 @@ calling the production helpers, so a packer/rotation regression cannot hide
 behind the implementation it is checking.
 """
 
+import base64
 import copy
+import gc
 import math
 import sys
+import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -27,12 +31,13 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from gptqmodel.nn_modules.qlinear._numerics import linear_fp32_reduce
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear, MacaqTritonLinear
 from gptqmodel.quantization import FORMAT, METHOD, MacaqConfig, QuantizeConfig
 from gptqmodel.quantization import macaq as macaq
 from gptqmodel.quantization.config import GGUFConfig, resolve_model_rotation, resolve_quant_format
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.macaq_triton import triton_mxfp4_available
+from gptqmodel.utils.macaq_triton import TRITON_AVAILABLE, triton_mxfp4_available
 
 
 def _device():
@@ -102,6 +107,83 @@ def test_macaq_weight_quantizer_requests_compiled_flips_by_default():
     with patch.object(macaq, "flip_refine_levels", wraps=macaq.flip_refine_levels) as sweep:
         macaq.macaq_quantize_weight(weight, hessian, 64, n_flip_iters=1)
     assert sweep.call_args.kwargs["compile_flip"] is True
+
+
+# Packed codes and E8M0 exponents for the seed-0 8x64 matrix below, captured
+# from the implementation before the dead-reference release.  The lifetime fix
+# only drops locals, so every code and exponent must stay bit-identical.
+# Re-captured once for #5840: the balance pre-scale is now rounded to the
+# stored BF16 value before the weight and Hessian are transformed.
+_MACAQ_PRE_FIX_GOLDEN_PACKED_B64 = (
+    "QAudLq4toeobwwBKGsaqTLPa1BowKx2juTctCwEuuSTwyakEJQCRHcHcYB7DoQWQQC1AKw1QQzEqGqdGoK1SFL0Z7mEm3eA/bNnds5mr3nBQSssJFjEeJSIBJTQ5CzLNlhIHHtTpcjw5H+/q8TSs5SDg2joqNJrcygOVW8TBFbQq/gWXrlVBT1N9v+ZdVdo7GxPwwEsaRTMEkAIjGaRbslMC6QTmITPNAs7RHlAjLmqWCkOhxyrDmQXAQ5KhwgwrZtyTliwh29yzsxbCxH4TSiUC8knBVRE0yq3hLJurGjUiC8zNIEA80KYbav1MwdrgLdS7BikqDCml4FtNatHsQA=="
+)
+_MACAQ_PRE_FIX_GOLDEN_SCALES_B64 = "fn5+fn1+fX59fn5+fn5+fg=="
+
+
+def test_macaq_weight_quantizer_lifetime_fix_preserves_packed_bytes():
+    torch.manual_seed(0)
+    weight = torch.randn(8, 64)
+    activations = torch.randn(64, 64)
+    hessian = activations.T @ activations
+
+    result = macaq.macaq_quantize_weight(
+        weight, hessian, activations.shape[0], n_flip_iters=8, compile_flip=False
+    )
+
+    assert result.W_packed.shape == (8, 32)
+    assert result.W_scales.shape == (8, 2)
+    assert result.W_packed.contiguous().numpy().tobytes() == base64.b64decode(
+        _MACAQ_PRE_FIX_GOLDEN_PACKED_B64
+    )
+    assert result.W_scales.view(torch.uint8).contiguous().numpy().tobytes() == base64.b64decode(
+        _MACAQ_PRE_FIX_GOLDEN_SCALES_B64
+    )
+
+
+def test_macaq_weight_quantizer_releases_rotation_scratch_before_flip():
+    """Pre-scaled weight/Hessian and rotated Hessian are dead by the sweep.
+
+    Without the explicit releases all three stay referenced for the whole flip
+    sweep: two extra C^2 fp32 Hessian copies and a C^2 weight copy per module,
+    while every module of a layer runs concurrently.
+    """
+
+    torch.manual_seed(0)
+    weight = torch.randn(8, 64)
+    activations = torch.randn(64, 64)
+    hessian = activations.T @ activations
+
+    real_rotate = macaq.rotate_blocks
+    rotations = []
+
+    def tracked_rotate(x, bh):
+        # Detach from rotate_blocks' internal reshape view chain so the weakref
+        # to the returned tensor follows the object `rotated_hessian` views.
+        out = real_rotate(x, bh).clone()
+        rotations.append((weakref.ref(x), weakref.ref(out)))
+        return out
+
+    real_flip = macaq.flip_refine_levels
+    alive_at_flip = {}
+
+    def probe_flip(*args, **kwargs):
+        gc.collect()
+        alive_at_flip["pre_scaled_weight"] = rotations[0][0]() is not None
+        alive_at_flip["pre_scaled_hessian"] = rotations[1][0]() is not None
+        alive_at_flip["rotated_hessian"] = rotations[2][1]() is not None
+        return real_flip(*args, **kwargs)
+
+    with patch.object(macaq, "rotate_blocks", tracked_rotate), patch.object(
+        macaq, "flip_refine_levels", probe_flip
+    ):
+        macaq.macaq_quantize_weight(weight, hessian, 64, n_flip_iters=4, compile_flip=False)
+
+    assert len(rotations) == 3
+    assert alive_at_flip == {
+        "pre_scaled_weight": False,
+        "pre_scaled_hessian": False,
+        "rotated_hessian": False,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +298,58 @@ def test_compiled_flip_uses_eager_on_free_threaded_nvidia():
     ):
         macaq.flip_refine_levels(guarded, scale_element, weight, hessian, 4, compile_flip=True)
     assert torch.equal(guarded, eager)
+
+
+def test_compiled_flip_supported_rejects_free_threaded_build_with_gil_enabled(monkeypatch):
+    monkeypatch.setattr(macaq, "IS_ROCM", False)
+    monkeypatch.setattr(
+        macaq, "is_free_threading_build", lambda: True, raising=False
+    )
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: True, raising=False)
+
+    assert not macaq._compiled_flip_supported(torch.device("cuda:0"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None,
+                    reason="NVIDIA CUDA free-threaded fallback check")
+def test_compiled_flip_uses_eager_on_free_threaded_build_with_gil_enabled(monkeypatch):
+    torch.manual_seed(74)
+    weight = torch.randn(8, 32, device="cuda")
+    hessian = torch.eye(32, device="cuda")
+    initial, _, scale_element = macaq.mxfp4_rtn_signed_index(weight)
+    eager, guarded = initial.clone(), initial.clone()
+    macaq.flip_refine_levels(eager, scale_element, weight, hessian, 4,
+                             compile_flip=False)
+    monkeypatch.setattr(macaq, "IS_ROCM", False)
+    monkeypatch.setattr(
+        macaq, "is_free_threading_build", lambda: True, raising=False
+    )
+    with patch.object(sys, "_is_gil_enabled", return_value=True, create=True), patch.object(
+        torch, "compile", side_effect=AssertionError("compiler used on free-threaded build")
+    ):
+        macaq.flip_refine_levels(guarded, scale_element, weight, hessian, 4, compile_flip=True)
+    assert torch.equal(guarded, eager)
+
+
+def test_compiled_flip_lock_is_only_used_for_first_call(monkeypatch):
+    barrier = threading.Barrier(2, timeout=5)
+
+    def fake_sweep(*args, **kwargs):
+        barrier.wait()
+        return "ok"
+
+    monkeypatch.setattr(
+        macaq, "is_free_threading_build", lambda: False, raising=False
+    )
+    monkeypatch.setattr(macaq, "_COMPILED_FLIP_SWEEP", fake_sweep)
+    monkeypatch.setattr(
+        macaq, "_COMPILED_FLIP_WARMED", fake_sweep, raising=False
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(
+            pool.map(lambda _: macaq._compiled_flip_sweep(), range(2))
+        ) == ["ok", "ok"]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="compiled flips need a GPU")
@@ -427,10 +561,9 @@ def test_macaq_processor_replays_through_packed_runtime(activation_precision, pl
 
 
 def test_macaq_processor_conv1d_replay_preserves_weight_layout():
-    from transformers import Conv1D
-
     from gptqmodel.looper.macaq_processor import MacaqProcessor
     from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.models.ports.runtime import Conv1D
 
     torch.manual_seed(31)
     wrapped = NamedModule(
@@ -632,7 +765,11 @@ def _quantized_module_pair():
         module.pack(layer, macaq_result=result)
         return module.to(device)
 
-    return layer, result, build(MacaqLinear, BACKEND.MACAQ_TORCH), build(MacaqTritonLinear, BACKEND.MACAQ_TRITON)
+    # MacaqTritonLinear refuses construction without a Triton accelerator; the
+    # torch-only callers must still run on CPU, so the Triton half is ``None``
+    # there (its callers are gated on ``triton_mxfp4_available()``).
+    triton_module = build(MacaqTritonLinear, BACKEND.MACAQ_TRITON) if triton_mxfp4_available() else None
+    return layer, result, build(MacaqLinear, BACKEND.MACAQ_TORCH), triton_module
 
 
 def test_macaq_linear_torch_matches_reference():
@@ -644,9 +781,9 @@ def test_macaq_linear_torch_matches_reference():
         result.W_packed, result.W_scales, 128, dtype=torch.bfloat16
     )
     reference_input = macaq.macaq_quantize_activations(x, result.pre_scale, result.BH).to(torch.bfloat16)
-    expected = torch.nn.functional.linear(
-        reference_input, reference_weight, layer.bias.to(torch.bfloat16)
-    )
+    # The packed bias keeps its FP32 dtype (#5632), so the reference adds it
+    # after the FP32 reduction instead of narrowing it to BF16 first.
+    expected = linear_fp32_reduce(reference_input, reference_weight, layer.bias)
 
     assert output.dtype == torch.bfloat16
     assert torch.equal(output, expected)
@@ -724,7 +861,7 @@ def test_triton_dense_kernel_masks_k_tail(k):
     a_packed, a_scales = macaq_triton.quantize_mxfp4(activations.float())
 
     out = torch.empty(rows, cols, device=device, dtype=torch.float32)
-    macaq_triton._dense_w4a4_kernel[
+    macaq_triton._dense_mx_gemm_kernel[
         (triton.cdiv(rows, 64), triton.cdiv(cols, 128))
     ](
         a_packed, w_packed, a_scales, w_scales, out, w_scales,
@@ -774,6 +911,10 @@ def test_checkpoint_module_config_roundtrips_macaq_kernel():
     assert restored.pre_alpha == 0.7
 
 
+@pytest.mark.skipif(
+    not TRITON_AVAILABLE or not torch.cuda.is_available(),
+    reason="MacaqTritonLinear checkpoint restore requires Triton and a CUDA or ROCm device",
+)
 def test_checkpoint_restores_recorded_macaq_triton_kernel():
     from gptqmodel.looper.checkpoint_modules import packed_module_config, restore_packed_module
 
@@ -818,9 +959,10 @@ def _reference_weight_mxfp4(weight, bh, offset=0):
     out_features, in_features = weight.shape
     rotated = _reference_rotate(weight.to(torch.float32), bh.float())
     grouped = rotated.reshape(out_features, in_features // 32, 32)
-    amax = grouped.abs().amax(dim=-1, keepdim=True).clamp_min(1e-12)
+    amax = grouped.abs().amax(dim=-1, keepdim=True)
+    amax = torch.where(amax == 0, torch.full_like(amax, 1e-12), amax)
     exponent = (torch.floor(torch.log2(amax)) - 2.0 + offset).clamp(-127.0, 127.0)
-    scale = torch.exp2(exponent)
+    scale = torch.pow(2.0, exponent)
     normalized = (grouped / scale).abs()
     code = torch.zeros_like(grouped, dtype=torch.long)
     for threshold, level in _E2M1_THRESHOLDS:
@@ -872,9 +1014,10 @@ def _reference_activation_mxfp4(values):
 
     rows, k = values.shape
     grouped = values.to(torch.float32).reshape(rows, k // 32, 32)
-    amax = grouped.abs().amax(dim=-1, keepdim=True).clamp_min(1e-20)
+    amax = grouped.abs().amax(dim=-1, keepdim=True)
+    amax = torch.where(amax == 0, torch.full_like(amax, 1e-20), amax)
     exponent = (torch.floor(torch.log2(amax)) - 2.0).clamp(-127.0, 127.0)
-    scale = torch.exp2(exponent)
+    scale = torch.pow(2.0, exponent)
     normalized = (grouped / scale).abs()
     code = torch.zeros_like(grouped, dtype=torch.long)
     for threshold, level in _E2M1_THRESHOLDS:
@@ -933,6 +1076,7 @@ def test_triton_row_offsets_are_int64_past_2gb():
         torch.cuda.empty_cache()
 
 
+@pytest.mark.skipif(not TRITON_AVAILABLE, reason="MACaQ Triton kernels are only defined with Triton")
 def test_macaq_row_offsets_widen_to_int64():
     """All three row-indexed kernels must widen the program id.
 
@@ -1062,6 +1206,85 @@ def test_macaq_permanent_triton_error_latches():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("error_type", "message"),
+    [
+        (AssertionError, "fake kernel assertion"),
+        (TypeError, "unexpected keyword argument"),
+        (AttributeError, "'NoneType' object has no attribute 'dtype'"),
+        (ValueError, "shape mismatch"),
+        (RuntimeError, "mat1 and mat2 shapes cannot be multiplied"),
+    ],
+)
+def test_macaq_triton_programming_errors_propagate(error_type, message):
+    """Kernel bugs and invalid arguments must not look like an unavailable kernel."""
+
+    module = _cpu_macaq_module()
+    calls = []
+
+    def fail(x):
+        calls.append(1)
+        raise error_type(message)
+
+    module._forward_triton = fail
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+
+    with pytest.raises(error_type):
+        module(x)
+    assert module._triton_disabled is False
+
+    with pytest.raises(error_type):
+        module(x)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("MACaQ: Triton is not available."),
+        RuntimeError("MACaQ: Triton MXFP4 requires NVIDIA CUDA or ROCm gfx1201."),
+        RuntimeError("Triton compilation failed: out of resource: shared memory"),
+        type("CompilationError", (RuntimeError,), {})("kernel failed to compile"),
+        type("OutOfResources", (RuntimeError,), {})("shared memory limit exceeded"),
+    ],
+    ids=["not-available", "unsupported-device", "compile-message", "compile-error", "out-of-resources"],
+)
+def test_macaq_triton_known_kernel_failures_fall_back_and_latch(error):
+    module = _cpu_macaq_module()
+    calls = []
+
+    def fail(x):
+        calls.append(1)
+        raise error
+
+    module._forward_triton = fail
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+
+    output = module(x)
+
+    assert output.shape == (2, 8)
+    assert module._triton_disabled is True
+    module(x)
+    assert len(calls) == 1
+
+
+def test_macaq_runtime_oom_message_does_not_latch():
+    module = _cpu_macaq_module()
+    calls = []
+
+    def fail(x):
+        calls.append(1)
+        raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    module._forward_triton = fail
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+
+    module(x)
+    assert module._triton_disabled is False
+    module(x)
+    assert len(calls) == 2
+
+
 def test_macaq_tiles_never_use_block_k_below_64():
     """sm_120's native MXFP4 mma needs a K tile of at least 64 (#4090 item 4)."""
 
@@ -1174,49 +1397,6 @@ def test_macaq_dynamic_false_excludes_modules():
     restored = QuantizeConfig.from_quant_config(payload)
     assert restored.dynamic_get("model.layers.0.mlp.down_proj") is False
     assert restored.dynamic_get("model.layers.0.mlp.up_proj") == {"do_flip": False}
-
-
-@pytest.mark.parametrize("method", ["macaq", "paroquant", "qqq", "nf12", "tt-blockfloat"])
-def test_transformers_refuses_gptqmodel_only_quant_methods(method):
-    """An unknown HF quant method only warns and random-inits (#4090 item 2)."""
-
-    from transformers.quantizers import auto as hf_quant_auto
-    from transformers.quantizers.auto import AutoHfQuantizer, AutoQuantizationConfig
-
-    from gptqmodel.utils.hf_refusing_quantizer import (
-        GPTQModelRefusingHfQuantizer,
-        GPTQModelRefusingQuantizationConfig,
-    )
-
-    assert hf_quant_auto.AUTO_QUANTIZATION_CONFIG_MAPPING[method] is GPTQModelRefusingQuantizationConfig
-    assert hf_quant_auto.AUTO_QUANTIZER_MAPPING[method] is GPTQModelRefusingHfQuantizer
-
-    config = AutoQuantizationConfig.from_dict({"quant_method": method, "bits": 4})
-    assert isinstance(config, GPTQModelRefusingQuantizationConfig)
-    with pytest.raises(ValueError, match="cannot be loaded by `transformers`"):
-        AutoHfQuantizer.from_config(config)
-
-
-def test_hf_from_pretrained_refuses_macaq_checkpoint(tmp_path):
-    from transformers import AutoModelForCausalLM, LlamaConfig
-
-    model_config = LlamaConfig(
-        vocab_size=32,
-        hidden_size=16,
-        intermediate_size=32,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-    )
-    model_config.quantization_config = {
-        "quant_method": "macaq",
-        "bits": 4,
-        "format": "mxfp4_macaq",
-    }
-    model_config.save_pretrained(str(tmp_path))
-
-    with pytest.raises(ValueError, match="MACaQ MXFP4 checkpoints cannot be loaded"):
-        AutoModelForCausalLM.from_pretrained(str(tmp_path), local_files_only=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1431,7 +1611,9 @@ def test_plain_mxfp4_layer_stores_only_mxfp4_tensors(activation_precision):
 
     if activation_precision == "w4a16":
         weight = macaq.dequantize_mxfp4(result.W_packed, result.W_scales, 128, dtype=torch.bfloat16)
-        expected = torch.nn.functional.linear(x, weight, bias.to(torch.bfloat16))
+        # The packed bias keeps its FP32 dtype (#5632), so the reference adds
+        # it after the FP32 reduction instead of narrowing it to BF16 first.
+        expected = linear_fp32_reduce(x, weight, bias)
         assert torch.equal(fast, expected)
 
 
@@ -1488,3 +1670,304 @@ def test_triton_plain_mxfp4_matches_forced_transforms(activation_precision):
     fast = plain(x)
     assert not plain._triton_disabled
     assert torch.equal(forced(x), fast)
+
+
+# ---------------------------------------------------------------------------
+# issue #4820: the exponent screen must not materialize int64 planes
+# ---------------------------------------------------------------------------
+def _bitwise_equal(left, right):
+    """Bitwise equality, with NaN treated as equal to itself."""
+
+    return torch.allclose(left, right, rtol=0, atol=0, equal_nan=True)
+
+
+def _reference_signed_index(weight, block_size=32, offset=0, *, tie_high=False):
+    """Independent int64 E2M1 index build (the pre-#4820 algorithm)."""
+
+    out_features, in_features = weight.shape
+    groups = in_features // block_size
+    grouped = weight.float().view(out_features, groups, block_size)
+    amax = grouped.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12)
+    log2_scale = torch.floor(torch.log2(amax)) - 2.0 + float(offset)
+    scale = torch.exp2(log2_scale)
+    normalized = (grouped / scale).abs()
+
+    code = torch.zeros_like(grouped, dtype=torch.long)
+    for threshold, level in _E2M1_THRESHOLDS:
+        above = normalized >= threshold if tie_high else normalized > threshold
+        code = torch.where(above, torch.full_like(code, level), code)
+    negative = grouped < 0
+    signed = torch.where(
+        code == 0, torch.full_like(code, 7), torch.where(negative, 7 - code, 7 + code)
+    ).reshape(out_features, in_features)
+    scale_element = (
+        scale.expand(out_features, groups, block_size)
+        .reshape(out_features, in_features)
+        .contiguous()
+    )
+    return signed, log2_scale.squeeze(-1), scale_element
+
+
+def _reference_screen(weight, hessian_diagonal, block_size=32, offsets=(1, 0, -1)):
+    """Independent int64 exponent screen (the pre-#4820 algorithm)."""
+
+    out_features, in_features = weight.shape
+    groups = in_features // block_size
+    grid = macaq.E2M1_VALUES.to(weight.device)
+    hdiag = hessian_diagonal.float().view(1, groups, block_size)
+
+    best = None
+    for offset in offsets:
+        signed, log2_scale, scale_element = _reference_signed_index(
+            weight, block_size, offset
+        )
+        dequant = grid[signed] * scale_element
+        error = (
+            (weight.float() - dequant).pow(2).view(out_features, groups, block_size) * hdiag
+        ).sum(-1)
+        if best is None:
+            best = [error, signed, log2_scale, scale_element]
+            continue
+        best_error, best_index, best_log2, best_scale = best
+        better = error < best_error
+        expand = better.unsqueeze(-1)
+        best = [
+            torch.where(better, error, best_error),
+            torch.where(
+                expand,
+                signed.view(out_features, groups, block_size),
+                best_index.view(out_features, groups, block_size),
+            ).view(out_features, in_features),
+            torch.where(better, log2_scale, best_log2),
+            torch.where(
+                expand,
+                scale_element.view(out_features, groups, block_size),
+                best_scale.view(out_features, groups, block_size),
+            ).reshape(out_features, in_features),
+        ]
+    return best[1].contiguous(), best[2], best[3].contiguous()
+
+
+def _screen_fixtures():
+    torch.manual_seed(4820)
+    yield "random", torch.randn(64, 512) * 0.02
+
+    edge = torch.tensor(
+        [[0.0, -0.0, 1e-12, -1e-12, 65504.0, -65504.0, float("nan"), float("inf")]]
+    )
+    yield "edge", torch.cat([edge, torch.randn(1, 504) * 0.02], dim=1)
+
+    # Exactly on every threshold, in both tie modes. The row repeats until the
+    # width is a whole number of 32-wide blocks.
+    thresholds = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
+    row = torch.cat([thresholds, -thresholds, thresholds * 2, -thresholds * 2])
+    row = row.repeat(512 // row.numel() + 1)[:512]
+    yield "thresholds", row.unsqueeze(0).repeat(64, 1)
+
+
+@pytest.mark.parametrize("tie_high", [False, True])
+def test_mxfp4_rtn_signed_index_matches_the_int64_reference(tie_high):
+    """The narrow index dtype must not change a single code (#4820).
+
+    The screen built every plane as int64 for values 0..14; int32 is the
+    narrowest dtype PyTorch accepts as a gather index.
+    """
+
+    for label, weight in _screen_fixtures():
+        signed, log2_scale, scale_element = macaq.mxfp4_rtn_signed_index(
+            weight, tie_high=tie_high
+        )
+        ref_signed, ref_log2, ref_scale = _reference_signed_index(
+            weight, tie_high=tie_high
+        )
+
+        assert signed.dtype is torch.int32, label
+        assert _bitwise_equal(signed.to(torch.int64), ref_signed), label
+        assert _bitwise_equal(log2_scale, ref_log2), label
+        assert _bitwise_equal(scale_element, ref_scale), label
+        # The indices must stay inside the E2M1 grid.
+        assert int(signed.min()) >= 0 and int(signed.max()) <= 14, label
+
+
+def test_screen_block_exponents_matches_the_int64_reference():
+    """The screen's index, exponent and scale stay bitwise identical (#4820)."""
+
+    for label, weight in _screen_fixtures():
+        hessian_diagonal = torch.rand(weight.shape[1]) + 0.1
+
+        index, log2_scale, scale_element = macaq.screen_block_exponents(
+            weight, hessian_diagonal
+        )
+        ref_index, ref_log2, ref_scale = _reference_screen(weight, hessian_diagonal)
+
+        assert index.dtype is torch.int32, label
+        assert _bitwise_equal(index.to(torch.int64), ref_index), label
+        assert _bitwise_equal(log2_scale, ref_log2), label
+        assert _bitwise_equal(scale_element, ref_scale), label
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="peak accounting needs a GPU")
+def test_screen_block_exponents_peak_memory_stays_bounded():
+    """The screen must not allocate int64 planes for four-bit codes (#4820).
+
+    On a 1024x4096 fp32 weight the pre-#4820 algorithm peaked at 300 MiB above
+    its inputs (int64 index planes); the bounded version peaks at 144 MiB.
+    """
+
+    free_bytes, _ = torch.cuda.mem_get_info()
+    if free_bytes < 3 * 2**30:
+        pytest.skip("needs about 3 GiB of free GPU memory")
+
+    torch.manual_seed(4820)
+    weight = torch.randn(1024, 4096, device="cuda") * 0.02
+    hessian_diagonal = torch.rand(4096, device="cuda") + 0.1
+    torch.cuda.synchronize()
+
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    index, _, _ = macaq.screen_block_exponents(weight, hessian_diagonal)
+    torch.cuda.synchronize()
+    extra_peak_mib = (torch.cuda.max_memory_allocated() - base) / 2**20
+
+    assert index.dtype is torch.int32
+    assert extra_peak_mib < 200, extra_peak_mib
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_macaq_autocast_keeps_packed_codes_and_original_frame_loss(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    generator = torch.Generator().manual_seed(888)
+    weight = torch.randn((32, 64), generator=generator) * 0.2
+    samples = torch.randn((64, 64), generator=generator)
+    module = torch.nn.Linear(64, 32, dtype=torch.bfloat16, device=device, bias=False)
+    with torch.no_grad():
+        module.weight.copy_(weight)
+    calibration = samples.to(device=device, dtype=torch.bfloat16)
+
+    def quantize(autocast):
+        task = macaq.Macaq(module, MacaqConfig(
+            pre_mode="balance", rotation="hadamard", ridge=0.01,
+            do_flip=False, exp_screen=True, offload_to_disk=False,
+        ))
+        task.add_batch(calibration, None)
+        with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=autocast):
+            result, _, loss = task.quantize()
+            from gptqmodel.looper.macaq_processor import MacaqProcessor
+            replay = MacaqProcessor._effective_weight(result)
+        return result, loss, replay
+
+    expected, expected_loss, expected_replay = quantize(False)
+    found, loss, replay = quantize(True)
+    torch.testing.assert_close(found.W_packed, expected.W_packed, rtol=0, atol=0)
+    torch.testing.assert_close(found.W_scales.view(torch.uint8), expected.W_scales.view(torch.uint8), rtol=0, atol=0)
+    torch.testing.assert_close(replay, expected_replay, rtol=0, atol=0)
+    assert loss == expected_loss
+
+    source = module.weight.detach().cpu().double()
+    rotation = found.BH.cpu().double().T
+    decoded = found.dequantized_weight.cpu().double().reshape(source.shape[0], -1, rotation.shape[0])
+    original_frame = (decoded @ rotation).reshape_as(source) * found.pre_scale.cpu().double()
+    gram = calibration.cpu().double().T @ calibration.cpu().double()
+    error = _hessian_weighted_error(source, original_frame, gram)
+    energy = float((source @ gram * source).sum())
+    assert loss == pytest.approx(error / energy, rel=1e-6)
+
+
+@pytest.mark.parametrize("adopt", [False, True], ids=["repeated-materialize", "adopt-then-add-batch"])
+def test_macaq_resumes_capture_after_materializing_hessian(adopt):
+    """Materializing or adopting a Hessian must retain earlier statistics on later batches (#10627)."""
+
+    generator = torch.Generator().manual_seed(10627)
+    x1 = torch.randint(-4, 5, (19, 64), generator=generator).to(dtype=torch.float32)
+    x2 = torch.randint(-4, 5, (23, 64), generator=generator).to(dtype=torch.float32)
+    layer = torch.nn.Linear(64, 16, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.randn((16, 64), generator=generator) * 0.2)
+
+    cfg = MacaqConfig(
+        pre_mode="balance",
+        rotation="hadamard",
+        ridge=0.01,
+        do_flip=False,
+        exp_screen=True,
+        offload_to_disk=False,
+    )
+
+    leader = macaq.Macaq(layer, cfg)
+    leader.add_batch(x1)
+    first_snapshot = leader.materialize_hessian(torch.device("cpu"))
+    expected_first = x1.T @ x1
+    torch.testing.assert_close(first_snapshot, expected_first, rtol=0, atol=0)
+    assert leader.nsamples == len(x1)
+    assert leader._materialized_samples == len(x1)
+    assert leader._device_sample_counts == {}
+
+    resumed = macaq.Macaq(layer, cfg) if adopt else leader
+    if adopt:
+        resumed.adopt_hessian_from(leader)
+        assert resumed.nsamples == len(x1)
+        assert resumed._materialized_samples == len(x1)
+        assert resumed._device_sample_counts == {}
+
+    resumed.add_batch(x2)
+    assert resumed.nsamples == len(x1) + len(x2)
+    assert resumed._materialized_samples == len(x1)
+    assert sum(resumed._device_sample_counts.values()) == len(x2)
+
+    combined = resumed.materialize_hessian(torch.device("cpu"))
+    expected_combined = x1.T @ x1 + x2.T @ x2
+    torch.testing.assert_close(combined, expected_combined, rtol=0, atol=0)
+    # Earlier snapshot must not be mutated in place by subsequent merges.
+    torch.testing.assert_close(first_snapshot, expected_first, rtol=0, atol=0)
+    assert resumed.nsamples == len(x1) + len(x2)
+    assert resumed._materialized_samples == len(x1) + len(x2)
+    assert resumed._device_sample_counts == {}
+    if adopt:
+        torch.testing.assert_close(
+            leader.materialize_hessian(torch.device("cpu")), expected_first, rtol=0, atol=0
+        )
+        assert leader.nsamples == len(x1)
+        assert leader._materialized_samples == len(x1)
+
+    continuous = macaq.Macaq(layer, cfg)
+    continuous.add_batch(x1)
+    continuous.add_batch(x2)
+    resumed_result, _, resumed_loss = resumed.quantize()
+    continuous_result, _, continuous_loss = continuous.quantize()
+    assert resumed_loss == continuous_loss
+    torch.testing.assert_close(resumed_result.W_packed, continuous_result.W_packed, rtol=0, atol=0)
+    torch.testing.assert_close(
+        resumed_result.W_scales.view(torch.uint8),
+        continuous_result.W_scales.view(torch.uint8),
+        rtol=0,
+        atol=0,
+    )
+    torch.testing.assert_close(resumed_result.pre_scale, continuous_result.pre_scale, rtol=0, atol=0)
+
+
+def test_macaq_free_resets_materialized_samples_before_recapture():
+    """Calling free() resets materialized state so subsequent capture counts stay consistent."""
+
+    generator = torch.Generator().manual_seed(10628)
+    x1 = torch.randint(-4, 5, (11, 64), generator=generator).to(dtype=torch.float32)
+    x2 = torch.randint(-4, 5, (13, 64), generator=generator).to(dtype=torch.float32)
+    layer = torch.nn.Linear(64, 16, bias=False)
+    task = macaq.Macaq(layer)
+
+    task.add_batch(x1)
+    task.materialize_hessian(torch.device("cpu"))
+    task.free()
+    assert task.nsamples == 0
+    assert task.H2 is None
+    assert task._materialized_samples == 0
+    assert task._device_sample_counts == {}
+
+    task.add_batch(x2)
+    assert task.nsamples == len(x2)
+    rematerialized = task.materialize_hessian(torch.device("cpu"))
+    torch.testing.assert_close(rematerialized, x2.T @ x2, rtol=0, atol=0)
+    assert task.nsamples == len(x2)
+    assert task._materialized_samples == len(x2)
+    assert task._device_sample_counts == {}

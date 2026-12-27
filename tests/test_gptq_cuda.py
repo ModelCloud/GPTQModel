@@ -1,8 +1,9 @@
 import pytest
 import torch
 
+from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.gptq import GPTQ, _dynamic_group_processing_blocks
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 
 
@@ -84,7 +85,14 @@ def test_fused_gptq_matches_eager_exactly(
     fused = quantize(disable_fusion=False)
     torch.cuda.synchronize(device)
 
-    assert len(launches) == columns // 128
+    processing_group_size = -1 if static_groups else group_size
+    expected_launches = sum(
+        stop - start == 128
+        for start, stop in _dynamic_group_processing_blocks(
+            columns, 128, processing_group_size
+        )
+    )
+    assert len(launches) == expected_launches
     for index in (0, 1, 2, 3):
         torch.testing.assert_close(fused[index], eager[index], rtol=0, atol=0)
     assert fused[5] == eager[5]
@@ -168,7 +176,7 @@ def test_cuda_block_rounding_ties_and_saturation_match_eager(bits):
     cuda_error = torch.empty_like(work)
     cuda_loss = torch.empty_like(work)
     gptq_cuda.gptq_block_update(
-        cuda_work, hinv, scale, zero, column_group,
+        cuda_work, hinv, scale, zero, column_group, None, None,
         cuda_q, cuda_error, cuda_loss, maxq,
     )
     for actual, expected in zip(
@@ -194,10 +202,151 @@ def test_cuda_block_preserves_nan_quantization():
     q = torch.empty_like(work)
     errors = torch.empty_like(work)
     losses = torch.empty_like(work)
-    gptq_cuda.gptq_block_update(work, hinv, scale, zero, column_group, q, errors, losses, 15)
+    gptq_cuda.gptq_block_update(
+        work, hinv, scale, zero, column_group, None, None, q, errors, losses, 15
+    )
     assert torch.isnan(q[0, 0])
     assert torch.isnan(errors[0, 0])
     assert torch.isnan(losses[0, 0])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize(
+    "lo_stride,hi_stride",
+    [
+        (4, 4),
+        (4, 8),
+        (8, 4),
+        (8, 12),
+        (12, 8),
+    ],
+)
+def test_cuda_block_update_uses_each_code_bound_stride(lo_stride, hi_stride):
+    """Padded code-bound views must be read with their own outer strides."""
+
+    from gptqmodel.quantization import gptq_cuda
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    rows, groups, maxq = 4, 2, 15
+    code_lo = torch.tensor(
+        [[1.0, 2.0, 3.0, 4.0], [3.0, 4.0, 5.0, 6.0]], device=device
+    )
+    code_hi = torch.tensor(
+        [[7.0, 8.0, 9.0, 10.0], [9.0, 10.0, 11.0, 12.0]], device=device
+    )
+    capacity = (groups - 1) * max(lo_stride, hi_stride) + rows
+
+    def padded_view(values, stride):
+        # Backing storage covers both the real stride and the other bound's
+        # stride so the pre-fix kernel reads the sentinel padding, not OOB.
+        backing = torch.full((capacity,), 15.0, device=device)
+        view = torch.as_strided(backing, values.shape, (stride, 1))
+        view.copy_(values)
+        return view
+
+    lo_view = padded_view(code_lo, lo_stride)
+    hi_view = padded_view(code_hi, hi_stride)
+    assert lo_view.stride() == (lo_stride, 1)
+    assert hi_view.stride() == (hi_stride, 1)
+
+    work = torch.zeros((rows, 128), device=device)
+    work[:, 0] = -100.0
+    work[:, 1] = 100.0
+    work[:, 64] = -100.0
+    work[:, 65] = 100.0
+    scale = torch.ones((groups, rows), device=device)
+    zero = torch.zeros_like(scale)
+    column_group = torch.arange(128, device=device, dtype=torch.int32) // 64
+    quantized = torch.empty_like(work)
+    errors = torch.empty_like(work)
+    losses = torch.empty_like(work)
+
+    gptq_cuda.gptq_block_update(
+        work.clone(),
+        torch.eye(128, device=device),
+        scale,
+        zero,
+        column_group,
+        lo_view,
+        hi_view,
+        quantized,
+        errors,
+        losses,
+        maxq,
+    )
+
+    expected = work.clone()
+    for group in range(groups):
+        columns = slice(group * 64, (group + 1) * 64)
+        expected[:, columns] = torch.clamp(
+            work[:, columns],
+            min=code_lo[group].unsqueeze(1),
+            max=code_hi[group].unsqueeze(1),
+        )
+    torch.testing.assert_close(quantized, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("rows", [0, 2])
+def test_cuda_block_empty_rows_is_noop(rows):
+    from gptqmodel.quantization import gptq_cuda
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    work = torch.ones(rows, 128, device=device)
+    hinv = torch.eye(128, device=device)
+    scale = torch.ones(2, rows, device=device)
+    zero = torch.zeros(2, rows, device=device)
+    column_group = torch.arange(128, device=device, dtype=torch.int32) // 64
+    code_lo = torch.zeros_like(scale)
+    code_hi = torch.full_like(scale, 15.0)
+    quantized = torch.empty_like(work)
+    errors = torch.empty_like(work)
+    losses = torch.empty_like(work)
+
+    gptq_cuda.gptq_block_update(
+        work, hinv, scale, zero, column_group, code_lo, code_hi,
+        quantized, errors, losses, 15,
+    )
+    torch.cuda.synchronize(device)
+    assert work.shape == (rows, 128)
+    assert quantized.shape == (rows, 128)
+    if rows == 0:
+        assert work.numel() == 0
+    else:
+        assert torch.isfinite(work).all()
+        assert torch.isfinite(quantized).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_cuda_block_empty_rows_still_validates_arguments():
+    from gptqmodel.quantization import gptq_cuda
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    empty = torch.empty(0, 128, device=device)
+    hinv = torch.eye(128, device=device)
+    scale = torch.ones(2, 0, device=device)
+    zero = torch.zeros(2, 0, device=device)
+    column_group = torch.arange(128, device=device, dtype=torch.int32) // 64
+    outputs = [torch.empty_like(empty) for _ in range(3)]
+
+    with pytest.raises(RuntimeError, match="code_lo and code_hi must be provided together"):
+        gptq_cuda.gptq_block_update(
+            empty, hinv, scale, zero, column_group, zero, None, *outputs, 15,
+        )
+    with pytest.raises(RuntimeError, match="hinv must be 128 by 128"):
+        gptq_cuda.gptq_block_update(
+            empty, torch.eye(64, device=device), scale, zero, column_group,
+            None, None, *outputs, 15,
+        )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
@@ -206,9 +355,9 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
     """Injecting the H-gather OOM must not permute W a second time.
 
     The real failure mode is a CUDA OOM while gathering the Hessian into its
-    ``cols x cols`` temporaries.  Raise the same ``RuntimeError`` from the
-    first one-dimensional index of the Hessian instead of waiting for the
-    allocator, then check that the fallback's W and H use one permutation.
+    ``cols x cols`` temporaries.  Raise the same ``RuntimeError`` at the
+    package-owned symmetric gather instead of waiting for the allocator, then
+    check that the fallback's W and H use one permutation.
     """
     device = torch.device("cuda:0")
     columns, rows, group_size = 64, 8, 16
@@ -230,24 +379,22 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
     task.add_batch(inputs.to(device), None)
     task.finalize_hessian(device)
 
-    original_getitem = torch.Tensor.__getitem__
+    original_gather = gptq_module.gather_symmetric_permutation
     original_find_params = task.quantizer.find_params
     original_hessian_inverse = task.hessian_inverse
     injected = {}
     fallback_w = []
 
-    def getitem(self, index):
+    def gather(matrix, perm):
         if (
             not injected
-            and self is task.H
-            and self.device.type == "cuda"
-            and isinstance(index, torch.Tensor)
-            and index.ndim == 1
+            and matrix is task.H
+            and matrix.device.type == "cuda"
         ):
-            injected["perm"] = index.detach().clone()
-            injected["H"] = self.detach().clone()
+            injected["perm"] = perm.detach().clone()
+            injected["H"] = matrix.detach().clone()
             raise RuntimeError("CUDA out of memory")
-        return original_getitem(self, index)
+        return original_gather(matrix, perm)
 
     def find_params(x, *args, **kwargs):
         if injected:
@@ -259,7 +406,7 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
             injected["H_permuted"] = hessian.detach().clone()
         return original_hessian_inverse(hessian)
 
-    monkeypatch.setattr(torch.Tensor, "__getitem__", getitem)
+    monkeypatch.setattr(gptq_module, "gather_symmetric_permutation", gather)
     monkeypatch.setattr(task.quantizer, "find_params", find_params)
     monkeypatch.setattr(task, "hessian_inverse", hessian_inverse)
     task.quantize()

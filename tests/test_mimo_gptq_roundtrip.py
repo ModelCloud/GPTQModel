@@ -4,7 +4,6 @@
 
 import json
 import math
-import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -15,13 +14,14 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel.models.loader as loader_module
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
-from gptqmodel.models.definitions.mimo_v2 import _compatible_mask
+from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
+from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoV2ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import (
     AutoModuleDecoderConfig,
     AWQConfig,
@@ -47,8 +47,7 @@ def make_source(
     path: Path, tp: int, dtype: torch.dtype = torch.bfloat16
 ) -> tuple[torch.nn.Module, dict]:
     path.mkdir()
-    for file in (Path(__file__).parent / "fixtures/mimo_v2").glob("*.py"):
-        shutil.copyfile(file, path / file.name)
+    # auto_map names checkpoint Python that does not exist: the package-owned port must load.
     config = {
         "model_type": "mimo_v2",
         "architectures": ["MiMoV2ForCausalLM"],
@@ -129,26 +128,33 @@ def make_source(
         )
     )
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<bos>",
         eos_token="<eos>",
         unk_token="<unk>",
-    ).save_pretrained(path)
-    hf_config = AutoConfig.from_pretrained(path, trust_remote_code=True)
-    model = AutoModelForCausalLM.from_config(
+    ).save(path)
+    hf_config = MiMoV2Config.load(path)
+    model = MiMoV2ForCausalLM.build(
         hf_config,
-        trust_remote_code=True,
-        torch_dtype=dtype,
+        dtype=dtype,
         attn_implementation="eager",
     ).eval()
-    modeling = __import__(type(model).__module__, fromlist=["create_causal_mask"])
-    for name in ("create_causal_mask", "create_sliding_window_causal_mask"):
-        setattr(modeling, name, _compatible_mask(getattr(modeling, name)))
     torch.manual_seed(123)
     weights, scales, dense = {}, {}, {}
+    released_names = {
+        "token_embedding": "embed_tokens",
+        "fused_qkv": "qkv_proj",
+        "out": "o_proj",
+        "gate": "gate_proj",
+        "up": "up_proj",
+        "down": "down_proj",
+    }
     for name, parameter in model.state_dict().items():
+        prefix, _, tensor_name = name.rpartition(".")
+        owner, separator, leaf = prefix.rpartition(".")
+        source_name = f"{owner}{separator}{released_names.get(leaf, leaf)}.{tensor_name}"
         value = torch.randn(parameter.shape).mul_(0.02).bfloat16()
         if "norm.weight" in name:
             value.fill_(1)
@@ -157,8 +163,8 @@ def make_source(
             packed = torch.randint(
                 0, 256, (value.shape[0], value.shape[1] // 2), dtype=torch.uint8
             )
-            weights[name] = packed
-            scales[name + "_scale"] = torch.full(
+            weights[source_name] = packed
+            scales[source_name + "_scale"] = torch.full(
                 (value.shape[0], value.shape[1] // 32), 120, dtype=torch.uint8
             )
             table = torch.tensor(
@@ -183,7 +189,7 @@ def make_source(
             )
             codes = torch.stack((packed & 15, packed >> 4), dim=-1).flatten(1)
             dense[name] = (table[codes.long()] / 128).bfloat16()
-        elif name.endswith("qkv_proj.weight"):
+        elif name.endswith("fused_qkv.weight"):
             layer = model.model.layers[int(name.split(".")[2])]
             attention = layer.self_attn
             sizes = (
@@ -192,9 +198,9 @@ def make_source(
                 attention.v_size // tp,
             )
             raw = torch.randint(-4, 5, value.shape).to(torch.float8_e4m3fn)
-            weights[name] = raw
+            weights[source_name] = raw
             local_scale_rows = (sum(sizes) + 127) // 128
-            scales[name + "_scale_inv"] = torch.cat(
+            scales[source_name + "_scale_inv"] = torch.cat(
                 [
                     torch.full((local_scale_rows, 1), (rank + 1) / 256)
                     for rank in range(tp)
@@ -207,11 +213,11 @@ def make_source(
             dense[name] = torch.cat([p[i] for i in range(3) for p in parts]).bfloat16()
         elif name.startswith("model.layers.0.mlp.") and name.endswith(".weight"):
             raw = torch.randint(-4, 5, value.shape).to(torch.float8_e4m3fn)
-            weights[name] = raw
-            scales[name + "_scale_inv"] = torch.full((1, 1), 1 / 128)
+            weights[source_name] = raw
+            scales[source_name + "_scale_inv"] = torch.full((1, 1), 1 / 128)
             dense[name] = (raw.float() / 128).bfloat16()
         else:
-            weights[name] = value
+            weights[source_name] = value
     auxiliary = {
         "model.mtp.layers.0.proj.weight": torch.ones(8, 8).to(torch.float8_e4m3fn),
         "model.mtp.layers.0.proj.weight_scale_inv": torch.full((1, 1), 0.25),
@@ -229,9 +235,7 @@ def make_source(
     model.load_state_dict(dense)
     return model, {
         **auxiliary,
-        "visual.weight": weights["visual.weight"],
-        "audio_encoder.weight": weights["audio_encoder.weight"],
-        "model.layers.0.mlp.up_proj.weight": dense["model.layers.0.mlp.up_proj.weight"],
+        "model.layers.0.mlp.up.weight": dense["model.layers.0.mlp.up.weight"],
     }
 
 
@@ -283,7 +287,7 @@ def test_mimo_cpu_gptq_roundtrip(
             if explicit_decoder
             else []
         ),
-        dynamic={r"-:^model\.layers\.0\.mlp\.up_proj$": {}},
+        dynamic={r"-:^model\.layers\.0\.mlp\.up$": {}},
         fallback=None,
         moe=MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok="all")),
     )
@@ -302,7 +306,7 @@ def test_mimo_cpu_gptq_roundtrip(
     ]
     assert len(decoders) == 1
     assert decoders[0].target_dtype == execution_dtype
-    assert model.turtle_model is not None
+    assert model.checkpoint_source is not None
     model.pre_quantize_generate_hook_start()
     for name, module in model.model.named_children():
         model.shell_module_materialize(
@@ -322,7 +326,7 @@ def test_mimo_cpu_gptq_roundtrip(
         dtype=dtype,
         attn_implementation="eager",
     )
-    assert model.model.model.layers[0].self_attn.qkv_proj.weight.is_meta
+    assert model.model.model.layers[0].self_attn.fused_qkv.weight.is_meta
     captured_batches = []
     cache_inputs = StageInputsCapture.cache_inputs
 
@@ -330,9 +334,9 @@ def test_mimo_cpu_gptq_roundtrip(
         stage: StageInputsCapture, *args: object, **kwargs: object
     ) -> InputCache:
         first_layer = stage.gptq_model.model.model.layers[0]
-        assert first_layer.self_attn.qkv_proj.weight.is_meta
+        assert first_layer.self_attn.fused_qkv.weight.is_meta
         result = cache_inputs(stage, *args, **kwargs)
-        assert first_layer.self_attn.qkv_proj.weight.is_meta
+        assert first_layer.self_attn.fused_qkv.weight.is_meta
         assert all(torch.isfinite(batch[0]).all() for batch in result.layer_inputs)
         assert all(batch[0].dtype == execution_dtype for batch in result.layer_inputs)
         captured_batches.append(len(result.layer_inputs))
@@ -359,10 +363,12 @@ def test_mimo_cpu_gptq_roundtrip(
     monkeypatch.setattr(GPTQ, "quantize", record_quantize)
     calibration = [torch.randint(4, 128, (1, 16)).tolist()[0] for _ in range(4)]
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.GPTQ_TORCH,
-        calibration_data_min_length=1,
     )
     assert captured_batches == [len(calibration)]
     assert model.quant_log
@@ -387,16 +393,16 @@ def test_mimo_cpu_gptq_roundtrip(
         {
             f"model.layers.{layer}.self_attn.{projection}.qweight"
             for layer in range(2)
-            for projection in ("qkv_proj", "o_proj")
+            for projection in ("fused_qkv", "out")
         }
         | {
             f"model.layers.0.mlp.{projection}.qweight"
-            for projection in ("gate_proj", "down_proj")
+            for projection in ("gate", "down")
         }
         | {
             f"model.layers.1.mlp.experts.{expert}.{projection}.qweight"
             for expert in range(4)
-            for projection in ("gate_proj", "up_proj", "down_proj")
+            for projection in ("gate", "up", "down")
         }
     )
     assert len(quantized_modules) == len(expected_quantized) == 18

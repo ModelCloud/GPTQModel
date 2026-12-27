@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
+
 import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear, _swizzle_scales, nvfp4_input
-from gptqmodel.nn_modules.qlinear.w4a_nvfp4_triton import nvfp4_decode, nvfp4_pack_and_swizzle
 from gptqmodel.quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     nvfp4_block_qdq,
@@ -13,6 +14,13 @@ from gptqmodel.quantization.activation_floatx import (
 )
 from gptqmodel.quantization.config import QuantizeConfig
 from tests.w4a_hardware_marks import GLUON_FP8, NVFP4_HARDWARE
+
+
+# The fused pack/decode kernels need Triton; every case that calls them carries
+# ``GLUON_FP8``, which already requires Triton. The config, headroom and
+# replay cases below run on CPU without it.
+if importlib.util.find_spec("triton") is not None:
+    from gptqmodel.nn_modules.qlinear.w4a_nvfp4_triton import nvfp4_decode, nvfp4_pack_and_swizzle
 
 
 # Every CUDA case in this file consumes the NVFP4 carrier, which this release
@@ -30,14 +38,14 @@ def test_legacy_recipe_names_load_and_export_expanded_names(tmp_path, legacy, ca
 
     config = QuantizeConfig(bits=4, group_size=128, sym=True, desc_act=False,
                            activation={"mode": "w4a_nvfp4", "recipe": canonical})
-    config.save_pretrained(str(tmp_path))
+    config.save(str(tmp_path))
     path = tmp_path / "quantize_config.json"
     saved = json.loads(path.read_text())
     saved["activation"]["recipe"] = legacy
     path.write_text(json.dumps(saved))
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert loaded.activation_recipe == canonical
-    loaded.save_pretrained(str(tmp_path))
+    loaded.save(str(tmp_path))
     assert json.loads(path.read_text())["activation"]["recipe"] == canonical
 
     x = torch.linspace(-4, 4, 256).reshape(2, 128)
@@ -238,8 +246,8 @@ def test_nvfp4_config_and_exact_weight_planes(tmp_path):
         bits=4, group_size=128, sym=True, desc_act=False,
         activation="w4a_nvfp4", offload_to_disk=False,
     )
-    config.save_pretrained(str(tmp_path))
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    config.save(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert loaded.activation == {"mode": "w4a_nvfp4", "recipe": "least_squares"}
     assert loaded.activation_recipe == "least_squares"
     legacy = QuantizeConfig(
@@ -289,7 +297,18 @@ def test_nvfp4_config_and_exact_weight_planes(tmp_path):
     operand = module.fp8_weight_operand()
     assert operand.dtype == torch.float8_e4m3fn and operand.numel() == 128 * 128
     assert not hasattr(module, "_weight_e4m3")
-    assert set(module.state_dict()) == {"qweight", "qzeros", "scales", "g_idx", "activation_global_scale_bits"}
+    state = module.state_dict()
+    # ``qzeros_format`` is a persistent buffer: every in-memory state-dict
+    # transport carries it so a safetensors/plain-dict copy keeps the qzero
+    # word layout. Only the checkpoint writer omits it (see
+    # BaseQuantLinear._write_state_dict_layout_marker). A module built without
+    # a checkpoint format keeps the v1 placeholder.
+    assert set(state) == {
+        "qweight", "qzeros", "scales", "g_idx",
+        "activation_global_scale_bits", "qzeros_format",
+    }
+    assert state["qzeros_format"].dtype == torch.int64
+    assert state["qzeros_format"].item() == 1
     assert nvfp4_global_scale(4 * 448).item() == 1.0
     assert nvfp4_global_scale(6 * 448, recipe="nvidia").item() == 1.0
     assert nvfp4_global_scale(6 * 448, recipe="nvidia_headroom").item() == 1.0
@@ -590,6 +609,6 @@ def test_nvfp4_config_rejects_legacy_version_field(tmp_path):
                        activation={"version": 4, "mode": "w4a_nvfp4", "recipe": "least_squares"})
     cfg = QuantizeConfig(bits=4, group_size=128, rotation="hadamard",
                          activation={"mode": "w4a_nvfp4", "recipe": "least_squares"})
-    cfg.save_pretrained(str(tmp_path))
-    assert QuantizeConfig.from_pretrained(str(tmp_path)).activation == {
+    cfg.save(str(tmp_path))
+    assert QuantizeConfig.load(str(tmp_path)).activation == {
         "mode": "w4a_nvfp4", "recipe": "least_squares"}

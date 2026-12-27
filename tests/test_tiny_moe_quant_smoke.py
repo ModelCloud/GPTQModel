@@ -17,23 +17,17 @@ regression guard for the MoE lifecycle:
 """
 
 import logging
-import os
+import string
 from pathlib import Path
 
-
-# Keep the smoke test on CPU so it stays small and works on CPU-only runners.
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-
 import pytest
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from tokenizers.trainers import WordLevelTrainer
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
@@ -53,13 +47,21 @@ _CALIBRATION_TEXTS = [
 def _build_local_tokenizer(model_dir: Path) -> PreTrainedTokenizerFast:
     """Persist a minimal tokenizer because the GPT-QModel `load()` path expects local tokenizer files."""
 
-    tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-
-    trainer = WordLevelTrainer(
-        special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+    # Byte-level BPE: unlike a WordLevel model, it keeps encoding arbitrary
+    # text after save/load, so the loader's tokenizer usability probe (#6361)
+    # sees a real tokenizer. The ASCII alphabet keeps every id inside the
+    # 128-row embedding these fixtures build.
+    tokenizer = Tokenizer(models.BPE(unk_token=None))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.train_from_iterator(
+        _CALIBRATION_TEXTS,
+        trainer=trainers.BpeTrainer(
+            vocab_size=128,
+            special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+            initial_alphabet=sorted(set(string.printable)),
+        ),
     )
-    tokenizer.train_from_iterator(_CALIBRATION_TEXTS, trainer=trainer)
 
     fast_tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=tokenizer,
@@ -78,6 +80,8 @@ def _build_tiny_qwen3_moe_fixture(
     num_experts: int = 4,
     num_experts_per_tok: int = 2,
     moe_intermediate_size: int = 32,
+    num_hidden_layers: int = 1,
+    mlp_only_layers: tuple[int, ...] = (),
 ) -> tuple[Qwen3MoeConfig, PreTrainedTokenizerFast]:
     """Save a tiny native HF MoE checkpoint that still exercises the real qwen3_moe path.
 
@@ -87,7 +91,8 @@ def _build_tiny_qwen3_moe_fixture(
     """
 
     config = Qwen3MoeConfig(
-        num_hidden_layers=1,
+        num_hidden_layers=num_hidden_layers,
+        mlp_only_layers=list(mlp_only_layers),
         hidden_size=64,
         intermediate_size=128,
         moe_intermediate_size=moe_intermediate_size,
@@ -146,10 +151,12 @@ def test_tiny_qwen3_moe_quantization_smoke(tmp_path: Path):
     )
     assert_model_tensors_contiguous(model.model, label="post-load")
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
     # Kernels and the P2P peer-copy path both assume contiguous weights; a
     # packing step that left a strided view behind would silently take the slow
@@ -171,7 +178,7 @@ def test_tiny_qwen3_moe_quantization_smoke(tmp_path: Path):
     quantized_expert_modules = []
 
     for expert_index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj", "down_proj"):
+        for suffix in ("gate", "up", "down"):
             module_name = f"model.model.layers.0.mlp.experts.{expert_index}.{suffix}"
             module = modules[module_name]
             assert isinstance(module, TorchLinear), module_name
@@ -179,6 +186,36 @@ def test_tiny_qwen3_moe_quantization_smoke(tmp_path: Path):
 
     assert len(quantized_expert_modules) == expected_quantized
     assert quantized_model.quantize_config.meta_get("moe")["routing"]["class"] == "ExpertsRoutingOverride"
+
+
+@pytest.mark.parametrize(("method", "checkpoint_format"), [
+    (METHOD.GPTQ, FORMAT.GPTQ),
+    (METHOD.AWQ, FORMAT.GEMM),
+], ids=["gptq", "awq"])
+def test_tiny_qwen3_moe_quantizes_dense_and_sparse_mlps(tmp_path, method, checkpoint_format):
+    model_dir = tmp_path / "native"
+    config, tokenizer = _build_tiny_qwen3_moe_fixture(model_dir, num_hidden_layers=2, mlp_only_layers=(0,))
+    quantize_config = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        device="cpu",
+        method=method,
+        format=checkpoint_format,
+        moe=MoEConfig(routing=ExpertsRoutingOverride()),
+    )
+    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model.quantize(
+        CalibrationConfig(dataset=_build_calibration_dataset(tokenizer)[:2], batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    dense, sparse = model.model.model.layers
+    projections = {"gate", "up", "down"}
+    assert {name for name, module in dense.mlp.named_modules() if isinstance(module, BaseQuantLinear)} == projections
+    assert {name for name, module in sparse.mlp.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"experts.{index}.{projection}" for index in range(config.num_experts) for projection in projections
+    }
 
 
 def test_tiny_qwen3_moe_awq_routing_override_scales_every_expert(tmp_path: Path, monkeypatch, caplog):
@@ -225,16 +262,18 @@ def test_tiny_qwen3_moe_awq_routing_override_scales_every_expert(tmp_path: Path,
     )
     with caplog.at_level(logging.WARNING):
         model.quantize(
-            calibration,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
             backend=BACKEND.TORCH,
-            calibration_data_min_length=1,
         )
 
     assert raised == []
     rows = {str(row["module"]): row for row in model.quant_log}
     for expert_index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             module_name = f"mlp.experts.{expert_index}.{suffix}"
             assert module_name in rows
             # A plain-quantization fallback records "not applicable"; a real

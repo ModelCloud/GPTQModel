@@ -1,0 +1,113 @@
+--- a/siglip/configuration_siglip.py
++++ b/siglip/configuration_siglip.py
+@@ -18,7 +18,10 @@
+ from huggingface_hub.dataclasses import strict
+ 
+ from ...runtime import ConfigBase
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
++
++from ...configuration import ModelingConfig
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -26,7 +29,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip-base-patch16-224")
+ @strict
+-class SiglipTextConfig(ConfigBase):
++class SiglipTextConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -69,7 +72,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip-base-patch16-224")
+ @strict
+-class SiglipVisionConfig(ConfigBase):
++class SiglipVisionConfig(ModelingConfig):
+     r"""
+     vision_use_head ('bool', *optional*):
+         Whether to use a vision head module or not.
+@@ -107,7 +110,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip-base-patch16-224")
+ @strict
+-class SiglipConfig(ConfigBase):
++class SiglipConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/siglip/image_processing_pil_siglip.py
++++ b/siglip/image_processing_pil_siglip.py
+@@ -16,7 +16,8 @@
+ """Image processor class for SigLIP."""
+ 
+ from ...runtime import PilBackend
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
++from ...runtime import PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+ from ...runtime import auto_docstring
+ 
+ 
+--- a/siglip/image_processing_siglip.py
++++ b/siglip/image_processing_siglip.py
+@@ -16,7 +16,8 @@
+ """Image processor class for SigLIP."""
+ 
+ from ...runtime import TorchvisionBackend
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
++from ...runtime import PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+ from ...runtime import auto_docstring
+ 
+ 
+--- a/siglip/tokenization_siglip.py
++++ b/siglip/tokenization_siglip.py
+@@ -22,16 +22,14 @@
+ from shutil import copyfile
+ from typing import TYPE_CHECKING, Any
+ 
+-import sentencepiece as spm
+-
+ from ...runtime import AddedToken
+-from transformers.tokenization_utils_sentencepiece import SentencePieceBackend
++
++from gptqmodel_torch.tokenization import SentencePieceBackend, SentencePieceProcessor
+ 
+ 
+ if TYPE_CHECKING:
+     from ...runtime import TextInput
+-from ...runtime import logging, requires_backends
+-from ...runtime import requires
++from ...runtime import logging
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -42,7 +40,6 @@
+ SPIECE_UNDERLINE = "▁"
+ 
+ 
+-@requires(backends=("sentencepiece",))
+ class SiglipTokenizer(SentencePieceBackend):
+     """
+     Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
+@@ -99,8 +96,6 @@
+         do_lower_case=True,
+         **kwargs,
+     ) -> None:
+-        requires_backends(self, "protobuf")
+-
+         pad_token = (
+             AddedToken(pad_token, rstrip=True, lstrip=True, normalized=False, special=True)
+             if isinstance(pad_token, str)
+@@ -240,7 +235,7 @@
+         if not hasattr(self, "sp_model_kwargs"):
+             self.sp_model_kwargs = {}
+ 
+-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
++        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
+         self.sp_model.Load(self.vocab_file)
+ 
+     def remove_punctuation(self, text: str) -> str:

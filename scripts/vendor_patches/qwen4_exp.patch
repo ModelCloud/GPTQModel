@@ -1,0 +1,149 @@
+--- a/qwen4_exp/configuration_qwen4_exp.py
++++ b/qwen4_exp/configuration_qwen4_exp.py
+@@ -14,15 +14,22 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from ...runtime import ConfigBase
++from ...runtime import auto_docstring
++
++from gptqmodel_torch.deltanet_config import DeltaNetConfig
++from gptqmodel_torch.qwen4_indexer_config import Qwen4IndexerConfig
++from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..configuration_vision_geometry import AxialVisionConfig
+ 
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
+ @strict
+-class Qwen4ExpTextConfig(ConfigBase):
++class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
+     r"""
+     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
+         Kernel size of the convolution used in linear attention layers.
+@@ -72,11 +79,17 @@
+         Activation used by the output gate of linear attention. If unset, `hidden_act` is used.
+     """
+ 
++    engram_bits: int | None = None
++    PleConfig = Qwen4PLEConfig
++    DeltaNetConfig = DeltaNetConfig
++    IndexerConfig = Qwen4IndexerConfig
++    config_groups = {"ple": PleConfig, "delta_net": DeltaNetConfig, "indexer": IndexerConfig}
++
+     model_type = "qwen4_exp_text"
+     base_model_tp_plan = {
+-        "layers.*.mlp.shared_expert.gate_proj": "colwise",
+-        "layers.*.mlp.shared_expert.up_proj": "colwise",
+-        "layers.*.mlp.shared_expert.down_proj": "rowwise",
++        "layers.*.mlp.shared_expert.gate": "colwise",
++        "layers.*.mlp.shared_expert.up": "colwise",
++        "layers.*.mlp.shared_expert.down": "rowwise",
+         "layers.*.linear_attn.in_proj_qkv": "colwise_gather_output",
+         "layers.*.linear_attn.in_proj_z": "colwise_gather_output",
+         "layers.*.linear_attn.in_proj_b": "colwise_gather_output",
+@@ -93,7 +106,7 @@
+     base_model_pp_plan = None
+     base_model_ep_plan = {
+         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
+         "layers.*.mlp.experts": "ep_dispatch_experts",
+     }
+ 
+@@ -130,7 +143,7 @@
+     base_config_key = "text_config"
+     ignore_keys_at_rope_validation = {"mrope_section", "mrope_interleaved"}
+     base_model_fsdp_plan = {
+-        "embed_tokens": "free_full_weight",
++        "token_embedding": "free_full_weight",
+         "layers.*": "free_full_weight",
+         "hyper_connection_mixer": "keep_full_weight",
+     }
+@@ -160,6 +173,7 @@
+ 
+         # Qwen4-Exp keeps the GatedDeltaNet convolution, PLE convolution and n-gram context in separate cache states.
+         # Without PLE, only the GatedDeltaNet state is needed.
++        kwargs.pop("number_of_conv_states", None)
+         self.number_of_conv_states = 3 if self.ple_layer_ids else 1
+ 
+         if self.layer_types is None:
+@@ -174,6 +188,7 @@
+                 "indexed_attention" if layer == "full_attention" else layer for layer in self.layer_types
+             ]
+ 
++        self.output_gate_type = self.output_gate_type or self.hidden_act
+         super().__post_init__(**kwargs)
+ 
+     def validate_architecture(self):
+@@ -181,9 +196,8 @@
+         unsupported_layer_types = sorted(set(self.layer_types) - {"linear_attention", "indexed_attention"})
+         if unsupported_layer_types:
+             raise ValueError(f"Unsupported Qwen4-Exp layer types: {unsupported_layer_types}.")
+-        output_gate_type = self.output_gate_type or self.hidden_act
+-        if output_gate_type not in {"sigmoid", "silu"}:
+-            raise ValueError(f"Unsupported Qwen4-Exp output gate activation: {output_gate_type}.")
++        if self.output_gate_type not in {"sigmoid", "silu"}:
++            raise ValueError(f"Unsupported Qwen4-Exp output gate activation: {self.output_gate_type}.")
+         if self.hc_count <= 1:
+             raise ValueError(f"Qwen4-Exp requires hc_count > 1, got {self.hc_count}.")
+         if self.num_experts <= 0:
+@@ -195,30 +209,15 @@
+             )
+         if self.moe_intermediate_size <= 0 or self.shared_expert_intermediate_size <= 0:
+             raise ValueError("moe_intermediate_size and shared_expert_intermediate_size must be > 0.")
+-        qsa_fields = (
+-            "indexer_n_heads",
+-            "indexer_kv_heads",
+-            "indexer_head_dim",
+-            "indexer_budget",
+-            "indexer_compress_ratio",
+-        )
+-        qsa_values = {name: getattr(self, name) for name in qsa_fields}
+-        if any(value is not None for value in qsa_values.values()):
+-            missing = [name for name, value in qsa_values.items() if value is None]
+-            if missing:
+-                raise ValueError(f"QSA config is missing required fields: {missing}.")
+-            if any(value <= 0 for value in qsa_values.values()):
+-                raise ValueError(f"QSA config values must be positive: {qsa_values}.")
+-            if self.indexer_kv_heads != 1:
+-                raise ValueError("Qwen4-Exp QSA requires indexer_kv_heads=1.")
+-            if self.indexer_budget % self.indexer_compress_ratio != 0:
+-                raise ValueError("indexer_budget must be divisible by indexer_compress_ratio.")
++        indexer = self.IndexerConfig.from_config(vars(self), "indexer")
++        if any(value is not None for value in vars(indexer).values()):
++            indexer.validate_group()
+             partial_rotary_factor = (self.rope_parameters or {}).get("partial_rotary_factor", 1.0)
+             rotary_dim = int(self.head_dim * partial_rotary_factor)
+-            if rotary_dim > self.indexer_head_dim:
++            if rotary_dim > indexer.head_dim:
+                 raise ValueError(
+                     f"Qwen4-Exp attention RoPE dimensions must fit the QSA index head: rotary_dim={rotary_dim}, "
+-                    f"indexer_head_dim={self.indexer_head_dim}."
++                    f"indexer_head_dim={indexer.head_dim}."
+                 )
+ 
+         if self.ple_layer_ids:
+@@ -254,7 +253,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
+ @strict
+-class Qwen4ExpVisionConfig(ConfigBase):
++class Qwen4ExpVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -285,7 +284,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
+ @strict
+-class Qwen4ExpConfig(ConfigBase):
++class Qwen4ExpConfig(ModelingConfig):
+     r"""
+     Example:
+ 

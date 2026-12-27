@@ -5,15 +5,13 @@ from torch import nn
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4_unified import Gemma4UnifiedForConditionalGenerationGPTQ
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
 
-def test_gemma4_unified_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="gemma4_unified")
+def test_gemma4_unified_model_type_selects_definition(tmp_path):
+    CONFIG_MAPPING["gemma4_unified"]().save(tmp_path)
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
-
-    assert auto.check_and_get_model_definition("/tmp/gemma4-unified") is Gemma4UnifiedForConditionalGenerationGPTQ
+    assert auto.check_and_get_model_definition(str(tmp_path)) is Gemma4UnifiedForConditionalGenerationGPTQ
 
 
 def test_gemma4_unified_module_tree_excludes_per_layer_input_paths():
@@ -24,9 +22,9 @@ def test_gemma4_unified_module_tree_excludes_per_layer_input_paths():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert Gemma4UnifiedForConditionalGenerationGPTQ.layer_modules_strict is False
-    for proj in ("q_proj", "k_proj", "v_proj", "o_proj"):
+    for proj in ("q", "k", "v", "out"):
         assert f"self_attn.{proj}" in flat_modules
-    for proj in ("gate_proj", "up_proj", "down_proj"):
+    for proj in ("gate", "up", "down"):
         assert f"mlp.{proj}" in flat_modules
     # Unlike the per-layer-input Gemma 4 variants, gemma4_unified has no per-layer adapters.
     assert "per_layer_input_gate" not in flat_modules

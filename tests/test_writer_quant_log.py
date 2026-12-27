@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import save_file
-from transformers import LlamaConfig, PreTrainedModel
 
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import ModelBase
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
     PROCESS_LOG_MODULE,
@@ -22,7 +23,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
 
 
-class _TinyModel(PreTrainedModel):
+class _TinyModel(ModelBase):
     def __init__(self) -> None:
         super().__init__(LlamaConfig(num_hidden_layers=1, hidden_size=32))
         self.norm = torch.nn.LayerNorm(32)
@@ -42,7 +43,7 @@ def writer(tmp_path: Path) -> LlamaQModel:
     source = tmp_path / "source"
     source.mkdir()
     model = _TinyModel()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"norm.weight": model.norm.weight.detach()}, source / "model.safetensors")
     return LlamaQModel(
         model=model,
@@ -71,7 +72,7 @@ def test_quant_log_columns(
         entry[QUANT_LOG_LOSS_KIND] = loss_kind
     writer.quant_log = [entry]
     output = tmp_path / "saved"
-    writer.save_quantized(str(output))
+    writer._save_quantized(str(output))
     with (output / "quant_log.csv").open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert rows == [

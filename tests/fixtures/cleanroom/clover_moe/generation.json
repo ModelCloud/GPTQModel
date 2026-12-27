@@ -1,0 +1,24 @@
+{
+  "max_new_tokens": 24576,
+  "do_sample": false,
+  "use_cache": true,
+  "eos_token_id": [
+    248046,
+    248044
+  ],
+  "pad_token_id": 248044,
+  "bos_token_id": 248044,
+  "presence_penalty": 0.9,
+  "frequency_penalty": 0.0,
+  "repetition_penalty": 1.05,
+  "dllm_length_penalty": 10.0,
+  "dllm_length_penalty_start": 8192,
+  "dllm_length_penalty_window": 8192,
+  "dllm_think_end_bias": 10.0,
+  "dllm_think_end_start": 4096,
+  "dllm_think_end_window": 4096,
+  "dllm_think_end_token_id": 248069,
+  "temperature": 1.0,
+  "top_k": null,
+  "top_p": 1.0
+}

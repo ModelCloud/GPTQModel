@@ -35,7 +35,7 @@ def compute_local_perms_original(diag_H, groupsize):
         end = start + groupsize
         sub_diag = diag_H[start:end]
         # Get local permutation: indices that would sort sub_diag in descending order.
-        local_perm = torch.argsort(sub_diag, descending=True)
+        local_perm = torch.argsort(sub_diag, descending=True, stable=True)
         local_perms.append(local_perm)
     return local_perms
 
@@ -61,7 +61,7 @@ def compute_global_perm_original(diag_H, groupsize):
         group_metric.append(diag_H[start:end].max().item())
     # Create a tensor on the same device as diag_H.
     group_metric = torch.tensor(group_metric, device=diag_H.device)
-    global_perm = torch.argsort(group_metric, descending=True)
+    global_perm = torch.argsort(group_metric, descending=True, stable=True)
     return global_perm
 
 

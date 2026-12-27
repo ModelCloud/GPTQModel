@@ -1,0 +1,31 @@
+--- a/stablelm/configuration_stablelm.py
++++ b/stablelm/configuration_stablelm.py
+@@ -16,15 +16,17 @@
+ """StableLM model configuration"""
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
++
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="stabilityai/stablelm-3b-4e1t")
+ @strict
+-class StableLmConfig(ConfigBase):
++class StableLmConfig(InferredHeadDim, TokenClassificationConfig):
+     r"""
+     use_parallel_residual (`bool`, *optional*, defaults to `False`):
+         Whether to use a "parallel" formulation in each Transformer layer, which can provide a slight training
+@@ -48,6 +50,7 @@
+     hidden_size: int = 2560
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
++    head_dim: int | None = None
+     num_key_value_heads: int = 32
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 4096

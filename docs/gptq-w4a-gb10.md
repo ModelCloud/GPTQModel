@@ -23,6 +23,11 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 | `w4afp8` | E4M3, one dynamic scale per token | Exact E4M3 representation of each centered INT4 code | Apply each original GPTQ group scale to its FP8 MMA partial result |
 | `w4a_nvfp4` | E2M1, least-squares-refined E4M3 scale per 16 values, calibrated global scale | Two exact E2M1 planes satisfying `centered_code = low + 4 × high` | Add the two native FP4 partial results per group, then apply the original GPTQ scale |
 
+The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
+applies it as a per-token multiplier to the carrier on the same device.
+This internal norm path does not materialize a host scalar. The public
+`rescale_tokens` method validates caller-provided multipliers synchronously.
+
 The second path uses NVIDIA's block-scaled FP4 operand layout. It does not
 round an arbitrary INT4 value to one FP4 code or approximate an arbitrary GPTQ
 scale with an E4M3 hardware scale. The `w4afp8` policy follows the per-token
@@ -77,6 +82,51 @@ input magnitudes from `1e-6` to `1e15` found no selected-scale or output
 difference. For large finite activations the scaled form stays finite, so a
 real candidate replaces the all-zero default.
 
+### Least-squares refinement in the scaled coordinates
+
+The `least_squares` and `least_squares_grid` recipes add a scalar
+least-squares refinement `sum(x * c) / sum(c**2)` per E2M1 code assignment
+`c`. The refinement originally solved that quotient in absolute FP32 while the
+error was already ranked in per-block power-of-two units. An activation and
+its global scale that are both finite but near the top of the FP32 range make
+the numerator `sum(blocks * values)` overflow to infinity, so `optimal` becomes
+infinite, the clamp saturates `inverse` at the E4M3 upper bound, that candidate
+loses the comparison, and the search silently keeps the worse seed. The public
+output stays finite, so an `isfinite` check does not see it.
+
+The refinement now evaluates the same quotient in the per-block power-of-two
+coordinates used for the error:
+
+```mermaid
+flowchart TD
+    A["refine(values)"] --> B["denominator = sum(values ** 2)"]
+    B --> C["optimal = sum(ldexp(blocks, -e) * values) / max(denominator, 1)"]
+    C --> D["inverse = optimal / ldexp(global_scale, -e)"]
+    D --> E{"denominator > 0?"}
+    E -->|"no"| F["inverse = 1"]
+    E -->|"yes"| G["clamp inverse to [2**-9, 448]"]
+    G --> H["round to E4M3FN"]
+    F --> H
+    H --> I["evaluate(local) ranks the candidate"]
+```
+
+`ldexp` scales the numerator, the block values, and the global scale by the
+same exact power of two, so the ratio, the clamp, and the E4M3 rounding are
+unchanged for ordinary activations. A fixed 16-element FP32 block at global
+scale `0.001`, compared with the identical problem scaled by `2**124`, now
+selects the same E4M3 scale and the same normalized SSE; a FP64 oracle that
+enumerates the 126 positive finite E4M3 scales supplies the expected optimum.
+`four_six` remains the negative control because it never refines, and
+`least_squares_grid` recovered this fixture through its neighborhood search
+without the refinement fix, so it is not evidence that the underlying
+`refine` overflow is gone.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Refinement coordinates | absolute FP32 numerator; overflows for large finite activations | per-block power-of-two numerator and global-scale divisor; stays finite |
+| Overflow result | `optimal = inf`, saturation at the E4M3 upper bound, candidate rejected, worse seed retained | finite optimum at a safe magnitude, then the true E4M3 rounding |
+| Ordinary activations | — | selected scale and output byte-identical across every recipe |
+
 | Mechanism | Before | After |
 | --- | --- | --- |
 | Error accumulation | absolute FP32 SSE; overflows to `inf` | per-block power-of-two scaled SSE; stays finite |
@@ -116,6 +166,23 @@ propagated through calibration replay, `HookedLinear` Hessian capture, runtime
 carriers, and fused packing so a saved checkpoint cannot silently switch
 scale selection.
 
+## FP8 carrier output and empty input
+
+Both W4A linears share `_forward_fp8_operand` for encoded FP8 inputs. The
+Gluon kernel adds the bias in its FP32 accumulator and stores directly in the
+carrier's model dtype. Earlier it stored a temporary FP32 projection and
+then cast that projection separately. Empty carrier and tensor inputs
+validate their layout and return before staging an E4M3 weight operand.
+
+```mermaid
+flowchart TD
+    A["W4A FP8 forward"] --> B{"Validated input with zero rows?"}
+    B -->|Yes| C["Return model-dtype empty output"]
+    B -->|No| D["fp8_weight_operand"]
+    D --> E["fp8_linear_prepacked"]
+    E --> F["FP32 reduction and bias, then model-dtype store"]
+```
+
 ## Platform support
 
 Both policies are CUDA-only. The FP8 GEMM is a Triton Gluon `mma_v2` kernel
@@ -132,6 +199,23 @@ target even when the caller leaves the device at `AUTO`. A saved activation
 policy pins the W4A kernel, so the checkpoint is refused rather than silently
 reloaded with another kernel; re-export the weights without a W4A activation
 policy to load them with `backend=BACKEND.TORCH`.
+
+### Packed W4AFP8 decode on Ada
+
+On Ada, W4AFP8 forwards with up to 16 rows and K and N of at least 4096
+load INT4 tiles directly. Each tile expands into E4M3 in registers before
+the existing tensor-core dot. The former path staged a full E4M3 operand
+for every forward. Larger prefills and other GPU generations retain the
+staged route.
+
+```mermaid
+flowchart LR
+    A["W4AFP8 activation and packed INT4 weights"] --> B{"Short, wide Ada decode?"}
+    B -- Yes --> C["Expand each tile in the GEMM"]
+    B -- No --> D["Stage E4M3 weight operand"]
+    C --> E["FP8 tensor-core dot and original GPTQ scales"]
+    D --> E
+```
 
 ## Activation stream boundaries
 
@@ -194,22 +278,69 @@ operands, and direct codes/scales handoff between selected layers. Full decoder
 coverage is required by default; the commands above explicitly opt out for
 those partial-model checkpoints.
 
+### NVFP4 runtime activation global scale
+
+`pack_activation` receives a producer-validated calibrated scale, derives one
+from the current activation, or validates an explicit caller-supplied tensor.
+The calibrated owner validates the FP32 value when it sets or loads the scale.
+The runtime derives dynamic scales on the activation device. Eager explicit
+inputs keep a `ValueError` for invalid scales. A graph rechecks an explicit
+scale on every replay and emits a NaN scale for invalid values, so the output
+exposes the invalid value and replay can recover after the scale is corrected.
+
+```mermaid
+flowchart TD
+    A["pack_activation with NVFP4 mode"] --> B{"Scale source?"}
+    B -->|Calibrated owner| C["Read validated FP32 scale"]
+    B -->|Input-derived| D["Device amax and finite scale selection"]
+    B -->|Explicit tensor| E{"Capturing?"}
+    E -->|Yes| F["Select scale or NaN on device"]
+    E -->|No| G["Validate scale and raise on invalid input"]
+    C --> H["nvfp4_pack_and_swizzle"]
+    D --> H
+    F --> H
+    G --> H
+```
+
+### Packed Llama projection binding
+
+The stream installer resolves each projection role to a registered child name
+before validating the packed layer. Forward methods and headroom reference
+refresh use those resolved names on the active layer. Producer scale keys
+retain their published checkpoint spelling.
+
+| Stage | Previous lookup | Current lookup |
+| --- | --- | --- |
+| Validate a packed decoder layer | Released checkpoint names | Registered children resolved from projection roles |
+| Run attention, MLP, or replicated headroom consumers | Released checkpoint names | Names resolved at installation on each live module |
+
+```mermaid
+flowchart TD
+    A["install_w4a_llama_stream"] --> B["_resolve_projection_names"]
+    B --> C{"Projection roles available?"}
+    C -->|Missing| D["Raise before forward binding"]
+    C -->|Complete| E["Validate width and packed policy"]
+    E --> F["Bind forward to the resolved child names"]
+    F --> G["_attention_forward and _mlp_forward"]
+    F --> H["_refresh_headroom_consumers"]
+```
+
 ## Configuration
 
 ```python
 import torch
-from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.quantization.config import GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False,
     activation="w4afp8",  # or "w4a_nvfp4"
     offload_to_disk=False,
 )
-model = GPTQModel.load(model_path, qcfg, device="cuda", dtype=torch.bfloat16)
-model.quantize(calibration_data)
-model.save(output_path)
-loaded = GPTQModel.load(output_path, device="cuda", dtype=torch.bfloat16)
+model = GPTQModel.load(src=model_path, quantize_config=qcfg, device="cuda", dtype=torch.bfloat16)
+model.quantize(CalibrationConfig(dataset=calibration_data))
+model.save(dst=output_path)
+loaded = GPTQModel.load(src=output_path, device="cuda", dtype=torch.bfloat16)
 ```
 
 The stream policy selects its own backend when `backend=AUTO` and is
@@ -325,9 +456,9 @@ activation="w4a_nvfp4"  # {"mode": "w4a_nvfp4", "recipe": "least_squares"}
 The full form, showing every supported field:
 
 ```python
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False, lm_head=False,
     pack_dtype="int32", rotation="hadamard", offload_to_disk=False,
     activation={
@@ -1266,6 +1397,25 @@ approximately:
 | ---: | ---: | ---: | ---: |
 | 1 | 16.55 µs | 110.07 µs | 9.18 µs |
 | 128 | 53.16 µs | 128.39 µs | 17.50 µs |
+
+### NVFP4 pack grid and swizzled scale padding
+
+The swizzled scale allocation always rounds its logical row count up to a
+multiple of 128. Previously, the quantizer grid also used every padded row.
+For at most 16 real rows, with K at least 1024 for least-squares recipes or at
+least 4096 for other recipes, the packer fills the scale padding and launches
+quantization for the real rows. The final scale layout remains identical for
+both routes.
+
+```mermaid
+flowchart TD
+    A["nvfp4_pack_and_swizzle"] --> B["Compute padded scale shape"]
+    B --> C{"Short batch and wide input?"}
+    C -->|Yes| D["Zero-initialize scale tensor"]
+    D --> E["Launch pack on actual rows"]
+    C -->|No| F["Allocate scale tensor"]
+    F --> G["Launch pack on padded rows"]
+```
 
 These are layer microbenchmarks, not full-model throughput. One Triton kernel
 packs FP4 activation codes and swizzles E4M3 scales; another fuses both FP4

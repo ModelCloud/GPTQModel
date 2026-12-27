@@ -6,11 +6,18 @@
 import tempfile
 
 import pytest
-from datasets import load_dataset
+
+# Evaluation runs through the optional Evalution package (tests/eval.py).
+from tests.eval_stack import require_eval_stack
+
+
+require_eval_stack()
+
 from logbar import LogBar
 
-from gptqmodel import GPTAQConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTAQConfig, GPTQModel, QuantizeConfig
 from gptqmodel.quantization import FORMAT
+from gptqmodel.utils.dataset_loader import load_dataset
 from tests.eval import evaluate, format_eval_result_table, get_eval_task_metrics
 
 
@@ -75,7 +82,7 @@ def _run_simple_quant_eval():
         # load calibration data
         calibration_dataset = get_calib_data(tokenizer=model.tokenizer, rows=256)
 
-        model.quantize(calibration_dataset, batch_size=1)
+        model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=1))
 
         model.save(QUANT_SAVE_PATH)
         log.info(f"Quant Model Saved to: {QUANT_SAVE_PATH}")

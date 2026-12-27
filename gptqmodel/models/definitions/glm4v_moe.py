@@ -3,14 +3,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from transformers import AutoModel
-
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 from .glm4v import Glm4vGPTQ
 
 
 class Glm4vMoeQModel(Glm4vGPTQ):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+    )
+
+    require_load_processor = True
+
     fusable = FusableConfig("glm4v_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     dynamic_expert_index = "n_routed_experts"
@@ -29,19 +36,19 @@ class Glm4vMoeQModel(Glm4vGPTQ):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 "shared_experts": {
-                    "gate_proj": ("gate_proj:0",),
-                    "up_proj": ("up_proj:0",),
-                    "down_proj": ("down_proj:1",),
+                    "gate": ("gate:0",),
+                    "up": ("up:0",),
+                    "down": ("down:1",),
                 },
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]
@@ -50,7 +57,10 @@ class Glm4vMoeQModel(Glm4vGPTQ):
 class Glm4vMoeTextQModel(Glm4vMoeQModel):
     fusable = FusableConfig("glm4v_moe_text").merge(Glm4vMoeQModel.fusable)
 
-    loader = AutoModel
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeModel",
+    )
 
     require_load_processor = False
 
@@ -62,19 +72,19 @@ class Glm4vMoeTextQModel(Glm4vMoeQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 "shared_experts": {
-                    "gate_proj": ("gate_proj:0",),
-                    "up_proj": ("up_proj:0",),
-                    "down_proj": ("down_proj:1",),
+                    "gate": ("gate:0",),
+                    "up": ("up:0",),
+                    "down": ("down:1",),
                 },
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

@@ -1,0 +1,98 @@
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# Copyright 2026 The HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from huggingface_hub.dataclasses import strict
+
+from ...runtime import auto_docstring
+
+from gptqmodel_torch.lfm_config import lfm3_default_rope_parameters, lfm3_layer_types
+
+from ...configuration import ModelingConfig
+from ..liquid_config import LiquidDecoderConfig
+
+
+@auto_docstring(checkpoint="LiquidAI/LFM3-1.7B")
+@strict
+class Lfm3Config(LiquidDecoderConfig, ModelingConfig):
+    r"""
+    conv_bias (`bool`, *optional*, defaults to `False`):
+        Whether to use bias in the conv layers.
+    conv_L_cache (`int`, *optional*, defaults to 7):
+        L_cache dim in the conv layers.
+    use_sandwich_norm (`bool`, *optional*, defaults to `True`):
+        Whether to apply an RMSNorm to the operator and feed-forward outputs before they enter the residual stream.
+    use_attention_gate (`bool`, *optional*, defaults to `True`):
+        Whether the attention layers scale each head's output by a sigmoid gate computed from the layer input.
+
+    ```python
+    >>> from transformers import Lfm3Model, Lfm3Config
+
+    >>> # Initializing a LFM3 model
+    >>> configuration = Lfm3Config()
+
+    >>> # Initializing a model from the LFM3-1.7B style configuration
+    >>> model = Lfm3Model(configuration)
+
+    >>> # Accessing the model configuration
+    >>> configuration = model.config
+    ```
+    """
+
+    model_type = "lfm3"
+    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
+    default_theta = 1000000.0
+
+    vocab_size: int = 128_000
+    hidden_size: int = 2048
+    final_logit_softcapping: float | None = None
+    output_multiplier: float = 1.0
+    intermediate_size: int = 7680
+    num_hidden_layers: int = 24
+    num_attention_heads: int = 16
+    num_attention_heads_per_layer: list[int] | None = None
+    gating: bool | str = False
+    block_auto_adjust_ff_dim: bool = False
+    num_key_value_heads: int = 4
+    max_position_embeddings: int = 128_000
+    initializer_range: float = 0.02
+    norm_eps: float = 0.00001
+    use_cache: bool = True
+    pad_token_id: int | None = 124_893
+    bos_token_id: int | None = 124_894
+    eos_token_id: int | list[int] | None = 124_900
+    tie_word_embeddings: bool = True
+    rope_parameters: dict | None = None
+    conv_bias: bool = False
+    conv_L_cache: int = 7
+    layer_types: list[str] | None = None
+    attribute_map = {"rms_norm_eps": "norm_eps"}
+    _rope_type_labels = ("full_attention", "sliding_attention")
+    head_dim: int = 128
+    sliding_window: int | None = 256
+    use_sandwich_norm: bool = True
+    use_attention_gate: bool = True
+    attention_bias: bool = False
+    attention_dropout: float = 0.0
+
+    def __post_init__(self, **kwargs):
+        if self.rope_parameters is None:
+            self.rope_parameters = lfm3_default_rope_parameters()
+        if self.layer_types is None:
+            self.layer_types = lfm3_layer_types(self.layers_hidden)
+
+        super().__post_init__(**kwargs)
+
+
+__all__ = ["Lfm3Config"]

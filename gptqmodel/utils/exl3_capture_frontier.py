@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import tempfile
 import uuid
@@ -17,12 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+import pcre
 import torch
-import xxhash
-from safetensors.torch import load_file as load_safetensors_file
-from safetensors.torch import save_file as save_safetensors_file
 
-from .exl3_error_ledger import routed_expert_identity, routed_expert_processor_layer
+from gptqmodel.utils.safe import safetensors_load_file as load_safetensors_file
+
+from ._xxh3 import xxh3_128_file as _xxh3_128_file
+from .exl3_router_candidates import routed_expert_identity, routed_expert_processor_layer
+from .safe import safetensors_save_file as save_safetensors_file
 
 
 CAPTURE_FRONTIER_SCHEMA = "ds4rt.exl3-capture-frontier"
@@ -33,7 +34,7 @@ CAPTURE_FRONTIER_CONTRACT = (
 PAYLOAD_HASH_ALGORITHM = "xxh3-128"
 HESSIAN_CONTRACT = "normalized-2-over-n-xtx-fp32-v1"
 MANIFEST_FILENAME = "manifest.json"
-_COMMITTED_DIRECTORY = re.compile(
+_COMMITTED_DIRECTORY = pcre.compile(
     r"layer-(?P<layer>[0-9]{6})-subset-(?P<subset>[0-9]{4})-"
     r"of-(?P<total>[0-9]{4})-(?P<digest>[0-9a-f]{16})\Z"
 )
@@ -86,14 +87,6 @@ def canonical_json_bytes(value: Any) -> bytes:
 
 def _sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
-
-
-def _xxh3_128_file(path: Path) -> str:
-    digest = xxhash.xxh3_128()
-    with path.open("rb") as source:
-        while block := source.read(32 * 1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _fsync_directory(path: Path) -> None:

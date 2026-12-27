@@ -2,32 +2,34 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import threading
 from types import SimpleNamespace
 
 import torch
 from torch import nn
-from transformers import AutoModelForCausalLM, MllamaForCausalLM, MllamaTextConfig
 
 from gptqmodel.models.definitions.mllama import MLlamaQModel, MLlamaTextQModel
+from gptqmodel.models.ports.native.mllama.configuration_mllama import MllamaTextConfig
+from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 class _Attention(nn.Module):
     def __init__(self):
         super().__init__()
-        self.q_proj = nn.Linear(4, 4, bias=False)
-        self.k_proj = nn.Linear(4, 4, bias=False)
-        self.v_proj = nn.Linear(4, 4, bias=False)
-        self.o_proj = nn.Linear(4, 4, bias=False)
+        self.q = nn.Linear(4, 4, bias=False)
+        self.k = nn.Linear(4, 4, bias=False)
+        self.v = nn.Linear(4, 4, bias=False)
+        self.out = nn.Linear(4, 4, bias=False)
 
 
 class _MLP(nn.Module):
     def __init__(self):
         super().__init__()
-        self.gate_proj = nn.Linear(4, 4, bias=False)
-        self.up_proj = nn.Linear(4, 4, bias=False)
-        self.down_proj = nn.Linear(4, 4, bias=False)
+        self.gate = nn.Linear(4, 4, bias=False)
+        self.up = nn.Linear(4, 4, bias=False)
+        self.down = nn.Linear(4, 4, bias=False)
 
 
 class _DecoderLayer(nn.Module):
@@ -68,7 +70,7 @@ class _RecordingEmbedding(nn.Module):
 class _LanguageModel(nn.Module):
     def __init__(self, layers=None):
         super().__init__()
-        self.embed_tokens = nn.Embedding(8, 4)
+        self.token_embedding = nn.Embedding(8, 4)
         self.layers = nn.ModuleList(layers or [_DecoderLayer(), _DecoderLayer()])
         self.norm = nn.LayerNorm(4)
         self.rotary_emb = _Rotary()
@@ -170,10 +172,10 @@ def test_mllama_loader_selection_skips_current_cross_attention_decoder_layers():
 
     modules = _loader_selected_modules(model)
 
-    assert "model.language_model.layers.0.mlp.down_proj" in modules
-    assert "model.language_model.layers.0.self_attn.q_proj" in modules
-    assert "model.language_model.layers.1.mlp.down_proj" not in modules
-    assert "model.language_model.layers.1.self_attn.q_proj" not in modules
+    assert "model.language_model.layers.0.mlp.down" in modules
+    assert "model.language_model.layers.0.self_attn.q" in modules
+    assert "model.language_model.layers.1.mlp.down" not in modules
+    assert "model.language_model.layers.1.self_attn.q" not in modules
 
 
 def test_mllama_loader_selection_skips_legacy_cross_attention_decoder_layers():
@@ -183,10 +185,10 @@ def test_mllama_loader_selection_skips_legacy_cross_attention_decoder_layers():
 
     modules = _loader_selected_modules(model)
 
-    assert "language_model.model.layers.0.mlp.down_proj" in modules
-    assert "language_model.model.layers.0.self_attn.q_proj" in modules
-    assert "language_model.model.layers.1.mlp.down_proj" not in modules
-    assert "language_model.model.layers.1.self_attn.q_proj" not in modules
+    assert "language_model.model.layers.0.mlp.down" in modules
+    assert "language_model.model.layers.0.self_attn.q" in modules
+    assert "language_model.model.layers.1.mlp.down" not in modules
+    assert "language_model.model.layers.1.self_attn.q" not in modules
 
 
 def test_mllama_quantize_layer_skips_cross_attention_decoder_layers():
@@ -210,12 +212,14 @@ def test_mllama_pre_quantize_hooks_materialize_text_input_modules():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
     language_model = instance.model.model.language_model
-    assert language_model.embed_tokens.weight.device.type == "cpu"
+    assert language_model.token_embedding.weight.device.type == "cpu"
     assert next(language_model.rotary_emb.parameters(), None) is None
 
 
@@ -228,6 +232,8 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     example = {
         "input_ids": torch.tensor([[1, 2, 3]], dtype=torch.long),
@@ -244,7 +250,7 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
 
 
 def test_mllama_lazy_turtle_conversion_map_matches_checkpoint_prefixes():
-    renamings = LazyTurtle._normalize_runtime_to_checkpoint_renamings(
+    renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
         MLlamaQModel.resolve_hf_conversion_map_reversed(target_model=_CurrentMllamaWrapper())
     )
 
@@ -255,7 +261,7 @@ def test_mllama_lazy_turtle_conversion_map_matches_checkpoint_prefixes():
             out.append(renamed)
         return out
 
-    assert "language_model.model.embed_tokens" in convert("model.language_model.embed_tokens")
+    assert "language_model.model.token_embedding" in convert("model.language_model.token_embedding")
     assert "language_model.model.layers.0" in convert("model.language_model.layers.0")
     assert "language_model.lm_head" in convert("lm_head")
     assert "vision_model" in convert("model.vision_model")
@@ -274,7 +280,7 @@ def test_mllama_run_input_capture_moves_input_ids_to_embedding_device():
 
     embedding = _RecordingEmbedding()
     language_model = instance.model.model.language_model
-    language_model.embed_tokens = embedding
+    language_model.token_embedding = embedding
 
     example = {
         "input_ids": torch.tensor([[1, 2, 3]], dtype=torch.long),
@@ -302,14 +308,14 @@ def _tiny_mllama_text_config():
 
 
 def test_mllama_text_config_resolves_to_causal_lm():
-    # Transformers 5.22 ships MllamaForCausalLM for MllamaTextConfig but does
-    # not map the config in AutoModelForCausalLM.
-    model = AutoModelForCausalLM.from_config(_tiny_mllama_text_config())
+    # Transformers' causal-LM table has no mllama_text_model entry; the
+    # definition binds the vendored MllamaForCausalLM directly.
+    model = MLlamaTextQModel.loader.build(_tiny_mllama_text_config())
     assert isinstance(model, MllamaForCausalLM)
 
 
 def test_mllama_text_layout_resolves_to_inner_decoder():
-    model = MLlamaTextQModel.loader.from_config(_tiny_mllama_text_config())
+    model = MLlamaTextQModel.loader.build(_tiny_mllama_text_config())
 
     language_model = MLlamaTextQModel._resolve_language_model(model)
 

@@ -7,11 +7,39 @@ import inspect
 
 import torch
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import BaseQModel
+from ..local import LocalModelLoader
+
+
+_BLOOM_DENSE_EXPORT_REPLACEMENTS = (
+    ("transformer.token_embedding_layernorm.", "transformer.word_embeddings_layernorm."),
+    ("transformer.token_embedding.", "transformer.word_embeddings."),
+    (".self_attn.fused_qkv.", ".self_attention.query_key_value."),
+    (".self_attn.out.", ".self_attention.dense."),
+    (".mlp.up.", ".mlp.dense_h_to_4h."),
+    (".mlp.down.", ".mlp.dense_4h_to_h."),
+    (".final_layernorm.", ".ln_f."),
+)
+
+
+def _uses_ordered_partial_sums(config):
+    return getattr(config, "slow_but_exact", False) and config.pretraining_tp > 1
 
 
 class BloomQModel(BaseQModel):
-    pre_lm_head_norm_module = "transformer.ln_f"
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
+    pre_lm_head_norm_module = "transformer.final_layernorm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish BLOOM checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _BLOOM_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "transformer",
@@ -19,15 +47,26 @@ class BloomQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attention": ("query_key_value:0", "dense:1"),
+            "self_attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # BloomGelu between the two projections is not positively homogeneous.
-            "mlp": ("dense_h_to_4h:0:nosrc", "dense_4h_to_h:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         },
     ]
 
+    @classmethod
+    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+        config = getattr(model, "config", None)
+        if _uses_ordered_partial_sums(config):
+            # Both projections read dense weight shards directly to preserve ordered accumulation.
+            tree[-1]["self_attn"] = ("fused_qkv:0", "out:!")
+            tree[-1]["mlp"] = ("up:0:nosrc", "down:!")
+        return tree
+
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        if getattr(module, "apply_residual_connection_post_layernorm", False):
+        config = getattr(getattr(module, "self_attn", None), "config", None)
+        if getattr(module, "apply_residual_connection_post_layernorm", False) or _uses_ordered_partial_sums(config):
             return []
         return super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
 
@@ -101,25 +140,9 @@ class BloomQModel(BaseQModel):
         positions instead of the captured sample's ``0..S-1`` range.
         """
 
-        try:
-            from transformers.models.bloom.modeling_bloom import _get_alibi_slopes
+        from ..ports.native.bloom.modeling_bloom import _get_alibi_slopes
 
-            slopes = _get_alibi_slopes(num_heads, device)
-        except Exception:
-            # Derive from the captured tensor only when the helper is absent.
-            # Index 1 is the first key after BOS, so a padded sample would not
-            # give the slope; the helper above is the authoritative source.
-            if not (
-                torch.is_tensor(alibi)
-                and alibi.dim() == 3
-                and alibi.shape[-1] > 1
-                and alibi.shape[0] >= num_heads
-            ):
-                raise NotImplementedError(
-                    "Bloom AWQ replay cannot resolve ALiBi slopes to rebuild "
-                    "the packed alibi"
-                )
-            slopes = alibi.detach().reshape(-1, num_heads, 1, alibi.shape[-1])[0, :, 0, 1]
+        slopes = _get_alibi_slopes(num_heads, device)
         # `build_alibi_tensor` multiplies fp32 slopes by the integer position
         # and only then casts to the activation dtype; match that order so the
         # rebuilt tensor is bit-identical to the captured one.

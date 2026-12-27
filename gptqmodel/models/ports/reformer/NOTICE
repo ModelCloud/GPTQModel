@@ -1,0 +1,5 @@
+Reformer by Nikita Kitaev, Łukasz Kaiser and Anselm Levskaya.
+Architecture: https://arxiv.org/abs/2001.04451
+The decoder derives reversible residual mixing and locality-sensitive hashing
+from the paper. Axial checkpoint layouts and chunk, multi-round and local
+attention were checked against Transformers 5.25.1 as a black-box reference.

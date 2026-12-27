@@ -3,7 +3,9 @@ import types
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True,max_split_size_mb:256,garbage_collection_threshold:0.7" #"expandable_segments:True"
+# The allocator default belongs to ``gptqmodel/_alloc_conf.py``, which is
+# backend-aware and defers to the caller; pinning it here forced
+# ``expandable_segments`` on ROCm and overrode the caller (#4821).
 
 import time
 
@@ -15,12 +17,10 @@ from torch import nn
 
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
-    _accumulate_awq_weight_mean,
+    _awq_symmetric_scale_limit,
     _AWQLayerState,
     _AWQScaleGroupError,
-    _compute_awq_weight_mean,
 )
-from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.base import generate_node_for_awq_scaling
 from gptqmodel.models.definitions.minimax_m2 import MiniMaxM2GPTQ
@@ -28,7 +28,8 @@ from gptqmodel.models.definitions.mixtral import MixtralQModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
 from gptqmodel.models.definitions.qwen3_next import Qwen3NextGPTQ
-from gptqmodel.quantization.config import FORMAT, METHOD, AWQConfig, QuantizeConfig
+from gptqmodel.quantization.awq.search import weight_mean
+from gptqmodel.quantization.config import FORMAT, METHOD, AWQConfig, CalibrationConfig, QuantizeConfig
 
 
 QWEN3_HIDDEN_SIZE = 3584
@@ -46,20 +47,14 @@ def _compute_legacy_w_mean(layers, group_size):
     return w_scale.mean(0)
 
 def _compute_fast_w_mean(layers, group_size):
-    return _compute_awq_weight_mean(layers, group_size)
+    return weight_mean([layer.weight for layer in layers], group_size)
 
 
 def _compute_fast_w_mean_multi(layer_groups, group_size):
-    total_sum = None
-    total_rows = 0
-    for layers in layer_groups:
-        w_sum, rows = _accumulate_awq_weight_mean(layers, group_size)
-        if total_sum is None:
-            total_sum = w_sum.cpu()
-        else:
-            total_sum += w_sum.cpu()
-        total_rows += rows
-    return (total_sum / total_rows)
+    return weight_mean(
+        [layer.weight for layers in layer_groups for layer in layers],
+        group_size,
+    ).cpu()
 
 
 class _DummyQwen3SelfAttention(nn.Module):
@@ -117,6 +112,29 @@ class _NaNLinear(nn.Linear):
         )
 
 
+class _ParallelLinears(nn.Module):
+    def __init__(self, in_features, out_features, *, count, device, dtype):
+        super().__init__()
+        self.layers = nn.ModuleList(
+            [
+                nn.Linear(
+                    in_features,
+                    out_features,
+                    bias=False,
+                    device=device,
+                    dtype=dtype,
+                )
+                for _ in range(count)
+            ]
+        )
+
+    def forward(self, x):
+        output = self.layers[0](x)
+        for layer in self.layers[1:]:
+            output = output + layer(x)
+        return output
+
+
 class _TestAWQProcessor(AWQProcessor):
     def __init__(self, qcfg: QuantizeConfig):
         super().__init__(
@@ -134,6 +152,22 @@ class _TestAWQProcessor(AWQProcessor):
         return module(x)
 
 
+def _oracle_round_quotient(
+    numerator: torch.Tensor,
+    divisor: torch.Tensor,
+) -> torch.Tensor:
+    """Round a quotient without an FP32 division creating a false half-step."""
+
+    dtype = torch.promote_types(
+        torch.promote_types(numerator.dtype, divisor.dtype), torch.float32
+    )
+    if numerator.dtype == torch.float32 or divisor.dtype == torch.float32:
+        quotient = numerator.to(torch.float64) / divisor.to(torch.float64)
+    else:
+        quotient = numerator.to(dtype) / divisor.to(dtype)
+    return quotient.round().to(dtype)
+
+
 def _oracle_pseudo_quantize_tensor_(
     weight: torch.Tensor,
     *,
@@ -141,7 +175,12 @@ def _oracle_pseudo_quantize_tensor_(
     group_size: int,
     sym: bool,
 ) -> None:
-    """Independent Torch implementation of the AWQ pseudo-quantizer."""
+    """Independent Torch implementation of the AWQ pseudo-quantizer.
+
+    Mirrors the checkpoint grid contract: zero-inclusive asymmetric bounds,
+    wide endpoint arithmetic, the FP16 storage floor for GEMM scales, and
+    quotient rounding before any narrowing.
+    """
 
     org_shape = weight.shape
     if group_size > 0:
@@ -149,28 +188,29 @@ def _oracle_pseudo_quantize_tensor_(
     else:
         view = weight.reshape(org_shape[0], -1)
 
+    scale_floor = (
+        torch.finfo(torch.float16).smallest_normal * torch.finfo(torch.float16).eps
+    )
     if sym:
-        max_val = view.abs().amax(dim=1, keepdim=True).clamp(min=1e-5)
+        max_val = view.abs().amax(dim=1, keepdim=True)
         max_int = 2 ** (bits - 1) - 1
-        scales = max_val / max_int
-        view.copy_(torch.round(view / scales) * scales)
+        scales = (max_val / max_int).clamp(min=scale_floor)
+        view.copy_(_oracle_round_quotient(view, scales) * scales)
     else:
-        max_val = view.amax(dim=1, keepdim=True)
-        min_val = view.amin(dim=1, keepdim=True)
+        zero = torch.zeros_like(view[:, :1])
+        maximum = torch.maximum(view.amax(dim=1, keepdim=True), zero)
+        minimum = torch.minimum(view.amin(dim=1, keepdim=True), zero)
         max_int = 2**bits - 1
         min_int = 0
-        scales = (max_val - min_val).clamp(min=1e-5) / max_int
-        zeros = (-torch.round(min_val / scales)).clamp(min_int, max_int)
-        view.copy_(
-            (
-                torch.clamp(torch.round(view / scales) + zeros, min_int, max_int)
-                - zeros
-            )
-            * scales
-        )
+        wide = torch.float64 if view.dtype == torch.float32 else torch.float32
+        span = maximum.to(wide) - minimum.to(wide)
+        scales = (span / max_int).clamp(min=scale_floor).to(view.dtype)
+        zeros = (-_oracle_round_quotient(minimum, scales)).clamp(min_int, max_int)
+        codes = (_oracle_round_quotient(view, scales) + zeros).clamp(min_int, max_int)
+        view.copy_((codes - zeros) * scales)
 
 
-def _legacy_awq_best_scale(
+def _host_awq_best_scale(
     processor: AWQProcessor,
     x: torch.Tensor,
     w_mean: torch.Tensor,
@@ -182,7 +222,7 @@ def _legacy_awq_best_scale(
     chunked: bool,
     replay_batch_size: int,
 ) -> tuple[int, torch.Tensor, float, list[torch.Tensor]]:
-    """Host-loop oracle for the pre-device-selection AWQ scale search."""
+    """Independent host-loop selection over FP64 replay losses."""
 
     device = next(module2inspect.parameters()).device
     x_mean = x_mean.view(-1).to(device)
@@ -203,15 +243,23 @@ def _legacy_awq_best_scale(
     try:
         for ratio_index in range(20):
             ratio = ratio_index / 20
+            wide_x = x_mean.to(torch.float64)
             if processor.duo_scaling:
+                dtype = torch.result_type(x_mean, w_mean)
                 scales = (
-                    x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)
+                    wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
                 ).clamp(min=1e-4)
             else:
-                scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
+                dtype = x_mean.dtype
+                scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
             scales = scales / (scales.max() * scales.min()).sqrt()
+            scales = scales.to(dtype)
+            scales = torch.where(
+                torch.isfinite(scales) & (scales > 0),
+                scales,
+                torch.ones_like(scales),
+            )
             scales_view = scales.view(1, -1).to(device)
-            scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
             candidates.append(scales.clone())
 
             for linear in linears2scale:
@@ -244,8 +292,8 @@ def _legacy_awq_best_scale(
                         device=int_w_output.device,
                         dtype=int_w_output.dtype,
                     )
-                    diff = (reference_chunk - int_w_output).float()
-                    chunk_sq = diff.pow(2).sum().double()
+                    diff = reference_chunk.double() - int_w_output.double()
+                    chunk_sq = diff.square().sum()
                     total = chunk_sq if total is None else total + chunk_sq
                     total_elements += diff.numel()
                 loss = (0.0 if total is None else total.item()) / max(total_elements, 1)
@@ -272,9 +320,8 @@ def _legacy_awq_best_scale(
                     torch.split(int_w_flat, chunk_size),
                 ):
                     loss += (
-                        (fp16_chunk.to(device) - int_w_chunk.to(device))
-                        .float()
-                        .pow(2)
+                        (fp16_chunk.to(device).double() - int_w_chunk.to(device).double())
+                        .square()
                         .sum()
                         .item()
                     )
@@ -299,10 +346,12 @@ def _legacy_awq_best_scale(
 class _ScalarReadRecorder(torch.utils._python_dispatch.TorchDispatchMode):
     def __init__(self) -> None:
         self.scalar_reads = 0
+        self.scalar_read_devices: list[torch.device] = []
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         if str(func).startswith("aten._local_scalar_dense"):
             self.scalar_reads += 1
+            self.scalar_read_devices.append(args[0].device)
         return func(*args, **(kwargs or {}))
 
 
@@ -317,7 +366,7 @@ def _make_scale_search_processor(*, sym: bool, chunked: bool) -> _TestAWQProcess
         )
     )
     processor._quant_batch_size = 2
-    # Keep the master weights on the module device while forcing `_compute_loss`
+    # Keep the master weights on the module device while forcing the eager scorer
     # to split the twenty-element output into multiple chunks.
     processor.max_chunk_memory = 128
     return processor
@@ -607,6 +656,7 @@ def test_awq_pack_token_rows_ignores_empty_captures_during_quota_allocation():
 
     assert raw == 2
     assert packed.shape == (1, 1, 4)
+    # A single-row quota keeps the batch's first row when it is the only one.
     assert torch.equal(packed[0, 0], populated[0, 0])
 
     all_empty, all_empty_raw = AWQProcessor._pack_token_rows(
@@ -1051,6 +1101,73 @@ def test_awq_token_rows_replay_keeps_a_2d_mask_two_dimensional():
     assert replay["attention_mask"].shape == (1, 5)
     assert replay["attention_mask"].dtype == torch.bool
     assert torch.equal(replay["position_ids"], torch.tensor([[0, 1, 2, 3, 4]]))
+
+
+def _planar_replay_for_two_documents(accepts_grid: bool):
+    """Replay two unpadded documents captured as planar ``[1, seq]`` masks."""
+
+    processor = _TestAWQProcessor(
+        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+    )
+    processor.gptq_model.awq_replay_accepts_attention_grid = accepts_grid
+    module_name = "self_attn"
+    state = _AWQLayerState(modules={module_name: object()})
+    processor.gptq_model.awq_input_feature_aggregation = lambda name: (
+        {"mode": "token_rows"} if name == module_name else None
+    )
+    processor.inputs_cache = types.SimpleNamespace(
+        attention_masks=[
+            torch.ones(1, 3, dtype=torch.long),
+            torch.ones(1, 2, dtype=torch.long),
+        ],
+        position_ids=[None, None],
+        layer_input_kwargs=[{}, {}],
+    )
+    processor.tasks[module_name] = {
+        "inputs": [torch.zeros(1, 3, 4), torch.zeros(1, 2, 4)],
+        "batch_indices": [0, 1],
+        "batch_row_counts": [3, 2],
+        "provenance": [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)],
+    }
+    processor._layer_input_features(state)
+    return processor._awq_feature_kwargs[module_name]
+
+
+def test_awq_planar_replay_keeps_packed_documents_apart_when_the_layer_accepts_a_grid():
+    """A planar mask family that accepts a grid must not merge its documents.
+
+    Qwen-1 hands every decoder layer a planar ``[batch, seq]`` padding mask and
+    builds causality inside the attention. The token-row replay therefore used
+    to emit an all-ones planar mask, so tokens from a later calibration
+    document attended every earlier document. ``QWenAttention`` accepts an
+    explicit ``[1, 1, T, T]`` keep grid, so the replay must keep the
+    block-diagonal structure instead.
+    """
+
+    replay = _planar_replay_for_two_documents(accepts_grid=True)
+    attention_mask = replay["attention_mask"]
+
+    assert attention_mask.shape == (1, 1, 5, 5)
+    assert attention_mask.dtype == torch.bool
+    expected = torch.zeros(5, 5, dtype=torch.bool)
+    expected[:3, :3] = torch.tril(torch.ones(3, 3, dtype=torch.bool))
+    expected[3:, 3:] = torch.tril(torch.ones(2, 2, dtype=torch.bool))
+    assert torch.equal(attention_mask[0, 0], expected)
+    # The bug this guards against: one causal span across both documents.
+    assert not torch.equal(attention_mask[0, 0], torch.tril(torch.ones(5, 5, dtype=torch.bool)))
+    assert torch.equal(replay["position_ids"], torch.tensor([[0, 1, 2, 0, 1]]))
+
+
+def test_awq_planar_replay_stays_two_dimensional_for_flash_attention():
+    """A family that consumes a planar keep mask must keep the planar form."""
+
+    replay = _planar_replay_for_two_documents(accepts_grid=False)
+    attention_mask = replay["attention_mask"]
+
+    assert attention_mask.shape == (1, 5)
+    assert attention_mask.dtype == torch.bool
+    assert bool(attention_mask.all())
+    assert torch.equal(replay["position_ids"], torch.tensor([[0, 1, 2, 0, 1]]))
 
 
 def test_awq_quant_log_nsamples_changes_only_for_token_row_aggregation():
@@ -1671,6 +1788,8 @@ def test_awq_search_best_scale_coalesces_cpu_activation_replay():
         prepared_forward=None,
         bits=None,
         group_sizes=None,
+        formats=None,
+        syms=None,
     ):
         captured["inp_device"] = _inp.device.type
         captured["fp16_output_devices"] = [chunk.device.type for chunk in fp16_output]
@@ -1739,6 +1858,8 @@ def test_awq_search_best_scale_can_disable_chunked_activation_streaming():
         prepared_forward=None,
         bits=None,
         group_sizes=None,
+        formats=None,
+        syms=None,
     ):
         captured["inp_device"] = _inp.device.type
         captured["fp16_output_type"] = type(fp16_output).__name__
@@ -1774,7 +1895,7 @@ def test_awq_clip_search_nan_grid_keeps_unclipped_bound():
     w = torch.ones(64, 16, dtype=torch.float16)
     input_feat = torch.ones(4, 16, dtype=torch.float16)
 
-    def nan_quantize(src, dst, abs_max=None, bits=None, group_size=None):
+    def nan_quantize(src, dst, abs_max=None, bits=None, group_size=None, format=None, sym=None):
         assert group_size == processor.qcfg.group_size
         dst.fill_(float("nan"))
 
@@ -1785,19 +1906,34 @@ def test_awq_clip_search_nan_grid_keeps_unclipped_bound():
     assert torch.equal(best_max_val, torch.ones(64, 2, 1, dtype=torch.float16))
 
 
-def test_awq_pseudo_quantize_nan_guard_uses_one_host_read():
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_awq_pseudo_quantize_nan_guard_uses_one_host_read(device):
     """The exit guard covers NaN inputs without a second full-weight scan."""
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available for this test run.")
 
     processor = _TestAWQProcessor(
         QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8)
     )
     torch.manual_seed(0)
-    w = torch.randn(16, 8)
+    w = torch.randn(16, 8, device=device)
 
-    recorder = _ScalarReadRecorder()
-    with recorder:
-        processor.pseudo_quantize_tensor(w)
-    assert recorder.scalar_reads == 1
+    # The symmetric scale limit is cached per process. Its first construction
+    # reads a CPU constant, which is not an accelerator synchronization. Count
+    # both the cold and warm calls so the result cannot depend on test order.
+    _awq_symmetric_scale_limit.cache_clear()
+    for cold in (True, False):
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            processor.pseudo_quantize_tensor(w)
+        reads = recorder.scalar_read_devices
+        assert reads[-1] == w.device
+        if cold:
+            assert len(reads) == 2
+            assert reads[0].type == "cpu"
+        else:
+            assert reads == [w.device]
+    assert _awq_symmetric_scale_limit.cache_info().misses == 1
 
     nan_weights = w.clone()
     nan_weights[0, 0] = float("nan")
@@ -1829,7 +1965,7 @@ def test_awq_best_scale_selection_matches_host_oracle(device, sym, chunked):
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
     original = linear.weight.detach().clone()
 
-    expected_ratio, expected_scales, expected_loss, candidates = _legacy_awq_best_scale(
+    expected_ratio, expected_scales, expected_loss, candidates = _host_awq_best_scale(
         processor,
         x,
         w_mean,
@@ -1874,7 +2010,7 @@ def test_awq_best_scale_first_minimum_tie_keeps_first_ratio(device):
     w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
 
-    expected_ratio, expected_scales, expected_loss, candidates = _legacy_awq_best_scale(
+    expected_ratio, expected_scales, expected_loss, candidates = _host_awq_best_scale(
         processor,
         x,
         w_mean,
@@ -1936,18 +2072,31 @@ def test_awq_best_scale_all_nan_losses_raise_and_restore(device):
     assert torch.equal(linear.weight, original)
 
 
+@pytest.mark.parametrize("linear_count", [1, 2], ids=["single", "multiple"])
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
 @pytest.mark.parametrize("chunked", [True, False], ids=["chunked", "legacy"])
-def test_awq_best_scale_reads_loss_scalar_once(device, chunked):
+def test_awq_best_scale_reads_loss_scalar_once(device, chunked, linear_count):
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA is not available for this test run.")
 
     torch.manual_seed(0)
     processor = _make_scale_search_processor(sym=True, chunked=chunked)
-    linear = nn.Linear(8, 4, bias=False, device=device, dtype=torch.float32)
-    linear.weight.requires_grad_(False)
+    if linear_count == 1:
+        module = nn.Linear(8, 4, bias=False, device=device, dtype=torch.float32)
+        linears = [module]
+    else:
+        module = _ParallelLinears(
+            8,
+            4,
+            count=linear_count,
+            device=device,
+            dtype=torch.float32,
+        )
+        linears = list(module.layers)
+    for linear in linears:
+        linear.weight.requires_grad_(False)
     x = torch.randn(5, 8, device=device, dtype=torch.float32)
-    fp16_output = linear(x).detach().clone()
+    fp16_output = module(x).detach().clone()
     w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
 
@@ -1957,8 +2106,8 @@ def test_awq_best_scale_reads_loss_scalar_once(device, chunked):
             x,
             w_mean,
             x_mean,
-            linear,
-            [linear],
+            module,
+            linears,
             fp16_output,
             {},
             replay_batch_size=2,
@@ -1966,6 +2115,72 @@ def test_awq_best_scale_reads_loss_scalar_once(device, chunked):
         )
 
     assert recorder.scalar_reads == 1
+
+
+@pytest.mark.parametrize("at_margin", [False, True], ids=["overflow", "rounded-margin"])
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_awq_best_scale_classifies_each_linear_for_guard_skip(device, at_margin):
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available for this test run.")
+
+    torch.manual_seed(0)
+    processor = _make_scale_search_processor(sym=True, chunked=True)
+    module = _ParallelLinears(
+        8,
+        4,
+        count=2,
+        device=device,
+        dtype=torch.float32,
+    )
+    safe_linear, guarded_linear = module.layers
+    limit = float(torch.finfo(torch.float16).max) * 0.99
+    rounded_limit = torch.tensor(limit, dtype=torch.float32)
+    below_limit = torch.nextafter(rounded_limit, torch.zeros_like(rounded_limit))
+    assert float(below_limit) < limit < float(rounded_limit)
+    with torch.no_grad():
+        safe_linear.weight.fill_(float(below_limit) if at_margin else 0.01)
+        guarded_linear.weight.fill_(float(rounded_limit) if at_margin else 1.0e6)
+    for linear in module.layers:
+        linear.weight.requires_grad_(False)
+
+    x = torch.randn(5, 8, device=device, dtype=torch.float32)
+    fp16_output = module(x).detach().clone()
+    w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
+    x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
+
+    if at_margin:
+        # Uniform statistics give unit candidates, isolating the comparison
+        # from scaling and keeping each bound one representable step apart.
+        w_mean.fill_(1.0)
+        x_mean.fill_(1.0)
+
+    skip_flags = {}
+    original = processor._pseudo_quantize_tensor_into
+
+    def record(src, dst, *args, **kwargs):
+        skip_flags.setdefault(id(dst), set()).add(
+            bool(kwargs.get("skip_symmetric_bounds", False))
+        )
+        return original(src, dst, *args, **kwargs)
+
+    processor._pseudo_quantize_tensor_into = record
+    try:
+        processor._compute_best_scale(
+            x,
+            w_mean,
+            x_mean,
+            module,
+            list(module.layers),
+            fp16_output,
+            {},
+            replay_batch_size=2,
+            prepared_forward=(x, {}),
+        )
+    finally:
+        del processor._pseudo_quantize_tensor_into
+
+    assert skip_flags[id(safe_linear.weight)] == {True}
+    assert skip_flags[id(guarded_linear.weight)] == {False}
 
 
 @parameterized.expand([
@@ -2102,8 +2317,12 @@ def test_awq_weight_mean_matches_legacy_impl(param_name, device, group_size):
         prepared_forward=None,
         bits=None,
         group_sizes=None,
+        formats=None,
+        syms=None,
     ):
         assert group_sizes == [self.qcfg.group_size] * len(layers_arg)
+        # Per-layer symmetry is resolved and forwarded alongside bits/group_sizes.
+        assert syms == [self.qcfg.sym] * len(layers_arg)
         captured["fast"] = w_mean.detach().to(torch.float32).cpu()
         captured["baseline"] = (
             _compute_legacy_w_mean(layers_arg, self.qcfg.group_size).detach().to(torch.float32).cpu()
@@ -2300,3 +2519,79 @@ def test_awq_best_scale_all_nan_losses_raise_scale_group_error():
     message = str(excinfo.value)
     assert "_NaNLinear" in message
     assert "no finite reconstruction loss" in message
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_awq_activation_mean_reduces_without_explicit_fp32_tile(device, dtype):
+    from gptqmodel_torch.awq_search import activation_mean
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class WidenedTiles(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self):
+            self.copies = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func.overloadpacket in (torch.ops.aten.to, torch.ops.aten._to_copy)
+                and isinstance(result, torch.Tensor)
+                and result.ndim == 2
+                and result.dtype == torch.float32
+            ):
+                self.copies += 1
+            return result
+
+    gen = torch.Generator(device=device).manual_seed(4212)
+    values = torch.randn(99, 64, device=device, dtype=dtype, generator=gen)
+    expected = values.double().abs_().mean(dim=0).to(dtype)
+    with WidenedTiles() as probe:
+        result = activation_mean(values, 31)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert probe.copies == 0
+
+
+@torch.inference_mode()
+def test_awq_host_master_replays_without_new_cuda_weight_storage():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    torch.manual_seed(732)
+    processor = _make_scale_search_processor(sym=True, chunked=True)
+    linear = nn.Linear(128, 128, device="cuda", dtype=torch.float16, bias=False).eval()
+    original = linear.weight.detach().cpu()
+    x = torch.randn(5, 128, device="cuda", dtype=torch.float16)
+    w_mean = original.float().abs().mean(0).cuda()
+    x_mean = x.float().abs().mean(0)
+    args = (x, w_mean, x_mean, linear, [linear], linear(x), {})
+    kwargs = {"replay_batch_size": 2, "prepared_forward": (x, {})}
+
+    processor.max_chunk_memory = original.nbytes
+    resident_scales, resident_loss = processor._compute_best_scale(*args, **kwargs)
+
+    class CUDAMasterCopies(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self):
+            self.copies = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func.overloadpacket in (torch.ops.aten.to, torch.ops.aten._to_copy)
+                and isinstance(result, torch.Tensor)
+                and result.shape == original.shape
+                and result.dtype == args[0].dtype == original.dtype
+                and result.device.type == "cuda"
+                and result.data_ptr() != args[0].data_ptr()
+            ):
+                self.copies += 1
+            return result
+
+    processor.max_chunk_memory = original.nbytes // 2
+    with CUDAMasterCopies() as probe:
+        host_scales, host_loss = processor._compute_best_scale(*args, **kwargs)
+
+    torch.testing.assert_close(host_scales, resident_scales, rtol=0, atol=0)
+    assert host_loss == resident_loss
+    torch.testing.assert_close(linear.weight.cpu(), original, rtol=0, atol=0)
+    assert probe.copies == 0

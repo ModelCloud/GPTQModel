@@ -1,6 +1,6 @@
 # NF12 embedding prefill dispatch
 
-`gptqmodel_nf12.embedding` reads only the tiled NF12 weight and escape table.
+`gptqmodel_nfx.nf12.embedding` reads only the tiled NF12 weight and escape table.
 The SM80 K=5120 prefill route uses a two-dimensional grid. For 256–512 IDs,
 one CTA covers eight IDs; for 513–2048, it covers sixteen. The 2049–4095
 route keeps one ID per CTA. Decode, other widths, and other architectures
@@ -8,7 +8,7 @@ retain their existing routes. These changes are in [PR #3761](https://github.com
 
 ```mermaid
 flowchart TD
-    A["gptqmodel_nf12.embedding"] --> B["torch.ops.nf12.embedding"]
+    A["gptqmodel_nfx.nf12.embedding"] --> B["torch.ops.nf12.embedding"]
     B --> C["nf12::detail::embedding"]
     C --> V{"Valid pointers and exp_base?"}
     V -- no --> X["cudaErrorInvalidValue"]

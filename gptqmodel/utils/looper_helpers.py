@@ -12,7 +12,6 @@ from types import MethodType
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
-from accelerate.hooks import AlignDevicesHook, CpuOffload, SequentialHook
 from torch.nn import parallel as torch_parallel
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
@@ -33,7 +32,8 @@ from ..utils.p2p import (
 )
 from ..utils.python import has_gil_disabled
 from ..utils.safe import ThreadSafe
-from ..utils.torch import CPU, HAS_NPU, all_torch_devices, torch_sync
+from ..utils.torch import CPU, HAS_NPU, accelerator_context_claimed, all_torch_devices, torch_sync
+from ..weight_loader import AlignDevicesHook, CpuOffload, SequentialHook
 
 
 _THREAD_SAFE_PARALLEL = ThreadSafe(torch_parallel)
@@ -63,6 +63,32 @@ def _rebind_copied_instance_methods(
                     attribute,
                     MethodType(value.__func__, replica_module),
                 )
+
+
+def release_module_replicas(source: torch.nn.Module, replicas: Dict[torch.device, torch.nn.Module]) -> None:
+    """Drop ``replicas`` and break the instance-method cycles they hold.
+
+    ``clone_module_for_devices`` hands back ``source`` itself for the device it
+    already occupies, and a copy for every other device. A copy carries the
+    self-bound instance methods ``_rebind_copied_instance_methods`` rebuilt for
+    it, and a method stored in ``vars(module)`` that is bound to ``module`` is a
+    reference cycle: the replica and every device tensor it owns survive
+    refcount release until a cyclic GC pass. Multi-GPU quantization of a MoE
+    therefore accumulated dead layer replicas on the second device until it ran
+    out of memory (#6158).
+
+    ``source`` keeps its methods: it is the live model, not a discarded copy.
+    """
+
+    for replica in replicas.values():
+        if replica is source:
+            continue
+        for sub in replica.modules():
+            for attribute, value in tuple(vars(sub).items()):
+                if isinstance(value, MethodType) and value.__self__ is sub:
+                    delattr(sub, attribute)
+    replicas.clear()
+
 
 def torch_replicate(
     module: torch.nn.Module,
@@ -116,6 +142,7 @@ __all__ = [
     "move_module_to_device",
     "move_nested_to_device",
     "clone_module_for_devices",
+    "release_module_replicas",
     "find_last_quantized_layer_index",
     "plan_layer_count",
     "forward_batch_worker",
@@ -158,7 +185,7 @@ def move_module_to_device(
         # a direct peer copy that can segfault on ROCm.
         safe_module_to(module, target, status=status)
 
-    # Realign Accelerate hooks and catch any leaves the peer-copy path skipped.
+    # Realign dispatch hooks and catch any leaves the peer-copy path skipped.
     rehome_module_to_device(
         module,
         target,
@@ -167,6 +194,9 @@ def move_module_to_device(
         root_module=root_module,
     )
     return module
+
+
+LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
 
 
 def move_nested_to_device(value, device: torch.device | str):
@@ -178,14 +208,22 @@ def move_nested_to_device(value, device: torch.device | str):
     return nested_move_to(value, device=device)
 
 
+def move_replay_kwarg_to_device(key: str, value, device: torch.device):
+    # The model selects the current attention type before transferring its payload.
+    if key == LAYER_TYPE_REPLAY_KWARGS_KEY:
+        return value
+    return move_nested_to_device(value, device=device)
+
+
 def find_last_quantized_layer_index(
     quantize_config: "BaseQuantizeConfig",
     *,
     layer_modules: List[List[str]],
     layer_names: Optional[List[str]],
     layer_count: int,
+    layers: Optional[Sequence[torch.nn.Module]] = None,
 ) -> Optional[int]:
-    """Return the final layer containing a module not excluded by dynamic config."""
+    """Return the final layer containing a live module eligible for quantization."""
 
     if quantize_config.lm_head or not layer_names:
         return None
@@ -199,16 +237,22 @@ def find_last_quantized_layer_index(
     if not layer_module_names:
         return None
 
-    last_quantized_layer_index = -1
-    for candidate_layer_index in range(layer_count):
+    if layers is not None and not getattr(quantize_config, "dynamic", None):
+        return layer_count - 1
+
+    for candidate_layer_index in range(layer_count - 1, -1, -1):
         layer_name = get_layer_name(layer_names, candidate_layer_index)
+        candidates = layer_module_names
+        if layers is not None:
+            module_names = {name for name, _ in layers[candidate_layer_index].named_modules()}
+            candidates = layer_module_names & module_names
         if any(
             quantize_config.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
-            for module_name in layer_module_names
+            for module_name in candidates
         ):
-            last_quantized_layer_index = candidate_layer_index
+            return candidate_layer_index
 
-    return last_quantized_layer_index
+    return -1
 
 
 def plan_layer_count(
@@ -230,6 +274,30 @@ def plan_layer_count(
     return max(0, last_quantized_layer_index + 1)
 
 
+def _resolve_device_ctx_target(dev) -> Optional[torch.device]:
+    """Resolve a device-like value without pinning an indexless family to device 0.
+
+    ``device_ctx`` only needs to make the right device *current*. Collapsing an
+    index-less family selector (``quantize_config.device`` holds the family) to
+    ``cuda:0`` would switch the thread's current device and create a primary
+    context on GPU 0 even when the run excluded it (issue #4653).
+    """
+
+    if isinstance(dev, torch.device):
+        return dev
+    # The ``DEVICE`` enum is a ``str`` subclass; its family name is not a torch
+    # device on its own (``DEVICE.ROCM``), so resolve through the runtime type.
+    family_type = getattr(dev, "type", None)
+    if family_type is not None and not isinstance(family_type, str):
+        family_type = None
+    if family_type is not None:
+        return torch.device(family_type)
+    try:
+        return torch.device(str(dev))
+    except (RuntimeError, TypeError, ValueError):
+        return None
+
+
 @contextmanager
 def device_ctx(dev: Optional[torch.device | "DEVICE" | str]):
     """Temporarily set the thread-local device for CUDA/XPU backends."""
@@ -237,20 +305,41 @@ def device_ctx(dev: Optional[torch.device | "DEVICE" | str]):
         yield
         return
 
-    dev = normalize_device_like(dev)
-    if dev is None:
+    target = _resolve_device_ctx_target(dev)
+    if target is None:
         raise ValueError("device_ctx received an invalid device")
 
-    if dev.type == "cuda":
-        with torch.cuda.device(dev.index):
+    # An index-less family selector (``quantize_config.device`` holds only the
+    # family) used to be collapsed to ``<type>:0``. That silently created the
+    # default device's primary context, which claimed a GPU the run excluded
+    # (issue #4653). Keep the old "select device 0" behaviour when that device
+    # is already in use, and leave the current device alone otherwise.
+    if target.index is None:
+        # ``torch.cuda.device(None)`` still selects the default device, so the
+        # family selector keeps its historical device-0 meaning whenever that
+        # device is already in use, and stays a no-op while it is untouched.
+        if target.type == "cuda" and not accelerator_context_claimed("cuda", 0):
+            yield
+            return
+        runtime = getattr(torch, target.type, None)
+        device_scope = getattr(runtime, "device", None)
+        if device_scope is None:
+            yield
+            return
+        with device_scope(0):
             yield
         return
-    if dev.type == "xpu" and hasattr(torch, "xpu"):
-        with torch.xpu.device(dev.index):  # type: ignore[attr-defined]
+
+    if target.type == "cuda":
+        with torch.cuda.device(target.index):
             yield
         return
-    if dev.type == "npu" and HAS_NPU:
-        with torch.npu.device(dev.index):  # type: ignore[attr-defined]
+    if target.type == "xpu" and hasattr(torch, "xpu"):
+        with torch.xpu.device(target.index):  # type: ignore[attr-defined]
+            yield
+        return
+    if target.type == "npu" and HAS_NPU:
+        with torch.npu.device(target.index):  # type: ignore[attr-defined]
             yield
         return
 
@@ -449,6 +538,9 @@ def _canonical_device(device: torch.device) -> torch.device:
     if device.type in {"cuda", "xpu", "npu"}:
         index = device.index if device.index is not None else 0
         return torch.device(f"{device.type}:{index}")
+    if device.type == "mps" and device.index is None:
+        # torch reports an MPS tensor as ``mps:0``; keep the two spellings equal.
+        return torch.device("mps", 0)
     return device
 
 
@@ -679,6 +771,65 @@ def clone_module_for_devices(
     return clones
 
 
+def copy_capture_example(example):
+    """Give device movers mutable containers without copying source tensors."""
+    return {
+        key: value.copy() if isinstance(value, list) else value
+        for key, value in example.items()
+    }
+
+
+def normalize_replay_keep_mask(attention_mask, layer_input):
+    if attention_mask is None:
+        return None
+    seq_len = layer_input[0].shape[1] if layer_input and layer_input[0].ndim >= 2 else None
+    return normalize_seq_mask(attention_mask, seq_len=seq_len)
+
+
+def replay_keep_mask(keep_mask, attention_mask, layer_input, device):
+    """Reuse the compact capture mask when replay retains its token grid."""
+
+    if torch.is_tensor(keep_mask) and layer_input and keep_mask.shape == layer_input[0].shape[:2]:
+        return move_nested_to_device(keep_mask, device=device)
+    return normalize_replay_keep_mask(attention_mask, layer_input)
+
+
+def bind_processor_masks(processor, mask, padding_mask=None):
+    """Publish the active calibration/padding masks and their derived flags.
+
+    ``mask`` is the calibration row mask every statistic uses; ``padding_mask``
+    is the attention padding alone. The per-sample emptiness and padding-presence
+    flags are derived once here so each forward hook does not synchronize the
+    same batch mask to the host. Routed experts read padding presence from the
+    padding-only mask, because the calibration mask can additionally exclude
+    real attention-sink tokens (#5777).
+    """
+
+    mask_tls = getattr(processor, "_mask_tls", None)
+    if mask_tls is None:
+        mask_tls = threading.local()
+        setattr(processor, "_mask_tls", mask_tls)
+    mask_tls.value = mask
+    mask_tls.padding_value = padding_mask
+    # ``mask`` is [batch, seq] on the execution device. Derive the per-sample
+    # emptiness flags once per batch; every module's forward hook would
+    # otherwise synchronize once per sample.
+    mask_tls.sample_has_tokens = (
+        mask.any(dim=1).tolist()
+        if torch.is_tensor(mask) and mask.ndim == 2
+        else None
+    )
+    # Routed-expert hooks need to know whether this batch contains padding
+    # before they scan a `[routed_rows, H]` activation for all-zero rows.
+    if torch.is_tensor(padding_mask) and padding_mask.ndim == 2:
+        mask_tls.mask_has_padding = not bool(padding_mask.all())
+    elif padding_mask is None and torch.is_tensor(mask):
+        # Only sink tokens are masked; there is no padding to scan for.
+        mask_tls.mask_has_padding = False
+    else:
+        mask_tls.mask_has_padding = None
+
+
 @torch.inference_mode()
 def forward_batch_worker(
     module: torch.nn.Module,
@@ -696,6 +847,7 @@ def forward_batch_worker(
     reuse_kv: bool,
     prev_kv,
     write_shared_kv_cache: bool = False,
+    captured_keep_mask: Optional[torch.Tensor] = None,
 ):
     processor._set_current_batch_index(batch_index)
     module_device = getattr(module, "_gptqmodule_device_hint", None) or get_device(module)
@@ -726,18 +878,16 @@ def forward_batch_worker(
     if supports_attention_mask:
         # Some layers, such as ChatGLM blocks, still require the kwarg even
         # when the effective mask is `None`.
-        additional_inputs["attention_mask"] = attn_tensor if support_batch_quantize else None
+        # Dataset batching eligibility does not change a captured layer's mask.
+        additional_inputs["attention_mask"] = attn_tensor
 
     if position_ids is not None:
         additional_inputs["position_ids"] = move_nested_to_device(position_ids, device=module_device)
 
     for key, value in layer_input_kwargs.items():
-        additional_inputs[key] = move_nested_to_device(value, device=module_device)
+        additional_inputs[key] = move_replay_kwarg_to_device(key, value, module_device)
 
-    keep_mask = None
-    if attn_tensor is not None:
-        seq_len = inputs[0].shape[1] if (len(inputs) > 0 and inputs[0].dim() >= 2) else None
-        keep_mask = normalize_seq_mask(attn_tensor, seq_len=seq_len)
+    keep_mask = replay_keep_mask(captured_keep_mask, attn_tensor, inputs, module_device)
 
     if reuse_kv and prev_kv is not None:
         additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=module_device)
@@ -759,9 +909,13 @@ def forward_batch_worker(
             target_device=module_device,
         )
 
-    mask_tls = getattr(processor, "_mask_tls", None)
-    if mask_tls is not None:
-        mask_tls.value = keep_mask
+    calibration_keep_mask = processor.calibration_keep_mask(
+        keep_mask,
+        batch_index=batch_index,
+        layer_input=inputs,
+    )
+
+    bind_processor_masks(processor, calibration_keep_mask, padding_mask=keep_mask)
 
     module_output = None
     kv_next = None
@@ -773,8 +927,7 @@ def forward_batch_worker(
     except StopForward:
         module_output = None
     finally:
-        if mask_tls is not None:
-            mask_tls.value = None
+        bind_processor_masks(processor, None)
         processor._set_current_batch_index(None)
 
     if (reuse_kv or write_shared_kv_cache) and module_output is not None and isinstance(module_output, tuple) and len(module_output) > 0:

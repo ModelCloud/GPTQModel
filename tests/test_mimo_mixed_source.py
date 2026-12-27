@@ -14,7 +14,7 @@ from torch import nn
 import gptqmodel.models.loader as loader_module
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel
-from gptqmodel.models.definitions.mimo_v2 import MimoV2QModel, _compatible_mask
+from gptqmodel.models.definitions.mimo_v2 import MimoV2QModel
 from gptqmodel.models.writer import (
     _merge_selected_tensors_into_state_dict,
     _normalize_out_of_model_tensors_entries,
@@ -30,7 +30,7 @@ from gptqmodel.utils.model_dequant import (
     dequantize_model,
     detect_format,
 )
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 def source_config(tp: int = 4) -> dict:
@@ -91,9 +91,11 @@ def test_mimo_loader_uses_dense_decoding_on_native_capable_device(
 
 @pytest.mark.parametrize("source_format", ["fp8", "nvfp4"])
 @pytest.mark.parametrize("config_class", [QuantizeConfig, AWQConfig])
-def test_non_mimo_decoder_default_remains_bf16(
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_floatx_decoder_matches_model_dtype(
     source_format: str,
     config_class: type[QuantizeConfig] | type[AWQConfig],
+    dtype: torch.dtype,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = SimpleNamespace(quantization_config={"quant_algo": source_format})
@@ -103,7 +105,7 @@ def test_non_mimo_decoder_default_remains_bf16(
         loader_module, "device_supports_native_fp4", lambda *a, **k: False
     )
     loader_module.configure_native_floatx_source_quantization(
-        config, quantize_config, device=torch.device("cpu"), model_dtype=torch.float16
+        config, quantize_config, device=torch.device("cpu"), model_dtype=dtype
     )
     decoders = [
         item
@@ -111,7 +113,7 @@ def test_non_mimo_decoder_default_remains_bf16(
         if isinstance(item, AutoModuleDecoderConfig)
     ]
     assert len(decoders) == 1
-    assert decoders[0].target_dtype == torch.bfloat16
+    assert decoders[0].target_dtype is dtype
 
 
 def qkv_fixture(tp: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -337,10 +339,10 @@ def test_input_capture_recognizes_expert_only_mixed_source(tmp_path: Path) -> No
     layer.mlp.experts[0].gate_proj = projection
     harness = SourceHarness(source_config())
     harness.model = shell
-    harness.turtle_model = LazyTurtle.maybe_create(
+    harness.checkpoint_source = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=shell,
     )
     harness._active_auto_module_decoder_config = AutoModuleDecoderConfig
@@ -391,10 +393,10 @@ def test_module_decoder_and_lazy_materialization_agree(
     layer = shell.model.layers[0]
     layer.self_attn = nn.Module()
     layer.self_attn.qkv_proj = nn.Linear(64, 88, bias=False, device="meta", dtype=dtype)
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=shell,
     )
 
@@ -418,7 +420,7 @@ def test_module_decoder_and_lazy_materialization_agree(
         layer.self_attn.qkv_proj.weight, expected.to(dtype), atol=0, rtol=0
     )
     harness = SourceHarness(source_config())
-    harness.turtle_model = turtle
+    harness.checkpoint_source = turtle
     # The writer replaces the runtime config before gathering passthrough weights.
     harness.model.config = SimpleNamespace(
         model_type="mimo_v2", quantization_config={"quant_method": "gptq"}
@@ -510,21 +512,3 @@ def test_mtp_prefix_preservation_allows_absent_auxiliary(tmp_path: Path) -> None
         prefixes, suffixes, tensor_names, str(tmp_path), state_dict
     )
     assert state_dict == {}
-
-
-def test_mask_compatibility_is_local_and_idempotent() -> None:
-    def modern(*, inputs_embeds: torch.Tensor, position_ids: torch.Tensor) -> tuple:
-        return inputs_embeds, position_ids
-
-    def legacy(*, input_embeds: torch.Tensor, cache_position: torch.Tensor) -> tuple:
-        return input_embeds, cache_position
-
-    value = torch.ones(1)
-    adapted = _compatible_mask(modern)
-    assert adapted(input_embeds=value, cache_position=value, position_ids=value) == (
-        value,
-        value,
-    )
-    assert _compatible_mask(adapted) is adapted
-    assert _compatible_mask(legacy) is legacy
-    assert "input_embeds" not in __import__("inspect").signature(modern).parameters

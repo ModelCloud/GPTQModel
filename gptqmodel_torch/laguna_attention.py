@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Laguna's grouped-query attention, output gates, and layer-specific rotary tables."""
+
+from torch.nn import functional as F
+
+from .attention import BoundedMathAttention
+from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
+from .llama import _RMSNorm
+from .nn import FixedRowLinear as LagunaLinear
+
+
+_DEFAULT_ROTARY = {
+    "full_attention": {"rope_type": "default", "rope_theta": 500000.0, "partial_rotary_factor": 0.5},
+    "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 1.0},
+}
+
+
+class LagunaRotary(LayerRotaryEmbedding):
+    def __init__(self, config, head_dim):
+        raw = config.get("rope_parameters")
+        if raw is None:
+            raw = _DEFAULT_ROTARY
+        if not isinstance(raw, dict):
+            raise ValueError("Laguna rope_parameters must be a dictionary")
+        if not raw.keys() & _DEFAULT_ROTARY.keys():
+            raw = {"full_attention": raw, "sliding_attention": config.get("swa_rope_parameters") or raw}
+        super().__init__(config, dict.fromkeys(config["layer_types"], head_dim), raw)
+
+
+class LagunaAttention(BoundedMathAttention, _PartialRotaryAttention):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        schedule = config.get("attention_heads_per_layer")
+        heads = heads if schedule is None else schedule[index]
+        kind = config["layer_types"][index]
+        if kind == "sliding_attention" and config.get("swa_attention_sink_enabled", False):
+            raise ValueError("Laguna sliding attention sinks are unsupported")
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+
+        self.kind = kind
+        self.scale = head_dim**-0.5
+        self.per_head_qk_norm = True
+        eps = config.get("rms_norm_eps", 1e-6)
+        self.q_norm = _RMSNorm(head_dim, eps)
+        self.k_norm = _RMSNorm(head_dim, eps)
+
+        gate = config["gating"]
+        self.element_gate = gate == "per-element"
+        self.g_proj = None
+        if gate:
+            width = heads * head_dim if self.element_gate else heads
+            self.g_proj = LagunaLinear(config["hidden_size"], width, bias=False)
+
+    def position_qk(self, q, k, rotations):
+        return super().position_qk(q, k, rotations[self.kind])
+
+    def attention_context(self, x, q, k, v, mask):
+        context = super().attention_context(x, q, k, v, mask)
+        if self.g_proj is not None:
+            gate = F.softplus(self.g_proj(x).float()).to(context.dtype)
+            gate = gate.reshape(*x.shape[:2], -1, self.head_dim if self.element_gate else 1)
+            context = context * gate.transpose(1, 2)
+        return context

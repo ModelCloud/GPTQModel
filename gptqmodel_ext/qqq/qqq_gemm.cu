@@ -20,6 +20,8 @@
  * limitations under the License.
  */
 
+#include <optional>
+
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <cuda.h>
@@ -138,10 +140,28 @@ inline __device__ half2 float2_to_half2(float2 f) {
   return reinterpret_cast<half2&>(res);
 }
 
+// Round once per lane and put f.x in the low 16 bits.
+inline __device__ uint32_t float2_to_bf16x2(float2 f) {
+  uint32_t packed;
+  asm("cvt.rn.bf16x2.f32 %0, %2, %1;\n" : "=r"(packed) : "f"(f.x), "f"(f.y));
+  return packed;
+}
+
 inline __device__ float int32_to_float(int h) {
   float res;
   asm volatile("cvt.rn.f32.s32 %0, %1;\n" : "=f"(res) : "r"(h));
   return res;
+}
+
+inline __device__ float scale_accumulator(int accumulator, float channel_scale, float activation_scale) {
+  const float acc = int32_to_float(accumulator);
+  const float scaled = acc * channel_scale;
+  // A finite BF16 result can survive an overflowing FP32 intermediate when
+  // the activation scale is small. Keep channel-first rounding in range.
+  if (isinf(scaled) && isfinite(channel_scale)) {
+    return (acc * activation_scale) * channel_scale;
+  }
+  return scaled * activation_scale;
 }
 
 // Efficiently dequantize an int32 value into a full B-fragment of 4 int8 values for weight per channel dequant.
@@ -265,14 +285,16 @@ __global__ void Marlin(
   const int4* __restrict__ A, // int8 input matrix of shape mxk 
   const int4* __restrict__ B, // 4bit quantized weight matrix of shape kxn 
         int4* __restrict__ C, // int32 global_reduce buffer of shape (max_par*16*4)xn , as int8 tensor core's output is int32 dtype
-        int4* __restrict__ D, // fp16 output buffer of shape mxn
+        int4* __restrict__ D, // fp16 or bf16 output buffer of shape mxn
   const float* __restrict__ s1, // fp32 activation per-token quantization scales of shape mx1
   const int4* __restrict__ s2, // fp32 weight per-channel quantization scales of shape 1xn 
   const int4* __restrict__ s3, // fp16 weight per-group quantization scales of shape (k/groupsize)xn, when group_blocks=-1, it should be nullptr
   int  prob_m, // batch dimension m
   int  prob_n, // output dimension n
   int  prob_k, // reduction dimension k
-  int* locks // extra global storage for barrier synchronization 
+  int* locks, // extra global storage for barrier synchronization 
+  const float* __restrict__ bias, // optional fp32 per-column bias of shape 1xn, added to the fp32 accumulator
+  bool out_bf16 // write bf16 output pairs instead of fp16; the bytes are the same width
 ) {
   // Each threadblock processes one "stripe" of the B matrix with (roughly) the same size, which might involve multiple 
   // column "slices" (of width 16 * `thread_n_blocks`). Stripes are defined as shown in the 3x3 matrix 5 SM example: 
@@ -500,14 +522,21 @@ __global__ void Marlin(
         cp_async4(&sh_b_stage[b_sh_wr_delta * i + b_sh_wr], B_ptr[i]);
         B_ptr[i] += b_gl_rd_delta_o;
       }
-      // Only fetch scales if this tile starts a new group
+      // Stage the group scale in the same pipeline slot as the tile that
+      // consumes it. A tile owns a stage for `stages` fetches, so its scale
+      // must share that stage: fetching the scale only once per group (when
+      // `thread_k_blocks < group_blocks`) would issue the next group's fetch
+      // into a slot that the second tile of the current group is still
+      // reading in this same pipe iteration, with no barrier in between.
+      // Every tile of a group reads the same global scale row, so the row
+      // pointer only advances after the last tile of the group.
       if constexpr (group_blocks != -1) {
-        if (pipe % (group_blocks / thread_k_blocks) == 0) {
-          int4* sh_s3_stage = sh_s3 + s3_sh_stage * pipe;
-          if (s3_sh_wr_pred)
-            cp_async4(&sh_s3_stage[s3_sh_wr], &s3[s3_gl_rd]);
+        constexpr int s3_tiles_per_group = group_blocks / thread_k_blocks;
+        int4* sh_s3_stage = sh_s3 + s3_sh_stage * pipe;
+        if (s3_sh_wr_pred)
+          cp_async4(&sh_s3_stage[s3_sh_wr], &s3[s3_gl_rd]);
+        if (pipe % s3_tiles_per_group == s3_tiles_per_group - 1)
           s3_gl_rd += s3_gl_rd_delta;
-        }
       }
     }
     // Insert a fence even when we are winding down the pipeline to ensure that waiting is also correct at this point.
@@ -528,7 +557,7 @@ __global__ void Marlin(
     // significant bottleneck, while some theoretically better attempts have lead to bad instruction ordering by the
     // compiler and correspondingly a noticable drop in performance.
     if constexpr (group_blocks != -1) {
-      int4* sh_s3_stage = sh_s3 + s3_sh_stage * ((group_blocks / thread_k_blocks) * (pipe / (group_blocks / thread_k_blocks)));
+      int4* sh_s3_stage = sh_s3 + s3_sh_stage * pipe;
       reinterpret_cast<int4*>(&frag_s3[k % 2])[0] = sh_s3_stage[s3_sh_rd];
     }
     int4* sh_a_stage = sh_a + a_sh_stage * pipe;
@@ -569,6 +598,11 @@ __global__ void Marlin(
   // dimension of a tile reasonable, we have multiple warps that accumulate their partial sums of the same output
   // location; which we have to reduce over in the end. We do in shared memory.
   auto thread_block_reduce = [&] () {
+    // The reduction reuses `sh`, which aliases the A fetch stages, as scratch.
+    // The last sub-tile load of the main loop is not followed by a barrier, so
+    // wait for every warp to finish reading the A stages before overwriting
+    // them.
+    __syncthreads();
     constexpr int red_off = threads / b_sh_stride / 2;
     if (red_off >= 1) {
       int red_idx = threadIdx.x / b_sh_stride;
@@ -630,7 +664,8 @@ __global__ void Marlin(
       int c_gl_wr = c_gl_stride * ((threadIdx.x % 32) / 4) + 8 * (threadIdx.x / 32) + (threadIdx.x % 4) * 2;
       c_gl_wr += (4 * thread_n_blocks) * slice_col;
       constexpr int c_sh_wr_delta = active_threads * 2;
-      int c_sh_wr = 2 * threadIdx.x;
+      // Keep each warp's 16-byte accesses contiguous instead of strided by 2.
+      int c_sh_wr = threadIdx.x;
 
       int row = (threadIdx.x % 32) / 4;
 
@@ -645,7 +680,7 @@ __global__ void Marlin(
             i < (thread_m_blocks - 1) * 4 || 8 * (i / 2) + row < prob_m
           );
           cp_async4_pred(
-            &sh[c_sh_wr + c_sh_wr_delta * i + 1],
+            &sh[c_sh_wr + c_sh_wr_delta * i + active_threads],
             &C[c_gl_wr + c_gl_wr_delta_o * (i / 2) + c_gl_wr_delta_i * (i % 2) + 1],
             i < (thread_m_blocks - 1) * 4 || 8 * (i / 2) + row < prob_m
           );
@@ -659,7 +694,7 @@ __global__ void Marlin(
         if (i < (thread_m_blocks - 1) * 4 || 8 * (i / 2) + row < prob_m) {
           if (!first) {
             int4 d_red1 = sh[c_sh_wr + i * c_sh_wr_delta];
-            int4 d_red2 = sh[c_sh_wr + i * c_sh_wr_delta + 1];
+            int4 d_red2 = sh[c_sh_wr + i * c_sh_wr_delta + active_threads];
             #pragma unroll
             for (int j = 0; j < 4; j++) {
               reinterpret_cast<int*>(&frag_c)[4 * 2 * 4 * (i / 4) + 4 * j + (i % 4)] += 
@@ -704,37 +739,107 @@ __global__ void Marlin(
     int d_sh_wr = (4 * d_sh_stride) * ((threadIdx.x % 32) / 4) + (threadIdx.x % 32) % 4;
     d_sh_wr += 32 * (threadIdx.x / 32);
     int d_sh_rd = d_sh_stride * (threadIdx.x / (2 * thread_n_blocks)) + (threadIdx.x % (2 * thread_n_blocks));
+    int d_bias_rd = 2 * d_sh_rd - (threadIdx.x % (2 * thread_n_blocks));
 
     int d_gl_wr_end = d_gl_stride * prob_m;
 
+    // The bias is added to the complete fp32 reduction, before the single
+    // output cast (#5725). Rounding the partial sum to fp16 first turns a
+    // finite biased result into inf whenever the pre-bias sum exceeds 65504,
+    // and double-rounds every other row. With a bias the shared reorder
+    // buffer therefore holds fp32, i.e. twice the bytes of the fp16 layout,
+    // and the final write adds the bias and performs the only rounding.
+    const bool with_bias = bias != nullptr;
+
     // We first reorder in shared memory to guarantee the most efficient final global write patterns
-    auto write = [&] (int idx, int c0, int c1, float a_s, FragS_CHANNEL& w_s) {
+    auto write = [&] (int idx, int bias_idx, int c0, int c1, float a_s, FragS_CHANNEL& w_s) {
       float2 deq_res;
-      deq_res.x = int32_to_float(c0) * w_s[0] * a_s;
-      deq_res.y = int32_to_float(c1) * w_s[1] * a_s;
-      ((half2*) sh)[idx] = float2_to_half2(deq_res);
+      deq_res.x = scale_accumulator(c0, w_s[0], a_s);
+      deq_res.y = scale_accumulator(c1, w_s[1], a_s);
+      if (with_bias) {
+        // Each 8-column output group is staged as fp32 in two 16-byte halves
+        // split by d_sh_stride slots: low half at row * 2 * d_sh_stride + col,
+        // high half one d_sh_stride later. Consecutive threads then read
+        // consecutive 16-byte slots and write distinct 8-byte pairs, keeping
+        // both the float2 stores and float4 loads free of bank conflicts.
+        ((float2*) sh)[bias_idx] = deq_res;
+      } else if (out_bf16) {
+        ((uint32_t*) sh)[idx] = float2_to_bf16x2(deq_res);
+      } else {
+        ((half2*) sh)[idx] = float2_to_half2(deq_res);
+      }
     };
 
     if (threadIdx.x / 32 < thread_n_blocks / 4) {
+      const int bias_lane = threadIdx.x % 32;
+      const int bias_p = bias_lane % 4;
+      const int bias_lane_off = (bias_p & 1) + (bias_p & 2) * d_sh_stride;
+      int bias_base = 4 * d_sh_stride * (bias_lane / 4) + 16 * (threadIdx.x / 32) + bias_lane_off;
       #pragma unroll
       for (int i = 0; i < thread_m_blocks; i++) {
         #pragma unroll
         for (int j = 0; j < 4; j++) {
           int wr = d_sh_wr + 8 * j;
-          write(wr + (4 * d_sh_stride) * 0 + 0, frag_c[i][j][0][0], frag_c[i][j][0][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 0]);
-          write(wr + (4 * d_sh_stride) * 8 + 0, frag_c[i][j][0][2], frag_c[i][j][0][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 0]);
-          write(wr + (4 * d_sh_stride) * 0 + 4, frag_c[i][j][1][0], frag_c[i][j][1][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 1]);
-          write(wr + (4 * d_sh_stride) * 8 + 4, frag_c[i][j][1][2], frag_c[i][j][1][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 1]);
+          int bias_a = bias_base + 4 * j;
+          int bias_b = bias_a + 32 * d_sh_stride;
+          write(wr + (4 * d_sh_stride) * 0 + 0, bias_a, frag_c[i][j][0][0], frag_c[i][j][0][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 0]);
+          write(wr + (4 * d_sh_stride) * 8 + 0, bias_b, frag_c[i][j][0][2], frag_c[i][j][0][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 0]);
+          write(wr + (4 * d_sh_stride) * 0 + 4, bias_a + 2, frag_c[i][j][1][0], frag_c[i][j][1][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 1]);
+          write(wr + (4 * d_sh_stride) * 8 + 4, bias_b + 2, frag_c[i][j][1][2], frag_c[i][j][1][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 1]);
         }
         d_sh_wr += 16 * (4 * d_sh_stride);
+        bias_base += 64 * d_sh_stride;
       }
     }
     __syncthreads();
 
+    // The column group is invariant across the strided row walk because
+    // `d_gl_wr_delta` is a whole number of rows.
+    const int d_bias_col = with_bias ? (d_gl_wr % d_gl_stride) * 8 : 0;
+
     #pragma unroll
     for (int i = 0; i < ceildiv(16 * thread_m_blocks, threads / (2 * thread_n_blocks)); i++) {
       if (d_gl_wr < d_gl_wr_end) {
-        D[d_gl_wr] = sh[d_sh_rd];
+        if (with_bias) {
+          // Eight adjacent output columns were staged as fp32 by `write`; add
+          // the bias here, where the column index is known, and round once.
+          const float4* staged = reinterpret_cast<const float4*>(sh);
+          float4 lo = staged[d_bias_rd];
+          int4 out;
+          float2 pair = make_float2(lo.x + bias[d_bias_col + 0], lo.y + bias[d_bias_col + 1]);
+          if (out_bf16) {
+            out.x = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.x = *reinterpret_cast<uint32_t*>(&h);
+          }
+          pair = make_float2(lo.z + bias[d_bias_col + 2], lo.w + bias[d_bias_col + 3]);
+          if (out_bf16) {
+            out.y = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.y = *reinterpret_cast<uint32_t*>(&h);
+          }
+          float4 hi = staged[d_bias_rd + d_sh_stride];
+          pair = make_float2(hi.x + bias[d_bias_col + 4], hi.y + bias[d_bias_col + 5]);
+          if (out_bf16) {
+            out.z = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.z = *reinterpret_cast<uint32_t*>(&h);
+          }
+          pair = make_float2(hi.z + bias[d_bias_col + 6], hi.w + bias[d_bias_col + 7]);
+          if (out_bf16) {
+            out.w = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.w = *reinterpret_cast<uint32_t*>(&h);
+          }
+          D[d_gl_wr] = out;
+          d_bias_rd += 2 * d_sh_rd_delta;
+        } else {
+          D[d_gl_wr] = sh[d_sh_rd];
+        }
         d_gl_wr += d_gl_wr_delta;
         d_sh_rd += d_sh_rd_delta;
       }
@@ -783,7 +888,9 @@ __global__ void Marlin(
       // For per-column scales, we only fetch them here in the final step before write-out
       if (last) {
         if (s1_sh_wr_pred) {
-          cp_async1(&sh_s1[s1_sh_wr], &s1[s1_gl_rd]);
+          // Store s1 as contiguous fp32 values; the old int4-stride layout
+          // hit each bank four times per warp.
+          cp_async1(reinterpret_cast<float*>(sh_s1) + s1_sh_wr, &s1[s1_gl_rd]);
         }
         if (s2_sh_wr_pred) {
           cp_async4(&sh_s2[s2_sh_wr], &s2[s2_gl_rd]);
@@ -795,10 +902,11 @@ __global__ void Marlin(
         cp_async_wait<0>();
         __syncthreads();
         if (threadIdx.x / 32 < thread_n_blocks / 4) {
+          const float* sh_s1_f = reinterpret_cast<const float*>(sh_s1);
           #pragma unroll
           for (int i = 0; i < thread_m_blocks; i++) {
-            frag_s1[i][0] = *reinterpret_cast<float*>(&sh_s1[16 * i + 2 * s1_sh_rd]);
-            frag_s1[i][1] = *reinterpret_cast<float*>(&sh_s1[16 * i + 2 * s1_sh_rd + 1]);
+            frag_s1[i][0] = sh_s1_f[16 * i + 2 * s1_sh_rd];
+            frag_s1[i][1] = sh_s1_f[16 * i + 2 * s1_sh_rd + 1];
           }
           reinterpret_cast<int4*>(&frag_s2)[0] = sh_s2[s2_sh_rd + 0];
           reinterpret_cast<int4*>(&frag_s2)[1] = sh_s2[s2_sh_rd + 1];
@@ -945,7 +1053,7 @@ thread_config_t determine_thread_config(int prob_m, int prob_n, int prob_k) {
            STAGES, GROUP_BLOCKS>                                                   \
         <<<blocks, NUM_THREADS, max_shared_mem, stream>>>(                         \
             A_ptr, B_ptr, C_ptr, D_ptr, s1_ptr, s2_ptr, s3_ptr,                    \
-            prob_m, prob_n, prob_k, locks);                                        \
+            prob_m, prob_n, prob_k, locks, bias_ptr, out_bf16);                    \
   }
 
 #define CALL_IF(N_BLOCKS, K_BLOCKS, NUM_THREADS)    \
@@ -967,10 +1075,12 @@ int qqq_cuda(
   const void* A,
   const void* B,
         void* C, // int32 reduce buffer
-        void* D, // half
+        void* D, // 16-bit output
   const void* s1,
   const void* s2,
   const void* s3,
+  const void* bias, // optional fp32 per-column bias, nullptr when absent
+  bool out_bf16, // write bf16 output instead of fp16
   int prob_m,
   int prob_n,
   int prob_k,
@@ -1025,6 +1135,7 @@ int qqq_cuda(
   const float* s1_ptr = (const float*) s1;
   const int4* s2_ptr = (const int4*) s2;
   const int4* s3_ptr = (const int4*) s3;
+  const float* bias_ptr = (const float*) bias;
 
   int* locks = (int*) workspace;
 
@@ -1073,28 +1184,141 @@ void qqq_gemm(
   int thread_k = -1,
   int thread_n = -1,
   int sms = -1,
-  int max_par = 8
+  int max_par = 8,
+  const std::optional<torch::Tensor>& bias = std::nullopt
 ) {
-  int prob_m = A.size(0);
-  int prob_n = C.size(1);
-  int prob_k = A.size(1);
-  int groupsize = (s3.numel() == 0) ? -1 : prob_k / s3.size(0);
-  if (groupsize != -1 && groupsize * s3.size(0) != prob_k)
-    AT_ERROR("k=", prob_k, " not compatible with ", s3.size(0), " groups.");
+  // ``qqq_cuda`` indexes A/B/C/D/scales through their data_ptr with no stride
+  // argument, so every operand must be densely packed, live on the same CUDA
+  // device, and match the problem geometry derived from A and B (#4740, #6824).
+  if (A.dim() != 2)
+    AT_ERROR("A must be 2-D, but got ", A.dim(), " dimensions.");
+  if (A.scalar_type() != torch::kChar)
+    AT_ERROR("A dtype must be int8, but got ", A.scalar_type(), ".");
+  if (!A.is_contiguous())
+    AT_ERROR("A must be contiguous; pack the quantized activation before the GEMM.");
+
+  const auto device = A.device();
+  const int prob_m = A.size(0);
+  const int prob_k = A.size(1);
+
+  if (B.dim() != 2)
+    AT_ERROR("B must be 2-D, but got ", B.dim(), " dimensions.");
+  if (B.scalar_type() != torch::kInt32)
+    AT_ERROR("B dtype must be int32, but got ", B.scalar_type(), ".");
+  if (!B.is_contiguous())
+    AT_ERROR("B must be contiguous.");
+  if (B.device() != device)
+    AT_ERROR("B must be on the same device as A.");
+  if (B.size(0) * 16 != prob_k)
+    AT_ERROR("B has ", B.size(0), " packed k-blocks, incompatible with k=", prob_k, ".");
+  if (B.size(1) % 2 != 0)
+    AT_ERROR("B second dimension must be even (2 * n), but got ", B.size(1), ".");
+  const int prob_n = B.size(1) / 2;
+
+  if (max_par <= 0)
+    AT_ERROR("max_par must be positive, but got ", max_par, ".");
+
+  if (C.dim() != 2)
+    AT_ERROR("C must be 2-D, but got ", C.dim(), " dimensions.");
+  if (C.scalar_type() != torch::kInt32)
+    AT_ERROR("C dtype must be int32, but got ", C.scalar_type(), ".");
+  if (!C.is_contiguous())
+    AT_ERROR("C must be contiguous.");
+  if (C.device() != device)
+    AT_ERROR("C must be on the same device as A.");
+  const int64_t min_c_rows = static_cast<int64_t>(max_par) * 64;
+  if (C.size(0) < min_c_rows || C.size(1) != prob_n)
+    AT_ERROR(
+      "C must have shape (>= ", min_c_rows, ", ", prob_n, "), but got (",
+      C.size(0), ", ", C.size(1), ")."
+    );
+
+  const auto d_dtype = D.scalar_type();
+  if (d_dtype != torch::kFloat16 && d_dtype != torch::kBFloat16)
+    AT_ERROR("D dtype must be float16 or bfloat16, but got ", d_dtype, ".");
+  if (!D.is_contiguous())
+    AT_ERROR("D must be contiguous.");
+  if (D.dim() != 2)
+    AT_ERROR("D must be 2-D, but got ", D.dim(), " dimensions.");
+  if (D.device() != device)
+    AT_ERROR("D must be on the same device as A.");
+  if (D.size(0) != prob_m || D.size(1) != prob_n)
+    AT_ERROR(
+      "D must have shape (", prob_m, ", ", prob_n, "), but got (",
+      D.size(0), ", ", D.size(1), ")."
+    );
+
+  if (s1.dtype() != torch::kFloat32)
+    AT_ERROR("s1 dtype must be float32, but got ", s1.dtype(), ".");
+  if (!s1.is_contiguous())
+    AT_ERROR("s1 must be contiguous.");
+  if (s1.device() != device)
+    AT_ERROR("s1 must be on the same device as A.");
+  if (s1.numel() != prob_m)
+    AT_ERROR("s1 must have ", prob_m, " elements, but got ", s1.numel(), ".");
+
+  if (s2.dtype() != torch::kFloat32)
+    AT_ERROR("s2 dtype must be float32, but got ", s2.dtype(), ".");
+  if (!s2.is_contiguous())
+    AT_ERROR("s2 must be contiguous.");
+  if (s2.device() != device)
+    AT_ERROR("s2 must be on the same device as A.");
+  if (s2.numel() != prob_n)
+    AT_ERROR("s2 must have ", prob_n, " elements, but got ", s2.numel(), ".");
+
+  if (s3.dtype() != torch::kFloat16)
+    AT_ERROR("s3 dtype must be float16, but got ", s3.dtype(), ".");
+  int groupsize = -1;
+  const void* s3_ptr = nullptr;
+  if (s3.numel() != 0) {
+    if (s3.dim() != 2)
+      AT_ERROR("s3 must be 2-D when non-empty, but got ", s3.dim(), " dimensions.");
+    if (!s3.is_contiguous())
+      AT_ERROR("s3 must be contiguous.");
+    if (s3.device() != device)
+      AT_ERROR("s3 must be on the same device as A.");
+    if (s3.size(1) != prob_n)
+      AT_ERROR("s3 second dimension must be ", prob_n, ", but got ", s3.size(1), ".");
+    // The grouped kernel is instantiated only for eight 16-row blocks.
+    constexpr int grouped_k = 128;
+    if (prob_k % grouped_k != 0 || s3.size(0) != prob_k / grouped_k)
+      AT_ERROR("s3 must have one scale row per 128 input features, but got ",
+               s3.size(0), " rows for k=", prob_k, ".");
+    groupsize = grouped_k;
+    s3_ptr = s3.data_ptr();
+  }
+
   // `workspace` is the zeroed `locks` array: one int32 per output tile of
   // `min_thread_n` (= 64) columns, for each of the `max_par` parallel problems
   // (see `locks[slice_col]` and the `locks += n_tiles` advance in `qqq_cuda`).
   // A 64-column problem selects the `thread_n = 64` config, so `n / 128` is
   // neither the minimum nor a safe bound.
-  int workspace_required = ceildiv(prob_n, min_thread_n) * max_par;
+  if (workspace.scalar_type() != torch::kInt32)
+    AT_ERROR("workspace dtype must be int32, but got ", workspace.scalar_type(), ".");
+  if (!workspace.is_contiguous())
+    AT_ERROR("workspace must be contiguous.");
+  if (workspace.device() != device)
+    AT_ERROR("workspace must be on the same device as A.");
+  const int64_t workspace_required =
+    static_cast<int64_t>(ceildiv(prob_n, min_thread_n)) * static_cast<int64_t>(max_par);
   if (workspace.numel() < workspace_required)
     AT_ERROR("workspace must be of size at least ", workspace_required, ".");
-  if (s1.dtype() != torch::kFloat32)
-     AT_ERROR("s1 dtype must be float32, but got ", s1.dtype(), ".");
-  if (s2.dtype() != torch::kFloat32)
-     AT_ERROR("s2 dtype must be float32, but got ", s2.dtype(), ".");
-  if (s3.dtype() != torch::kFloat16)
-     AT_ERROR("s3 dtype must be float16, but got ", s3.dtype(), ".");
+
+  // The bias is added to the fp32 accumulator before the single output cast,
+  // so it is staged in fp32 and in output-column order (#5725).
+  const void* bias_ptr = nullptr;
+  if (bias.has_value()) {
+    const torch::Tensor& bias_tensor = bias.value();
+    if (bias_tensor.scalar_type() != torch::kFloat32)
+      AT_ERROR("bias dtype must be float32, but got ", bias_tensor.scalar_type(), ".");
+    if (bias_tensor.numel() != prob_n)
+      AT_ERROR("bias must have ", prob_n, " elements, but got ", bias_tensor.numel(), ".");
+    if (!bias_tensor.is_contiguous())
+      AT_ERROR("bias must be contiguous.");
+    if (bias_tensor.device() != device)
+      AT_ERROR("bias must be on the same device as A.");
+    bias_ptr = bias_tensor.data_ptr();
+  }
   int dev = A.get_device();
   int err = qqq_cuda(
     A.data_ptr(),
@@ -1103,7 +1327,9 @@ void qqq_gemm(
     D.data_ptr(),
     s1.data_ptr(),
     s2.data_ptr(),
-    s3.data_ptr(),
+    s3_ptr,
+    bias_ptr,
+    d_dtype == torch::kBFloat16,
     prob_m, prob_n, prob_k,
     workspace.data_ptr(),
     groupsize,

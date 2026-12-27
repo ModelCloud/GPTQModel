@@ -1,0 +1,56 @@
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# Copyright 2025 Deepseek AI and The HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+from huggingface_hub.dataclasses import strict
+
+from ...configuration import ModelingConfig
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
+
+
+@auto_docstring(checkpoint="deepseek-community/deepseek-vl-1.3b-chat")
+@strict
+class DeepseekVLConfig(ModelingConfig):
+    r"""
+    Example:
+
+    ```python
+    >>> from transformers import DeepseekVLConfig, DeepseekVLModel
+
+    >>> # Initializing a DeepseekVL deepseek-community/deepseek-vl-1.3b-chat style configuration
+    >>> configuration = DeepseekVLConfig()
+
+    >>> # Initializing a model (with random weights) from the deepseek-community/deepseek-vl-1.3b-chat style configuration
+    >>> model = DeepseekVLModel(configuration)
+
+    >>> # Accessing the model configuration
+    >>> configuration = model.config
+    ```"""
+
+    model_type = "deepseek_vl"
+    sub_configs_defaults = {
+        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
+    }
+
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
+    image_token_id: int = 100015
+    tie_word_embeddings: bool = True
+
+
+__all__ = ["DeepseekVLConfig"]

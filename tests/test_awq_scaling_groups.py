@@ -3,8 +3,8 @@
 
 """AWQ scaling groups must be output-preserving for every registered family.
 
-Each case builds a tiny Hugging Face model, asks the definition for its scaling
-groups, folds a random scale with the library's own ``apply_scale``, and checks
+Each case builds a tiny model through its local loader, captures actual decoder
+inputs and asks the definition for its scaling groups, folds a random scale with the library's own ``apply_scale``, and checks
 that the full-model logits are unchanged. A group that crosses a residual add,
 a parallel branch, a non-homogeneous activation, or a second consumer of the
 same norm shows up here as a large relative change even though the folded group
@@ -13,16 +13,26 @@ still reproduces its own consumer.
 
 import dataclasses
 import importlib
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import torch
+from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.quantization.awq.fold_rules import (
+    FALLBACK,
+    check_replay,
+    gain_width,
+    reads_width,
+    source_width,
+    weight_reads,
+)
 from gptqmodel.quantization.awq.quantize.scale import apply_scale, is_foldable_source
 from gptqmodel.quantization.awq.utils.module import get_op_name
 
@@ -31,6 +41,12 @@ from gptqmodel.quantization.awq.utils.module import get_op_name
 # module and class are resolved from MODEL_MAP, so adding a model type here
 # automatically tracks its registered definition.
 FAMILY_MODEL_TYPES = [
+    "agnes",
+    "exaone",
+    "grinmoe",
+    "hymba",
+    "internlm2",
+    "internvl_chat",
     # Dense decoder families.
     "llama",
     "mistral",
@@ -64,6 +80,9 @@ FAMILY_MODEL_TYPES = [
     "falcon_mamba",
     "gemma4_text",
     "hrm_text",
+    # Issue #5371: the attention input norm also feeds the sigmoid gate and
+    # must not be folded into `o_proj`.
+    "lfm3",
     # Issue #4121 items 7-10: trees that folded across a nonlinearity or a
     # residual. `olmo_hybrid` alternates pre-norm linear-attention layers with
     # post-norm full-attention layers, so one static tree cannot describe both.
@@ -71,9 +90,7 @@ FAMILY_MODEL_TYPES = [
     "gemma4",
     "gemma4_unified",
     "nemotron_h",
-    # Remote-code families from issue #4093 items 1-2. Their definitions live in
-    # the checkpoint's own code, so the tiny config is derived from the local
-    # checkpoint config.json instead of `AutoConfig.for_model`.
+    # Package-owned ports from issue #4093 items 1-2.
     "instella",
     "k2_horizon",
     # Issue #4121 item 7: PanGu's top-query layer reads `custom_query` instead
@@ -90,6 +107,7 @@ FAMILY_MODEL_TYPES = [
     "minimax",
     "minimax_m2",
     "deepseek_v2",
+    "lfm2_moe",
     "qwen2_moe",
     "qwen3_moe",
     "mixtral",
@@ -99,6 +117,21 @@ FAMILIES = {
     model_type: (MODEL_MAP[model_type].__module__, MODEL_MAP[model_type].__name__, model_type)
     for model_type in FAMILY_MODEL_TYPES
 }
+
+
+@pytest.fixture(autouse=True)
+def _pin_eager_torch_ssm_kernels():
+    """Run this module's CPU forwards on the Torch SSM/DeltaNet reference.
+
+    ``transformers`` binds ``causal_conv1d``/``mamba_ssm``/``fla`` at import time
+    when the distribution is installed, and those implementations are CUDA-only.
+    The invariants here feed CPU tensors, so pin the reference kept on
+    ``__wrapped__`` (upstream precedent #5537) instead of failing on the device.
+    """
+
+    with eager_torch_ssm_kernels():
+        yield
+
 
 _BASE_CONFIG = {
     "vocab_size": 128,
@@ -114,33 +147,6 @@ _BASE_CONFIG = {
     "bos_token_id": 0,
 }
 
-# Architectures that only exist in a checkpoint's remote code. The values are
-# the fixtures used to build the tiny model; the invariant is skipped with a
-# precise reason when a fixture is absent.
-REMOTE_CODE_MODEL_PATHS = {
-    "instella": "/monster/data/model/Instella-3B-Instruct",
-    "k2_horizon": "/monster/data/model/K2-Horizon-0.9B",
-    "gpt_pangu": "/monster/data/model/pangu_alpha_2_6B",
-}
-
-# Remote-code configs whose decoder fields are not named like `_BASE_CONFIG`'s.
-# PanGu spells the layer/head counts `num_layers` / `num_heads`.
-REMOTE_CODE_MODEL_OVERRIDES = {
-    "gpt_pangu": {
-        "vocab_size": 128,
-        "hidden_size": 64,
-        "intermediate_size": 256,
-        "num_layers": 2,
-        "num_heads": 4,
-        "max_position_embeddings": 64,
-        "layer_norm_epsilon": 1e-5,
-        "activation_function": "gelu",
-        "bos_token_id": 1,
-        "eos_token_id": 2,
-        "pad_token_id": 0,
-    },
-}
-
 # Composite (text + vision) configs keep the decoder under `text_config`; the
 # generic builder would only shrink the unused top-level fields.
 COMPOSITE_TEXT_CONFIG_FAMILIES = {"gemma4", "gemma4_unified"}
@@ -153,8 +159,42 @@ def _field_names(config):
 
 
 def _tiny_config(model_type):
-    if model_type in REMOTE_CODE_MODEL_PATHS:
-        return _tiny_remote_config(model_type)
+    if model_type in {"exaone", "grinmoe", "hymba", "instella", "internlm2", "internvl_chat"}:
+        return importlib.import_module(f"tests.test_{model_type}_local_port").tiny_config()
+    if model_type == "k2_horizon":
+        from tests.test_k2_horizon_local_port import variant_config
+
+        return variant_config("yarn")
+    if model_type == "agnes":
+        # The CPU decoder invariant must not import the image/video test suite:
+        # that suite requires torchvision, which is optional for text execution.
+        from gptqmodel.models.ports.agnes.configuration_agnes import (
+            AgnesConfig,
+            AgnesTextConfig,
+            AgnesVisionConfig,
+        )
+
+        return AgnesConfig(
+            text_config=AgnesTextConfig(
+                vocab_size=64, hidden_size=16, num_hidden_layers=2, intermediate_size=32,
+                parallel_ffn_intermediate_size=12, num_attention_heads=2, num_key_value_heads=1,
+                head_dim=8, linear_num_key_heads=1, linear_num_value_heads=2,
+                linear_key_head_dim=4, linear_value_head_dim=4, linear_conv_kernel_dim=3,
+                layer_types=["agnes_delta_attention", "agnes_global_attention"],
+                rope_parameters={"rope_type": "default", "rope_theta": 10000.0,
+                                 "partial_rotary_factor": 1.0, "mrope_section": [2, 1, 1]},
+                pad_token_id=0, eos_token_id=None,
+            ),
+            vision_config=AgnesVisionConfig(
+                depth=1, hidden_size=16, intermediate_size=24, num_heads=2, out_hidden_size=16,
+                patch_size=2, temporal_patch_size=1, spatial_merge_size=2, num_position_embeddings=16,
+            ),
+            image_token_id=60, video_token_id=61, vision_start_token_id=62, vision_end_token_id=63,
+        )
+    if model_type == "gpt_pangu":
+        from tests.test_pangu_alpha_local_port import tiny_config
+
+        return tiny_config()
     if model_type in COMPOSITE_TEXT_CONFIG_FAMILIES:
         return _tiny_composite_config(model_type)
     base = AutoConfig.for_model(model_type)
@@ -164,6 +204,14 @@ def _tiny_config(model_type):
         # These families keep the first two decoder layers dense, so a third
         # layer is required to exercise the routed + shared expert group.
         kwargs["num_hidden_layers"] = 3
+    if model_type == "lfm2_moe" and "layer_types" in fields:
+        # LFM2-MoE has no default `layer_types`; without one the decoder layer
+        # indexes `None`. Exercise the short-convolution and attention mixers.
+        kwargs["layer_types"] = ["conv", "full_attention"]
+        kwargs["num_dense_layers"] = 1
+    if model_type == "lfm3" and "layer_types" in fields:
+        # LFM3's default two-layer layout is conv-only; exercise both mixers.
+        kwargs["layer_types"] = ["conv", "full_attention"]
     for key in ("head_dim", "rotary_dim"):
         if key in fields:
             kwargs[key] = 8
@@ -214,44 +262,6 @@ def _tiny_config(model_type):
                 raise
 
 
-def _tiny_remote_config(model_type):
-    """Build a tiny config from a checkpoint whose architecture is remote code."""
-
-    model_path = Path(REMOTE_CODE_MODEL_PATHS[model_type])
-    if not model_path.is_dir():
-        pytest.skip(f"local {model_type} fixture is unavailable: {model_path}")
-
-    config = AutoConfig.from_pretrained(
-        model_path,
-        trust_remote_code=True,
-        local_files_only=True,
-    )
-    for key, value in _BASE_CONFIG.items():
-        if hasattr(config, key):
-            setattr(config, key, value)
-    for key, value in REMOTE_CODE_MODEL_OVERRIDES.get(model_type, {}).items():
-        setattr(config, key, value)
-    # K2's attention width is `num_attention_heads * head_dim`, which is wider
-    # than `hidden_size` (2048 vs 1536 on the 0.9B checkpoint). Mirror that so
-    # `o_proj` does not accidentally match the norm width and merge with it.
-    tiny_head_dim = 16 if model_type == "k2_horizon" else 8
-    for key in ("head_dim", "rotary_dim", "rope_head_dim"):
-        if hasattr(config, key):
-            setattr(config, key, tiny_head_dim)
-    # Per-layer lists must describe the tiny layer count, not the checkpoint's.
-    if hasattr(config, "num_key_value_heads_per_layer"):
-        config.num_key_value_heads_per_layer = [4] * config.num_hidden_layers
-    if hasattr(config, "mlp_only_layers"):
-        config.mlp_only_layers = list(range(config.num_hidden_layers))
-    config._attn_implementation = "eager"
-    # The invariant compares logits before/after a fold; a bf16 tiny model
-    # would report the dtype's own rounding (~8e-3) instead of fold error.
-    for dtype_attr in ("dtype", "torch_dtype"):
-        if hasattr(config, dtype_attr):
-            setattr(config, dtype_attr, torch.float32)
-    return config
-
-
 def _tiny_composite_config(model_type):
     """Tiny decoder for a composite (text + vision) checkpoint config.
 
@@ -267,6 +277,13 @@ def _tiny_composite_config(model_type):
         if hasattr(text, key):
             setattr(text, key, value)
     text.vocab_size = _BASE_CONFIG["vocab_size"]
+    if text.layer_types:
+        text.layer_types = [*text.layer_types[: text.num_hidden_layers - 1], "full_attention"]
+        text.per_layer_config = {
+            index: {"head_dim": 8}
+            for index, kind in enumerate(text.layer_types)
+            if kind == "full_attention"
+        }
     for key, value in (
         ("vocab_size_per_layer_input", _BASE_CONFIG["vocab_size"]),
         ("hidden_size_per_layer_input", _BASE_CONFIG["hidden_size"]),
@@ -291,11 +308,12 @@ def _in_features(module):
 
 
 def _vocab_size(config) -> int:
-    """Vocabulary size of the decoder, which composite configs keep in `text_config`."""
+    """Resolve native and legacy-wrapper decoder vocabularies."""
 
-    text_config = getattr(config, "text_config", None)
-    if text_config is not None and hasattr(text_config, "vocab_size"):
-        return int(text_config.vocab_size)
+    for name in ("text_config", "llm_config"):
+        text_config = getattr(config, name, None)
+        if text_config is not None and hasattr(text_config, "vocab_size"):
+            return int(text_config.vocab_size)
     return int(config.vocab_size)
 
 
@@ -335,12 +353,36 @@ def _features(layer, plan):
     return features
 
 
-def _tiny_model(model_type):
+def _observed_features(hf_model, layer, plan, ids):
+    """Collect the real projection and MoE-root inputs used by AWQ planning."""
+    features = {}
+    roots = {spec.template for spec in plan.moe_roots()}
+
+    def record(name):
+        def capture(_module, args, kwargs):
+            value = args[0] if args else kwargs.get("hidden_states")
+            if torch.is_tensor(value):
+                features[name] = value.detach()
+        return capture
+
+    with ExitStack() as hooks:
+        for name, module in layer.named_modules():
+            spec = plan.find(name)
+            if name in roots or (spec is not None and spec.quantize):
+                hooks.callback(module.register_forward_pre_hook(record(name), with_kwargs=True).remove)
+        with torch.no_grad():
+            hf_model(input_ids=ids, use_cache=False)
+    return features
+
+
+def _tiny_model(model_type, config=None):
     qmodel_cls = MODEL_MAP[model_type]
+    config = _tiny_config(model_type) if config is None else config
     torch.manual_seed(0)
-    hf_model = AutoModelForCausalLM.from_config(
-        _tiny_config(model_type), trust_remote_code=True
-    ).eval()
+    with TemporaryDirectory() as directory:
+        config.to_json_file(Path(directory) / "config.json")
+        config = qmodel_cls.loader.load_config(directory)
+    hf_model = qmodel_cls.loader.build(config).eval()
     try:
         from gptqmodel.models.loader import _convert_model_with_defuser
 
@@ -396,21 +438,23 @@ def _worst_relative_change(hf_model, ids, layer, groups):
         consumers = node.get("_scale_consumers") or []
         consumer_map = {prev_name: consumers} if consumers else None
         with torch.no_grad():
-            before = hf_model(ids).logits.clone()
+            before = hf_model(input_ids=ids, use_cache=False).logits.clone()
         apply_scale(layer, [(prev_name, layer_names, scales, None)], consumer_map=consumer_map)
         with torch.no_grad():
-            after = hf_model(ids).logits
+            after = hf_model(input_ids=ids, use_cache=False).logits
         worst = max(worst, float((after - before).norm() / before.norm()))
         apply_scale(layer, [(prev_name, layer_names, 1.0 / scales, None)], consumer_map=consumer_map)
     return worst
 
 
 # Families whose decoder layer has no foldable AWQ group and is quantized plainly.
-PLAIN_QUANTIZATION_FAMILIES = {"codegen", "gpt2", "minimax"}
+PLAIN_QUANTIZATION_FAMILIES = {
+    "codegen", "gpt2",
+}
 
-# Issue #4039 families that can be instantiated as a tiny ``AutoModelForCausalLM``.
-# ``exaone4_5`` and ``muse_glimmer`` are vision-language wrappers with no
-# ``AutoModelForCausalLM`` entry point; their flags are pinned statically by
+# Issue #4039 families that can be built as a tiny model through the definition
+# loader. ``exaone4_5`` and ``muse_glimmer`` are vision-language wrappers with no
+# tiny CausalLM build path; their flags are pinned statically by
 # ``test_declared_non_source_flags_are_present`` (plus ``exaone4``, which shares
 # the Exaone 4 decoder tree, for the numeric invariant),
 # and ``deepseek_v3``/``deepseek_v32`` fail to build a tiny config in this
@@ -458,14 +502,14 @@ def test_parallel_norm_group_cannot_score_only_attention(family):
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
     node = next(node for node in nodes if node["prev_op"] is layer.input_layernorm)
     names = [get_op_name(layer, target) for target in node["layers"]]
-    assert "self_attn.q_proj" in names
-    assert "mlp.gate_proj" in names
+    assert "self_attn.q" in names
+    assert "mlp.gate" in names
     assert node["module2inspect"] is layer.self_attn
-    with pytest.raises(_AWQScaleGroupError, match="mlp.gate_proj"):
-        AWQProcessor._validate_scale_group(
-            layer, node["prev_op"], node["layers"], node["inp"],
-            node["module2inspect"], node.get("_scale_consumers"),
-        )
+    verdict, _ = check_replay(
+        layer, node["prev_op"], node["layers"], node["inp"],
+        node["module2inspect"], node.get("_scale_consumers"),
+    )
+    assert verdict.kind == FALLBACK and "mlp.gate" in verdict.reason
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
@@ -476,7 +520,7 @@ def test_scaling_groups_preserve_decoder_layer_output(family):
     worst = 0.0
     saw_group = False
     for layer in layers:
-        features = _features(layer, plan)
+        features = _observed_features(hf_model, layer, plan, ids)
         nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
         groups = _foldable_groups(layer, nodes)
         if not groups:
@@ -485,7 +529,7 @@ def test_scaling_groups_preserve_decoder_layer_output(family):
         worst = max(worst, _worst_relative_change(hf_model, ids, layer, groups))
 
     if family in PLAIN_QUANTIZATION_FAMILIES:
-        assert worst < 1e-5, f"{family}: AWQ scaling changed the layer output by {worst:.3e}"
+        assert not saw_group, f"{family}: expected plain quantization"
         return
     assert saw_group, f"{family}: no AWQ scaling groups were built"
     assert worst < 1e-5, f"{family}: AWQ scaling changed the layer output by {worst:.3e}"
@@ -499,7 +543,6 @@ MOE_SHARED_FAMILIES = [
     "hy_v3",
     "solar_open",
     "deepseek_v2",
-    "deepseek_v4",
     "qwen2_moe",
 ]
 
@@ -528,33 +571,36 @@ def test_routed_and_shared_experts_share_one_group(family):
         ("olmo2", ["post_attention_layernorm"]),
         ("olmo3", ["post_attention_layernorm"]),
         ("exaone4", ["post_attention_layernorm"]),
-        ("phi", ["input_layernorm", "self_attn.dense", "mlp.fc1"]),
-        ("gptj", ["ln_1", "attn.out_proj", "mlp.fc_in"]),
-        ("starcoder2", ["mlp.c_fc"]),
-        ("apertus", ["mlp.up_proj"]),
-        ("mpt", ["ffn.up_proj"]),
+        ("phi", ["input_layernorm", "self_attn.out", "mlp.up"]),
+        ("gptj", ["input_layernorm", "self_attn.out", "mlp.fc_in"]),
+        ("starcoder2", ["mlp.up"]),
+        ("apertus", ["mlp.up"]),
+        ("mpt", ["mlp.up"]),
         ("opt350", ["self_attn_layer_norm"]),
-        ("gpt_neox", ["mlp.dense_h_to_4h"]),
-        ("gpt_neo", ["mlp.c_fc"]),
-        ("gpt_bigcode", ["mlp.c_fc"]),
-        ("bloom", ["mlp.dense_h_to_4h"]),
-        ("gpt_oss", ["mlp.experts.0.up_proj"]),
-        ("afmoe", ["self_attn.gate_proj"]),
-        ("muse_glimmer", ["self_attn.gate_proj"]),
-        ("hrm_text", ["self_attn.gate_proj"]),
-        ("gemma4_text", ["self_attn.v_proj"]),
+        ("gpt_neox", ["mlp.up"]),
+        ("gpt_neo", ["mlp.up"]),
+        ("gpt_bigcode", ["mlp.up"]),
+        ("bloom", ["mlp.up"]),
+        ("gpt_oss", ["mlp.experts.0.up"]),
+        ("afmoe", ["self_attn.gate"]),
+        ("muse_glimmer", ["self_attn.gate"]),
+        ("hrm_text", ["self_attn.gate"]),
+        ("gemma4_text", ["self_attn.v"]),
         # Issue #4121 items 7-10: the composite/unified Gemma 4 trees did not
         # copy the text tree's declarations, and PanGu/NemotronH folded across a
-        # nonlinearity. `olmo_hybrid` is absent on purpose: its
+        # nonlinearity. Both families now use the generic planner for their
+        # remaining neutral folds; the `:nosrc` flags keep the non-homogeneous
+        # activation projections out of the source set. `olmo_hybrid` is absent
+        # on purpose: its
         # `post_attention_layernorm` is a valid source on linear-attention
         # layers, so only the per-layer fold invariant can pin it.
         # Issue #4355: the routed and shared expert MLPs are the same `relu2`
-        # network as `mixer.up_proj`, so neither may be a fold source.
-        ("gemma4", ["self_attn.v_proj", "post_feedforward_layernorm", "post_per_layer_input_norm"]),
-        ("gemma4_unified", ["self_attn.v_proj", "post_feedforward_layernorm"]),
-        ("gpt_pangu", ["mlp.c_fc"]),
-        ("nemotron_h", ["mixer.up_proj", "mixer.shared_experts.up_proj", "mixer.experts.0.up_proj"]),
-        ("falcon", ["mlp.dense_h_to_4h"]),
+        # network as `mixer.up`, so neither may be a fold source.
+        ("gemma4", ["self_attn.v", "post_feedforward_layernorm", "post_per_layer_input_norm"]),
+        ("gemma4_unified", ["self_attn.v", "post_feedforward_layernorm"]),
+        ("gpt_pangu", ["mlp.up"]),
+        ("nemotron_h", ["mixer.up", "mixer.shared_experts.up", "mixer.experts.0.up"]),
+        ("falcon", ["mlp.up"]),
         ("falcon_h1", ["mamba.in_proj"]),
     ],
 )
@@ -563,6 +609,16 @@ def test_declared_non_sources_never_become_prev_ops(family, forbidden):
         pytest.skip(f"{family} is not exercised as a buildable CausalLM family")
     _, qmodel, layers, tree = _tiny_model(family)
     plan = ModulePlan.from_tree(tree)
+    declared = {
+        name
+        for layer in layers
+        for name, _ in layer.named_modules()
+        if name
+    }
+    missing = set(forbidden) - declared
+    assert not missing, (
+        f"{family}: forbidden leaves are not in the canonical layer tree: {sorted(missing)}"
+    )
     used = set()
     for layer in layers:
         nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
@@ -571,6 +627,132 @@ def test_declared_non_sources_never_become_prev_ops(family, forbidden):
             if prev_op is not None:
                 used.add(get_op_name(layer, prev_op))
     assert not (used & set(forbidden)), f"{family}: folded a scale into {used & set(forbidden)}"
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_excluded_projection_is_never_a_fold_source(family):
+    """A `:!`/`:?` projection cannot absorb a scale: nothing compensates it (#4651).
+
+    Folding into an excluded module divides its output rows and multiplies the
+    consumer's input columns, but the plan keeps the source in the checkpoint
+    dtype and no later step multiplies it back. Jamba's
+    `['mamba.in_proj', 'mamba.conv1d:!', 'mamba.dt_proj:!']` made the excluded
+    `mamba.dt_proj` the source for `mamba.x_proj` (width 64 -> 34), silently
+    rescaling the discretization projection. A gain norm is still a valid
+    source; a projection is only valid when the plan quantizes it.
+    """
+
+    _, qmodel, layers, tree = _tiny_model(family)
+    plan = ModulePlan.from_tree(tree)
+    checked = 0
+    saw_nodes = False
+    for layer in layers:
+        nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
+        saw_nodes = saw_nodes or bool(nodes)
+        for node in nodes:
+            prev_op = node.get("prev_op")
+            weight = getattr(prev_op, "weight", None)
+            if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+                continue
+            checked += 1
+            name = get_op_name(layer, prev_op)
+            spec = plan.find(name)
+            assert spec is not None, (family, name)
+            assert spec.quantize, (
+                f"{family}: scaling group folded a scale into excluded `{name}`; "
+                f"layers={[get_op_name(layer, m) for m in node['layers']]}"
+            )
+    if family in PLAIN_QUANTIZATION_FAMILIES:
+        assert not saw_nodes, f"{family}: expected plain quantization"
+        return
+    assert saw_nodes, f"{family}: no AWQ scaling groups were built"
+    # `falcon_mamba` declares every projection `:nosrc`, so it has no Linear
+    # source at all and is quantized plainly. Apertus and LFM3 text fold
+    # only through input norms for the tested layouts. Falcon, Bloom,
+    # GPT-BigCode, GPT-NeoX and MPT plan from their fold declarations now;
+    # their only former Linear source was a width-dropped fused-QKV guess.
+    assert checked or family in {
+        "falcon_mamba", "apertus", "lfm3", "falcon", "bloom", "gpt_bigcode", "gpt_neox", "mpt",
+    }, family
+
+
+# Jamba's decoder is attention-interleaved, so the default cache cannot be used
+# either (`get_seq_length` rejects a cache that holds only linear-attention
+# layers). The module-level kernel pin covers the CUDA-only mixer kernels.
+@pytest.fixture()
+def jamba_torch_mixer():
+    """Build a tiny Jamba whose mixer runs the eager Torch Mamba-2 reference."""
+
+    hf_model, qmodel, layers, tree = _tiny_model("jamba")
+    hf_model.config.use_cache = False
+    return hf_model, qmodel, layers, tree
+
+
+def test_jamba_never_folds_x_proj_scale_into_excluded_dt_proj(jamba_torch_mixer):
+    """Issue #4651: the fold must land on `in_proj`, never on excluded `dt_proj`."""
+
+    hf_model, qmodel, layers, tree = jamba_torch_mixer
+    plan = ModulePlan.from_tree(tree)
+    layer = layers[0]
+    nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
+    groups = _foldable_groups(layer, nodes)
+    by_source = {get_op_name(layer, node["prev_op"]): node for node in groups}
+
+    assert "mamba.dt_proj" not in by_source, "jamba: excluded `mamba.dt_proj` is still a fold source"
+    # `x_proj` reads `silu(conv1d(in_proj(x)))`: neither `in_proj`, the excluded
+    # `dt_proj`, nor the excluded `conv1d` produces its input. It must be
+    # quantized without a fold instead of borrowing a width-compatible source.
+    for node in nodes:
+        assert get_op_name(layer, node["prev_op"]) != "mamba.dt_proj"
+        assert "mamba.x_proj" not in [get_op_name(layer, module) for module in node["layers"]]
+
+    ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))
+    with torch.no_grad():
+        before = hf_model(ids).logits.clone()
+    dt_proj_before = layer.mamba.dt_proj.weight.detach().clone()
+    conv1d_before = layer.mamba.conv1d.weight.detach().clone()
+    x_proj_before = layer.mamba.x_proj.weight.detach().clone()
+    for node in groups:
+        source = get_op_name(layer, node["prev_op"])
+        targets = [get_op_name(layer, module) for module in node["layers"]]
+        width = (
+            node["prev_op"].out_features
+            if isinstance(node["prev_op"], nn.Linear)
+            else node["prev_op"].weight.numel()
+        )
+        scales = torch.linspace(0.55, 1.45, width)
+        apply_scale(layer, [(source, targets, scales, None)])
+        try:
+            with torch.no_grad():
+                after = hf_model(input_ids=ids).logits
+            relative = float((after - before).norm() / before.norm())
+            assert relative < 1e-5, f"jamba: folding {source} -> {targets} changed the logits by {relative:.3e}"
+            assert torch.equal(layer.mamba.dt_proj.weight, dt_proj_before), (
+                f"jamba: the excluded `mamba.dt_proj` weight changed while folding {source}"
+            )
+            assert torch.equal(layer.mamba.conv1d.weight, conv1d_before)
+            assert torch.equal(layer.mamba.x_proj.weight, x_proj_before)
+        finally:
+            apply_scale(layer, [(source, targets, 1.0 / scales, None)])
+
+
+def test_jamba_awq_scaling_groups_preserve_decoder_layer_output(jamba_torch_mixer):
+    """Full tiny-model invariant for the hybrid SSM decoder (#4651)."""
+
+    hf_model, qmodel, layers, tree = jamba_torch_mixer
+    plan = ModulePlan.from_tree(tree)
+    ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))
+    worst = 0.0
+    saw_group = False
+    for layer in layers:
+        nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
+        groups = _foldable_groups(layer, nodes)
+        if not groups:
+            continue
+        saw_group = True
+        worst = max(worst, _worst_relative_change(hf_model, ids, layer, groups))
+    assert saw_group, "jamba: no AWQ scaling groups were built"
+    assert worst < 1e-5, f"jamba: AWQ scaling changed the model output by {worst:.3e}"
 
 
 def test_exaone4_5_marks_post_attention_norm_as_postnorm():
@@ -584,27 +766,27 @@ def test_exaone4_5_marks_post_attention_norm_as_postnorm():
 @pytest.mark.parametrize(
     "module_path,class_name,leaf",
     [
-        # Vision-language wrappers with no AutoModelForCausalLM entry point.
-        ("gptqmodel.models.definitions.muse_glimmer", "MuseGlimmerQModel", "self_attn.gate_proj"),
+        # Vision-language wrappers with no tiny CausalLM build path.
+        ("gptqmodel.models.definitions.muse_glimmer", "MuseGlimmerQModel", "self_attn.gate"),
         ("gptqmodel.models.definitions.exaone4", "Exaone4_5QModel", "post_attention_layernorm"),
         # Gated attention and non-homogeneous MLP activations.
-        ("gptqmodel.models.definitions.hrm_text", "HrmTextQModel", "self_attn.gate_proj"),
-        ("gptqmodel.models.definitions.afmoe", "AfMoeQModel", "self_attn.gate_proj"),
-        ("gptqmodel.models.definitions.gemma4", "Gemma4TextQModel", "self_attn.v_proj"),
-        ("gptqmodel.models.definitions.gpt_oss", "GPTOSSGPTQ", "mlp.experts.{expert_index}.up_proj"),
-        ("gptqmodel.models.definitions.gpt_neox", "GPTNeoXQModel", "mlp.dense_h_to_4h"),
-        ("gptqmodel.models.definitions.gpt_neo", "GptNeoQModel", "mlp.c_fc"),
-        ("gptqmodel.models.definitions.gpt_bigcode", "GptBigCodeQModel", "mlp.c_fc"),
-        ("gptqmodel.models.definitions.bloom", "BloomQModel", "mlp.dense_h_to_4h"),
-        ("gptqmodel.models.definitions.rw", "RwgQModel", "mlp.dense_h_to_4h"),
-        ("gptqmodel.models.definitions.rw", "FalconQModel", "mlp.dense_h_to_4h"),
+        ("gptqmodel.models.definitions.hrm_text", "HrmTextQModel", "self_attn.gate"),
+        ("gptqmodel.models.definitions.afmoe", "AfMoeQModel", "self_attn.gate"),
+        ("gptqmodel.models.definitions.gemma4", "Gemma4TextQModel", "self_attn.v"),
+        ("gptqmodel.models.definitions.gpt_oss", "GPTOSSGPTQ", "mlp.experts.{expert_index}.up"),
+        ("gptqmodel.models.definitions.gpt_neox", "GPTNeoXQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.gpt_neo", "GptNeoQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.gpt_bigcode", "GptBigCodeQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.bloom", "BloomQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.rw", "RwgQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.rw", "FalconQModel", "mlp.up"),
         ("gptqmodel.models.definitions.falcon_h1", "FalconH1QModel", "mamba.in_proj"),
         ("gptqmodel.models.definitions.minimax_m2", "MiniMaxQModel", "self_attn.output_gate"),
         ("gptqmodel.models.definitions.deepseek_v4", "DeepSeekV4QModel", "self_attn.o_b_proj"),
     ],
 )
 def test_declared_non_source_flags_are_present(module_path, class_name, leaf):
-    """Definitions that cannot build a tiny CausalLM still declare their non-sources."""
+    """Definitions declare their non-source leaves under their canonical names."""
 
     from gptqmodel.models.base import AWQ_NO_SCALE_SOURCE_FLAG, POST_NORM_FLAG
 
@@ -615,3 +797,41 @@ def test_declared_non_source_flags_are_present(module_path, class_name, leaf):
     assert spec is not None, f"{class_name}: `{leaf}` is not declared in the module tree"
     declared = {AWQ_NO_SCALE_SOURCE_FLAG, POST_NORM_FLAG.lstrip(":")} & set(spec.flags)
     assert declared, f"{class_name}: `{leaf}` must declare `:nosrc` or `:postnorm` (flags={spec.flags})"
+
+
+def test_planner_width_predicates_keep_their_weight_type_checks():
+    """The planner reads gains and router columns from ``nn.Parameter`` only;
+    ``source_width`` (fold legality) also accepts a plain tensor and Linear rows."""
+
+    tensor_gain, router, plain_router = nn.Module(), nn.Module(), nn.Module()
+    tensor_gain.weight = torch.ones(8)
+    router.weight = nn.Parameter(torch.ones(3, 8))
+    plain_router.weight = torch.ones(3, 8)
+    linear = nn.Linear(8, 4)
+    assert gain_width(nn.LayerNorm(8)) == 8
+    assert gain_width(tensor_gain) is None and source_width(tensor_gain) == 8
+    assert gain_width(linear) is None and source_width(linear) == 4
+    assert reads_width(router, 8) and weight_reads(router, 8) and not reads_width(router, 4)
+    assert not reads_width(plain_router, 8) and not weight_reads(plain_router, 8)
+    # A Linear consumer of a norm run is judged by `in_features`; a MoE-root
+    # child by its weight columns.
+    linear.in_features = 5
+    assert reads_width(linear, 5) and not weight_reads(linear, 5) and weight_reads(linear, 8)
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen2_moe"])
+def test_planner_node_kwargs_merge_their_feature_kwargs(family):
+    _, qmodel, layers, tree = _tiny_model(family)
+    layer = layers[0]
+    features = _features(layer, ModulePlan.from_tree(tree))
+    module_kwargs = {
+        "use_cache": False,
+        "position_ids": "layer",
+        "_awq_feature_kwargs": {name: {"position_ids": name} for name in features},
+    }
+    nodes = qmodel.awq_get_modules_for_scaling(layer, features, module_kwargs)
+    assert nodes
+    for node in nodes:
+        feature = node["_input_feature_name"]
+        expected = feature if feature in features else "layer"
+        assert node["kwargs"] == {"use_cache": False, "position_ids": expected}

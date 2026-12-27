@@ -7,14 +7,16 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple, Union
 
 import torch
-import transformers
-from accelerate.utils import has_offloaded_params
 from torch import nn
+
+from gptqmodel_torch.conv1d import Conv1D, is_conv1d
+from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ..quantization.rotation.hadamard_utils import apply_online_hadamard
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..weight_loader import has_offloaded_params
 
 
 log = setup_logger()
@@ -34,7 +36,6 @@ _HOOKED_LINEAR_RUNTIME_ATTRIBUTES = (
     "online_full_had",
     "online_partial_had",
     "had_dim",
-    "had_K",
     "K",
     "groups",
     "module_name",
@@ -84,6 +85,11 @@ def copy_hooked_linear_runtime(
     for name in _HOOKED_LINEAR_RUNTIME_ATTRIBUTES:
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
+    factor = getattr(source, "had_K", None)
+    if factor is not None:
+        if "had_K" not in target._buffers and hasattr(target, "had_K"):
+            del target.had_K
+        target.register_buffer("had_K", factor, persistent=False)
     if copy_registered_hooks:
         for name in _REGISTERED_HOOK_ATTRIBUTES:
             value = getattr(source, name, None)
@@ -199,7 +205,7 @@ def _materialize_if_meta_weight(module: nn.Module, *, input_device: torch.device
 
 
 # Models using conv1d: gpt2
-class HookedConv1D(transformers.Conv1D):
+class HookedConv1D(Conv1D):
     def __init__(self, nf: int, nx: int) -> None:
         torch.nn.Module.__init__(self)
         self.nf = nf
@@ -208,8 +214,8 @@ class HookedConv1D(transformers.Conv1D):
         self.forward_hook_last = False
 
     @staticmethod
-    def from_conv1d(m: transformers.Conv1D):
-        assert isinstance(m, transformers.Conv1D)
+    def from_conv1d(m: Conv1D):
+        assert is_conv1d(m)
         custom = HookedConv1D(m.nf, m.nx)
         custom.weight = m.weight
         custom.bias = m.bias
@@ -355,7 +361,7 @@ class HookedConv2d(torch.nn.Conv2d):
         return _restore_output_device(output, original_device)
 
 # Models using transformers.conv1d: gpt2
-class HookedTransformerConv1D(transformers.Conv1D):
+class HookedTransformerConv1D(Conv1D):
     def __init__(self, nf: int, nx: int) -> None:
         torch.nn.Module.__init__(self)
         self.nf = nf
@@ -364,7 +370,7 @@ class HookedTransformerConv1D(transformers.Conv1D):
         self.forward_hook_last = False
 
     @staticmethod
-    def from_conv1d(conv1d: transformers.Conv1D):
+    def from_conv1d(conv1d: Conv1D):
         custom = HookedConv1D(conv1d.nf, conv1d.nx)
         custom.weight = conv1d.weight
         custom.bias = conv1d.bias
@@ -421,7 +427,7 @@ class HookedLinear(torch.nn.Linear):
         )
         return copy_hooked_linear_runtime(
             linear,
-            custom_linear,
+            inherit_module_node(linear, custom_linear),
             copy_registered_hooks=False,
         )
 
@@ -457,6 +463,53 @@ class HookedLinear(torch.nn.Linear):
         return _restore_output_device(output, original_device)
 
 
+def restore_linear_from_hooked(module: "HookedLinear") -> torch.nn.Linear:
+    """Rebuild the plain float projection a cancelled run left wrapped.
+
+    ``HookedLinear.forward`` always runs in inference mode, so a layer caught
+    mid-finalization mixes inference-mode outputs with ordinary packed modules
+    and a default grad-mode forward raises "Inference tensors cannot be saved
+    for backward". Run-exit recovery returns such a layer to its original
+    float modules, sharing the same parameter storage (issue #5089).
+    """
+
+    restored = torch.nn.Linear.__new__(torch.nn.Linear)
+    torch.nn.Module.__init__(restored)
+    restored.in_features = module.in_features
+    restored.out_features = module.out_features
+    restored.weight = module.weight
+    restored.bias = module.bias
+    return inherit_module_node(module, restored)
+
+
+def unwrap_hooked_linears(module: torch.nn.Module) -> int:
+    """Replace every plain ``HookedLinear`` under ``module`` with a linear.
+
+    A hook-owning wrapper is skipped: packing-time kernels are never
+    ``HookedLinear``, so a wrapper that still holds a capture closure or a
+    registered PyTorch hook is left to its owner. Quantized kernels and
+    offloaded shells are not ``HookedLinear`` and are untouched. Run-exit
+    recovery uses this to return a cancelled run's float projections to
+    ordinary modules (issue #5089).
+    """
+
+    replaced = 0
+    for child_name, child in list(module.named_children()):
+        if isinstance(child, HookedLinear):
+            if getattr(child, "forward_hook", None) is not None:
+                continue
+            if getattr(child, "_w4a_replay_input_hook_active", False):
+                continue
+            weight = getattr(child, "weight", None)
+            if weight is not None and weight.device.type == "meta":
+                continue
+            setattr(module, child_name, restore_linear_from_hooked(child))
+            replaced += 1
+            continue
+        replaced += unwrap_hooked_linears(child)
+    return replaced
+
+
 def _replace_module(module, child, name, level: int = 0, debug: bool = False) -> bool:
     level_indent = "---" * level
     instance_type = type(child)
@@ -464,9 +517,17 @@ def _replace_module(module, child, name, level: int = 0, debug: bool = False) ->
         log.info(f"{level_indent} Hook: {instance_type.__name__}: {name}")
 
     # Replace nn.Linear with HookedLinear, except PhimoeTopKRouter which returns a tuple in forward()
-    if isinstance(child, torch.nn.Linear) and child.__class__.__name__ != "PhimoeTopKRouter":
+    # and packed-source linears. Those keep a kernel forward (JIT decode) for
+    # calibration/Hessian collection and only materialize a dense bf16 weight
+    # when a quantization processor asks for it; wrapping them in HookedLinear
+    # would decode the checkpoint up front.
+    if (
+        isinstance(child, torch.nn.Linear)
+        and child.__class__.__name__ != "PhimoeTopKRouter"
+        and not getattr(child, "_packed_source_linear", False)
+    ):
         setattr(module, name, HookedLinear.from_linear(child))
-    elif isinstance(child, transformers.Conv1D):
+    elif isinstance(child, Conv1D):
         setattr(module, name, HookedTransformerConv1D.from_conv1d(child))
     elif isinstance(child, nn.Conv1d):
         setattr(module, name, HookedConv1d.from_conv1d(child))
@@ -562,7 +623,7 @@ def replace_module_with_hooked_tree(module, tree: Union[List,Dict] = [], level: 
                             log.info(f"{level_indent} Hook: follow tree node: {name} -> nest into {name}")
                         replace_module_with_hooked_tree(child, tree=next_node[name],
                                                         level=level + 1, debug=debug)
-                    elif name.isdigit and "#" in next_node:
+                    elif name.isdigit() and "#" in next_node:
                         if debug:
                             log.info(f"{level_indent} Hook: follow tree node: {name} -> nest into {name}")
                         replace_module_with_hooked_tree(child, tree=next_node["#"],

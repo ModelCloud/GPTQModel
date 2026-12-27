@@ -1,0 +1,123 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Standalone TeleChat with fused per-head KV, dynamic rotary, and packed projections."""
+
+from functools import partial
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .falcon import _Transformer
+from .llama import (
+    _Attention,
+    _RMSNorm,
+    _StandaloneDecoder,
+    packed_group_size,
+    packed_linear,
+)
+from .llama_layers import GatedMLP
+from .model_config import telechat_config
+from .nn import rotary_cos_sin
+
+
+def telechat_rotary(positions, head_dim, theta, base_length, training_length, bf16):
+    length = (positions[..., -1:] + 1).clamp_min(training_length).double()
+    expansion = torch.exp2((length / base_length + 1).log2().ceil()).sub(1).clamp_min(1)
+    base = (theta * expansion.pow(head_dim / (head_dim - 2))).float()
+    power = torch.arange(0, head_dim, 2, device=positions.device).float() / head_dim
+    cos, sin = rotary_cos_sin(positions, base.pow(power).reciprocal().unsqueeze(-2), torch.float16)
+    amplitude = (1 + 0.1 * (length / training_length).log()).float().unsqueeze(-1)
+    dtype = torch.bfloat16 if bf16 else torch.float16
+    return tuple((table.float() * amplitude).half().to(dtype) for table in (cos, sin))
+
+
+class _TelechatAttention(_Attention):
+    output_projection_name = "out"
+
+    def __init__(self, cfg, index, head_dim, group):
+        nn.Module.__init__(self)
+        self.index, self.head_dim = index, head_dim
+        width = cfg["hidden_size"]
+        kv_heads = cfg["key_value_heads"]
+        self.repeats = cfg["attention_heads"] // kv_heads
+        self.scale = None
+        self.per_head_qk_norm = False
+        self.q = packed_linear(cfg, width, width, group, False)
+        self.fused_kv = packed_linear(cfg, width, 2 * kv_heads * head_dim, group, False)
+        self.out = packed_linear(cfg, width, width, group, True)
+
+    def project_qkv(self, hidden):
+        key, value = self.fused_kv(hidden).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
+        return self.q(hidden), key.flatten(-2), value.flatten(-2)
+
+    def position_qk(self, q, k, rotations):
+        rotated_q, rotated_k = super().position_qk(q, k, rotations)
+        return rotated_q.to(q.dtype), rotated_k.to(k.dtype)
+
+
+class _FeedForward(GatedMLP):
+    def forward(self, hidden):
+        return super().forward(hidden, F.silu)
+
+
+class _TelechatLayer(nn.Module):
+    def __init__(self, cfg, index, head_dim, group):
+        super().__init__()
+        width, eps = cfg["hidden_size"], cfg["layer_norm_epsilon"]
+        self.input_layernorm = _RMSNorm(width, eps)
+        self.post_attention_layernorm = _RMSNorm(width, eps)
+        self.self_attn = _TelechatAttention(cfg, index, head_dim, group)
+        self.mlp = _FeedForward(
+            width, cfg["ffn_hidden_size"], bias=False, down_bias=True, linear=partial(packed_linear, cfg, group_size=group)
+        )
+        self.post_norm_residual = cfg["apply_residual_connection_post_layernorm"]
+
+    def forward(self, hidden, rotations, mask, cache):
+        normalized = self.input_layernorm(hidden)
+        hidden = (normalized if self.post_norm_residual else hidden) + self.self_attn(normalized, rotations, mask, cache)
+        normalized = self.post_attention_layernorm(hidden)
+        return (normalized if self.post_norm_residual else hidden) + self.mlp(normalized)
+
+
+class StandaloneTelechat(_StandaloneDecoder):
+    family = "telechat"
+    tied_embedding_key = "transformer.token_embedding.weight"
+
+    def __init__(self, config):
+        nn.Module.__init__(self)
+        cfg = self.config = telechat_config(config)
+        layers, width, vocab = cfg["layers_hidden"], cfg["hidden_size"], cfg["vocab"]
+        self.head_dim = cfg["head_dim"]
+        eps = cfg["layer_norm_epsilon"]
+        self.bf16_rotary = cfg["telechat_rope_precision"] == "bfloat16"
+        group = packed_group_size(cfg)
+        self.transformer = _Transformer()
+        self.transformer.token_embedding = nn.Embedding(vocab, width)
+        self.transformer.token_embedding_layernorm = _RMSNorm(width, eps) if cfg["embed_layernorm"] else nn.Identity()
+        self.transformer.h = nn.ModuleList(_TelechatLayer(cfg, i, self.head_dim, group) for i in range(layers))
+        self.transformer.final_layernorm = _RMSNorm(width, eps)
+        self.lm_head = nn.Linear(width, vocab, bias=False)
+        self.layer_windows = (None,) * layers
+        self.window = None
+        self.mixed_windows = False
+        self.tie_weights()
+        self.eval()
+
+    @property
+    def model(self):
+        return self.transformer
+
+    def prepare_embeddings(self, hidden):
+        return self.transformer.token_embedding_layernorm(hidden)
+
+    def rotary_embeddings(self, position_ids, dtype):
+        cfg = self.config
+        return tuple(table.unsqueeze(1) for table in telechat_rotary(
+            position_ids, self.head_dim, cfg["rope_theta"], cfg["base_seqlen"], cfg["training_seqlen"], self.bf16_rotary,
+        ))
+
+    def continuous_dispatch(self, **kwargs):
+        dispatch = super().continuous_dispatch(**kwargs)
+        dispatch.full_prefill = True
+        return dispatch

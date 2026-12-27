@@ -3,27 +3,56 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from ..base import BaseQModel
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
+
+
+_GPT_NEO_DENSE_EXPORT_REPLACEMENTS = (
+    (".token_embedding.", ".wte."),
+    (".input_layernorm.", ".ln_1."),
+    (".post_attention_layernorm.", ".ln_2."),
+    (".self_attn.attention.q.", ".attn.attention.q_proj."),
+    (".self_attn.attention.k.", ".attn.attention.k_proj."),
+    (".self_attn.attention.v.", ".attn.attention.v_proj."),
+    (".self_attn.attention.out.", ".attn.attention.out_proj."),
+    (".mlp.up.", ".mlp.c_fc."),
+    (".mlp.down.", ".mlp.c_proj."),
+    (".final_layernorm.", ".ln_f."),
+)
 
 
 class GptNeoQModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
     fusable = FusableConfig("gpt_neo").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
     lm_head = "lm_head"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish GPT-Neo checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _GPT_NEO_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "transformer",
         "h",
         "#",
         {
-            "ln_1": ("ln_1:!",),
-            "attn": {
-                "attention": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1")
+            "input_layernorm": ("input_layernorm:!",),
+            "self_attn": {
+                "attention": ("q:0", "k:0", "v:0", "out:1")
             },
-            "ln_2": ("ln_2:!",),
+            "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
-            "mlp": ("c_fc:0:nosrc", "c_proj:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]
+    # `out_proj` carries no o role.
+    awq_folds = (AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),)

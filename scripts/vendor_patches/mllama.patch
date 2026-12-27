@@ -1,0 +1,117 @@
+--- a/mllama/configuration_mllama.py
++++ b/mllama/configuration_mllama.py
+@@ -17,7 +17,11 @@
+ from huggingface_hub.dataclasses import strict
+ 
+ from ...runtime import ConfigBase
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
++
++from ...configuration import ModelingConfig
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -25,7 +29,7 @@
+ 
+ @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
+ @strict
+-class MllamaVisionConfig(ConfigBase):
++class MllamaVisionConfig(ModelingConfig):
+     r"""
+     num_global_layers (`int`, *optional*, defaults to 8):
+         Number of global layers in the Transformer encoder. Vision model has a second transformer encoder, called global.
+@@ -99,7 +103,7 @@
+ 
+ @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
+ @strict
+-class MllamaTextConfig(ConfigBase):
++class MllamaTextConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     cross_attention_layers (`list[int]`, *optional*):
+         Indices of the cross attention layers. If not specified, will default to [3, 8, 13, 18, 23, 28, 33, 38].
+@@ -128,6 +132,7 @@
+     hidden_act: str = "silu"
+     num_hidden_layers: int = 40
+     num_attention_heads: int = 32
++    head_dim: int | None = None
+     num_key_value_heads: int = 8
+     intermediate_size: int = 14_336
+     rope_parameters: dict | None = None
+@@ -150,7 +155,7 @@
+ 
+ @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
+ @strict
+-class MllamaConfig(ConfigBase):
++class MllamaConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/mllama/image_processing_mllama.py
++++ b/mllama/image_processing_mllama.py
+@@ -25,16 +25,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images, split_to_tiles
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-    make_nested_list_of_images,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class MllamaImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/mllama/image_processing_pil_mllama.py
++++ b/mllama/image_processing_pil_mllama.py
+@@ -24,17 +24,14 @@
+ from ...runtime import BatchFeature
+ from ...runtime import PaddingMode, get_image_size
+ from ...runtime import pad as np_pad
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ChannelDimension,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-    make_nested_list_of_images,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension
++from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def split_to_tiles_np(image: np.ndarray, num_tiles_height: int, num_tiles_width: int) -> np.ndarray:
+--- a/mllama/processing_mllama.py
++++ b/mllama/processing_mllama.py
+@@ -20,7 +20,9 @@
+ 
+ from ...runtime import BatchFeature
+ from ...runtime import ImageInput, make_nested_list_of_images
+-from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr

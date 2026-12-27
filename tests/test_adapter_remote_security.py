@@ -257,7 +257,7 @@ def test_remote_weight_digest_mismatch_fails_before_safetensors_load(
 
     monkeypatch.setattr(remote, "hf_hub_download", fake_hf_hub_download)
     monkeypatch.setattr(
-        "gptqmodel.adapter.adapter.safetensors.torch.load_file",
+        "gptqmodel.adapter.adapter.safetensors_load_file",
         lambda *_args, **_kwargs: pytest.fail("unverified adapter weights were loaded"),
     )
     adapter = Lora(rank=2, path="trusted/adapter")
@@ -309,7 +309,7 @@ def test_pinned_blob_url_loads_config_and_weights_from_same_folder(
 )
 def test_invalid_pin_pair_is_rejected_before_config_io(monkeypatch, revision, sha256):
     monkeypatch.setattr(
-        "gptqmodel.adapter.adapter.LoraConfig.from_pretrained",
+        "gptqmodel.adapter.adapter.LoraConfig.load",
         lambda **_kwargs: pytest.fail("invalid pins reached adapter config I/O"),
     )
     adapter = Lora(rank=2, path="trusted/adapter")
@@ -373,7 +373,7 @@ def test_checkpoint_adapter_provenance_survives_direct_config_loading(tmp_path, 
         {"quantization_config": payload} if filename == "config.json" else payload
     ))
     monkeypatch.chdir(tmp_path)
-    qcfg = QuantizeConfig.from_pretrained(checkpoint)
+    qcfg = QuantizeConfig.load(checkpoint)
     assert qcfg.adapter._gptqmodel_checkpoint_source == (str(checkpoint), "adapter")
     qcfg.adapter.post_init(weight_key="layer", device=torch.device("cpu"))
     assert qcfg.adapter.path == str(checkpoint / "adapter")
@@ -382,7 +382,7 @@ def test_checkpoint_adapter_provenance_survives_direct_config_loading(tmp_path, 
     (checkpoint / filename).write_text(json.dumps(
         {"quantization_config": payload} if filename == "config.json" else payload
     ))
-    reloaded = QuantizeConfig.from_pretrained(checkpoint)
+    reloaded = QuantizeConfig.load(checkpoint)
     reloaded.adapter.post_init(weight_key="layer", device=torch.device("cpu"))
     assert reloaded.adapter.path == qcfg.adapter.path
 
@@ -400,7 +400,7 @@ def test_checkpoint_adapter_provenance_follows_the_repo_subfolder(tmp_path, monk
 
     # The repository root carries no quantize config, so this only resolves
     # when the subfolder selects the directory that owns the manifest.
-    qcfg = QuantizeConfig.from_pretrained(root, subfolder="nested")
+    qcfg = QuantizeConfig.load(root, subfolder="nested")
 
     assert qcfg.adapter._gptqmodel_checkpoint_source == (str(nested), "adapter")
     qcfg.adapter.post_init(weight_key="layer", device=torch.device("cpu"))
@@ -415,13 +415,13 @@ def test_checkpoint_adapter_files_reject_external_symlinks(tmp_path, monkeypatch
     adapter_dir.mkdir(parents=True)
     (adapter_dir / "adapter_config.json").symlink_to(tmp_path / "not-read.json")
     monkeypatch.setattr(
-        "gptqmodel.adapter.adapter.LoraConfig.from_pretrained",
+        "gptqmodel.adapter.adapter.LoraConfig.load",
         lambda **_kwargs: pytest.fail("manifest file confinement must precede config I/O"),
     )
     (checkpoint / "quantize_config.json").write_text(json.dumps({
         "bits": 4, "adapter": {"name": "lora", "rank": 2, "path": "adapter"},
     }))
-    adapter = QuantizeConfig.from_pretrained(checkpoint).adapter
+    adapter = QuantizeConfig.load(checkpoint).adapter
     with pytest.raises(ValueError, match="cannot link outside"):
         adapter.post_init(weight_key="layer", device=torch.device("cpu"))
 

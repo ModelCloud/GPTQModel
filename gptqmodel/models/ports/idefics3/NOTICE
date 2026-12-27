@@ -1,0 +1,9 @@
+Idefics3
+GPT-QModel assembly of the existing SigLIP-style vision tower, square patch
+merger, Llama decoder, and model-owned image and text preprocessing.
+
+Checkpoint and processor
+https://huggingface.co/HuggingFaceM4/Idefics3-8B-Llama3/tree/fddb4ff79181e55a994674777e06cd5456ce3dc3
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/29794f6f32e02c53c7ef47e0435fe51e5dd569cb/src/transformers/models/idefics3

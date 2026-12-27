@@ -17,32 +17,42 @@ from enum import Enum
 from pathlib import Path
 
 import torch
-import transformers
-from safetensors import safe_open
-from safetensors.torch import save
+from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
+from ..models.ports.runtime import config_format_version
 from ..quantization.config import METHOD, resolve_model_rotation
+from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
     assert_source_read_allowed,
     resolve_checkpoint_path,
 )
 from ..utils.device_telemetry import emit_device_telemetry
-from ..utils.offload import set_submodule
+from ..utils.host import to_cpu
+from ..utils.model import set_module
+from ..utils.offload import _materialize_meta_nonpersistent_buffers
 from ..utils.tensor import tensor_bytes
+from ..weight_loader import CheckpointSession, safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
 from .checkpoint_modules import (
     is_packed_module,
     packed_module_config,
     restore_packed_module,
 )
-from .checkpoint_store import CheckpointError
+from .checkpoint_store import CheckpointError, CheckpointStore
+from .checkpoint_tensor_schema import (
+    bundle_tensor_schema,
+    parse_tensor_schema,
+    tensor_schema_from_layout,
+    validate_bundle_tensor_schema,
+)
 from .continuation import ContinuationCodec
 from .loop_processor import CheckpointSupport, checkpoint_chain_supported
 
 
 _CHECKPOINT_IDENTITY_VERSION = 3
+_CALIBRATION_IDENTITY_VERSION = 2
 _IDENTITY_EXCLUDED_CONFIG_FIELDS = {
     "offload_to_disk_path",
     "_offload_temp_dir",
@@ -107,7 +117,7 @@ def _checkpoint_identity_value(value, *, preserve_mapping_order=False):
             "path": value.path,
         }
     if isinstance(value, torch.Tensor):
-        tensor = value.detach().to(device="cpu").contiguous()
+        tensor = to_cpu(value.detach()).contiguous()
         raw = tensor_bytes(tensor)
         return {
             "dtype": str(tensor.dtype),
@@ -246,8 +256,19 @@ def _restore_checkpoint_runtime_dynamic_rules(config, rules):
     config._runtime_dynamic_exclusions = runtime_exclusions
 
 
+def checkpoint_calibration_batch_sizes(config, model) -> tuple[int | None, int | None] | None:
+    """Resolve published batch sizes before computing calibration identity."""
+    if config.resume == "never":
+        return None
+    root = config.resolve_path(model.quantize_config.offload_to_disk_path)
+    if not (Path(root) / "CURRENT").exists():
+        return None
+    with CheckpointStore(replace(config, path=root)) as store:
+        return store.published_calibration_batch_sizes()
+
+
 @contextmanager
-def checkpoint_session(config, model):
+def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_calibration_batch_size=None):
     from .checkpoint import CheckpointExtension
 
     if threading.current_thread() is not threading.main_thread():
@@ -262,12 +283,25 @@ def checkpoint_session(config, model):
         # root. An explicit path remains independent and can be durable across
         # separately loaded model/config objects.
         config = replace(config, path=checkpoint_root)
-    with CheckpointExtension(config, QuantizationCheckpointAdapter()) as extension:
+    checkpoint_options = {
+        name: size
+        for name, size in (
+            ("calibration_batch_size", calibration_batch_size),
+            ("adapter_calibration_batch_size", adapter_calibration_batch_size),
+        )
+        if size is not None
+    }
+    with CheckpointExtension(config, QuantizationCheckpointAdapter(), **checkpoint_options) as extension:
         attempt = tempfile.mkdtemp(prefix="attempt-", dir=extension.store.root)
         # Checkpointed quantization deliberately uses the same disk-offload
         # mechanism as ordinary quantization, but each attempt gets a private
         # directory so a failed run cannot overwrite a prior attempt's bundles.
-        model.quantize_config.offload_to_disk_path = attempt
+        # Keep that directory as run-owned state instead of writing it through
+        # ``model.quantize_config``: the config is commonly shared by several
+        # models, and a later model's automatic checkpoint would otherwise
+        # resolve inside this model's explicit checkpoint directory (#5361).
+        previous_attempt = getattr(model, "_checkpoint_offload_attempt_root", None)
+        model._checkpoint_offload_attempt_root = attempt
         handlers = {
             sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)
         }
@@ -280,6 +314,13 @@ def checkpoint_session(config, model):
                 signal.signal(sig, request_stop)
             yield extension
         finally:
+            if previous_attempt is None:
+                try:
+                    del model._checkpoint_offload_attempt_root
+                except AttributeError:
+                    pass
+            else:
+                model._checkpoint_offload_attempt_root = previous_attempt
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)
 
@@ -292,11 +333,22 @@ CHECKPOINT_MODEL_TYPES = frozenset({"llama", "qwen2", "qwen3_moe"})
 
 def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None):
     config = model.quantize_config
+    if config.method == METHOD.OSTQUANT:
+        raise NotImplementedError(
+            "OSTQuant does not support `checkpoint` resume; the transform "
+            "stage runs on the full model before the first layer is packed."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential
         or getattr(config, "gptaq", None) is not None
         or getattr(config, "foem", None) is not None
+        or getattr(config, "jointq", None) is not None
+        or any(
+            isinstance(rule, Mapping) and rule.get("jointq") not in (None, False)
+            for pattern, rule in (config.dynamic or {}).items()
+            if not pattern.startswith("-")
+        )
         or (adapter is not None and type(adapter) is not Lora)
         or config.lm_head
         or embed_quant_config is not None
@@ -304,7 +356,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/FOEM "
+            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ "
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type
@@ -319,16 +371,10 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
 
 
 def _source_identity(model):
-    root = Path(model.model_local_path)
-    index = root / "model.safetensors.index.json"
-    if index.exists():
-        shards = sorted(set(json.loads(index.read_text())["weight_map"].values()))
-    elif (root / "model.safetensors").exists():
-        shards = ["model.safetensors"]
-    else:
-        raise NotImplementedError(
-            "checkpoint requires a local safetensors source model"
-        )
+    source = getattr(model, "checkpoint_source", None)
+    session = source.session if source is not None else CheckpointSession(model.model_local_path)
+    root = Path(session.root)
+    shards = sorted(set(session.weight_map.values()))
     result = {}
     for name in ["config.json", *shards]:
         try:
@@ -349,7 +395,12 @@ def _source_identity(model):
 
 
 class QuantizationCheckpointAdapter:
-    VERSION = 6
+    # The continuation version gates the tensor descriptor. Manifest identity
+    # keeps the previous generation's number so a v6 checkpoint still loads;
+    # the state's own version selects the legacy reader.
+    VERSION = 7
+    IDENTITY_VERSION = 6
+    SUPPORTED_VERSIONS = frozenset({IDENTITY_VERSION, VERSION})
 
     def bind(self, context):
         self.execution = context.execution
@@ -371,30 +422,83 @@ class QuantizationCheckpointAdapter:
         self._artifacts = {}
         config = _checkpoint_quantization_identity(self.model.quantize_config)
         self._quantization_identity = config
-        return {
-            "adapter_version": self.VERSION,
+        identity = {
+            "adapter_version": self.IDENTITY_VERSION,
             "device_topology": checkpoint_device_topology(
                 self.execution.execution_device_pools()
             ),
             "source": _source_identity(self.model),
             "quantization": config,
-            "calibration": hashlib.sha256(
-                ContinuationCodec.dumps(
-                    [processor.inputs_cache.unwrap() for processor in self.processors]
-                )
-            ).hexdigest(),
+            "calibration": {
+                "version": _CALIBRATION_IDENTITY_VERSION,
+                "sha256": ContinuationCodec.sha256(
+                    [
+                        processor.inputs_cache.unwrap()
+                        for processor in self.processors
+                    ],
+                    self.offload,
+                ),
+            },
             "processors": [type(processor).__name__ for processor in self.processors],
             "packed_kernel": str(self.model.qlinear_kernel),
             "runtime": {
                 "torch": torch.__version__,
-                "transformers": transformers.__version__,
+                "transformers": config_format_version(),
             },
         }
+        self._identity = identity
+        return identity
 
-    def capture(self):
+    def compatible_identity(self, expected, actual):
+        """Return ``actual`` with a legacy calibration digest, if it matches.
+
+        Releases before #7866 stored the calibration fingerprint as a bare
+        digest computed from the expanded tensor list. The encoder now hashes
+        the object-reference layout, so an old manifest cannot match the new
+        digest even when the calibration inputs are identical. Recompute the
+        legacy layout only after the normal comparison fails; current
+        checkpoints never pay for materializing spilled batches.
+        """
+
+        expected_calibration = expected.get("calibration")
+        actual_calibration = actual.get("calibration")
+        if not isinstance(expected_calibration, str) or not isinstance(
+            actual_calibration, dict
+        ):
+            return None
+        if actual_calibration.get("version") != _CALIBRATION_IDENTITY_VERSION:
+            return None
+        if expected_calibration == actual_calibration.get("sha256"):
+            # A checkpoint written after #7866 but before this fingerprint
+            # was versioned already uses the current digest.
+            candidate = dict(actual)
+            candidate["calibration"] = expected_calibration
+            return candidate
+        legacy = ContinuationCodec.sha256_legacy(
+            [processor.inputs_cache.unwrap() for processor in self.processors],
+            self.offload,
+        )
+        if legacy != expected_calibration:
+            return None
+        candidate = dict(actual)
+        candidate["calibration"] = expected_calibration
+        return candidate
+
+    def capture(self, pending=None):
+        """Capture a quiesced boundary.
+
+        ``pending`` holds the processed but not yet finalized modules of the
+        running layer at a subset step; their results resume that layer.
+        """
         artifacts = {}
         module_configs = {}
+        # Forward-only NF12 views of untouched source weights inside a running
+        # layer (subset steps): the resumed run rebuilds them from the source.
+        transient = []
         for name, module in self.model.model.named_modules():
+            if isinstance(module, AutoNF12HookedLinear):
+                transient.append(name)
+                continue
             if not is_packed_module(module):
                 continue
             bundle = self._artifacts.get(
@@ -402,17 +506,24 @@ class QuantizationCheckpointAdapter:
             )
             if bundle.exists():
                 artifacts[name] = bundle
+                # Reusing a committed artifact: describe that artifact's
+                # header, not the meta placeholder that stands in for it.
+                tensor_schema = tensor_schema_from_layout(
+                    bundle_tensor_schema(bundle)
+                )
             else:
-                artifacts[name] = save(
+                artifacts[name] = st.dumps(
                     {
-                        key: value.detach().cpu().contiguous()
+                        key: to_cpu(value.detach()).contiguous()
                         for key, value in module.state_dict().items()
                     }
                 )
+                tensor_schema = None
             module_configs[name] = packed_module_config(
                 module,
                 self.model.quantize_config,
                 module_name=name,
+                tensor_schema=tensor_schema,
             )
         quantization_identity = getattr(self, "_quantization_identity", None)
         if (
@@ -427,6 +538,12 @@ class QuantizationCheckpointAdapter:
         processor_states = [
             processor.continuation_state_dict() for processor in self.processors
         ]
+        pending_results = {}
+        for name, module in (pending or {}).items():
+            result = self.processor.module_result_state_dict(module)
+            if result is None:
+                raise CheckpointError(f"no subset-boundary result for {name}")
+            pending_results[name] = result
         # Scaling methods also mutate non-quantized weights (e.g. layer norms).
         # Preserve every materialized direct parameter/buffer, including device
         # tags; untouched lazy meta tensors remain backed by the source model.
@@ -434,7 +551,10 @@ class QuantizationCheckpointAdapter:
         dense_aliases = {}
         tensor_owners = {}
         for name, module in self.model.model.named_modules():
-            if any(name == packed or name.startswith(packed + ".") for packed in module_configs):
+            if any(
+                name == owner or name.startswith(owner + ".")
+                for owner in (*module_configs, *transient)
+            ):
                 continue
             values = {
                 key: value
@@ -470,8 +590,10 @@ class QuantizationCheckpointAdapter:
                 "python_rng": random.getstate(),
                 "numpy_rng": numpy_rng,
             }
+            if pending_results:
+                state["pending"] = pending_results
             # The caller serializes immediately while the boundary is quiescent;
-            # preserve source device tags until the codec makes CPU-owned copies.
+            # preserve source device tags until the codec writes CPU-owned copies.
         emit_device_telemetry(
             "checkpoint_execution_captured",
             execution=state["execution"],
@@ -485,7 +607,13 @@ class QuantizationCheckpointAdapter:
         self._artifacts = artifacts
 
     def restore(self, state, artifacts):
-        if state["version"] != self.VERSION or set(state["modules"]) != set(artifacts):
+        module_artifacts = {
+            name for name in artifacts if not name.startswith("__spill__/")
+        }
+        if (
+            state["version"] not in self.SUPPORTED_VERSIONS
+            or set(state["modules"]) != module_artifacts
+        ):
             raise CheckpointError("incompatible quantization continuation schema")
         if len(state["processors"]) != len(self.processors):
             raise CheckpointError("checkpoint processor count differs")
@@ -572,45 +700,53 @@ class QuantizationCheckpointAdapter:
                 kernel=self.model.qlinear_kernel,
                 lm_head_name=self.model.lm_head,
             )
-            expected = module.state_dict()
-            with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
-                if set(expected) != set(tensors.keys()) or any(
-                    value.shape != tensors.get_tensor(key).shape
-                    or value.dtype != tensors.get_tensor(key).dtype
-                    for key, value in expected.items()
-                ):
-                    raise CheckpointError(f"checkpoint tensor schema differs: {name}")
-                if module_config.get("kind") == "exl3":
-                    # EXL3's writer reads scalar codebook metadata from its
-                    # buffers. Its normal boundary state is materialized CPU,
-                    # unlike the disk-offloaded BaseQuantLinear lifecycle.
-                    module.load_state_dict(
-                        {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- safe_open is not iterable
-                        assign=True,
-                    )
-            restored[name] = module
-        # These files are disposable per-attempt indexes, never checkpoint
-        # generations. Packed modules remain meta until the normal save path
-        # resolves their offload references; no original-weight replay occurs.
-        for name, module in restored.items():
-            directory = self.offload / name
-            directory.mkdir(parents=True, exist_ok=True)
-            bundle = artifacts[name]
-            with bundle.open("rb") as stream:
-                header_size = int.from_bytes(stream.read(8), "little")
-                header = json.loads(stream.read(header_size))
-            index = {}
-            for key, tensor in module.state_dict().items():
-                start, end = header[key]["data_offsets"]
-                index[key] = {
-                    "dtype": str(tensor.dtype).removeprefix("torch."),
-                    "shape": list(tensor.shape),
-                    "safetensors_file": str(bundle.absolute()),
-                    "weight_name": key,
-                    "data_offsets": [8 + header_size + start, 8 + header_size + end],
+            tensor_schema = module_config.get("tensor_schema")
+            if (
+                tensor_schema is None
+                and state["version"] == self.VERSION
+                and module_config.get("kind") != "exl3"
+            ):
+                raise CheckpointError(
+                    "incompatible quantization continuation schema"
+                )
+            if tensor_schema is not None:
+                # The descriptor was checked against the kernel rules while
+                # restoring the template. Now check the artifact header that
+                # will feed the offload index.
+                parsed = parse_tensor_schema(tensor_schema, name=name)
+                bundle = bundle_tensor_schema(artifacts[name])
+                validate_bundle_tensor_schema(bundle, tensor_schema, name=name)
+                expected = {
+                    key: (tuple(value.shape), value.dtype)
+                    for key, value in module.state_dict().items()
                 }
-            (directory / "index.json").write_text(json.dumps(index))
-            set_submodule(self.model.model, name, module)
+                if expected != parsed:
+                    raise CheckpointError(f"checkpoint tensor schema differs: {name}")
+            else:
+                # Reader for previously committed generations: they recorded
+                # constructor fields and per-kernel defaults, not a descriptor.
+                expected = {
+                    key: (tuple(value.shape), value.dtype)
+                    for key, value in module.state_dict().items()
+                }
+                if bundle_tensor_schema(artifacts[name]) != expected:
+                    raise CheckpointError(f"checkpoint tensor schema differs: {name}")
+            restored[name] = module
+        # Restored modules are file-backed by their checkpoint artifact: the
+        # module's own ``_load_from_state_dict`` converts the checkpoint layout
+        # (e.g. GPTQ v1 qzeros) into its live layout, large tensors stay
+        # zero-copy views of the artifact (weight_loader targeted mmaps), and no
+        # meta placeholder or offload hook is left behind (#4562, #4380).
+        for name, module in restored.items():
+            with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
+                module.load_state_dict(
+                    {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- not iterable
+                    assign=True,
+                )
+            # state_dict() omits non-persistent buffers, so a template built on
+            # meta still holds them there (#4777).
+            _materialize_meta_nonpersistent_buffers(module)
+            set_module(self.model.model, name, module)
         for module, key, value, parameter, requires_grad in dense_targets:
             setattr(
                 module,
@@ -630,6 +766,7 @@ class QuantizationCheckpointAdapter:
         )
         for processor, processor_state in zip(self.processors, state["processors"]):
             processor.load_continuation_state_dict(processor_state)
+        self.restored_results = dict(state.get("pending", {}))
         self.shared_state.clear()
         self.shared_state.update(state["shared_state"])
         torch.random.set_rng_state(state["rng"])

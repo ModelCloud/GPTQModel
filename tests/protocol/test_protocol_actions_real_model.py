@@ -53,8 +53,8 @@ def test_resolution_picks_the_preceding_norm_of_each_layer(model_id, dtype, patt
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=getattr(torch, dtype), device_map="cuda:0", local_files_only=True
-    ).eval()
+        model_id, dtype=getattr(torch, dtype), local_files_only=True
+    ).to("cuda:0").eval()
     input_ids = tokenizer("The quick brown fox jumps over the lazy dog.", return_tensors="pt").input_ids.to(
         model.device
     )
@@ -110,8 +110,8 @@ def test_tied_output_head_is_refused_on_a_real_model(model_id, dtype):
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=getattr(torch, dtype), device_map="cuda:0", local_files_only=True
-    ).eval()
+        model_id, dtype=getattr(torch, dtype), local_files_only=True
+    ).to("cuda:0").eval()
     if getattr(model.config, "tie_word_embeddings", False) is not True:
         pytest.skip(f"{model_id} does not tie its output head")
     input_ids = tokenizer("hello", return_tensors="pt").input_ids.to(model.device)

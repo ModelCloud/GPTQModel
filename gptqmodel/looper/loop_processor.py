@@ -2,12 +2,16 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
+import atexit
 import json
 import os
 import threading
+import weakref
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -31,15 +35,36 @@ from ..models.writer import (
     QUANT_LOG_LOSS,
     QUANT_LOG_NSAMPLES,
 )
-from ..quantization.config import QuantizeConfig
+from ..quantization.config import CalibrationConfig, QuantizeConfig, resolve_quant_format
+from ..utils.attn_mask import (
+    align_single_head_capture,
+    exclude_attention_sinks,
+    resolve_sink_token_id,
+    sink_token_positions,
+)
 from ..utils.calibration import calibration_input_row_count
 from ..utils.colors import ANSIColor, color_text
-from ..utils.logger import setup_logger
+from ..utils.logger import log_time_block, setup_logger
+from ..utils.model import create_quant_module, install_quant_module
+from ..utils.module_locks import parent_module_lock
 from ..utils.random_str import get_random_string
 from ..utils.torch import CPU, DEVICE_0, DEVICE_1, HAS_NPU, memory_stats_for_device
 
 
 log = setup_logger()
+
+def snapshot_eora_reconstructed_weight(weight: torch.Tensor) -> torch.Tensor:
+    """Keep EoRA's reconstructed weight independent from module rematerialization.
+
+    Sequential processors can reload the dense checkpoint into the module's
+    parameter storage before EoRA runs. A plain tensor alias would then stop
+    containing the quantizer's reconstruction and make the base packer derive
+    different logical codes. The CPU copy also avoids retaining a second full
+    weight on the quantization device.
+    """
+
+    return weight.detach().to(device=CPU, copy=True)
+
 
 def remove_processor_log(log_path: Optional[str], *, keep: bool = True) -> bool:
     """Delete a processor log file unless ``keep`` asks for it to stay.
@@ -88,6 +113,49 @@ def _sized_calibration_dataset(dataset):
     if _calibration_dataset_length(dataset) is None:
         return list(dataset)
     return dataset
+
+
+def prepare_calibration_dataset_once(calibration: CalibrationConfig):
+    """Return the prepared calibration batches of one run.
+
+    Every calibrated processor of a run must replay the same batch order:
+    GPTAQ/FOEM pair the native capture with the quantized capture by batch
+    index, so preparing the same ``sort="shuffle"`` dataset once per processor
+    would pair unrelated sequences (#4869). ``quantize()`` calls this once and
+    hands the result to every processor in the chain.
+    """
+
+    dataset = calibration.dataset
+    if dataset is None:
+        return None
+
+    prepare_dataset = calibration.prepare_dataset
+    if prepare_dataset is None:
+        raise ValueError(
+            "CalibrationConfig.prepare_dataset must be bound (CalibrationConfig.bind()) "
+            "when calibration data is supplied."
+        )
+
+    prepared = prepare_dataset(
+        calibration_dataset=dataset,
+        calibration_dataset_concat_size=calibration.concat_size,
+        calibration_dataset_sort=calibration.sort,
+        batch_size=calibration.batch_size,
+        calibration_data_min_length=calibration.min_length,
+        calibration_concat_separator=calibration.concat_separator,
+    )
+    # A model-specific ``prepare_dataset`` override may return a one-shot
+    # iterable; normalise it before the checks below and before the per-layer
+    # replay, which needs a reusable dataset.
+    prepared = _sized_calibration_dataset(prepared)
+    if len(prepared) == 0:
+        raise ValueError(
+            "Calibration dataset is empty after CalibrationConfig.prepare_dataset removed "
+            "all samples (for example, every input_ids was shorter than "
+            "CalibrationConfig.min_length). Lower CalibrationConfig.min_length "
+            "or provide longer calibration samples."
+        )
+    return prepared
 
 
 def _reusable_calibration_dataset(dataset):
@@ -163,12 +231,7 @@ def prepare_layer_runtime_weights_for_forward(
         if not isinstance(named_module, NamedModule):
             continue
         for processor in processors:
-            prepare_runtime = getattr(
-                processor, "prepare_runtime_weight_for_forward", None
-            )
-            if not callable(prepare_runtime):
-                continue
-            materialized = prepare_runtime(
+            materialized = processor.prepare_runtime_weight_for_forward(
                 module=named_module,
                 target_device=fallback_device,
             )
@@ -301,7 +364,7 @@ class ForwardConfig:
     +--------------+----------+------------------------+---------------------------+------------+--------------------+
     | GPTQ          | yes      | yes                    | no                        | yes        | no                 |
     | AWQ           | yes      | yes                    | no                        | yes        | yes                |
-    | ParoQuant     | yes      | yes                    | no                        | yes        | yes                |
+    | Paro     | yes      | yes                    | no                        | yes        | yes                |
     | Native        | yes      | no                     | yes                       | no         | no                 |
     | WeightOnly    | no       | no                     | no/default                | no/default | no                 |
     +--------------+----------+------------------------+---------------------------+------------+--------------------+
@@ -327,18 +390,6 @@ class ForwardConfig:
     # quantization task restores that dense source; a forward-only capture must
     # keep the module in the tree so the next processor can wrap it.
     allow_auto_dtype_cast: bool = True
-
-
-@dataclass(frozen=True)
-class CalibrationConfig:
-    """Describe the data and preparation policy for one calibration run."""
-
-    dataset: Any = None
-    prepare_dataset: Optional[Callable] = None
-    concat_size: Optional[int] = None
-    sort: Optional[str] = None
-    concat_separator: Optional[str] = None
-    batch_size: int = 1
 
 
 class CalibrationTypes(str, Enum):
@@ -376,7 +427,7 @@ def record_quant_log(model, processors) -> list:
     row for every module (#4367).
 
     Selecting the first owning log rather than a hard-coded processor name keeps
-    every quantizer's rows publishable (FOEM, QQQ, VPTQ, ParoQuant, FP8-GSQ, RTN,
+    every quantizer's rows publishable (FOEM, QQQ, VPTQ, Paro, FP8-GSQ, RTN,
     ...; issue #4321). When no owning processor recorded rows, an existing
     ``model.quant_log`` is preserved: the standalone EoRA-generation loop has no
     primary quantizer, so it cannot replace a restored quantization log with
@@ -409,6 +460,64 @@ class ProcessorLifecycleConfig:
         return replace(self, forward=forward)
 
 
+def active_padding_mask(processor):
+    """Return the padding-only ``[B, S]`` keep-mask bound to this worker thread.
+
+    Forward-visible consumers (MoE padding zeroing, activation ranges, router
+    evidence) must use this mask: the calibration mask in ``_mask_tls.value``
+    can additionally drop attention-sink tokens, real tokens whose activations
+    later positions still depend on.
+    """
+
+    tls = getattr(processor, "_mask_tls", None)
+    if tls is None:
+        return None
+    return getattr(tls, "padding_value", getattr(tls, "value", None))
+
+
+def install_moe_padding_zero_hook(processor, moe_block: Module, handles: List[Any]) -> bool:
+    """Zero calibration padding rows on a MoE block input.
+
+    Natively routed experts run through the model's own router, so their forward
+    hooks see ``[routed_rows, H]`` rows whose count is unrelated to the
+    calibration keep mask and the padding cannot be filtered there. Zeroing the
+    padded rows of the MoE input makes them reach every expert as an all-zero
+    row, which contributes exactly nothing to the per-expert statistics while
+    leaving real rows untouched (#5719).
+
+    The mask is read per batch, so one hook serves every replayed sample. A
+    caller that also wants attention sinks zeroed must not use this: a sink is a
+    real token whose output later positions attend to.
+    """
+
+    def zero_masked_rows(_module, args, kwargs):
+        """Scale the hidden states by the active padding mask."""
+
+        keep_mask = active_padding_mask(processor)
+        if not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
+            return None
+
+        hidden_states = kwargs.get("hidden_states") if kwargs else None
+        from_kwargs = hidden_states is not None
+        if hidden_states is None:
+            if not args or not torch.is_tensor(args[0]):
+                return None
+            hidden_states = args[0]
+        if hidden_states.dim() != 3 or tuple(hidden_states.shape[:2]) != tuple(keep_mask.shape):
+            return None
+
+        row_mask = keep_mask.to(device=hidden_states.device, dtype=hidden_states.dtype).unsqueeze(-1)
+        masked = hidden_states * row_mask
+        if from_kwargs:
+            kwargs = dict(kwargs)
+            kwargs["hidden_states"] = masked
+            return args, kwargs
+        return (masked,) + tuple(args[1:]), kwargs
+
+    handles.append(moe_block.register_forward_pre_hook(zero_masked_rows, with_kwargs=True))
+    return True
+
+
 def bind_resolved_module_config(module, resolved_cfg) -> None:
     """Attach one resolved dynamic snapshot to a real module or test adapter."""
     state = getattr(module, "state", None)
@@ -432,7 +541,71 @@ def get_resolved_module_config(module):
     return getattr(module, "resolved_module_config", None)
 
 
+# Marks a processor whose Device-SMI handles were never opened. Handles are
+# opened on the first metric query, so a processor that never runs starts no
+# sampler thread (#4862). ``{}`` means "opened and nothing was available".
+_DEVICE_SMI_UNINITIALIZED = object()
+
+
 # LoopProcessor is a singleton(), not per module instance
+# Device-SMI starts a daemon sampler thread per handle and registers an atexit
+# ``nvmlShutdown`` when it is imported. Its ``close()`` only joins the sampler
+# for 0.5 s, so a slow ``nvmlDeviceGetUtilizationRates`` call can still be in
+# flight when the interpreter runs the shutdown hook and segfaults (#6509).
+# Track every handle we create so an atexit hook registered *after*
+# Device-SMI's own hook runs first and stops the samplers before NVML tears down.
+_DEVICE_SMI_HANDLES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _stop_device_smi_samplers() -> None:
+    """Join Device-SMI sampler threads before its atexit ``nvmlShutdown``."""
+
+    for handle in list(_DEVICE_SMI_HANDLES):
+        stop = getattr(handle, "_fast_metrics_stop_event", None)
+        thread = getattr(handle, "_fast_metrics_thread", None)
+        try:
+            if stop is not None:
+                stop.set()
+        except Exception:
+            log.debug("Failed to signal a device telemetry sampler at exit.", exc_info=True)
+        try:
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=5.0)
+        except Exception:
+            log.debug("Failed to join a device telemetry sampler at exit.", exc_info=True)
+
+
+@lru_cache(maxsize=1)
+def _register_device_smi_exit_hook() -> None:
+    """Register the sampler guard once, after ``device_smi`` registered its own."""
+
+    # Registered after ``device_smi`` imported, so LIFO ordering runs this
+    # before Device-SMI's ``nvmlShutdown``.
+    atexit.register(_stop_device_smi_samplers)
+
+
+def _track_device_smi_handle(handle: Any) -> None:
+    """Register a live Device-SMI handle and the process-exit sampler guard."""
+
+    try:
+        _DEVICE_SMI_HANDLES.add(handle)
+    except TypeError:  # pragma: no cover - defensive, non-weakrefable handle
+        pass
+    _register_device_smi_exit_hook()
+
+
+def _close_device_smi_handle(handle: Any) -> None:
+    """Close a handle and wait out a sampler that is still inside NVML."""
+
+    thread = getattr(handle, "_fast_metrics_thread", None)
+    handle.close()
+    try:
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+    except Exception:
+        log.debug("Failed to join a device telemetry sampler during cleanup.", exc_info=True)
+
+
 class LoopProcessor:
     """Base lifecycle coordinator shared by all quantization processors."""
 
@@ -440,6 +613,28 @@ class LoopProcessor:
     # not own the quantization log. ``record_quant_log`` skips them so they
     # neither duplicate nor replace the primary quantizer's rows.
     owns_quant_log: bool = True
+
+    # Capabilities the shared looper stages read (getattr, default False) instead
+    # of isinstance checks, so duck-typed processors keep the old default.
+    native_capture: bool = False  # forward-only capture of unquantized weights
+    reuses_native_capture: bool = False  # may replay a prior native capture (GPTAQ/FOEM)
+    heavy_finalize: bool = False  # layer boundary drains finalize and empties cache
+    offloads_finalized_modules: bool = False  # finalized modules go to offload_to_disk
+    # Continuation is complete after every module subset: a processed module's
+    # module_result_state_dict() plus the layer's dense tensors resume it.
+    checkpoint_subset_boundaries: bool = False
+    uses_awq_layer_modules: bool = False  # selects the AWQ module-tree variant
+    preprocess_receives_loop_fallback: bool = False  # preprocess(fallback=, region_timer=)
+
+    # Processors that require calibration data name the owner used in
+    # ``verify_calibration_dataset``'s "<owner>'s calibration_dataset must be
+    # provided." error. ``None`` keeps the no-requirement default.
+    calibration_dataset_owner: Optional[str] = None
+
+    # Only processors that pass ``calibration_row_weights`` to their statistic
+    # accept a weighted ``SinkTokenPolicy``; the others refuse it at
+    # construction instead of ignoring it.
+    supports_attention_sink_weight: bool = False
 
     @property
     def forward(self) -> ForwardConfig:
@@ -459,6 +654,11 @@ class LoopProcessor:
             calibration = CalibrationConfig()
         elif not isinstance(calibration, CalibrationConfig):
             raise TypeError("calibration must be a CalibrationConfig")
+        if calibration.has_attention_sink_weight and not self.supports_attention_sink_weight:
+            raise ValueError(
+                f"{type(self).__name__} does not support weighted SinkTokenPolicy; "
+                "it applies to the plain GPTQ Hessian only."
+            )
         self.calibration = calibration
 
         # process level lock
@@ -509,13 +709,21 @@ class LoopProcessor:
         self.log = []
         self.log_call_count = 0
         self._log_column_labels: List[str] = []
+        # Key tuple of the last row that resolved the column layout. Rows of one
+        # module family repeat the same keys, so this skips rebuilding and
+        # comparing the label list for every row.
+        self._log_stat_keys: tuple = ()
         self._log_columns = None
         self._log_header_interval = 20
         current_time = datetime.now().strftime("%m_%d_%Y_%Hh_%Mm_%Ss")
         self.log_tmp_log_file_name = str(self._build_log_file_path(self.name(), current_time))
         self._torch_rocm_memory_devices: List[str] = []
-        self._device_smi_handles = self._init_device_smi_handles()
-        self._cpu_device_smi = self._init_cpu_device_handle()
+        # A ``device_smi.Device`` owns a daemon sampler thread. Open the handles
+        # on the first metric query instead of here: a processor that never
+        # runs -- rejected calibration, a failure before ``loop()``, or a later
+        # processor in the chain failing -- must not start any (#4862).
+        self._device_smi_handles: Any = _DEVICE_SMI_UNINITIALIZED
+        self._cpu_device_smi: Optional[Device] = None
         self._device_metric_failures: Set[str] = set()
 
 
@@ -528,7 +736,8 @@ class LoopProcessor:
             # ``datasets.IterableDataset`` and plain generators are valid
             # calibration inputs but do not implement ``__len__``. Only run the
             # pre-prepare checks when the caller supplied a sized container;
-            # emptiness is verified again on the prepared result below.
+            # emptiness is verified again on the prepared result by
+            # ``prepare_calibration_dataset_once``.
             raw_calibration_size = _calibration_dataset_length(calibration_dataset)
             if raw_calibration_size == 0:
                 raise ValueError("Calibration dataset must not be empty.")
@@ -537,30 +746,11 @@ class LoopProcessor:
                 log.warn(f"Calibration dataset size should be more than {min_calibration_dataset_size}. "
                                f"Current: {raw_calibration_size}.")
 
-            if self.calibration.prepare_dataset is None:
-                raise ValueError("CalibrationConfig.prepare_dataset must be provided when calibration data is supplied.")
-
-            calibration_dataset = self.calibration.prepare_dataset(
-                calibration_dataset=calibration_dataset,
-                calibration_dataset_concat_size=self.calibration.concat_size,
-                calibration_dataset_sort=self.calibration.sort,
-                batch_size=self.calibration.batch_size,
-                calibration_concat_separator=self.calibration.concat_separator,
-            )
-
-            # A model-specific ``prepare_dataset`` override may return a
-            # one-shot iterable; normalise it before the checks below and
-            # before the per-layer replay, which needs a reusable dataset.
-            calibration_dataset = _sized_calibration_dataset(calibration_dataset)
+            # ``quantize()`` prepares the batches once per run and hands the
+            # same list to every processor, so processors that pair their
+            # captures by batch index (GPTAQ/FOEM) see one order (#4869).
+            calibration_dataset = prepare_calibration_dataset_once(self.calibration)
             prepared_calibration_size = len(calibration_dataset)
-
-            if prepared_calibration_size == 0:
-                raise ValueError(
-                    "Calibration dataset is empty after CalibrationConfig.prepare_dataset removed "
-                    "all samples (for example, every input_ids was shorter than "
-                    "calibration_data_min_length). Lower calibration_data_min_length "
-                    "or provide longer calibration samples."
-                )
 
             # The size is only knowable after preparation for unsized inputs.
             if raw_calibration_size is None and prepared_calibration_size < min_calibration_dataset_size:
@@ -574,6 +764,7 @@ class LoopProcessor:
             calibration_summary = getattr(
                 calibration_dataset, "gptqmodel_calibration_summary", None
             )
+            token_rows = len(calibration_dataset)
             if calibration_summary is not None:
                 if not isinstance(calibration_summary, dict):
                     raise TypeError(
@@ -603,7 +794,12 @@ class LoopProcessor:
             else:
                 total_input_ids_length = 0
                 max_input_id_length = 0
+                token_rows = 0
                 for row in calibration_dataset:
+                    # Tensor-kwargs calibration (Decision Transformer) carries no
+                    # token ids, so token-length accounting does not apply.
+                    if "input_ids" not in row:
+                        continue
                     input_ids = row["input_ids"]
                     if isinstance(input_ids, torch.Tensor):
                         if input_ids.dim() <= 2:
@@ -615,14 +811,16 @@ class LoopProcessor:
                     else:
                         input_ids_length = len(input_ids)
 
+                    token_rows += 1
                     if input_ids_length > max_input_id_length:
                         max_input_id_length = input_ids_length
                     total_input_ids_length += input_ids_length
-            avg = total_input_ids_length / len(calibration_dataset)
+            if token_rows:
+                avg = total_input_ids_length / token_rows
 
-            if avg < min_calibration_dataset_input_ids_avg_length:
-                log.warn(f"The average length of input_ids of calibration_dataset should be greater than "
-                               f"{min_calibration_dataset_input_ids_avg_length}: actual avg: {avg}.")
+                if avg < min_calibration_dataset_input_ids_avg_length:
+                    log.warn(f"The average length of input_ids of calibration_dataset should be greater than "
+                                   f"{min_calibration_dataset_input_ids_avg_length}: actual avg: {avg}.")
 
             self.num_batches = len(calibration_dataset)
             self.calibration_dataset = calibration_dataset
@@ -631,11 +829,272 @@ class LoopProcessor:
             self.calibration_dataset = []
 
         self.total_calibration_tokens = self._compute_total_tokens(self.calibration_dataset)
+        # Per-batch ``[B, S]`` attended positions to exclude (``None`` for a
+        # batch without any), and per-policy weighted positions for the plain
+        # GPTQ Hessian. Both are derived from
+        # ``CalibrationConfig.attention_sink``.
+        self.attention_sink_positions: Optional[List[Optional[torch.Tensor]]] = None
+        self.attention_sink_weight_specs: Optional[
+            List[Tuple[List[Optional[torch.Tensor]], float]]
+        ] = None
+        resolved = self._resolved_attention_sink_policies()
+        exclusion_ids = [token_id for token_id, exclude, _weight in resolved if exclude]
+        weight_ids = [(token_id, weight) for token_id, _exclude, weight in resolved if weight is not None]
+        if (exclusion_ids or weight_ids) and self.calibration_dataset:
+            cache: Dict[int, List[Optional[torch.Tensor]]] = {}
+
+            def positions_for(token_id: int) -> List[Optional[torch.Tensor]]:
+                if token_id not in cache:
+                    cache[token_id] = self._compute_attention_sink_positions(
+                        self.calibration_dataset, token_id
+                    )[0]
+                return cache[token_id]
+
+            if exclusion_ids:
+                excluded_positions: List[Optional[torch.Tensor]] = [
+                    None for _ in self.calibration_dataset
+                ]
+                dropped = 0
+                for token_id in exclusion_ids:
+                    for index, mask in enumerate(positions_for(token_id)):
+                        if mask is None:
+                            continue
+                        dropped += int(mask.sum().item())
+                        current = excluded_positions[index]
+                        excluded_positions[index] = mask if current is None else (current | mask)
+                self.attention_sink_positions = excluded_positions
+                # Averaging and the Hessian fallback threshold must describe
+                # the same rows the hooks retain.
+                self.total_calibration_tokens = max(self.total_calibration_tokens - dropped, 0)
+                log.info(
+                    "Calibration: attention-sink exclusion drops %s sink tokens "
+                    "from %s calibration batches.",
+                    dropped,
+                    len(self.calibration_dataset),
+                )
+            if weight_ids:
+                specs: List[Tuple[List[Optional[torch.Tensor]], float]] = []
+                total_weighted = 0
+                for token_id, weight in weight_ids:
+                    masks = positions_for(token_id)
+                    specs.append((masks, float(weight)))
+                    total_weighted += sum(int(mask.sum().item()) for mask in masks if mask is not None)
+                self.attention_sink_weight_specs = specs
+                log.info(
+                    "Calibration: attention-sink policies weight %s sink tokens "
+                    "in %s calibration batches.",
+                    total_weighted,
+                    len(self.calibration_dataset),
+                )
 
         # Track the current calibration batch index on a per-thread basis so
         # processors can retrieve deterministic ordering information (e.g.
         # GPTQ's Hessian updates) even when forwards run on multiple threads.
         self._batch_tls = threading.local()
+
+    def _resolved_attention_sink_policies(self) -> List[Tuple[int, bool, Optional[float]]]:
+        """Resolve ``CalibrationConfig.attention_sink`` to ``(token_id, exclude, weight)``.
+
+        A ``token_id=None`` policy uses the tokenizer BOS token. Policies whose
+        token is unavailable are skipped (with a warning when the policy would
+        otherwise act on the default BOS token).
+        """
+
+        resolved: List[Tuple[int, bool, Optional[float]]] = []
+        seen: Dict[int, Any] = {}
+        for policy in self.calibration.attention_sink:
+            token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+            if token_id is None:
+                if policy.token_id is None and (policy.exclude or policy.weight is not None):
+                    action = "exclude" if policy.exclude else "weight"
+                    log.warn(
+                        "Calibration: `SinkTokenPolicy` selects the tokenizer BOS token to "
+                        f"{action}, but the tokenizer has no BOS token; calibration "
+                        "statistics are unchanged."
+                    )
+                continue
+            if token_id in seen:
+                raise ValueError(
+                    "CalibrationConfig.attention_sink resolves more than one policy to "
+                    f"token id {token_id}: {seen[token_id]!r} and {policy!r}."
+                )
+            seen[token_id] = policy
+            resolved.append((token_id, bool(policy.exclude), policy.weight))
+        return resolved
+
+    def _compute_attention_sink_positions(
+        self, calibration_dataset, token_ids
+    ) -> Tuple[List[Optional[torch.Tensor]], int]:
+        """Locate the attended attention-sink positions of every prepared batch.
+
+        ``token_ids`` is one token id or an iterable of ids. Returns the
+        per-batch ``[B, S]`` positions (``None`` for a batch without a selected
+        token or without usable ``input_ids``) and their total count.
+        """
+
+        if isinstance(token_ids, int):
+            token_ids = (token_ids,)
+        positions: List[Optional[torch.Tensor]] = []
+        matched = 0
+        for row in calibration_dataset:
+            sinks = None
+            if isinstance(row, dict):
+                sinks = sink_token_positions(
+                    row.get("input_ids"), row.get("attention_mask"), token_ids
+                )
+            positions.append(sinks)
+            if sinks is not None:
+                matched += int(sinks.sum().item())
+        return positions, matched
+
+    def attention_sink_positions_for_batch(self, batch_index: Optional[int]) -> Optional[torch.Tensor]:
+        """Return the ``[B, S]`` excluded attention-sink positions of one calibration batch."""
+
+        positions = getattr(self, "attention_sink_positions", None)
+        if not positions or batch_index is None:
+            return None
+        batch_index = int(batch_index)
+        if not 0 <= batch_index < len(positions):
+            return None
+        return positions[batch_index]
+
+    def calibration_row_weights(self, batch_index: Optional[int]) -> Optional[torch.Tensor]:
+        """Return the ``[B, S]`` float32 Hessian row weights of one calibration batch.
+
+        Each weighted ``SinkTokenPolicy`` sets its selected positions to its
+        weight and leaves every other row at 1. ``None`` when no policy weights
+        rows or the batch holds no selected token, so those batches keep their
+        exact unweighted statistics.
+        """
+
+        specs = getattr(self, "attention_sink_weight_specs", None)
+        if not specs or batch_index is None:
+            return None
+        batch_index = int(batch_index)
+        shape = None
+        entries = []
+        for positions, weight in specs:
+            if not 0 <= batch_index < len(positions):
+                continue
+            mask = positions[batch_index]
+            if mask is None or not bool(mask.any()):
+                continue
+            if shape is None:
+                shape = tuple(mask.shape)
+            entries.append((mask, weight))
+        if not entries or shape is None:
+            return None
+        weights = torch.ones(shape, dtype=torch.float32)
+        for mask, weight in entries:
+            weights[mask.to(device="cpu", dtype=torch.bool)] = float(weight)
+        return weights
+
+    def calibration_keep_mask(
+        self,
+        keep_mask: Optional[torch.Tensor],
+        *,
+        batch_index: Optional[int],
+        layer_input=None,
+    ) -> Optional[torch.Tensor]:
+        """Return the row mask every calibration statistic of this batch uses.
+
+        This is the single place ``SinkTokenPolicy.exclude`` is applied: the
+        padding keep-mask derived from ``attention_mask`` loses every attended
+        token selected by an excluding policy (``exclude_attention_sinks`` in
+        ``utils.attn_mask``). With no excluding policy, for a batch without a
+        selected token, and for a tokenizer without a BOS token when the
+        default policy selects BOS, ``keep_mask`` is returned unchanged (same
+        object), so those batches keep their exact statistics.
+
+        A weighted ``SinkTokenPolicy`` keeps every row. For a batch with
+        weighted tokens and no padding mask it returns an all-``True`` mask
+        over the replayed grid, so flattened and MLA captures take the
+        row-aligned capture branches that apply ``calibration_row_weights``.
+        """
+
+        calibration = getattr(self, "calibration", None)
+        if calibration is None:
+            return keep_mask
+        exclusion_positions = getattr(self, "attention_sink_positions", None)
+        weight_specs = getattr(self, "attention_sink_weight_specs", None) or []
+        batch_index_int = None if batch_index is None else int(batch_index)
+        excluded = None
+        if exclusion_positions and batch_index_int is not None:
+            if 0 <= batch_index_int < len(exclusion_positions):
+                excluded = exclusion_positions[batch_index_int]
+        has_exclusion = torch.is_tensor(excluded) and bool(excluded.any())
+        if not has_exclusion and (not weight_specs or keep_mask is not None):
+            return keep_mask
+        batch = seq_len = None
+        device = None
+        hidden = None
+        if isinstance(layer_input, (list, tuple)) and layer_input:
+            hidden = layer_input[0]
+        elif torch.is_tensor(layer_input):
+            hidden = layer_input
+        if torch.is_tensor(hidden) and hidden.dim() >= 3:
+            batch, seq_len = int(hidden.shape[0]), int(hidden.shape[1])
+            device = hidden.device
+        if has_exclusion:
+            return exclude_attention_sinks(
+                keep_mask, excluded, batch=batch, seq_len=seq_len, device=device,
+            )
+        if batch_index_int is None:
+            return keep_mask
+        for positions, _weight in weight_specs:
+            if not 0 <= batch_index_int < len(positions):
+                continue
+            mask = positions[batch_index_int]
+            if (
+                torch.is_tensor(mask)
+                and bool(mask.any())
+                and (batch, seq_len) == tuple(mask.shape)
+            ):
+                return torch.ones((batch, seq_len), dtype=torch.bool, device=device)
+        return keep_mask
+
+    def calibration_rows(self, inp: torch.Tensor) -> torch.Tensor:
+        """Select the calibration rows for a module input the mask wrapper left whole.
+
+        ``ModuleLooper._masked_hook_wrapper`` already applies the calibration
+        mask to ``[B, S, H]`` inputs. QQQ, MACaQ and the EXL3 capture also see
+        inputs it cannot place: a flattened ``[B*S, H]`` full grid (an
+        all-expert MoE bypass or a shared expert) and natively routed
+        ``[routed_rows, H]`` rows.
+
+        A flattened full grid keeps the batch geometry, so it is filtered with
+        the same calibration mask as the ``[B, S, H]`` layout -- padding and
+        excluded sinks alike (#5385). A ``[B, S, H]`` input that still matches
+        the mask loses only the sink rows, because its padding was already
+        removed by the wrapper. Routed rows cannot be mapped back to a sequence
+        position and stay unfiltered.
+        """
+
+        if not torch.is_tensor(inp):
+            return inp
+        tls = getattr(self, "_mask_tls", None)
+        keep_mask = getattr(tls, "value", None)
+        padding_mask = getattr(tls, "padding_value", keep_mask)
+        if not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
+            return inp
+        inp = align_single_head_capture(inp, keep_mask)
+        # A flattened `[B*S, H]` full grid still carries the batch geometry, so
+        # filter it with the calibration mask exactly like `[B, S, H]`. It used
+        # to keep its padding rows: only sinks were removed, which made the
+        # same calibration batch accumulate 15 rows here and 12 through the
+        # grid layout (#5385).
+        if inp.dim() == 2 and inp.shape[0] == keep_mask.numel():
+            return inp[keep_mask.reshape(-1).to(device=inp.device, dtype=torch.bool)]
+        if keep_mask is padding_mask:
+            # Option off or no sink in this batch: the calibration mask is the
+            # padding mask itself.
+            return inp
+        rows = keep_mask.to(dtype=torch.bool)
+        if torch.is_tensor(padding_mask) and tuple(padding_mask.shape) == tuple(rows.shape):
+            rows = rows | ~padding_mask.to(device=rows.device, dtype=torch.bool)
+        if inp.dim() >= 3 and tuple(inp.shape[:2]) == tuple(rows.shape):
+            return inp[rows.to(device=inp.device)]
+        return inp
 
     @staticmethod
     def _build_log_file_path(processor_name: str, current_time: str) -> Path:
@@ -768,6 +1227,131 @@ class LoopProcessor:
 
         self.log_save_async(stat)
 
+    def record_stat_row(
+        self,
+        module,
+        *,
+        loss=None,
+        nsamples=None,
+        damp: Optional[str] = None,
+        duration: float,
+        extra=None,
+        dynamic: bool = True,
+        include_loss: bool = True,
+        track: bool = True,
+    ):
+        """Append, track and print one per-module quantization row.
+
+        Key order is the column order of the console table and ``quant_log.csv``:
+        identity, loss, samples, damp, time, forward time, then ``extra`` and
+        ``dynamic``. A string ``loss`` is shown verbatim; a numeric one is also
+        tracked in ``avg_losses``. ``include_loss=False`` omits the loss,
+        samples and damp columns (EoRA rows describe adapter fitting, not
+        quantization loss). ``track=False`` publishes the row without
+        appending to ``durations``, ``avg_losses`` or ``module_names``
+        (weight-only rows are untracked).
+        """
+
+        numeric_loss = isinstance(loss, (int, float))
+        stat = {
+            PROCESS_LOG_NAME: self.name(),
+            PROCESS_LOG_LAYER: module.layer_index,
+            PROCESS_LOG_MODULE: module.name,
+            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
+            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
+        }
+        if include_loss:
+            stat[QUANT_LOG_LOSS] = f"{loss:.10f}" if numeric_loss else loss if isinstance(loss, str) else "unknown"
+            stat[QUANT_LOG_NSAMPLES] = f"{nsamples}"
+            stat[QUANT_LOG_DAMP] = damp
+        stat[PROCESS_LOG_TIME] = f"{duration:.3f}"
+        stat[PROCESS_LOG_FWD_TIME] = self.formatted_fwd_time()
+        stat.update(extra or {})
+        if dynamic and self.qcfg.dynamic is not None:
+            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
+
+        with self.lock:
+            if track:
+                self.durations.append(duration)
+                if numeric_loss:
+                    self.avg_losses.append(loss)
+                self.module_names.append(f"layer-{module.layer_index}-{module.name}")
+            self.log.append(stat)
+        self.log_new_row(stat)
+        return stat
+
+    def module_stat_row(self, module) -> Optional[Dict[str, Any]]:
+        """Return the row ``record_stat_row`` published for ``module``."""
+        with self.lock:
+            for row in reversed(self.log):
+                if (row.get(PROCESS_LOG_LAYER), row.get(PROCESS_LOG_MODULE)) == (module.layer_index, module.name):
+                    return dict(row)
+        return None
+
+    def restore_stat_row(self, stat: Dict[str, Any]) -> None:
+        """Re-publish a row from an earlier attempt unless the restored log has it.
+
+        Rows of the running layer form the tail of ``log``, so the scan stops
+        at the first row of another layer.
+        """
+        with self.lock:
+            for row in reversed(self.log):
+                if row.get(PROCESS_LOG_LAYER) != stat[PROCESS_LOG_LAYER]:
+                    break
+                if row.get(PROCESS_LOG_MODULE) == stat[PROCESS_LOG_MODULE]:
+                    return
+            self.durations.append(float(stat[PROCESS_LOG_TIME]))
+            try:
+                self.avg_losses.append(float(stat[QUANT_LOG_LOSS]))
+            except ValueError:
+                pass
+            self.module_names.append(f"layer-{stat[PROCESS_LOG_LAYER]}-{stat[PROCESS_LOG_MODULE]}")
+            self.log.append(stat)
+        self.log_new_row(stat)
+
+    def build_quant_module(self, module, model, linear_cls, *, qcfg=None, **overrides):
+        """Create ``module``'s quant kernel off-model, or ``None`` when its resolved config excludes it.
+
+        ``qcfg`` defaults to ``self.qcfg``; ``overrides`` replace or add ``create_quant_module`` keywords.
+        """
+
+        qcfg = self.qcfg if qcfg is None else qcfg
+        kwargs = {
+            "format": resolve_quant_format(qcfg.format, qcfg.method),
+            "resolved_module_config": get_resolved_module_config(module),
+            **overrides,
+        }
+        with log_time_block("create_quant_module", logger=log, module_name=module.full_name):
+            return create_quant_module(
+                name=module.full_name,
+                linear_cls=linear_cls,
+                bits=qcfg.runtime_bits,
+                desc_act=qcfg.desc_act,
+                dynamic=qcfg.dynamic,
+                group_size=qcfg.group_size,
+                module=model.model,
+                submodule=module,
+                sym=qcfg.sym,
+                device=qcfg.device,
+                lm_head_name=model.lm_head,
+                pack_dtype=qcfg.pack_dtype,
+                register_buffers=False,
+                install=False,
+                **kwargs,
+            )
+
+    @staticmethod
+    def publish_quant_module(module, model, qmodule) -> None:
+        """Install a fully packed kernel with one assignment, then drop the float weight.
+
+        Installing the kernel before packing left an unusable projection in the tree when
+        packing was interrupted (issue #5089).
+        """
+
+        with parent_module_lock(module.full_name):
+            install_quant_module(model.model, module.full_name, qmodule)
+        module.unregister_parameter("weight")
+
     def loss_color(self, loss_value: float) -> ANSIColor:
         """Maps a quantization loss value to a terminal highlight color."""
 
@@ -785,15 +1369,21 @@ class LoopProcessor:
     def _ensure_log_columns(self, stat: Dict[str, Any]) -> bool:
         """Expands the CLI log table to include any new stat keys."""
 
+        stat_keys = tuple(stat)
+        if self._log_columns is not None and stat_keys == self._log_stat_keys:
+            return False
+
         desired_labels = list(DEFAULT_LOG_COLUMNS)
-        for key in stat.keys():
+        for key in stat_keys:
             if key not in desired_labels:
                 desired_labels.append(key)
 
         if self._log_columns is not None and desired_labels == self._log_column_labels:
+            self._log_stat_keys = stat_keys
             return False
 
         self._log_column_labels = desired_labels
+        self._log_stat_keys = stat_keys
         column_specs = [{"label": label, "width": "fit"} for label in self._log_column_labels]
         self._log_columns = log.columns(cols=column_specs, padding=1)
         # simulate some data to snap columns on first print
@@ -945,6 +1535,20 @@ class LoopProcessor:
 
         return dtype_alias.get(dtype_str, dtype_str)
 
+    def _ensure_device_smi_handles(self) -> None:
+        """Open the Device-SMI handles on the first metric query (#4862).
+
+        Every handle starts a 5 Hz daemon sampler thread. Opening them in
+        ``__init__`` meant a processor that failed calibration validation, or
+        whose run failed before ``loop()``, leaked those threads for the life
+        of the process. Callers already hold ``_device_smi_lock``.
+        """
+
+        if self._device_smi_handles is not _DEVICE_SMI_UNINITIALIZED:
+            return
+        self._device_smi_handles = self._init_device_smi_handles()
+        self._cpu_device_smi = self._init_cpu_device_handle()
+
     def _init_device_smi_handles(self) -> Dict[str, Device]:
         """Create Device-SMI handles except where ROCm VFs use Torch metrics."""
 
@@ -979,11 +1583,12 @@ class LoopProcessor:
                 log.debug(f"Device-SMI metrics unavailable for `{device_id}`: {exc}")
                 _DEVICE_SMI_UNUSABLE.add(device_id)
                 try:
-                    handle.close()
+                    _close_device_smi_handle(handle)
                 except Exception:
                     log.debug("Failed to close an unusable device telemetry handle.", exc_info=True)
                 continue
 
+            _track_device_smi_handle(handle)
             handles[device_id] = handle
 
         return handles
@@ -992,10 +1597,12 @@ class LoopProcessor:
         """Creates the optional Device-SMI handle used for CPU memory tracking."""
 
         try:
-            return Device("cpu")
+            handle = Device("cpu")
         except Exception as exc:  # pragma: no cover - defensive, external tool
             log.debug(f"Device-SMI CPU initialisation failed: {exc}")
             return None
+        _track_device_smi_handle(handle)
+        return handle
 
     def _discover_accelerator_devices(self) -> List[str]:
         """Lists CUDA/ROCm/XPU device identifiers visible to the runtime."""
@@ -1049,6 +1656,7 @@ class LoopProcessor:
         """Captures current accelerator memory usage in GiB per device."""
 
         with self._device_smi_lock:
+            self._ensure_device_smi_handles()
             snapshot: Dict[str, float] = {}
             for device_id in getattr(self, "_torch_rocm_memory_devices", ()):
                 if device_id in self._device_metric_failures:
@@ -1071,6 +1679,7 @@ class LoopProcessor:
         """Captures current CPU memory usage in GiB when supported."""
 
         with self._device_smi_lock:
+            self._ensure_device_smi_handles()
             if self._cpu_device_smi is None:
                 return None
             metrics = self._safe_query_metric("cpu", self._cpu_device_smi)
@@ -1114,16 +1723,21 @@ class LoopProcessor:
         """Closes all Device-SMI handles owned by this processor."""
 
         with self._device_smi_lock:
-            for handle in self._device_smi_handles.values():
+            handles = self._device_smi_handles
+            if handles is _DEVICE_SMI_UNINITIALIZED:
+                # Never opened: nothing to close, and the processor stays
+                # closed so a released processor cannot start a sampler later.
+                handles = {}
+            for handle in handles.values():
                 try:
-                    handle.close()
+                    _close_device_smi_handle(handle)
                 except Exception:
                     log.debug("Failed to close device telemetry handle during cleanup.", exc_info=True)
-            self._device_smi_handles.clear()
+            self._device_smi_handles = {}
 
             if self._cpu_device_smi is not None:
                 try:
-                    self._cpu_device_smi.close()
+                    _close_device_smi_handle(self._cpu_device_smi)
                 except Exception:
                     log.debug("Failed to close CPU telemetry handle during cleanup.", exc_info=True)
                 self._cpu_device_smi = None
@@ -1169,6 +1783,8 @@ class LoopProcessor:
                 "log": self.log,
                 "num_batches": self.num_batches,
                 "total_calibration_tokens": self.total_calibration_tokens,
+                "attention_sink_positions": getattr(self, "attention_sink_positions", None),
+                "attention_sink_weight_specs": getattr(self, "attention_sink_weight_specs", None),
                 "results": self.results(),
                 "statistics": {
                     key: getattr(self, key)
@@ -1180,15 +1796,33 @@ class LoopProcessor:
     def load_continuation_state_dict(self, state):
         """Restore completed work; unfinished tasks are created by normal replay."""
         with self.lock:
-            self.receive_input_cache(state["cache"])
+            cache = state["cache"]
+            cache.reuse_captured_keep_masks(self.inputs_cache.unwrap())
+            self.receive_input_cache(cache)
             self.log = state["log"]
             self.num_batches = state["num_batches"]
             self.total_calibration_tokens = state["total_calibration_tokens"]
+            if "attention_sink_positions" in state:
+                self.attention_sink_positions = state["attention_sink_positions"]
+            if "attention_sink_weight_specs" in state:
+                self.attention_sink_weight_specs = state["attention_sink_weight_specs"]
             with self._results_lock:
                 self._results = dict(state["results"])
             for key in ("durations", "module_names", "gpu_memorys", "cpu_memorys", "log_call_count", "avg_losses"):
                 if key in state.get("statistics", {}):
                     setattr(self, key, state["statistics"][key])
+
+    def module_result_statistic(self, module: NamedModule) -> Optional[torch.Tensor]:
+        """Return the calibration statistic process() consumes, or None to never cache."""
+        return None
+
+    def module_result_state_dict(self, module: NamedModule) -> Optional[Dict[str, Any]]:
+        """Return everything process() left for finalization, or None if ineligible."""
+        return None
+
+    def load_module_result_state_dict(self, module: NamedModule, state: Dict[str, Any]) -> None:
+        """Install a module_result_state_dict() result in place of process()."""
+        raise NotImplementedError(f"{type(self).__name__} has no module results")
 
     def collect_memory_info(self, layer_index: int):
         """Records current accelerator and CPU memory snapshots for diagnostics."""
@@ -1211,6 +1845,15 @@ class LoopProcessor:
         """Override point for processors that need to replace calibration data."""
 
         pass
+
+    def adopt_previous_calibration(self, previous: "LoopProcessor") -> None:
+        """Override point for a processor that verified no calibration dataset."""
+
+    def on_named_module_created(self, named_module: NamedModule) -> None:
+        """Override point for state a processor attaches to a new NamedModule."""
+
+    def prewarm_runtime(self) -> None:
+        """Override point for one-time runtime builds before the first layer."""
 
     def set_fwd_time(self, fwd_time: float):
         """Stores the latest forward-pass duration for logging."""
@@ -1265,6 +1908,9 @@ class LoopProcessor:
         layer_outputs: List[List[Tensor]],
         subset_index: Optional[int] = None,
         subset_total: Optional[int] = None,
+        layer_module: Optional[Module] = None,
+        position_ids: Optional[List[Tensor]] = None,
+        attention_masks: Optional[List[Tensor]] = None,
     ) -> None:
         """Override point for processors that need original layer IO snapshots."""
 
@@ -1275,6 +1921,9 @@ class LoopProcessor:
             layer_outputs,
             subset_index,
             subset_total,
+            layer_module,
+            position_ids,
+            attention_masks,
         )
 
     def clear_cache_data(self):
@@ -1326,6 +1975,114 @@ class LoopProcessor:
         del moe_block, moe_block_name, handles
         return False
 
+    def install_moe_affinity_hooks(
+        self,
+        layer_module: Module,
+        subset: Dict[str, Any],
+        handles: List[Any],
+        *,
+        model: BaseQModel,
+    ) -> None:
+        """Optionally install MoEQuant affinity-capture hooks for this subset.
+
+        Processors that do not implement affinity weighting leave the default
+        no-op unchanged.  The subset executor owns the handle list and removes
+        every hook on exit, including cancellation and forward failures.
+        """
+
+        del layer_module, subset, handles, model
+        return None
+
+    # Optional stage hooks. Each default does what the stages did when a processor
+    # lacked the hook. EXL3 overrides the capture/replay hooks, Paro and G2PTQ the
+    # grouped-optimization hooks, and GPTQ the NVFP4 activation-scale probe.
+    def bind_moe_quant_devices(self, devices) -> None:
+        """Receive the looper's resolved routed-expert quantization devices."""
+
+    def restore_subset_capture_frontier(self, *, layer_index, subset_index, subset_total, subset) -> bool:
+        """Restore a durable subset capture. True skips the subset forward."""
+        return False
+
+    def restore_subset_capture_batches(
+        self, *, layer_index, subset_index, subset_total, expected_batches, subset
+    ) -> frozenset[int]:
+        """Rebuild live capture state from durable batches before the subset forward."""
+        return frozenset()
+
+    def commit_subset_capture_frontier(self, *, layer_index, subset_index, subset_total, subset) -> None:
+        """Durably commit the subset capture before quantization starts."""
+
+    def validate_subset_capture_readiness(self, *, subset, layer_module) -> None:
+        """Fail before quantization fan-out when a subset capture is incomplete."""
+
+    def subset_forward_capture_context(self, *, layer_module, subset):
+        """Return the context wrapped around the subset forward."""
+        return nullcontext()
+
+    def capture_layer_forward_context_during_subset(self) -> bool:
+        """Whether a ``capture_layer_context`` processor captures layer IO in subset forwards."""
+        return True
+
+    def begin_activation_scale_probe(self, subset, layer=None) -> bool:
+        """Prepare a W4A NVFP4 activation-scale probe forward. False skips the probe."""
+        return False
+
+    def end_activation_scale_probe(self, subset, layer=None) -> None:
+        """Finish the probe forward that ``begin_activation_scale_probe`` started."""
+
+    def plan_subset_zero_route_recovery(self, *, subset, layer_module) -> tuple[str, ...]:
+        """Name the subset tasks that need a zero-route recovery forward."""
+        return ()
+
+    def finish_subset_zero_route_recovery(self, *, subset, task_names) -> None:
+        """Bind a completed recovery forward to the tasks ``plan_subset_zero_route_recovery`` named."""
+        raise RuntimeError("EXL3 route-coverage top-up lost its completion validator")
+
+    def forward_committed_batch_indices(self, *, layer_index) -> frozenset[int]:
+        """Batches of ``layer_index`` already committed, which the forward skips."""
+        return frozenset()
+
+    def forward_batch_completed(self, *, layer_index, batch_index) -> None:
+        """Called after every forward batch of a layer."""
+
+    def prepare_runtime_weight_for_forward(self, *, module, target_device) -> Optional[Module]:
+        """Materialize a deferred dense replay weight. None leaves the module unchanged."""
+        return None
+
+    def uses_grouped_optimization(self) -> bool:
+        """Whether the processor optimizes grouped scopes against a float layer reference."""
+        return False
+
+    def needs_pristine_layer_clone(self) -> bool:
+        """Whether grouped optimization needs a separate pristine copy of the layer."""
+        return self.uses_grouped_optimization()
+
+    def clean_group_layer_inputs(self, *, layer_index, layer_inputs):
+        """Return the clean input stream for the grouped float reference replay."""
+        return layer_inputs
+
+    def receive_pristine_layer_module(self, *, layer_index, layer_module) -> None:
+        """Receive the float layer before the stage quantizes it."""
+
+    def receive_clean_layer_inputs(self, *, layer_index, layer_inputs) -> None:
+        """Receive the float reference output of a grouped layer."""
+
+    def prune_uncovered_module(self, module: NamedModule) -> None:
+        """Forget a module the calibration-coverage policy removed from quantization.
+
+        ``fallback=None`` prunes modules that never received calibration input
+        (typically MoE experts no token was routed to). The subset executor
+        removes the module from the subset, restores its dense source and
+        records the dynamic exclusion; the processor must drop every per-module
+        record it created in ``preprocess`` so the module is never quantized,
+        never gates layer completion and never reaches ``submodule_finalize``.
+        Processors that track more than ``tasks`` extend this.
+        """
+
+        tasks = getattr(self, "tasks", None)
+        if tasks is not None:
+            tasks.pop(module.name, None)
+
     # do work and return processor.self state which will updated/merged
     def process(
             self,
@@ -1339,33 +2096,6 @@ class LoopProcessor:
         """Override point for the main per-module quantization or capture step."""
 
         pass
-
-    def prepare_layer_replay(
-        self,
-        *,
-        model: BaseQModel,
-        layer_module: Module,
-        layer_index: int,
-        layer_count: int,
-        processed_modules: Dict[str, NamedModule],
-        is_lm_head_module: bool,
-    ) -> None:
-        """Finalize layer-wide processor decisions before authoritative replay.
-
-        Per-module quantization normally has no cross-module dependency. Mixed
-        bitrate selection is the exception: every K2 candidate in a layer must
-        be measured before a deterministic K3 quota can be assigned, while the
-        final mixed weights must be installed before the one propagation replay.
-        """
-
-        del (
-            model,
-            layer_module,
-            layer_index,
-            layer_count,
-            processed_modules,
-            is_lm_head_module,
-        )
 
     def prepare_layer_post_quantize(
         self,
@@ -1401,6 +2131,80 @@ class LoopProcessor:
         pass
         #self.offload_to_disk(module=module)
 
+    def parallel_prepack(self, tasks, model: BaseQModel) -> int:
+        """Optionally encode one finalize batch's pack payloads out of process.
+
+        ``tasks`` are ``(named_module, resolved_qcfg, target_device)`` triples.
+        Returning ``0`` keeps the serial pack path.
+        """
+
+        return 0
+
+    def parallel_prepack_layer(self, resolve, subsets, model: BaseQModel) -> int:
+        """Optionally encode one layer's pack payloads before its subsets finalize.
+
+        ``resolve(name)`` returns the layer's ``NamedModule`` for a declared
+        module name; ``subsets`` are the layer's module-name lists. Returning
+        ``0`` keeps the per-subset pack path.
+        """
+
+        return 0
+
+    def finalize_deferred_runtime_weights(self, model: BaseQModel) -> None:
+        """Publish deferred replay weights a cancelled run will not replay.
+
+        A processor may pack a projection and leave the owning module holding a
+        placement placeholder until the layer's next forward materializes the
+        dense replay weight. A stopped or failed run never reaches that
+        forward, so the in-session model keeps a parameter no forward can read.
+        Processors that defer replay state override this hook and materialize
+        it here, before the looper restores the in-flight layer and before the
+        remaining-meta verdict (#5083). The default has nothing to publish.
+
+        ``model`` is the wrapper the packed module is installed into, the same
+        object ``submodule_finalize`` receives.
+        """
+
+        del model
+
+    def release_run_workspace(self) -> None:
+        """Release process-wide scratch that outlives individual modules.
+
+        The looper calls this from its end-of-run cleanup on both success and
+        failure, after every worker stream has drained. Processors that cache
+        shared scratch tensors override it.
+        """
+
+        pass
+
+    def release_failed_run(self) -> None:
+        """Release run resources that ``finalize()`` would otherwise close.
+
+        ``finalize()`` runs only after a successful loop, so a cancelled or
+        failed run used to keep its Device-SMI handles -- and their 5 Hz sampler
+        threads -- alive for the life of the process (#4813). Closing here is
+        idempotent: ``finalize()`` may still run later and finds no handles or
+        run data left, and a repeated release never raises. The calibration
+        cache and unfinished task/result collections are equally run-owned. A
+        held exception traceback keeps the processor chain reachable, so leaving
+        the dense capture attached to the processor extends its lifetime.
+        """
+
+        self._close_device_smi_handles()
+        self._release_run_data()
+        # ``finalize`` also drops the process-wide Hessian workspace; a failed
+        # run must not keep it pinned until the next successful one.
+        from ..quantization.gptq import release_workspace_cache
+
+        release_workspace_cache()
+
+    def _release_run_data(self) -> None:
+        """Drop processor-owned tensors and collections scoped to one run."""
+
+        for name in ("inputs_cache", "_results", "tasks", "calibration_dataset"):
+            if hasattr(self, name):
+                delattr(self, name)
+
     # last step, after all loop processor is called
     # finalize is called in reverse after all next sequential processes are called
     def finalize(self, model: BaseQModel, **kwargs):
@@ -1412,8 +2216,7 @@ class LoopProcessor:
         from ..quantization.gptq import release_workspace_cache
 
         release_workspace_cache()
-        del self.inputs_cache
-        del self._results
+        self._release_run_data()
 
         # Keep the log when the run failed: ``finalize`` only runs after the
         # loop completed, and a failed run is exactly when the log is useful.
@@ -1424,7 +2227,8 @@ class LoopProcessor:
     def release_calibration_dataset(self):
         """Drops the retained calibration dataset to free host memory."""
 
-        del self.calibration_dataset
+        if hasattr(self, "calibration_dataset"):
+            del self.calibration_dataset
 
     def number_batches(self) -> int:
         """Returns the number of prepared calibration batches."""
@@ -1432,14 +2236,94 @@ class LoopProcessor:
         return self.num_batches
 
     def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Override point for validating or reusing calibration datasets."""
+        """Raise when a processor that declares ``calibration_dataset_owner`` has no calibration data."""
 
-        pass
+        if self.calibration_dataset_owner is None:
+            return None
+        if self.calibration_dataset is None:
+            raise ValueError(f"{self.calibration_dataset_owner}'s calibration_dataset must be provided.")
+        return True
 
     def name(self) -> str:
         """Override point for the processor name shown in logs and reports."""
 
         pass
+
+
+def rehome_failed_run_kernels(gptq_model) -> None:
+    """Best-effort switch of a failed run's packed layers to a runnable kernel.
+
+    The loop packs every finished layer with the calibration-time kernel, which
+    may be accelerator-only (AWQ GEMM, QQQ, GGUF Triton). The success path
+    rehomes them after the loop; a cancelled or failed run must do the same or
+    the next in-session forward raises ``Could not run ... with arguments from
+    the 'CPU' backend`` (#4947). Finished layers of a disk-offloaded run are
+    meta shells, so resolve the device from the rest of the model instead of
+    from their own tensors. Cleanup never masks the cancellation: a rehome
+    failure (for example the save-and-reload guidance) is logged and ignored.
+    """
+
+    from ..models.base import rehome_quantized_kernel
+
+    model = gptq_model.model
+    if model is None:
+        return
+
+    device = None
+    for module in model.modules():
+        runtime_device = getattr(module, "runtime_device", None)
+        if not callable(runtime_device):
+            continue
+        try:
+            candidate = runtime_device()
+        except Exception:  # pragma: no cover - defensive
+            continue
+        if candidate is not None and candidate.type != "meta":
+            device = candidate
+            break
+
+    if device is None:
+        for tensor in model.parameters():
+            if tensor.device.type != "meta":
+                device = tensor.device
+                break
+    if device is None:
+        for tensor in model.buffers():
+            if tensor.device.type != "meta":
+                device = tensor.device
+                break
+
+    try:
+        rehome_quantized_kernel(gptq_model, device=device)
+    except Exception:
+        log.warn(
+            "failed to rehome the quantized kernels of a cancelled/failed run",
+            exc_info=True,
+        )
+
+
+def release_failed_run_processors(processors) -> None:
+    """Release every processor a failed run built, best effort (#4862).
+
+    ``quantize()`` can fail while the processor chain is still being built or
+    before a looper exists (calibration validation, checkpoint entry,
+    ``ModuleLooper.__init__``). Nothing calls ``finalize()`` on that path, so
+    the processors already constructed must release their per-run resources
+    here. Each release is independent and must never mask the run failure.
+    """
+
+    for processor in processors or ():
+        release = getattr(processor, "release_failed_run", None)
+        if not callable(release):
+            continue
+        try:
+            release()
+        except Exception:
+            log.warn(
+                "failed to release processor resources while failing the quantization run",
+                exc_info=True,
+            )
+
 
 def get_max_memory() -> str:
     """Returns current accelerator memory usage for the first one or two devices."""

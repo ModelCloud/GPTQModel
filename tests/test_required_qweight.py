@@ -3,13 +3,10 @@
 
 import json
 
-import accelerate
 import pytest
 import torch
-from safetensors.torch import save_file
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from safetensors.torch import load_file, save_file
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -19,9 +16,12 @@ from gptqmodel.utils.model import (
     convert_gptq_v2_to_v1_format,
     validate_checkpoint_qweights,
 )
+from gptqmodel.weight_loader import Placement, WeightLoader
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 QWEIGHT_KEY = "model.layers.0.self_attn.q_proj.qweight"
+RUNTIME_QWEIGHT_KEY = "model.layers.0.self_attn.q.qweight"
 
 
 def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_index=False):
@@ -88,14 +88,10 @@ def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_inde
         save_file(state, str(path / "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
-    qcfg.save_pretrained(str(path))
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    )
-    tokenizer.save_pretrained(path)
+    qcfg.save(str(path))
+    # #6386 rejects a tokenizer that cannot encode text; a three-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(path, vocab_size=config.vocab_size)
     return state
 
 
@@ -118,9 +114,9 @@ def test_complete_or_derived_checkpoint_weights_load(tmp_path, format, sharded, 
 
     model = _load_checkpoint(tmp_path)
 
-    torch.testing.assert_close(model.state_dict()[QWEIGHT_KEY], state[QWEIGHT_KEY])
+    torch.testing.assert_close(model.state_dict()[RUNTIME_QWEIGHT_KEY], state[QWEIGHT_KEY])
     if missing == "lm_head.weight":
-        assert model.lm_head.weight is model.model.embed_tokens.weight
+        assert model.lm_head.weight is model.model.token_embedding.weight
     with torch.inference_mode():
         logits = model(input_ids=torch.tensor([[1, 3, 4]]), use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -134,7 +130,23 @@ def test_missing_qweight_is_rejected(tmp_path, format, sharded, stale_index):
     with pytest.raises(ValueError, match="Missing required quantized weights") as exc:
         _load_checkpoint(tmp_path)
 
+    assert RUNTIME_QWEIGHT_KEY in str(exc.value)
+
+
+def test_wrong_qweight_dtype_is_rejected(tmp_path):
+    """A packed word stored as int16 must not replace an int32 runtime buffer."""
+
+    _save_checkpoint(tmp_path, FORMAT.GPTQ_V2, False)
+    checkpoint = tmp_path / "model.safetensors"
+    state = load_file(str(checkpoint))
+    state[QWEIGHT_KEY] = state[QWEIGHT_KEY].to(torch.int16)
+    save_file(state, str(checkpoint), metadata={"format": "pt"})
+
+    with pytest.raises(ValueError, match=r"qweight.*torch\.int16.*torch\.int32") as exc:
+        _load_checkpoint(tmp_path)
+
     assert QWEIGHT_KEY in str(exc.value)
+    assert str(checkpoint) in str(exc.value)
 
 
 def test_shared_quantized_module_loads_through_saved_alias(tmp_path):
@@ -155,7 +167,7 @@ def test_shared_quantized_module_loads_through_saved_alias(tmp_path):
     save_file(state, str(checkpoint), metadata={"format": "pt"})
 
     validate_checkpoint_qweights(model, checkpoint, FORMAT.GPTQ_V2)
-    accelerate.load_checkpoint_in_model(model, str(checkpoint), device_map={"": "cpu"})
+    WeightLoader(Placement.single("cpu")).load(model, str(checkpoint))
 
     assert model.first is model.second
     torch.testing.assert_close(model.first.qweight, state["second.qweight"])

@@ -111,3 +111,21 @@ shapes, is recorded in [NF12 short-M dispatch](nf12-short-m-dispatch.md).
   in the model comparison rather than hidden by a logits tolerance.
 - The reduction tree changes only arithmetic association. It does not retain
   dense or dequantized weights between calls.
+
+## CPU fallback and overflowing finite products
+
+The portable NF12 path first computes its decoded-weight product and bias
+in FP32. It previously returned a non-finite result even when the FP64
+reduction was finite. CPU BF16 and FP32 activations now use the shared
+non-finite recovery also used by portable TT block-float inference.
+The ordinary FP32 product is reused when finite. The retry uses FP64 through
+the bias epilogue and releases its widened operands before returning.
+
+```mermaid
+flowchart LR
+    A[NF12 CPU packed decode] --> B[FP32 dot and bias]
+    B --> C{Result finite}
+    C -->|Yes| D[Round result to input dtype]
+    C -->|No| E[Repeat dot and bias in FP64]
+    E --> D
+```

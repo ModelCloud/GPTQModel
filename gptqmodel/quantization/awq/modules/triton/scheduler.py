@@ -268,11 +268,10 @@ _PLAN_CACHE: OrderedDict[tuple[Any, ...], AwqTritonPlan] = OrderedDict()
 # total_memory 50_950_569_984, matching these four fields exactly, so no
 # constant needs adjustment.
 #
-# No BF16 rule set is installed: ``awq_gemm_triton`` rejects a non-FP16 input
-# or scale tensor outright ("AWQ Triton GEMM requires float16 input and
-# scales"), so a BF16 plan could not be executed, let alone measured.  The
-# rules below are FP16-only and ``_builtin_plan`` enforces that on the dtype
-# triple rather than silently inheriting an FP16 tile.
+# No BF16 rule set is installed: only the FP16 tile policy was measured.  The
+# kernel accepts BF16 input and wide scales through its generic plan, and
+# ``_builtin_plan`` enforces the dtype triple rather than silently inheriting
+# an FP16 tile.
 _VERIFIED_4090_PROFILE = (
     "NVIDIA GeForce RTX 4090", (8, 9), 128, 50_950_569_984,
 )
@@ -308,9 +307,9 @@ _VERIFIED_4090_FP16_RULES: dict[tuple[int, int, int, int], AwqTritonPlan] = {
 # exactly, so a different gfx arch, a different board name, or a different
 # CU/memory count cannot inherit these tiles.
 #
-# The rules are FP16-only for the same reason as the 4090 set: the kernel
-# rejects a non-FP16 input or scale tensor outright, and ``_builtin_plan``
-# enforces the dtype triple rather than inheriting a tile.
+# The rules are FP16-only for the same reason as the 4090 set: only FP16 was
+# measured, and ``_builtin_plan`` enforces the dtype triple rather than
+# inheriting a tile for another dtype.
 #
 # Measured on that host, 4-bit AWQ ``FORMAT.GEMM``, group_size 128, FP16,
 # ``mode="auto"``, median of 41 iterations after 20 warm-ups, a 256 MiB L2

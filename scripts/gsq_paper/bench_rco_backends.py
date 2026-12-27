@@ -9,7 +9,7 @@ The benchmark uses one dense-decoder MLP projection per layer, resident dense
 teacher hidden states, shared token IDs, and a reproducible seed in each
 backend's Gumbel generator. Candidate weights and teacher activations are dense
 offline search scratch; the packed inference checkpoint is neither loaded nor
-modified.
+modified. The Torch trial loads its teacher model through Transformers.
 
     python scripts/gsq_paper/bench_rco_backends.py \
         --model /path/to/SmolLM2-135M --json-out /tmp/rco-backends.json

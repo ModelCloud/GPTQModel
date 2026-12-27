@@ -34,7 +34,7 @@ import pytest
 import torch
 from model_test import ModelTest
 
-from gptqmodel import GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -77,13 +77,19 @@ def test_llama3_2_1b_staged_gsq_gsm8k_platinum(method):
     calibration_rows = int(os.environ.get("GPTQMODEL_GSQ_STAGED_CALIBRATION_ROWS", "128"))
     calibration = ModelTest.load_dataset(rows=calibration_rows)
     assert len(calibration) == calibration_rows, "Calibration dataset has fewer records than requested"
-    result = model.quantize(calibration, calibration_concat_size=2048,
-                            calibration_sort="desc", backend=BACKEND.TORCH)
+    result = model.quantize(
+        CalibrationConfig(
+            dataset=calibration,
+            concat_size=2048,
+            sort="desc",
+        ),
+        backend=BACKEND.TORCH,
+    )
     assert model.quantized
     assert len(model.model.model.layers) == 16
     for layer in model.model.model.layers:
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                     "mlp.gate", "mlp.up", "mlp.down"):
             assert isinstance(layer.get_submodule(name), packed_type)
     if method == "gptq":
         assert len(result["gsq_training"]) == 16

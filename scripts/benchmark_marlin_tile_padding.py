@@ -13,7 +13,6 @@ import json
 import math
 import os
 import random
-import re
 import shlex
 import statistics
 import subprocess
@@ -22,6 +21,8 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+import pcre
 
 
 # This must be set before importing Torch or GPTQModel.
@@ -512,7 +513,7 @@ def _select_cases(args: argparse.Namespace) -> list[BenchCase]:
         else list(QUICK_CASES if args.quick else DEFAULT_CASES)
     )
     if args.case_pattern is not None:
-        pattern = re.compile(args.case_pattern)
+        pattern = pcre.compile(args.case_pattern)
         cases = [case for case in cases if pattern.search(case.case_id)]
     if not cases:
         raise ValueError("No benchmark cases were selected.")
@@ -1317,9 +1318,9 @@ def _run_benchmark(
     gpu: PhysicalGpu,
     initial_idle_samples: list[IdleSample],
 ) -> dict[str, Any]:
-    import gptqmodel
     import torch
 
+    import gptqmodel
     from gptqmodel.utils.marlin import marlin_padded_nk
 
     script_repo = Path(__file__).resolve().parents[1]

@@ -1,0 +1,20 @@
+GigaChat 3.5 port for GPT-QModel
+================================
+
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
+
+The implementation is compatible with the format of the published ai-sage GigaChat 3.5
+checkpoints (ai-sage/GigaChat3.5-432B-A28B): it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+terms their publisher distributes them with.
+
+The publisher's model card declares MIT (see LICENSE-MIT). The Apache-2.0 SGLang
+GigaChat 3.5 implementation and the pinned GPT-QModel port served as behavioral
+references.
+
+Behavioral references
+- ai-sage release: https://huggingface.co/ai-sage/GigaChat3.5-432B-A28B/tree/d10dcaeccb04ca3186fdfa3bb3874b4474e6b41b
+- SGLang GigaChat 3.5: https://github.com/sgl-project/sglang/blob/215710f142d1b4e64bd996da585a7fbb824469e9/python/sglang/srt/models/gigachat35.py

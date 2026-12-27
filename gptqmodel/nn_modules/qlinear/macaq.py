@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import torch
@@ -32,11 +33,58 @@ from ...utils.macaq_triton import (
     mxfp4_w4a16_linear,
     triton_mxfp4_available,
 )
+from ...utils.torch import dynamo_is_compiling
+from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
-from ._numerics import linear_fp32_reduce
+from ._checkpoint_layout import macaq_tensor_rules
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context, linear_fp32_reduce
+from ._runtime_cache import tensor_cache_key
 
 
 log = setup_logger()
+
+
+# Extreme decoded MXFP4 magnitudes: every decoded weight is one of
+# `E2M1_MAGNITUDES` times a power-of-two E8M0 scale.  Use the codebook's Python
+# constants so this module also imports under `torch.device("meta")` (#5776).
+_E2M1_MIN_NONZERO = macaq_core.E2M1_MIN_NONZERO_MAGNITUDE
+_E2M1_MAX = macaq_core.E2M1_MAX_MAGNITUDE
+
+# The activation dtypes the Torch fallback decodes a weight for. The answers
+# are computed eagerly so a compiled graph reads them as Python constants
+# (#5631), the same contract as the AWQ decode-range cache.
+_DECODE_RANGE_DTYPES = (torch.float16, torch.bfloat16)
+
+# Match Triton's compile/load error types by name so this module does not
+# depend on Triton's exception layout or import path.
+_TRITON_COMPILE_ERROR_NAMES = frozenset({
+    "CompilationError",
+    "OutOfResources",
+    "PTXASError",
+    "MissingTTIR",
+})
+
+# RuntimeError messages Triton emits when it cannot build or load a kernel for
+# this device. Unrelated runtime failures (shape mismatches, invalid dtypes,
+# kernel bugs) must propagate instead of latching the Torch fallback.
+_TRITON_RUNTIME_FALLBACK_MARKERS = (
+    "macaq: triton",
+    "compilation failed",
+    "compilation error",
+    "could not create or locate cache dir",
+    "could not find kernel function",
+    "error encountered during parsing",
+    "failed to compile",
+    "failed to find c compiler",
+    "failed to find c++ compiler",
+    "failed to load newly compiled",
+    "no kernel image is available",
+    "out of resource",
+    "ptxas",
+    "triton only support cuda",
+    "unable to resolve jitfunction",
+)
 
 
 def _triton_failure_is_transient(exc: BaseException) -> bool:
@@ -50,8 +98,32 @@ def _triton_failure_is_transient(exc: BaseException) -> bool:
 
     if isinstance(exc, torch.cuda.OutOfMemoryError):
         return True
+    if not isinstance(exc, RuntimeError):
+        return False
     message = str(exc).lower()
     return "out of memory" in message or "outofmemory" in message
+
+
+def _triton_failure_can_fall_back(exc: BaseException) -> bool:
+    """Whether ``exc`` is a known Triton availability failure.
+
+    Programming errors (``AssertionError``, ``TypeError``, ``AttributeError``,
+    invalid shapes, ...) must reach the caller instead of silently latching
+    the portable Torch path.
+    """
+
+    if _triton_failure_is_transient(exc):
+        return True
+    if any(cls.__name__ in _TRITON_COMPILE_ERROR_NAMES for cls in type(exc).__mro__):
+        return True
+    if not isinstance(exc, (RuntimeError, ValueError)):
+        return False
+    message = str(exc).lower()
+    if "pointer argument cannot be accessed from triton" in message:
+        return True
+    return isinstance(exc, RuntimeError) and any(
+        marker in message for marker in _TRITON_RUNTIME_FALLBACK_MARKERS
+    )
 
 
 class MacaqLinear(WeightOnlyQuantLinear):
@@ -61,6 +133,22 @@ class MacaqLinear(WeightOnlyQuantLinear):
     dense rotated-frame weight is reconstructed only for the current forward
     and released immediately.
     """
+
+    # Packed E2M1 weights and E8M0 scales are always stored; the activation
+    # transforms (`BH`, fitted `pre_scale`) are registered only for the
+    # configured rotation/pre-scale mode, so an absent one is skipped.
+    CHECKPOINT_REQUIRED_BUFFERS = ("W_packed", "W_scales", "BH", "pre_scale")
+
+    # Measured on GB10 (sm_121), torch 2.11.0+cu130: every compile level passes,
+    # but explicit capture fails because `dequantize_mxfp4` copies the CPU
+    # `E2M1_MAGNITUDES` table to the device on each call.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
+    SUPPORTS_GRAPH_CAPTURE = False
+    # The policy flag is about dynamo, not the eager capture: a static-cache
+    # `generate()` traces this forward to one graph with zero breaks and the
+    # compiled decode is up to 9x faster than the eager torch path (0.73 s vs
+    # 6.67 s, #4984), so the auto-compile must stay on for `MACAQ_TORCH`.
+    SUPPORTS_COMPILE = True
 
     SUPPORTS_BACKENDS = [BACKEND.MACAQ_TORCH]
     SUPPORTS_METHODS = [METHOD.MACAQ]
@@ -79,6 +167,23 @@ class MacaqLinear(WeightOnlyQuantLinear):
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "macaq"
+    # The Hadamard block and the smoothing pre-scale are built in
+    # `compute_dtype` and multiply the activations at the activation dtype.
+    # The bias is not: it is added after the FP32 reduction, so a checkpoint
+    # FP32 bias must survive a BF16 load instead of being rounded (#5632).
+    MODEL_DTYPE_BUFFERS = ("BH", "pre_scale")
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias",)
+
+    # Decode-range answers derived from the packed scales. The class defaults
+    # keep a module usable before the first refresh; `clear_weight_cache()`
+    # recomputes them on every load, move and state-dict copy (#5631).
+    _packed_range_key = None
+    _packed_range_fits = True
+    _packed_range_fits_by_dtype = None
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return macaq_tensor_rules(module_config)
 
     def __init__(
         self,
@@ -96,6 +201,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         pre_mode: str = "balance",
         pre_alpha: float = 0.5,
         rotation: str = "hadamard",
+        rounding: str = "reference",
         dtype: Optional[torch.dtype] = None,
         **kwargs,
     ):
@@ -118,6 +224,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         self.pre_mode = str(pre_mode).strip().lower()
         self.pre_alpha = float(pre_alpha)
         self.rotation = str(rotation).strip().lower()
+        self.rounding = "reference" if rounding is None else str(rounding).strip().lower()
         if self.block_size != macaq_core.MXFP4_BLOCK:
             raise ValueError("MacaqLinear: OCP MXFP4 requires `block_size=32`.")
         if self.had_block < 32 or self.had_block & (self.had_block - 1):
@@ -133,6 +240,8 @@ class MacaqLinear(WeightOnlyQuantLinear):
             raise ValueError("MacaqLinear: `rotation` must be `hadamard` or `none`.")
         if self.pre_mode not in ("balance", "none"):
             raise ValueError("MacaqLinear: `pre_mode` must be `balance` or `none`.")
+        if self.rounding not in macaq_core.MACAQ_ROUNDING_MODES:
+            raise ValueError("MacaqLinear: `rounding` must be `reference` or `rne`.")
 
         self.compute_dtype = (
             dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.bfloat16
@@ -149,10 +258,19 @@ class MacaqLinear(WeightOnlyQuantLinear):
         # When present they are small and materialized eagerly so the module
         # has a real device to allocate packed storage on later (the looper
         # moves the module to the quantization device before calling `pack`).
-        device = next(iter(self._parameters.values())).device if self._parameters else torch.device("cpu")
+        device = (
+            next(iter(self._parameters.values())).device
+            if self._parameters
+            else torch.get_default_device()
+        )
         if self.rotation == "hadamard":
+            # `make_hadamard` returns a cached template. Copy it so pack/load
+            # mutations on this module's buffer cannot change other modules.
             self.register_buffer(
-                "BH", macaq_core.make_hadamard(self.had_block, device=device, dtype=self.compute_dtype)
+                "BH",
+                macaq_core.make_hadamard(
+                    self.had_block, device=device, dtype=self.compute_dtype
+                ).clone(),
             )
         else:
             self.BH = None
@@ -179,7 +297,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         for buffer in self._buffers.values():
             if buffer is not None:
                 return buffer.device
-        return torch.device("cpu")
+        return torch.get_default_device()
 
     def _allocate_buffers(self, *, bias: bool, device: Optional[torch.device] = None) -> None:
         """Allocate packed storage outside inference mode."""
@@ -221,10 +339,95 @@ class MacaqLinear(WeightOnlyQuantLinear):
             raise ValueError(f"MacaqLinear `{self.name}`: unexpected pre_scale shape.")
         if self.BH is not None and tuple(self.BH.shape) != (self.had_block, self.had_block):
             raise ValueError(f"MacaqLinear `{self.name}`: unexpected BH shape.")
+        # E8M0 0xFF is the format's NaN code, not a usable exponent: every
+        # weight in the block decodes to NaN. The buffer holds raw uint8 bytes.
+        if bool((self.W_scales == 255).any()):
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: W_scales contains the reserved E8M0 NaN code 255."
+            )
+        if self.pre_scale is not None:
+            if self.pre_scale.device.type != "meta" and not bool(
+                (torch.isfinite(self.pre_scale) & (self.pre_scale > 0)).all()
+            ):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: pre_scale must be finite and positive."
+                )
+        if self.BH is not None and self.BH.device.type != "meta":
+            if not bool(torch.isfinite(self.BH).all()):
+                raise ValueError(f"MacaqLinear `{self.name}`: BH must be finite.")
+            bh = self.BH.to(torch.float32)
+            gram = bh @ bh.T
+            eye = torch.eye(bh.shape[0], dtype=bh.dtype, device=bh.device)
+            tolerance = 1e-3 * math.sqrt(bh.shape[0])
+            if not bool(((gram - eye).abs().max() <= tolerance).item()):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: BH must be orthogonal within "
+                    f"tolerance {tolerance:.3g}."
+                )
+        if self.bias is not None and not bool(torch.isfinite(self.bias).all()):
+            raise ValueError(f"MacaqLinear `{self.name}`: bias must be finite.")
+        self._validate_decoded_range()
+
+    def _validate_decoded_range(self) -> None:
+        """Reject packed codes whose FP32 decode overflows to inf or NaN."""
+
+        if (
+            self.W_packed.device.type == "meta"
+            or self.W_scales.device.type == "meta"
+            or self.W_packed.numel() == 0
+            or self.W_scales.numel() == 0
+        ):
+            return
+        groups = self.in_features // self.block_size
+        scales = macaq_core.decode_mxfp4_scales(
+            self.W_scales, self.out_features, groups
+        )
+        magnitudes = torch.tensor(
+            macaq_core.E2M1_MAGNITUDE_VALUES,
+            dtype=torch.float32,
+            device=scales.device,
+        )
+        bytes_per_group = self.block_size // 2
+        row_bytes = self.in_features // 2
+        rows_per_chunk = max(1, (8 << 20) // max(1, row_bytes))
+        packed = self.W_packed[: self.out_features, :row_bytes]
+        for start in range(0, self.out_features, rows_per_chunk):
+            stop = min(self.out_features, start + rows_per_chunk)
+            chunk = packed[start:stop]
+            magnitude_code = torch.maximum(chunk & 0x07, (chunk >> 4) & 0x07)
+            per_group = magnitude_code.reshape(
+                stop - start, groups, bytes_per_group
+            ).amax(dim=-1)
+            decoded_bound = magnitudes[per_group.to(torch.long)] * scales[start:stop]
+            if not bool(torch.isfinite(decoded_bound).all()):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: packed weights decode to "
+                    "non-finite values."
+                )
 
     def post_init(self):
         self._validate_loaded_state()
+        self._refresh_packed_range_fits()
         super().post_init()
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args):
+        bias = state_dict.get(prefix + "bias") if state_dict is not None else None
+        if (
+            self.bias is not None
+            and isinstance(bias, torch.Tensor)
+            and bias.shape == self.bias.shape
+            and bias.dtype != self.bias.dtype
+        ):
+            require_no_forward(self, "change checkpoint bias dtype")
+            assign = isinstance(local_metadata, dict) and bool(
+                local_metadata.get("assign_to_params_buffers", False)
+            )
+            if not assign:
+                # Copy loading uses the destination dtype. Allocate the
+                # checkpoint width before the base class copies the values.
+                with torch.inference_mode(False):
+                    self.bias = torch.empty_like(self.bias, dtype=bias.dtype)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args)
 
     @property
     def plain_mxfp4(self) -> bool:
@@ -278,7 +481,102 @@ class MacaqLinear(WeightOnlyQuantLinear):
         if self.BH is not None:
             self.BH.data.copy_(result.BH.to(device=device, dtype=self.compute_dtype))
         if bias is not None and self.bias is not None:
-            self.bias.data.copy_(bias.to(device=device, dtype=self.compute_dtype))
+            # Keep the source dtype: an FP32 bias such as -257 is -256 in
+            # BF16, and the rounded value no longer cancels the product
+            # (#5632). `linear_fp32_reduce` adds a wider bias in FP32 and
+            # rounds only the final output. A dtype change replaces the
+            # buffer outside inference mode, like `_allocate_buffers`.
+            stored = bias.detach().to(device=device)
+            if stored.dtype == self.bias.dtype:
+                self.bias.data.copy_(stored)
+            else:
+                with torch.inference_mode(False):
+                    self.bias = stored.clone()
+        # The packed storage is final for this checkpoint; decide once whether
+        # a half activation dtype can hold it (#5631).
+        self._refresh_packed_range_fits()
+
+    # ------------------------------------------------------------------
+    # packed decode range
+    # ------------------------------------------------------------------
+    def _compute_packed_range_fits(self, dtype: torch.dtype) -> bool:
+        """Whether every decoded MXFP4 weight is finite and nonzero in ``dtype``.
+
+        The checkpoint stores one E8M0 scale per 32-value block, so a decoded
+        weight is at most ``6 * scale`` and its smallest nonzero magnitude is
+        ``0.5 * scale``. Above the dtype's largest finite value the decode
+        yields ``inf``; below its smallest subnormal it yields ``0``. Either
+        corruption happens inside the decode, before the FP32 reduction can
+        help, so the caller must decode wide instead (#5631). The bound is
+        conservative: it reads the scales, not the packed codes, so a block
+        whose codes stay small may pick the wide decode for nothing.
+        """
+
+        if dtype not in _DECODE_RANGE_DTYPES:
+            return True
+        scales = getattr(self, "W_scales", None)
+        if scales is None or scales.numel() == 0 or scales.device.type == "meta":
+            return True
+        scale = macaq_core.decode_mxfp4_scales(
+            scales, self.out_features, self.in_features // self.block_size
+        ).abs()
+        converted = scale.to(dtype)
+        representable = (
+            converted.isfinite()
+            & (converted * _E2M1_MAX).isfinite()
+            & ~((scale > 0) & ((converted * _E2M1_MIN_NONZERO) == 0))
+        )
+        # An E8M0 0xFF block decodes to NaN in every dtype; widening cannot
+        # recover it, so it must not select the wide path.
+        return bool((representable | torch.isnan(scale)).all())
+
+    def _refresh_packed_range_fits(self) -> None:
+        """Precompute the per-dtype answers a compiled forward reads.
+
+        A host reduction is neither traceable nor legal during CUDA-graph
+        capture, so the compiled path reads a plain Python constant (dynamo
+        guards on it, and a change recompiles). This runs wherever the packed
+        storage can change: ``post_init()``, ``load_quant_result()``, and a
+        device/dtype move or state-dict load (both via ``_apply`` ->
+        ``clear_weight_cache()``).
+        """
+
+        self._packed_range_key = None
+        self._packed_range_fits_by_dtype = {
+            dtype: self._compute_packed_range_fits(dtype) for dtype in _DECODE_RANGE_DTYPES
+        }
+
+    def clear_weight_cache(self) -> None:
+        """Drop the derived decode-range answers after a load, move or mutation."""
+
+        self._packed_range_key = None
+        self._packed_range_fits = True
+        if hasattr(self, "W_scales"):
+            self._refresh_packed_range_fits()
+
+    def _packed_range_fits_dtype(self, dtype: torch.dtype) -> bool:
+        """Whether the packed weight decodes into ``dtype`` without range loss."""
+
+        if dtype not in _DECODE_RANGE_DTYPES:
+            return True
+        scales = getattr(self, "W_scales", None)
+        if scales is None or scales.device.type == "meta":
+            return True
+        if not dynamo_is_compiling():
+            key = (tensor_cache_key(scales), dtype)
+            if key == self._packed_range_key:
+                return self._packed_range_fits
+            if scales.device.type != "cuda" or not torch.cuda.is_current_stream_capturing():
+                fits = self._compute_packed_range_fits(dtype)
+                self._packed_range_key = key
+                self._packed_range_fits = fits
+                # Refresh the compiled-region answer after eager scale edits.
+                if self._packed_range_fits_by_dtype is not None:
+                    self._packed_range_fits_by_dtype[dtype] = fits
+                return fits
+        precomputed = self._packed_range_fits_by_dtype
+        # A caller who skipped preparation still gets a range-safe decode.
+        return precomputed is not None and precomputed[dtype]
 
     # ------------------------------------------------------------------
     # forward
@@ -292,6 +590,43 @@ class MacaqLinear(WeightOnlyQuantLinear):
             self.in_features,
             dtype=self.compute_dtype if dtype is None else dtype,
         )
+
+    @torch.no_grad()
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the packed weight into the model's original frame.
+
+        The checkpoint stores the rotated, pre-scaled frame.  Decode and fold
+        that transform in FP64, then narrow once to the requested dtype so a
+        large finite weight cannot overflow an intermediate FP32 value.
+        """
+
+        target_dtype = torch.float32 if dtype is None else dtype
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=target_dtype,
+            device=self.W_packed.device,
+        )
+        if self.out_features == 0:
+            return weight
+        # Metal and other portable backends can export through CPU FP64 tiles.
+        device = self.W_packed.device
+        compute_device = device if device.type in ("cpu", "cuda") else torch.device("cpu")
+        bh = self.BH.to(compute_device) if self.BH is not None else None
+        pre_scale = self.pre_scale.to(compute_device) if self.pre_scale is not None else None
+        tile_rows = max(1, (1024 * 1024) // max(1, self.in_features))
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            decoded = macaq_core.dequantize_mxfp4(
+                self.W_packed[start:stop].to(compute_device),
+                self.W_scales[start:stop].to(compute_device),
+                self.in_features,
+                dtype=torch.float64,
+            )
+            restored = macaq_core.restore_weight_frame(
+                decoded, bh, pre_scale, dtype=torch.float64
+            )
+            weight[start:stop].copy_(cast_fp64_to_dtype(restored, target_dtype))
+        return weight
 
     def _forward_dtype(self, x: torch.Tensor) -> torch.dtype:
         """Follow the activation dtype so a later ``.to()`` cannot go stale.
@@ -309,11 +644,17 @@ class MacaqLinear(WeightOnlyQuantLinear):
 
     def _forward_torch(self, x_flat: torch.Tensor) -> torch.Tensor:
         dtype = self._forward_dtype(x_flat)
-        weight = self.dequantize(dtype=dtype)
+        # A finite MXFP4 weight that the activation dtype cannot hold decodes
+        # to `inf`, and its zero lanes then turn the dot into `0 * inf = NaN`
+        # (#5631). Keep the decode and the reduction in FP32 there and round
+        # only the final output (`forward` rounds to `x.dtype`); the narrow
+        # path stays untouched when the packed range fits.
+        wide = not self._packed_range_fits_dtype(dtype)
+        weight = self.dequantize(dtype=torch.float32 if wide else dtype)
         pre_scale, bh = self.pre_scale, self.BH
         if self.activation_precision == "w4a4":
             xb = macaq_core.macaq_quantize_activations(
-                x_flat, pre_scale, bh, self.block_size
+                x_flat, pre_scale, bh, self.block_size, rounding=self.rounding
             ).to(dtype)
         else:
             xb = x_flat.to(dtype)
@@ -321,18 +662,27 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 xb = xb * pre_scale.to(dtype)
             if bh is not None:
                 xb = macaq_core.rotate_blocks(xb, bh)
-        bias = None if self.bias is None else self.bias.to(dtype)
-        return linear_fp32_reduce(xb, weight, bias)
+        if wide:
+            # The activation transform above stays at the activation dtype;
+            # only the dot's operands widen. Ambient autocast would narrow the
+            # FP32 decode back to the activation dtype (turning a finite value
+            # into `inf`), so keep the consuming reduction out of it (#5771).
+            xb = xb.to(torch.float32)
+            with fp32_epilogue_context(xb.device.type):
+                return linear_fp32_reduce(xb, weight, self.bias)
+        # Pass the stored bias unchanged; `linear_fp32_reduce` keeps a wider
+        # bias out of the low-precision operands and adds it in FP32 (#5632).
+        return linear_fp32_reduce(xb, weight, self.bias)
 
     def _forward_triton(self, x_flat: torch.Tensor) -> torch.Tensor:
         # Like `_forward_torch`, the Triton path must not trust the build-time
         # `compute_dtype`: `.to(dtype)` moves the buffers but not the attribute.
         dtype = self._forward_dtype(x_flat)
         if self.activation_precision == "w4a4":
-            # The fused rotate+quantize kernel needs a BH: its unfused
-            # `bh=None` fallback costs more than rotating by an identity.
+            # Fuse D1 scaling with an identity only when there is a scale to
+            # apply. An untransformed input can go to the direct packer.
             bh = self.BH
-            if bh is None:
+            if bh is None and self.pre_scale is not None:
                 bh = self._kernel_identity_bh
                 if bh is None or bh.device != x_flat.device or bh.dtype != dtype:
                     bh = torch.eye(self.had_block, dtype=dtype, device=x_flat.device)
@@ -344,6 +694,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 pre_scale=self.pre_scale,
                 bh=bh,
                 bias=self.bias,
+                rounding=self.rounding,
             )
         return mxfp4_w4a16_linear(
             x_flat,
@@ -353,6 +704,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
             bh=self.BH,
             bias=self.bias,
             compute_dtype=dtype,
+            wide_weight=not self._packed_range_fits_dtype(dtype),
         )
 
     def _can_use_triton(self, x: torch.Tensor) -> bool:
@@ -369,11 +721,13 @@ class MacaqLinear(WeightOnlyQuantLinear):
         x_flat = x.reshape(-1, x.shape[-1])
 
         if x_flat.shape[0] == 0:
-            output = self.empty_linear_output(x_flat)
-        elif self._can_use_triton(x_flat):
+            return self.empty_linear_output(x_flat).reshape(original_shape)
+        if self._can_use_triton(x_flat):
             try:
                 output = self._forward_triton(x_flat)
             except Exception as exc:
+                if not _triton_failure_can_fall_back(exc):
+                    raise
                 if not _triton_failure_is_transient(exc):
                     self._triton_disabled = True
                 log.warn.once(
@@ -392,6 +746,16 @@ class MacaqLinear(WeightOnlyQuantLinear):
 
 class MacaqTritonLinear(MacaqLinear):
     """NVIDIA CUDA and RDNA4 gfx1201 Triton MXFP4 Linear."""
+
+    # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
+    # torch.cuda.graph capture succeeds, but dynamo breaks on
+    # `torch.cuda.device_count()` (non-Tensor return): EAGER only.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
+    # The torch path's #4984 opt-in covers `MacaqLinear`'s straight-line
+    # MXFP4 dequant; this Triton decode breaks the dynamo graph on
+    # `torch.cuda.device_count()`, so it must not inherit the opt-in.
+    SUPPORTS_COMPILE = False
 
     SUPPORTS_BACKENDS = [BACKEND.MACAQ_TRITON]
     SUPPORTS_METHODS = [METHOD.MACAQ]

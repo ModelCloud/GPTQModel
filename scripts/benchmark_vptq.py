@@ -20,24 +20,25 @@ import sys
 import time
 from pathlib import Path
 
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from datasets import load_dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig, VPTQConfig
+from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.quantization.config import FORMAT, GPTQConfig, VPTQConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.dataset_loader import load_dataset
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
 WIKITEXT_CONFIG = "wikitext-2-raw-v1"
 VPTQ_CONFIGS = {
     # (main index bits + residual index bits) / vector length = nominal bpw.
-    "vptq2": dict(vector_lens=[-1, 8], num_centroids=[-1, 4096], num_res_centroids=[-1, 16]),
-    "vptq4": dict(vector_lens=[-1, 2], num_centroids=[-1, 256], num_res_centroids=[-1, -1]),
-    "vptq8": dict(vector_lens=[-1, 1], num_centroids=[-1, 256], num_res_centroids=[-1, -1]),
+    "vptq2": {"vector_lens": [-1, 8], "num_centroids": [-1, 4096], "num_res_centroids": [-1, 16]},
+    "vptq4": {"vector_lens": [-1, 2], "num_centroids": [-1, 256], "num_res_centroids": [-1, -1]},
+    "vptq8": {"vector_lens": [-1, 1], "num_centroids": [-1, 256], "num_res_centroids": [-1, -1]},
 }
 
 
@@ -49,7 +50,7 @@ def _device(value: str) -> torch.device:
 
 
 def _load_calibration(tokenizer, blocks: int, block_size: int):
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split="train")
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split="train")
     text = "\n\n".join(row["text"] for row in dataset)
     input_ids = tokenizer(
         text,
@@ -66,7 +67,7 @@ def _load_calibration(tokenizer, blocks: int, block_size: int):
 
 
 def _load_eval_tokens(tokenizer, max_tokens: int):
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split="test")
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split="test")
     text = "\n\n".join(row["text"] for row in dataset)
     return tokenizer(
         text,
@@ -90,8 +91,7 @@ def _build_quant_config(name: str):
     if name.startswith("gptq"):
         bits = int(name.removeprefix("gptq"))
         return (
-            QuantizeConfig(
-                method=METHOD.GPTQ,
+            GPTQConfig(
                 format=FORMAT.GPTQ,
                 bits=bits,
                 group_size=128,
@@ -105,11 +105,7 @@ def _build_quant_config(name: str):
 
 def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, calibration):
     if name == "dense":
-        model = AutoModelForCausalLM.from_pretrained(
-            model_path,
-            torch_dtype=torch.float16,
-            device_map={"": args.device},
-        )
+        model = GPTQModel.load(model_path, device=args.device, dtype=torch.float16).model
         return model.eval(), tokenizer, None
 
     quant_config, backend = _build_quant_config(name)
@@ -118,12 +114,14 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
             model_path,
             quantize_config=quant_config,
             dtype=torch.float16,
-            device_map={"": str(args.device)},
+            device=args.device,
         )
         model.quantize(
-            calibration,
-            calibration_concat_size=args.calibration_concat_size,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                concat_size=args.calibration_concat_size,
+                batch_size=1,
+            ),
             backend=backend,
         )
         output_path.mkdir(parents=True, exist_ok=True)
@@ -136,7 +134,7 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
         str(output_path),
         backend=backend,
         dtype=torch.float16,
-        device_map={"": str(args.device)},
+        device=args.device,
     )
     return model.eval(), tokenizer, backend
 
@@ -248,7 +246,7 @@ def main() -> None:
     torch.cuda.set_device(args.device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = load_tokenizer(args.model)
     calibration = _load_calibration(tokenizer, args.calibration_rows, args.calibration_concat_size)
     eval_tokens = _load_eval_tokens(tokenizer, args.eval_tokens)
     if len(calibration) != args.calibration_rows:

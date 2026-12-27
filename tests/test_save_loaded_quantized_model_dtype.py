@@ -7,7 +7,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.hf import get_hf_config_dtype
 
@@ -70,11 +70,20 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
     source.save_pretrained(source_dir)
     _save_tokenizer(source_dir)
 
+    runtime_projections = {
+        "q_proj": "q",
+        "k_proj": "k",
+        "v_proj": "v",
+        "o_proj": "out",
+        "gate_proj": "gate",
+        "up_proj": "up",
+        "down_proj": "down",
+    }
     expected = {
         "norm": _bf16_bits(source.model.norm.weight),
         "input_layernorm": _bf16_bits(source.model.layers[0].input_layernorm.weight),
         "bias": {
-            name: _bf16_bits(parameter)
+            ".".join(runtime_projections.get(part, part) for part in name.split(".")): _bf16_bits(parameter)
             for name, parameter in source.named_parameters()
             if name.endswith("bias")
         },
@@ -93,15 +102,17 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
         backend=BACKEND.TORCH,
     )
     model.quantize(
-        [
+        CalibrationConfig(
+            dataset=[
             {
                 "input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]]),
                 "attention_mask": torch.ones((1, 8), dtype=torch.long),
             }
         ],
-        batch_size=1,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.GPTQ_TORCH,
-        calibration_data_min_length=1,
     )
     model.save(str(quantized_dir))
     del model

@@ -3,12 +3,13 @@
 `AwqTorchLinear` and `AwqGEMMLinear` store `scales` and `bias` at the precision
 they were loaded with. The activation dtype is a *compute* dtype: `forward`
 converts temporary operands for the current call and never writes the converted
-values back into the module buffers. This keeps repeated forwards with
-different activation dtypes, and a re-saved checkpoint, at the original
-precision.
+values back into the module buffers. A re-saved checkpoint therefore keeps
+the original precision. The activation dtype itself is fixed for the run by
+the [forward dtype contract](../contracts/kernel/forward-dtype.md); a later
+forward with another dtype raises.
 
 The model loader restores Torch AWQ scales and bias from the checkpoint after
-Accelerate's model-dtype cast. When packing a dense layer, `pack()` keeps the
+the checkpoint loader's model-dtype cast. When packing a dense layer, `pack()` keeps the
 source scales and bias dtypes. The native AWQ GEMM and GEMV backends have
 separate operand contracts.
 
@@ -17,7 +18,7 @@ The previous flow rewrote the buffers in place in `post_init` and
 change). That permanently rounded the stored value. Two failures followed:
 
 * A BF16 scale below the FP16 subnormal range became zero on an FP16 forward,
-  and the zero survived a later BF16 forward.
+  and the zero was written into any re-saved checkpoint.
 * A wide checkpoint bias was narrowed before the reduction, so a finite
   cancellation result became `-inf`, `NaN`, or a rounded `0`.
 
@@ -25,7 +26,7 @@ change). That permanently rounded the stored value. Two failures followed:
 
 ```mermaid
 flowchart TD
-    L["load_checkpoint_in_model_then_tie_weights"] --> M["Accelerate model-dtype cast"]
+    L["load_checkpoint_in_model_then_tie_weights"] --> M["WeightLoader model-dtype cast"]
     M --> N["_restore_checkpoint_buffers: restore Torch AWQ source dtype"]
     N -- "source present and shape matches" --> A["AwqTorchLinear.forward"]
     N -- "missing or mismatched source" --> X["RuntimeError"]
@@ -66,7 +67,7 @@ intermediate. The dequantized weight is temporary in both paths.
 | Path | Previous mechanism | Current mechanism |
 | --- | --- | --- |
 | `post_init` | Cast non-half `scales`/`bias` to FP16 at `torch_awq.py:89-94` | Keep the loaded dtype; `post_init` only clears derived caches and initializes the adapter |
-| Checkpoint load | Accelerate cast AWQ floating buffers to the requested model dtype in `utils/model.py:2805` | `load_checkpoint_in_model_then_tie_weights` restores source scales and bias dtypes |
+| Checkpoint load | The checkpoint loader cast AWQ floating buffers to the requested model dtype in `utils/model.py:2805` | `load_checkpoint_in_model_then_tie_weights` restores source scales and bias dtypes |
 | Dense pack | `torch_awq.py:122-126` cast FP32 scales and bias to a half dtype | `pack` retains both source dtypes |
 | Runtime dtype | `_ensure_runtime_dtype` replaced `scales`/`bias` in place at `torch_awq.py:145-150` | `_scales_for_compute`/`_bias_for_compute` return temporary operands |
 | Dequantize | `dequantize_gemm` read the mutated `self.scales` | Reads temporary compute-dtype scales; `self.scales` is unchanged |
@@ -83,7 +84,7 @@ intermediate. The dequantized weight is temporary in both paths.
 | Same case, BF16 after `post_init` | `post_init` already narrowed the bias to FP16 `-inf`; output `-inf` | Output `1` |
 | Same case, BF16 without `post_init` (runtime cast only) | Bias rounds to `-65536`; output `0` | Output `1` |
 | FP32 checkpoint scales after `post_init` | Narrowed to FP16 permanently | Kept as FP32 |
-| FP32 checkpoint bias loaded with FP16 model dtype | Accelerate changed `-65535` to `-inf` before `forward` | Loader restores the FP32 source value |
+| FP32 checkpoint bias loaded with FP16 model dtype | The FP16 load cast changed `-65535` to `-inf` before `forward` | Loader restores the FP32 source value |
 | FP32 source bias passed to `pack` | Stored as FP16 `-inf` | Stored as FP32 `-65535` |
 | FP32 source scale near `1e-40` passed to `pack` | Stored as FP16 `0` | Stored at its original FP32 value |
 
@@ -108,8 +109,9 @@ FP16 compute dtype.
 ## Validation
 
 `tests/kernels/test_awq_runtime_dtype_storage.py` pins the storage contract: an
-FP16 checkpoint stays bit-identical through one BF16 and a later FP16 forward
-for both `AwqGEMMLinear` and `AwqTorchLinear`, and a symmetric BF16 CPU
+FP16 checkpoint stays bit-identical through repeated FP16 forwards for both
+`AwqGEMMLinear` and `AwqTorchLinear`, a BF16 forward on the same module raises
+the forward-dtype-lock error, and a symmetric BF16 CPU
 int4pack forward keeps its FP16 scales while staying within `2e-3` of the FP64
 oracle.
 

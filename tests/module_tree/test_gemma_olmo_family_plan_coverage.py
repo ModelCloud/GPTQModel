@@ -18,20 +18,19 @@ modules.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
-import transformers
-from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -61,15 +60,15 @@ CASES = {
         added_dense=("pre_feedforward_layernorm", "post_feedforward_layernorm"),
         owners=(
             "input_layernorm",
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
             "pre_feedforward_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         tagged_norms=("input_layernorm", "post_attention_layernorm"),
@@ -88,16 +87,16 @@ CASES = {
         owners=(
             "input_layernorm",
             "self_attn.q_norm",
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.k_norm",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
             "pre_feedforward_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         tagged_norms=("input_layernorm", "post_attention_layernorm"),
@@ -116,16 +115,16 @@ CASES = {
         owners=(
             "input_layernorm",
             "self_attn.q_norm",
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.k_norm",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
             "pre_feedforward_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         # The multimodal shell already declared its two layer norms as dense
@@ -143,16 +142,16 @@ CASES = {
             "self_attn.k_norm",
         ),
         owners=(
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.q_norm",
-            "self_attn.k_proj",
+            "self_attn.k",
             "self_attn.k_norm",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         # OLMo 2 has no pre-attention `input_layernorm`.
@@ -176,8 +175,8 @@ def _resolved_modules(layers) -> set[str]:
 def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -206,14 +205,14 @@ def _weight_owners(layer) -> set[str]:
 
 
 def _normalize_owner(owner: str) -> str:
-    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
+    return pcre.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
 
 
 def _build_meta_case(case: FamilyCase) -> SimpleNamespace:
-    config = transformers.AutoConfig.for_model(case.model_type)
+    config = NativeConfig.build(case.model_type)
     definition = MODEL_MAP[case.model_type]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -256,19 +255,19 @@ def test_every_quantizable_spec_resolves_on_the_real_model(family_case):
     assert not missing, f"{case.model_type}: quantizable entries matched no decoder layer: {missing[:8]}"
     # The extra norms are dense helpers, never quantizable leaves.
     assert set(case.added_dense).isdisjoint(family_case.specs)
-    assert family_case.plan.roles("self_attn.q_proj") == ("q",)
-    assert family_case.plan.roles("self_attn.k_proj") == ("k",)
-    assert family_case.plan.roles("self_attn.v_proj") == ("v",)
-    assert family_case.plan.roles("self_attn.o_proj") == ("o",)
-    assert family_case.plan.roles("mlp.gate_proj") == ("gate",)
-    assert family_case.plan.roles("mlp.up_proj") == ("up",)
-    assert family_case.plan.roles("mlp.down_proj") == ("down",)
+    assert family_case.plan.roles("self_attn.q") == ("q",)
+    assert family_case.plan.roles("self_attn.k") == ("k",)
+    assert family_case.plan.roles("self_attn.v") == ("v",)
+    assert family_case.plan.roles("self_attn.out") == ("o",)
+    assert family_case.plan.roles("mlp.gate") == ("gate",)
+    assert family_case.plan.roles("mlp.up") == ("up",)
+    assert family_case.plan.roles("mlp.down") == ("down",)
 
 
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(family_case):
     case = next(item for item in CASES.values() if item.definition is family_case.definition)
     quantized_patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in family_case.specs
     ]
     owners = set()
@@ -334,9 +333,9 @@ def test_dense_norm_blocks_keep_the_decoder_forward_order(family_case):
     ]
     flat = [name for block in blocks for name in block]
 
-    gate_up = flat.index("mlp.gate_proj")
-    up = flat.index("mlp.up_proj")
-    down = flat.index("mlp.down_proj")
+    gate_up = flat.index("mlp.gate")
+    up = flat.index("mlp.up")
+    down = flat.index("mlp.down")
     assert (gate_up, up) == (gate_up, gate_up + 1)
     assert down > up
 
@@ -349,16 +348,16 @@ def test_dense_norm_blocks_keep_the_decoder_forward_order(family_case):
     # forward within the block, including the different Gemma 3/OLMo 2 layouts.
     for attention_norm in ("self_attn.q_norm", "self_attn.k_norm"):
         if attention_norm in case.added_dense:
-            assert flat.index(attention_norm) < flat.index("self_attn.o_proj")
+            assert flat.index(attention_norm) < flat.index("self_attn.out")
     if case.model_type in {"gemma3", "gemma3_text"}:
         assert [name for name in flat if name.startswith("self_attn.")][:5] == [
-            "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+            "self_attn.q", "self_attn.k", "self_attn.v",
             "self_attn.q_norm", "self_attn.k_norm",
         ]
     elif case.model_type == "olmo2":
         assert [name for name in flat if name.startswith("self_attn.")][:5] == [
-            "self_attn.q_proj", "self_attn.q_norm", "self_attn.k_proj",
-            "self_attn.k_norm", "self_attn.v_proj",
+            "self_attn.q", "self_attn.q_norm", "self_attn.k",
+            "self_attn.k_norm", "self_attn.v",
         ]
 
 

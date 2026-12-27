@@ -10,7 +10,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
@@ -61,7 +61,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
     ]
-    model.quantize(calibration, batch_size=1, backend=backend)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1), backend=backend)
     selected = [(name, module) for name, module in model.model.named_modules() if isinstance(module, kernel)]
     assert len(selected) == 14
     assert not isinstance(model.model.lm_head, kernel)
@@ -82,7 +82,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
         if activation == "w4a_nvfp4":
             torch.testing.assert_close(restored.activation_global_scale.cpu(), original.activation_global_scale.cpu(), rtol=0, atol=0)
         assert not any(key.startswith("_weight_") for key in restored.state_dict())
-    down_projections = [module for name, module in loaded_selected if name.endswith("mlp.down_proj")]
+    down_projections = [module for name, module in loaded_selected if name.endswith("mlp.down")]
     assert len(down_projections) == 2
     assert all(module.online_full_had is (rotation is not None) for module in down_projections)
     with pytest.raises(TypeError, match="requires encoded"):
@@ -151,7 +151,7 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
     ]
-    model.quantize(calibration, batch_size=1, backend=BACKEND.GPTQ_W4A_NVFP4)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1), backend=BACKEND.GPTQ_W4A_NVFP4)
     selected = [(name, module) for name, module in model.model.named_modules()
                 if isinstance(module, W4ANVFP4Linear)]
     assert len(selected) == 14
@@ -175,8 +175,8 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
         seen.setdefault("gate", args[0].mode)
 
     handles = [
-        layer.self_attn.q_proj.register_forward_pre_hook(_record_q),
-        layer.mlp.gate_proj.register_forward_pre_hook(_record_gate),
+        layer.self_attn.q.register_forward_pre_hook(_record_q),
+        layer.mlp.gate.register_forward_pre_hook(_record_gate),
     ]
     ids = tokenizer("A fox runs", return_tensors="pt").input_ids.cuda()
     with torch.inference_mode():
@@ -223,7 +223,7 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
     ]
-    model.quantize(calibration, batch_size=1, backend=BACKEND.GPTQ_W4A_NVFP4)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1), backend=BACKEND.GPTQ_W4A_NVFP4)
     selected = [module for _, module in model.model.named_modules()
                 if isinstance(module, W4ANVFP4Linear)]
     assert len(selected) == 14
@@ -241,8 +241,8 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
 
     handles = []
     for index, layer in enumerate(loaded.model.model.layers):
-        handles.append(layer.mlp.gate_proj.register_forward_pre_hook(_record(index, "gate")))
-        handles.append(layer.self_attn.q_proj.register_forward_pre_hook(_record(index, "q")))
+        handles.append(layer.mlp.gate.register_forward_pre_hook(_record(index, "gate")))
+        handles.append(layer.self_attn.q.register_forward_pre_hook(_record(index, "q")))
     ids = tokenizer("A fox runs", return_tensors="pt").input_ids.cuda()
     with torch.inference_mode():
         logits = loaded.model(input_ids=ids).logits
@@ -264,8 +264,8 @@ def test_tiny_llama_gptaq_retains_native_reference(tmp_path, monkeypatch):
 
     original = GPTAQ.process_batch
     cross_terms = []
-    def record_cross_term(self, inp):
-        original(self, inp)
+    def record_cross_term(self, inp, batch_index=None):
+        original(self, inp, batch_index=batch_index)
         cross_terms.append(float(self.dXXT.abs().max()))
     monkeypatch.setattr(GPTAQ, "process_batch", record_cross_term)
     test_tiny_llama_quantize_save_reload(
@@ -334,7 +334,14 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
     )
     LlamaForCausalLM(config).save_pretrained(source)
     tokenizer.save_pretrained(source)
-    probe = LlamaForCausalLM(config)
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig as PortLlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM as PortLlamaForCausalLM
+
+    probe = PortLlamaForCausalLM(PortLlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=256,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4,
+        max_position_embeddings=256, bos_token_id=2, eos_token_id=3, pad_token_id=1,
+    ))
     keys = [key for _, _, key in llama_nvfp4_boundaries(probe.model.layers, [True, True])]
     # 0.01171875 = 3 * 2**-8 is exactly representable in FP32.
     fixed = dict.fromkeys(keys, 0.01171875)
@@ -349,7 +356,7 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
     ]
-    model.quantize(calibration, batch_size=1, backend=BACKEND.GPTQ_W4A_NVFP4)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1), backend=BACKEND.GPTQ_W4A_NVFP4)
     assert model.model._w4a_stream_global_scales == fixed
     quantizers = [module for module in model.model.modules()
                   if isinstance(module, NVFP4BoundaryQuantizer)]

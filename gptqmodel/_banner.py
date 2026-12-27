@@ -34,15 +34,16 @@ def build_startup_banner(
     ascii_logo: str,
     *,
     gptqmodel_version: str,
-    transformers_version: str,
+    transformers_version: str | None = None,
     torch_version: str,
     triton_version: str | None = None,
 ) -> str:
     version_rows = [
         ("GPT-QModel", gptqmodel_version),
-        ("Transformers", transformers_version),
-        ("Torch", torch_version),
     ]
+    if transformers_version:
+        version_rows.append(("Transformers", transformers_version))
+    version_rows.append(("Torch", torch_version))
 
     if triton_version:
         version_rows.append(("Triton", triton_version))
@@ -56,26 +57,17 @@ def build_startup_banner(
 
 
 def _get_git_commit():
-    """Read the package checkout's commit independently of the caller's directory."""
-    import subprocess
-    try:
-        repo_root = Path(__file__).resolve().parent.parent
-        if not (repo_root / ".git").exists():
-            return ""
-        commit = subprocess.check_output(
-            ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return f"+{commit}"
-    except Exception:
-        return ""
+    """Return the ``+<commit>`` banner suffix, or "" when it is unknown."""
+    from gptqmodel._build_info import resolve_commit
+
+    commit = resolve_commit(Path(__file__).resolve().parent)
+    return f"+{commit}" if commit else ""
 
 def get_startup_banner(
     ascii_logo: str,
     *,
     gptqmodel_version: str,
-    transformers_version: str,
+    transformers_version: str | None = None,
     torch_version: str,
 ) -> str:
     return build_startup_banner(

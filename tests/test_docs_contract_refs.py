@@ -1,0 +1,802 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Docs must stay copy-runnable and their `file:line` contract refs must resolve.
+
+The reference pages under `docs/` are the logic-flow contract (see
+`AGENTS.md`), so a block a reader copies must import and call the shipped API,
+and a `path.py:N` citation must point at the symbol it names. Both rot
+silently: an example keeps its shape after an API change and a line number
+drifts after any unrelated edit above it.
+
+This guard runs every fenced Python block on every page under `docs/`:
+
+* every block is compiled, so a syntax error cannot hide in an unguarded page;
+* blocks that import `gptqmodel` are executed in an isolated subprocess with
+  `CUDA_VISIBLE_DEVICES=""` and the Hub offline, so an example cannot quietly
+  need a GPU or a download to pass;
+* blocks that cannot be a standalone program (a function-body fragment, a
+  config-key excerpt, a continuation that uses variables defined in the prose)
+  are skipped through the reviewed `ILLUSTRATIVE_BLOCKS` /
+  `NOT_EXECUTED_BLOCKS` allow-lists. Each entry carries a one-line reason and
+  a digest of the block: editing the block invalidates the skip, so the entry
+  has to be reviewed again instead of silently staying skipped.
+
+The block runner is bounded: each example gets `BLOCK_TIMEOUT_SECONDS`, and
+the whole execution phase stops at `EXECUTION_BUDGET_SECONDS`.
+"""
+
+import ast
+import dataclasses
+import hashlib
+import importlib
+import inspect
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pcre
+import pytest
+
+import gptqmodel
+from gptqmodel.models.base import BaseQModel
+from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Every reference page under `docs/`. New pages are picked up automatically, so
+# a fenced block cannot escape the runner by living on a page nobody listed.
+DOC_FILES = tuple(
+    sorted(str(path.relative_to(REPO_ROOT)) for path in (REPO_ROOT / "docs").rglob("*.md"))
+)
+
+# `(doc, source path, symbol, cited)`. `cited` is either a line number, where the
+# doc must cite `path:N` and the source must define `symbol` within
+# `LINE_WINDOW` of `N`, or the string `"symbol"`, where the doc must cite
+# `path::symbol` instead. Use the symbol form for any citation into a file that
+# keeps growing (`models/base.py` has broken this guard in three separate
+# rounds); a symbol cannot drift when unrelated code moves above it.
+LINE_WINDOW = 8
+SYMBOL_CITATION = "symbol"
+CONTRACT_REFS = (
+    ("docs/adapter-rank-pattern-matching.md", "gptqmodel/quantization/config.py",
+     "extract_adapter_rank_patterns", SYMBOL_CITATION),
+    ("docs/awq-scale-folding.md", "gptqmodel/models/base.py", "_select_prev_op", SYMBOL_CITATION),
+    ("docs/calibration-replay.md", "gptqmodel/models/base.py",
+     "capture_layer_type_replay_kwargs", SYMBOL_CITATION),
+    ("docs/calibration-replay.md", "gptqmodel/models/base.py",
+     "_build_layer_type_position_embeddings", SYMBOL_CITATION),
+    ("docs/fp8-scale-semantics.md", "gptqmodel/models/base.py",
+     "_decoder_fp8_scale_semantics", SYMBOL_CITATION),
+    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", SYMBOL_CITATION),
+    ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
+     "_normalize_gguf_config", SYMBOL_CITATION),
+    ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
+     "_gguf_bits_spec_from_format_value", SYMBOL_CITATION),
+    ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
+     "_gguf_bits_from_components", SYMBOL_CITATION),
+    # `protocol.py` keeps growing (the #6201 no-grad/chunked fold check added
+    # ~74 lines above this symbol), so cite it by name.
+    ("docs/gguf-config-resolution.md", "gptqmodel/quantization/protocol.py",
+     "_resolve_gguf_public_format", SYMBOL_CITATION),
+    # `awq_processor.py` keeps growing (the #4880 replay packing added ~70
+    # lines above this symbol), so cite it by name.
+    ("docs/layer-type-replay-masks.md", "gptqmodel/looper/awq_processor.py",
+     "_rotary_layer_type_kwargs", SYMBOL_CITATION),
+    ("docs/layer-type-replay-masks.md", "gptqmodel/models/definitions/olmo3.py",
+     "Olmo3QModel", 53),
+    # `utils/torch.py` keeps growing (the #5020 compile-release helpers added
+    # ~40 lines above this symbol), so cite it by name.
+    ("docs/multi_gpu_quantization.md", "gptqmodel/utils/torch.py", "torch_sync", SYMBOL_CITATION),
+    # `writer.py` keeps growing (the #5029 passthrough ownership scope added
+    # ~70 lines above the class), so cite the symbol instead of a line.
+    ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
+     "ModelWriter", SYMBOL_CITATION),
+    ("docs/openai-server-exposure.md", "gptqmodel/utils/openai_server.py",
+     "_validate_bind", None),
+    ("docs/openai-server-exposure.md", "gptqmodel/utils/openai_server.py",
+     "BodySizeLimitMiddleware", None),
+    ("docs/quantize-run-summary.md", "gptqmodel/models/base.py",
+     "_quantize_summary_counts", SYMBOL_CITATION),
+    ("docs/quantize-run-summary.md", "gptqmodel/models/base.py",
+     "_log_quantize_summary", None),
+    ("docs/rocm-default-environment.md", "gptqmodel/quantization/gptq.py",
+     "compute_hessian_xtx", SYMBOL_CITATION),
+    # `gptq.py` keeps growing (#5325): the line drifted 2121 -> 2202 in one
+    # merge, so cite the symbol instead.
+    ("docs/rocm-default-environment.md", "gptqmodel/quantization/gptq.py",
+     "hessian_inverse", SYMBOL_CITATION),
+    # `calibration.py` grew a 70-line payload normalizer above
+    # `prepare_calibration_dataset` (#4934); these three citations are symbol
+    # anchored so an unrelated edit cannot drift them again.
+    ("docs/decision-transformer-calibration.md", "gptqmodel/utils/calibration.py",
+     "_CALIBRATION_COLUMNS", SYMBOL_CITATION),
+    ("docs/decision-transformer-calibration.md", "gptqmodel/utils/calibration.py",
+     "prepare_calibration_dataset", SYMBOL_CITATION),
+    ("docs/decision-transformer-calibration.md", "gptqmodel/utils/calibration.py",
+     "_is_tensor_kwargs_row", SYMBOL_CITATION),
+    # `base.py` keeps growing (nearly every fix PR moves something above it), so
+    # every citation into it is symbol-anchored: a symbol cannot drift when
+    # unrelated code moves. `test_models_base_citations_use_the_symbol_form`
+    # enforces that for the whole registry.
+    ("docs/generate-cpu-offload-autograd.md", "gptqmodel/models/base.py",
+     "generate", SYMBOL_CITATION),
+    ("docs/generate-cpu-offload-autograd.md", "gptqmodel/utils/model.py",
+     "has_cpu_offload_hooks", SYMBOL_CITATION),
+    ("docs/generate-cpu-offload-autograd.md", "gptqmodel/utils/model.py",
+     "simple_dispatch_model", SYMBOL_CITATION),
+    ("docs/generate-cpu-offload-autograd.md", "gptqmodel/nn_modules/qlinear/torch.py",
+     "_gptq_gemm_uniform_group_for_current_g_idx", SYMBOL_CITATION),
+    # Symbol-form citations from pages outside the old five-page `DOC_FILES`
+    # tuple. These are the contract anchors the pages name in prose; the
+    # generic `test_every_documented_source_symbol_citation_resolves` below
+    # also resolves any new `gptqmodel/...py::symbol` citation automatically.
+    ("docs/cancelled-run-contract.md", "gptqmodel/looper/module_looper.py",
+     "ModuleLooper", SYMBOL_CITATION),
+    ("docs/cancelled-run-contract.md", "gptqmodel/looper/stage_subset.py",
+     "_release_capture_hooks", SYMBOL_CITATION),
+    ("docs/cancelled-run-contract.md", "gptqmodel/utils/offload.py",
+     "ensure_version_counters", SYMBOL_CITATION),
+    ("docs/cancelled-run-contract.md", "gptqmodel/weight_loader/source.py",
+     "_copy_checkpoint_tensors_into_submodule", SYMBOL_CITATION),
+    ("docs/cancelled-run-contract.md", "gptqmodel/weight_loader/source.py",
+     "_publish_checkpoint_param_", SYMBOL_CITATION),
+    ("docs/gguf-kernel-selection.md", "gptqmodel/looper/weight_only_processor.py",
+     "submodule_finalize", SYMBOL_CITATION),
+    ("docs/gguf-kernel-selection.md", "gptqmodel/nn_modules/qlinear/__init__.py",
+     "BaseQuantLinear", SYMBOL_CITATION),
+    ("docs/gguf-kernel-selection.md", "gptqmodel/nn_modules/qlinear/gguf_triton.py",
+     "GGUFTritonKernel", SYMBOL_CITATION),
+    ("docs/gguf-kernel-selection.md", "gptqmodel/utils/importer.py",
+     "select_quant_linear", SYMBOL_CITATION),
+    ("docs/gguf-kernel-selection.md", "gptqmodel/utils/model.py",
+     "create_quant_layer", SYMBOL_CITATION),
+    ("docs/moe-awq-calibration.md", "gptqmodel/utils/attn_mask.py",
+     "align_single_head_capture", SYMBOL_CITATION),
+    ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
+     "_build_exllamav3_checkpoint_passthrough_state_dict", SYMBOL_CITATION),
+    ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
+     "_exllamav3_checkpoint_passthrough_plan", SYMBOL_CITATION),
+    ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq.py",
+     "QQQLinear", SYMBOL_CITATION),
+    ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq_triton.py",
+     "dynamic_quant", SYMBOL_CITATION),
+    ("docs/qqq-activation-grid.md", "gptqmodel/quantization/gsq_qqq.py",
+     "qqq_calibration_moments", SYMBOL_CITATION),
+    ("docs/qqq-activation-grid.md", "gptqmodel/quantization/gsq_qqq.py",
+     "refine_qqq_codes", SYMBOL_CITATION),
+    ("docs/qqq-activation-grid.md", "gptqmodel/quantization/qqq_activation.py",
+     "qqq_activation_quantize", SYMBOL_CITATION),
+    ("docs/rocm-default-environment.md", "gptqmodel/models/base.py",
+     "_DETERMINISTIC_BLAS_PROCESSOR_STEPS", SYMBOL_CITATION),
+    ("docs/rocm-default-environment.md", "gptqmodel/models/base.py",
+     "_needs_deterministic_hessian", SYMBOL_CITATION),
+    ("docs/vptq.md", "gptqmodel/quantization/vptq.py", "_chunked_assign",
+     SYMBOL_CITATION),
+)
+
+# `(doc, block index)` -> `(sha256[:12], reason)`. A block in this mapping is
+# not compiled because it is not a Python program: it is a fragment, a
+# pseudo-code sketch or a transcript. The digest is the block text, so editing
+# the block invalidates the entry and forces another review.
+ILLUSTRATIVE_BLOCKS = {
+    ("docs/benchmark-methodology.md", 0): (
+        "9fbd4658e4ff", "function body shown without its `def`; not a standalone program"),
+    ("docs/calibration-replay.md", 0): (
+        "f452878c379e", "upstream Transformers excerpt with `...`; illustrative, not a GPT-QModel example"),
+    ("docs/gptq-w4a-accuracy-notes.md", 2): (
+        "15ff92e98a8c", "`elif` branch fragment; not a standalone program"),
+    ("docs/gptq-w4a-gb10.md", 3): (
+        "39b13fc0596f", "one-key JSON object fragment used to illustrate a config value"),
+    ("docs/gptq-w4a-gb10.md", 4): (
+        "64c73dfe0441", "one-key JSON object fragment used to illustrate a config value"),
+    ("docs/gptq-w4a-gb10.md", 5): (
+        "f86fd4f0cc56", "one-key JSON object fragment used to illustrate a config value"),
+    ("docs/parallel-module-trees.md", 0): (
+        "c38e8e9e1c2d", "pseudo-code module tree with a `{...text leaves...}` placeholder"),
+    ("docs/torch-runtime-safety-gate.md", 0): (
+        "b2702727fb5a", "doctest transcript (`>>>` plus output), not a Python program"),
+}
+
+# `(doc, block index)` -> `(sha256[:12], reason)`. These blocks compile but
+# cannot run in the CI sandbox: they download a checkpoint, need a CUDA device,
+# need an optional runtime, or continue an example whose inputs are defined in
+# the prose. Keep the reason specific; "does not run" is not a reason.
+NOT_EXECUTED_BLOCKS = {
+    ("docs/admmq.md", 0): (
+        "efac0c09b5f8",
+        "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
+    ("docs/backend-selection.md", 0): (
+        "f4379b5684ce", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
+    ("docs/calibration-config.md", 0): (
+        "bce782667188", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
+    ("docs/cptc.md", 0): (
+         "7c2d1f322303", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+    ("docs/cptc.md", 1): (
+        "67095f46d7f6", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+    ("docs/fitq.md", 0): (
+        "852dfc1f27cb", "downloads a model and quantizes it; `calibration` comes from the prose"),
+    ("docs/deepseek-v41-module-inventory.md", 0): (
+         "e77a12d5ecd6", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+    ("docs/deepseek-v41-module-inventory.md", 1): (
+        "efa88a75c66b", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+    ("docs/deepseek-v41-module-inventory.md", 2): (
+        "044574520884", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+    ("docs/eora/README.md", 0): (
+         "91cd9300bacb", "downloads a Hub model and adapter"),
+    ("docs/exl3-native-decode.md", 1): (
+         "501612685b0a", "continuation snippet: `checkpoint` is defined in the prose"),
+    ("docs/fusion-planner.md", 0): (
+         "0382ea0e78b9", "placeholder `/path/to/quantized-llama` checkpoint"),
+    ("docs/fusion-planner.md", 4): (
+         "0ac85dc0955d", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
+    ("docs/ftq.md", 0): (
+        "675bb39b988f", "downloads `unsloth/Llama-3.2-1B` and needs CUDA"),
+    ("docs/g2ptq.md", 0): (
+         "14789cd6d436", "placeholder `model-path` and undefined `calibration`"),
+    ("docs/gguf-cpp-activation-quantization.md", 0): (
+        "fd3b3c8f892d", "requires the optional llama-cpp-python package"),
+    ("docs/gguf-package.md", 0): (
+         "c0a3fecb007d", "requires an existing local package directory"),
+    ("docs/gptq-w4a-gb10.md", 0): (
+         "df7bbe9ffa33",
+         "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
+    ("docs/hf_packing_api.md", 1): (
+         "1f0f998865c6",
+         "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose"),
+    ("docs/hf_packing_api.md", 2): (
+         "8df2db12455d", "continuation snippet: `gptq_module` is defined in the prose; CUDA"),
+    ("docs/hf_packing_api.md", 3): (
+         "de9b147c4c97", "continuation snippet: `source` is defined in the prose; CUDA"),
+    ("docs/humming.md", 0): (
+          "01137521ad4b", "requires the optional `humming-kernels` package and a Hub model"),
+    ("docs/jointq.md", 0): (
+          "b268e7b6accb", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
+    ("docs/kernel-config.md", 0): (
+          "bfed421085b9", "downloads placeholder Hub ids (`org/model`)"),
+    ("docs/kernel-config.md", 1): (
+          "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
+    ("docs/leapquant.md", 0): (
+          "bfdb5bb2e8c9", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
+    ("docs/turboquant.md", 0): (
+          "f1431454d106", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
+    ("docs/turboquant.md", 1): (
+          "d027f10723e9", "continuation snippet: `model` is defined in the prose"),
+    ("docs/turboquant.md", 2): (
+        "2cbff9faf7a1", "requires a supplied checkpoint path for SealKV generation"),
+    ("docs/looper-checkpoint-redesign.md", 0): (
+          "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
+    ("docs/macaq.md", 0): (
+          "dc242ecbce78", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
+    ("docs/marlin_scratch.md", 0): (
+          "baa187c82d60", "requires a CUDA device; `model` and `inputs` are defined in the prose"),
+    ("docs/measurement.md", 0): (
+           "a014a9ce9b73", "downloads two Hub models and needs CUDA; `texts` comes from the prose"),
+    ("docs/measurement.md", 2): (
+           "a11e98262e31", "continuation snippet: `tokenizer` and `texts` are defined in the prose"),
+    ("docs/measurement.md", 3): (
+           "e564a2d98dc7",
+           "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose"),
+    ("docs/mlx-runtime.md", 0): (
+           "136bf6ff6927", "requires the optional `mlx` package; its inputs are defined in the prose"),
+    ("docs/moequant.md", 0): (
+           "d840515ee1ce", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
+    ("docs/multi_gpu_quantization.md", 0): (
+           "0fc68d1ed086", "placeholder model id and undefined `calibration_dataset`; CUDA"),
+    ("docs/multi_gpu_quantization.md", 1): (
+           "b467f288d12d", "placeholder `/path/to/quantized` checkpoint"),
+    ("docs/nf12-tenstorrent.md", 0): (
+           "ee6b147e6d6e", "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose"),
+    ("docs/parallel-module-trees.md", 1): (
+           "1c4ebe83890e", "placeholder `path-or-repo` model id and CUDA"),
+    ("docs/prism-bonsai-gguf.md", 0): (
+           "9c7432c16093", "downloads `prism-ml/Bonsai-1.7B-gguf`"),
+    ("docs/protocol-actions.md", 0): (
+           "b78266788c2c", "continuation snippet: `model` and `input_ids` are defined in the prose"),
+    # Same block text as `protocol-actions.md:0`; both pages show the same plan.
+    ("docs/quantization_protocol.md", 7): (
+           "b78266788c2c", "continuation snippet: `model` and `input_ids` are defined in the prose"),
+    # `quantization-guide.md` block 0 is the full end-to-end run; blocks 2 and
+    # 5-13 are config-only recipes and do run.
+    ("docs/quantization-guide.md", 0): (
+            "e5989e90d617", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
+    ("docs/quantization-guide.md", 1): (
+            "b92befebeaed", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
+    ("docs/quantization-grid-bounds.md", 0): (
+            "1b91a59aca84", "continuation snippet: `module`, `quantizer`, and `block` are defined in the prose"),
+    ("docs/quantization-lifecycle-contracts.md", 0): (
+            "7a47f168e1d3", "continuation snippet: `model` and `calibration` are defined in the prose"),
+    ("docs/quantization-lifecycle-contracts.md", 4): (
+            "08200ddba4e1", "continuation snippet: `config` and `snapshot` are defined in the prose"),
+    ("docs/quantization-lifecycle-contracts.md", 5): (
+            "77ac43b6fe65",
+            "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
+    ("docs/rocm-rdna4.md", 0): (
+            "c888b30f2bc6", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+    ("docs/sealkv-k2v2-research.md", 1): (
+        "89e4efb28518", "requires a supplied Hub model id and the MLX runtime"),
+    ("docs/sinq.md", 0): (
+            "1de06cd1f8c7", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
+    ("docs/sinq.md", 1): (
+            "736d6f620e23",
+            "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
+    ("docs/supported-models.md", 0): (
+        "d704fcb1e9e5", "requires a local MusicGen decoder checkpoint and calibration_batches"),
+    ("docs/tenstorrent.md", 1): (
+            "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
+    ("docs/transformers5-model-ports.md", 0): (
+        "b0afff1ee645", "downloads the WavTokenizer and PI0.5 checkpoints"),
+    ("docs/triangular-solve.md", 0): (
+        "49bcd99948fe", "requires caller-supplied system and rhs tensors"),
+    ("docs/weight-loader.md", 0): (
+        "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
+    ("docs/weight-loader.md", 1): (
+        "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
+}
+
+PYTHON_BLOCK = pcre.compile(r"```python\n(.*?)```", pcre.S)
+GPTQMODEL_IMPORT = pcre.compile(r"(?m)^\s*(?:import gptqmodel|from gptqmodel(?:\.|\s))")
+SOURCE_SYMBOL_CITATION = pcre.compile(r"(gptqmodel/[A-Za-z0-9_./-]+\.py)::([A-Za-z_]\w*)")
+
+# A block gets a short leash; the whole execution phase gets a hard budget so a
+# broken example cannot turn the suite into a multi-hour job.
+BLOCK_TIMEOUT_SECONDS = 30
+EXECUTION_BUDGET_SECONDS = 240
+
+# Modules whose import needs a third-party runtime that is not a test
+# dependency. The block itself is still skip-listed in `NOT_EXECUTED_BLOCKS`.
+OPTIONAL_MODULE_IMPORTS = {
+    "gptqmodel.nn_modules.qlinear.mlx_nf12": "requires the optional `mlx` package",
+}
+
+_BLOCK_RUNNER = """\
+import sys
+try:
+    exec(compile(sys.stdin.read(), "<docs block>", "exec"), {"__name__": "__main__"})
+except BaseException as exc:
+    print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    raise
+"""
+
+
+def _read(rel: str) -> str:
+    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+
+
+def _python_blocks(rel: str):
+    return PYTHON_BLOCK.findall(_read(rel))
+
+
+def _all_python_blocks():
+    for rel in DOC_FILES:
+        for index, block in enumerate(_python_blocks(rel)):
+            yield rel, index, block
+
+
+def _block_id(rel: str, index: int) -> str:
+    return f"{rel}::{index}"
+
+
+def _block_digest(block: str) -> str:
+    return hashlib.sha256(block.encode("utf-8")).hexdigest()[:12]
+
+
+def _reviewed_skip(mapping, rel: str, index: int, block: str) -> bool:
+    key = (rel, index)
+    if key not in mapping:
+        return False
+    digest, reason = mapping[key]
+    assert reason.strip(), f"{rel} block {index} has an empty skip reason"
+    assert _block_digest(block) == digest, (
+        f"{rel} block {index} changed since it was skip-listed ({reason}); "
+        "re-review it and update the digest, or make the block runnable"
+    )
+    return True
+
+
+def _defines_symbol(source: str, symbol: str) -> bool:
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == symbol:
+                return True
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(target, ast.Name) and target.id == symbol for target in targets):
+                return True
+    return False
+
+
+_ALL_BLOCKS = tuple(_all_python_blocks())
+_EXECUTABLE_BLOCKS = tuple(
+    (rel, index, block)
+    for rel, index, block in _ALL_BLOCKS
+    if GPTQMODEL_IMPORT.search(block)
+    and (rel, index) not in ILLUSTRATIVE_BLOCKS
+    and (rel, index) not in NOT_EXECUTED_BLOCKS
+)
+
+
+def _doc_imports():
+    """`(module, name)` for every `gptqmodel` import in the doc blocks.
+
+    `name` is `None` for a plain `import gptqmodel.module` statement.
+    """
+
+    found = set()
+    for _rel, _index, block in _ALL_BLOCKS:
+        try:
+            tree = ast.parse(block)
+        except SyntaxError:
+            # The compile test owns syntax failures; skip them here so one bad
+            # fragment does not hide the import results for every other block.
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if node.module != "gptqmodel" and not node.module.startswith("gptqmodel."):
+                    continue
+                if node.module in OPTIONAL_MODULE_IMPORTS:
+                    continue
+                for alias in node.names:
+                    if alias.name != "*":
+                        found.add((node.module, alias.name))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "gptqmodel" or alias.name.startswith("gptqmodel."):
+                        if alias.name in OPTIONAL_MODULE_IMPORTS:
+                            continue
+                        found.add((alias.name, None))
+    return found
+
+
+def test_doc_python_blocks_only_import_real_gptqmodel_names():
+    imports = _doc_imports()
+    assert imports, "no gptqmodel imports found in the checked doc blocks"
+
+    missing = []
+    for module, name in sorted(imports, key=lambda item: (item[0], item[1] or "")):
+        if module in OPTIONAL_MODULE_IMPORTS:
+            continue
+        try:
+            mod = importlib.import_module(module)
+        except Exception as exc:  # pragma: no cover - the failure is reported
+            missing.append(f"{module} ({type(exc).__name__}: {exc})")
+            continue
+        if name is not None and not hasattr(mod, name):
+            missing.append(f"{module}.{name}")
+    assert not missing, f"doc blocks import names the package does not export: {missing}"
+
+
+@pytest.mark.parametrize(
+    "rel,index,block",
+    _ALL_BLOCKS,
+    ids=[_block_id(rel, index) for rel, index, _block in _ALL_BLOCKS],
+)
+def test_every_doc_python_block_compiles(rel, index, block):
+    if _reviewed_skip(ILLUSTRATIVE_BLOCKS, rel, index, block):
+        return
+    compile(block, f"{rel}:{index}", "exec")
+
+
+_EXECUTION_DEADLINE = None
+
+
+def _remaining_execution_budget(rel: str, index: int) -> float:
+    global _EXECUTION_DEADLINE
+    now = time.monotonic()
+    if _EXECUTION_DEADLINE is None:
+        _EXECUTION_DEADLINE = now + EXECUTION_BUDGET_SECONDS
+    remaining = _EXECUTION_DEADLINE - now
+    if remaining <= 1:
+        pytest.fail(
+            f"docs block execution budget ({EXECUTION_BUDGET_SECONDS}s) exhausted "
+            f"before {rel}:{index}; an earlier example is too slow or hangs"
+        )
+    return remaining
+
+
+@pytest.mark.docs_blocks
+@pytest.mark.parametrize(
+    "rel,index,block",
+    _EXECUTABLE_BLOCKS,
+    ids=[_block_id(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS],
+)
+def test_doc_python_example_runs(rel, index, block, tmp_path):
+    timeout = min(BLOCK_TIMEOUT_SECONDS, _remaining_execution_budget(rel, index))
+
+    env = dict(os.environ)
+    env["CUDA_VISIBLE_DEVICES"] = ""
+    env["HF_HUB_OFFLINE"] = "1"
+    env["TRANSFORMERS_OFFLINE"] = "1"
+    pythonpath = [str(REPO_ROOT)]
+    pythonpath.extend(
+        entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry
+    )
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+
+    cwd = REPO_ROOT
+    if rel == "docs/loader-quantized-redirect.md":
+        # Give each example a real, offline checkpoint and isolate its export.
+        from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+        from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+        from tests.tiny_tokenizer import write_tiny_tokenizer
+
+        cwd = tmp_path
+        checkpoint = cwd / "checkpoint"
+        config = LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32,
+                             num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2)
+        LlamaForCausalLM(config).save(dst=checkpoint)
+        write_tiny_tokenizer(checkpoint)
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", _BLOCK_RUNNER],
+            input=block,
+            text=True,
+            capture_output=True,
+            cwd=cwd,
+            env=env,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"{rel}:{index} did not finish within {timeout:.0f}s; make the "
+            "example cheaper or add it to NOT_EXECUTED_BLOCKS with a reason"
+        )
+
+    if result.returncode != 0:
+        detail = (result.stdout + result.stderr).strip()
+        pytest.fail(
+            f"{rel}:{index} failed in a CPU-only, Hub-offline subprocess "
+            f"(exit {result.returncode}):\n{detail[-3000:]}"
+        )
+
+
+def test_doc_block_skip_lists_are_current():
+    blocks = {(rel, index): block for rel, index, block in _ALL_BLOCKS}
+    stale = []
+    for name, mapping in (
+        ("ILLUSTRATIVE_BLOCKS", ILLUSTRATIVE_BLOCKS),
+        ("NOT_EXECUTED_BLOCKS", NOT_EXECUTED_BLOCKS),
+    ):
+        for (rel, index), (_digest, reason) in mapping.items():
+            key = (rel, index)
+            if key not in blocks:
+                stale.append(f"{name}[{_block_id(rel, index)}] has no such block")
+            elif _block_digest(blocks[key]) != _digest:
+                stale.append(f"{name}[{_block_id(rel, index)}] changed ({reason})")
+    assert not stale, "reviewed doc-block skip entries are stale: " + "; ".join(stale)
+
+
+def test_every_gptqmodel_doc_block_is_executed_or_reviewed():
+    gptq_blocks = {
+        (rel, index)
+        for rel, index, block in _ALL_BLOCKS
+        if GPTQMODEL_IMPORT.search(block)
+    }
+    executed = {(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS}
+    reviewed = executed | set(NOT_EXECUTED_BLOCKS) | set(ILLUSTRATIVE_BLOCKS)
+    assert gptq_blocks <= reviewed, (
+        "gptqmodel doc blocks are neither executed nor skip-listed: "
+        f"{sorted(gptq_blocks - reviewed)}"
+    )
+
+
+def test_calibration_config_examples_use_the_post_4724_api():
+    # One public class: the looper re-export is the same object, not a copy.
+    assert CalibrationConfig is gptqmodel.CalibrationConfig
+    assert CalibrationConfig is gptqmodel.quantization.CalibrationConfig
+
+    # `prepare_dataset` is `init=False`; only `bind()` sets it.
+    with pytest.raises(TypeError):
+        CalibrationConfig(dataset=["a"], prepare_dataset=lambda *a, **k: None)
+    bound = CalibrationConfig(dataset=["a"], concat_size=16).bind(lambda *a, **k: None)
+    assert bound.prepare_dataset is not None
+
+    # No checked block constructs a pre-bound config, and the lifecycle page
+    # shows the `bind()` form.
+    for rel in DOC_FILES:
+        for block in _python_blocks(rel):
+            assert not pcre.search(r"CalibrationConfig\([^)]*prepare_dataset\s*=", block), (
+                f"{rel}: a CalibrationConfig block passes `prepare_dataset=`; "
+                "use `CalibrationConfig(...).bind(model.prepare_dataset)`"
+            )
+    lifecycle = _read("docs/quantization-lifecycle-contracts.md")
+    assert "CalibrationConfig.bind(" in lifecycle or ").bind(model.prepare_dataset)" in lifecycle
+
+
+def test_rotation_is_a_config_field_not_a_quantize_kwarg():
+    assert "rotation" in {f.name for f in dataclasses.fields(QuantizeConfig)}
+    assert "rotation" not in inspect.signature(BaseQModel.quantize).parameters
+
+    for rel in DOC_FILES:
+        for block in _python_blocks(rel):
+            assert not pcre.search(r"quantize\([^)]*\brotation\s*=", block), (
+                f"{rel}: rotation is a QuantizeConfig field, not a quantize() kwarg"
+            )
+
+
+def test_eora_generation_saves_where_the_readme_loads():
+    generation = _read("docs/eora/eora_generation.py")
+    assert "path=eora_path," in generation
+    assert "os.path.join(quant_path, eora_path)" not in generation
+
+    readme = _read("docs/eora/README.md")
+    save_paths = pcre.findall(r"--eora_save_path\s+(\S+)", readme)
+    assert save_paths, "the README no longer documents --eora_save_path"
+    load_paths = pcre.findall(r"Lora\([^)]*?\bpath='([^']*)'", readme, pcre.S)
+    assert load_paths, "the README inference example no longer sets Lora.path"
+    for load in load_paths:
+        assert load == load.strip(), f"Lora.path has surrounding whitespace: {load!r}"
+        assert load in save_paths, (
+            f"README loads the adapter from {load!r} but saves it to {save_paths!r}"
+        )
+
+
+# Accelerate's placement keywords, removed from GPT-QModel's loaders in #6473.
+REMOVED_LOADER_KWARGS = ("device_map", "max_memory", "offload_folder", "offload_state_dict", "offload_buffers")
+
+
+@pytest.mark.parametrize("kwarg", REMOVED_LOADER_KWARGS)
+def test_gptqmodel_loaders_reject_accelerate_placement_kwargs(kwarg):
+    """The keyword the docs guard below forbids really is rejected (#6507)."""
+
+    from gptqmodel import GPTQModel
+
+    with pytest.raises(TypeError, match=rf"`{kwarg}`.*placement"):
+        GPTQModel.load("/nonexistent/checkpoint", **{kwarg: "auto"})
+
+
+def test_doc_loader_examples_use_placement_not_device_map():
+    """No doc example passes a removed placement keyword to a GPT-QModel loader (#6507).
+
+    Skip-listed blocks (checkpoint downloads, CUDA) never execute here, so a
+    removed keyword in them would only surface when a reader copies the block.
+    This check is static and covers every block, executed or not.
+    """
+
+    offenders = []
+    for rel in (*DOC_FILES, "README.md"):
+        for index, block in enumerate(_python_blocks(rel)):
+            try:
+                tree = ast.parse(block)
+            except SyntaxError:
+                continue  # test_every_doc_python_block_compiles reports it
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "load"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "GPTQModel"
+                ):
+                    continue
+                for keyword in node.keywords:
+                    if keyword.arg in REMOVED_LOADER_KWARGS:
+                        offenders.append(
+                            f"{rel} block {index} line {node.lineno}: GPTQModel.{node.func.attr}({keyword.arg}=...)"
+                        )
+    assert not offenders, (
+        "GPT-QModel loaders take `placement=` (docs/weight-loader.md); these examples raise TypeError:\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_eora_scripts_leave_the_allocator_default_to_gptqmodel():
+    """The documented EoRA entry points must not force a CUDA-only allocator.
+
+    ``expandable_segments:True`` plus ``torch.cuda.empty_cache()`` corrupts
+    ordinary Torch results on ROCm 10.1 / gfx1201, so ROCm defaults to
+    ``expandable_segments:False``. The scripts import ``gptqmodel`` before
+    Torch, and ``gptqmodel._alloc_conf.apply_default_alloc_conf()`` installs
+    the right per-platform default; an unconditional override here silently
+    replaced it for every user following ``docs/eora/README.md`` (#5121).
+    """
+
+    for rel in (
+        "docs/eora/eora_generation.py",
+        "docs/eora/post_quant_eora_generation.py",
+        "docs/eora/evaluation.py",
+        "docs/eora/eora_load_and_inference.py",
+    ):
+        source = _read(rel)
+        assert 'os.environ["PYTORCH_ALLOC_CONF"]' not in source, (
+            f"{rel} overrides the allocator default that gptqmodel installs"
+        )
+
+
+@pytest.mark.parametrize("doc, source, symbol, cited", CONTRACT_REFS)
+def test_contract_reference_resolves(doc, source, symbol, cited):
+    source_path = REPO_ROOT / source
+    assert source_path.is_file(), f"{doc} cites a missing file: {source}"
+
+    lines = source_path.read_text(encoding="utf-8").splitlines()
+    definition = pcre.compile(
+        rf"^\s*(?:async\s+)?(?:def|class)\s+{pcre.escape(symbol)}\b"
+        rf"|^\s*{pcre.escape(symbol)}\s*(?::[^=]+)?="
+    )
+    hits = [index + 1 for index, line in enumerate(lines) if definition.match(line)]
+    assert hits, f"{doc} cites `{symbol}`, which is not defined in {source}"
+
+    if cited is None:
+        return
+
+    if cited == SYMBOL_CITATION:
+        citation = f"{Path(source).name}::{symbol}"
+        assert citation in _read(doc), f"{doc} no longer cites {citation}"
+        return
+
+    assert f"{Path(source).name}:{cited}" in _read(doc), (
+        f"{doc} no longer cites {Path(source).name}:{cited}"
+    )
+    nearest = min(hits, key=lambda line: abs(line - cited))
+    assert abs(nearest - cited) <= LINE_WINDOW, (
+        f"{doc} cites `{symbol}` at {source}:{cited}, but it is defined at {hits}"
+    )
+
+
+def test_every_documented_source_symbol_citation_resolves():
+    """Any `gptqmodel/...py::symbol` citation must name a real definition.
+
+    `CONTRACT_REFS` is the reviewed list of citations a page's argument depends
+    on, but a page can add a symbol citation without updating the tuple. This
+    pass resolves every symbol-form citation under `docs/`, so the preferred
+    citation form cannot rot on an unlisted page.
+    """
+
+    citations = set()
+    for rel in DOC_FILES:
+        for match in SOURCE_SYMBOL_CITATION.finditer(_read(rel)):
+            citations.add((rel, match.group(1), match.group(2)))
+    assert citations, "no `gptqmodel/...py::symbol` citations found under docs/"
+
+    missing = []
+    for doc, source, symbol in sorted(citations):
+        source_path = REPO_ROOT / source
+        if not source_path.is_file():
+            missing.append(f"{doc}: {source} does not exist")
+        elif not _defines_symbol(source_path.read_text(encoding="utf-8"), symbol):
+            missing.append(f"{doc}: {source}::{symbol}")
+    assert not missing, "documented source symbols no longer resolve: " + "; ".join(missing)
+
+
+def test_models_base_citations_use_the_symbol_form():
+    """Every guarded ``models/base.py`` citation must name its symbol.
+
+    ``base.py`` grows with nearly every fix PR, so a ``base.py:N`` citation
+    drifts within a couple of merges and turns ``main`` red (#5201). The symbol
+    form resolves against the definition instead of an offset.
+    """
+
+    line_citations = [
+        (doc, symbol, cited)
+        for doc, source, symbol, cited in CONTRACT_REFS
+        if source == "gptqmodel/models/base.py" and isinstance(cited, int)
+    ]
+    assert not line_citations, (
+        "cite `gptqmodel/models/base.py` by symbol, not line number: "
+        f"{line_citations}"
+    )
+
+
+def test_gptq_citations_use_the_symbol_form():
+    """Every guarded ``quantization/gptq.py`` citation must name its symbol.
+
+    ``gptq.py`` keeps growing, and ``hessian_inverse`` moved from line 2121
+    within a day of the #5325 triage (#5294), so a ``gptq.py:N`` citation
+    drifts within a couple of merges and turns ``main`` red. The symbol form
+    resolves against the definition instead of an offset.
+    """
+
+    line_citations = [
+        (doc, symbol, cited)
+        for doc, source, symbol, cited in CONTRACT_REFS
+        if source == "gptqmodel/quantization/gptq.py" and isinstance(cited, int)
+    ]
+    assert not line_citations, (
+        "cite `gptqmodel/quantization/gptq.py` by symbol, not line number: "
+        f"{line_citations}"
+    )

@@ -5,6 +5,7 @@
 
 from pathlib import Path
 
+import pytest
 import torch
 from model_test import ModelTest
 from ovis import image_to_test_dataset
@@ -36,10 +37,69 @@ def test_prepare_unlimited_ocr_dataset_reuses_shared_dataset(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("subfolder", ["", "processor"])
+def test_unlimited_ocr_processor_reads_legacy_processor_config(tmp_path, subfolder):
+    """The released checkpoint has no ``preprocessor_config.json``.
+
+    Its image-processor settings live in the legacy ``processor_config.json``,
+    which the Transformers loader does not discover. The port must build the
+    native image processor from those settings instead of failing the load.
+    """
+
+    import json
+    from types import SimpleNamespace
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.unlimited_ocr import UnlimitedOcrProcessor
+
+    directory = tmp_path / subfolder
+    directory.mkdir(exist_ok=True)
+    (directory / "processor_config.json").write_text(
+        json.dumps(
+            {
+                "candidate_resolutions": [[1024, 1024]],
+                "image_mean": [0.5, 0.5, 0.5],
+                "image_std": [0.5, 0.5, 0.5],
+                "normalize": True,
+                "patch_size": 16,
+                "processor_class": "UnlimitedOCRHFProcessor",
+            }
+        ),
+        encoding="utf-8",
+    )
+    backend = Tokenizer(
+        WordLevel({f"token_{i}": i for i in range(15)} | {"<image>": 15}, unk_token="token_0")
+    )
+    backend.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="token_0", pad_token="token_0"
+    )
+    config = SimpleNamespace(
+        vision_config=SimpleNamespace(sam_config=SimpleNamespace(patch_size=16))
+    )
+
+    processor = UnlimitedOcrProcessor.load(
+        str(tmp_path), config=config, tokenizer=tokenizer, subfolder=subfolder
+    )
+
+    assert processor.image_processor.size["height"] == 1024
+    assert processor.image_processor.size["width"] == 1024
+    assert tuple(processor.image_processor.image_mean) == (0.5, 0.5, 0.5)
+    assert processor.image_processor.do_normalize is True
+
+
 class TestUnlimitedOCR(ModelTest):
     NATIVE_MODEL_ID = "/monster/data/model/Unlimited-OCR"  # baidu/Unlimited-OCR
-    TRUST_REMOTE_CODE = True
+    TRUST_REMOTE_CODE = False
     USE_FLASH_ATTN = False
+    # The checkpoint ships `processor_config.json` but no
+    # `preprocessor_config.json`, so the harness-level `NativeProcessor` cannot
+    # load it. `UnlimitedOCRQModel` loads its own processor through
+    # `UnlimitedOcrProcessor`, which reads the shipped config.
     LOAD_PROCESSOR = False
     MODEL_COMPAT_FAST_LAYER_POSITION = "first"
     LOAD_BACKEND = BACKEND.AUTO
@@ -65,45 +125,20 @@ class TestUnlimitedOCR(ModelTest):
         inputs = self.model.prepare_dataset(
             [{"image": str(image_path), "text": "<image>\nFree OCR."}]
         )[0]
-        data_device = self.model.model.model.embed_tokens.weight.device
+        data_device = self.model.model.model.language_model.token_embedding.weight.device
         inputs = self.model.move_input_capture_example(inputs, data_device)
 
         prompt_length = inputs["input_ids"].shape[1]
-        generated_ids = inputs["input_ids"]
-        attention_mask = inputs["attention_mask"]
-        images_seq_mask = inputs["images_seq_mask"]
         tokenizer = getattr(self.model.tokenizer, "tokenizer", self.model.tokenizer)
 
-        # The checkpoint's cached generation path is incompatible with Transformers 5;
-        # cacheless greedy decoding still exercises the complete multimodal forward.
         with torch.inference_mode(), torch.autocast(
             device_type=data_device.type,
             dtype=torch.bfloat16,
             enabled=data_device.type == "cuda",
         ):
-            for _ in range(24):
-                outputs = self.model.model(
-                    input_ids=generated_ids,
-                    attention_mask=attention_mask,
-                    images=inputs["images"],
-                    images_seq_mask=images_seq_mask,
-                    images_spatial_crop=inputs["images_spatial_crop"],
-                    use_cache=False,
-                )
-                next_token = outputs.logits[:, -1:].argmax(dim=-1)
-                generated_ids = torch.cat((generated_ids, next_token), dim=1)
-                attention_mask = torch.cat(
-                    (attention_mask, torch.ones_like(next_token)), dim=1
-                )
-                images_seq_mask = torch.cat(
-                    (
-                        images_seq_mask,
-                        torch.zeros_like(next_token, dtype=torch.bool),
-                    ),
-                    dim=1,
-                )
-                if next_token.item() == tokenizer.eos_token_id:
-                    break
+            generated_ids = self.model.model.generate(
+                **inputs, max_new_tokens=24, do_sample=False, use_cache=True,
+            )
 
         output = tokenizer.decode(
             generated_ids[0, prompt_length:], skip_special_tokens=True

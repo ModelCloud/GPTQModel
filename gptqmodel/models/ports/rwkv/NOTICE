@@ -1,0 +1,4 @@
+RWKV-4 by Bo Peng et al., https://arxiv.org/abs/2305.13048.
+The port derives weighted key/value accumulation and channel mixing from the
+published equations. Checkpoint layout and output verified against the public
+RWKV-4 Transformers representation.

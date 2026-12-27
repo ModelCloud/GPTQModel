@@ -15,6 +15,7 @@ from ..quantization.config import (
     METHOD,
     QUANTIZE_BLACK_LIST,
     BaseQuantizeConfig,
+    native_correction_requested,
 )
 from ..utils.backend import BACKEND, normalize_backend
 
@@ -23,22 +24,38 @@ class ProcessorStep(str, Enum):
     NATIVE = "native"
     PREPROCESSOR = "preprocessor"
     GPTQ = "gptq"
+    G2PTQ = "g2ptq"
     QQQ = "qqq"
+    TWLA = "twla"
     VPTQ = "vptq"
+    TETRA = "tetra"
+    LLVQ = "llvq"
+    FITQ = "fitq"
     MACAQ = "macaq"
+    NVFP4 = "nvfp4"
     AWQ = "awq"
-    PARO = "paroquant"
+    PARO = "paro"
     EXL3 = "exl3"
-    FP8_GSQ = "fp8_gsq"
     WEIGHT_ONLY = "weight_only"
     EORA = "eora"
 
 
 _CALIBRATED_PRIMARY = {
     METHOD.GPTQ: ProcessorStep.GPTQ,
+    # ADMM-Q shares the GPTQ calibration processor and swaps only the
+    # per-module weight solver.
+    METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # OSTQuant fuses its transformations before the GPTQ calibration loop and
+    # then shares the GPTQ processor unchanged.
+    METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
+    METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
+    METHOD.TETRA: ProcessorStep.TETRA,
+    METHOD.LLVQ: ProcessorStep.LLVQ,
+    METHOD.FITQ: ProcessorStep.FITQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
+    METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
     METHOD.PARO: ProcessorStep.PARO,
     METHOD.EXL3: ProcessorStep.EXL3,
@@ -49,10 +66,16 @@ _CALIBRATED_PRIMARY = {
 # `looper.loop_processor`, so preflight and the adapter cannot disagree.
 _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.GPTQ: "primary",
+    ProcessorStep.G2PTQ: "primary",
     ProcessorStep.QQQ: "primary",
+    ProcessorStep.TWLA: "primary",
+    ProcessorStep.TETRA: "primary",
+    ProcessorStep.LLVQ: "primary",
+    ProcessorStep.FITQ: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
+    ProcessorStep.NVFP4: "primary",
     ProcessorStep.EXL3: "primary",
     ProcessorStep.WEIGHT_ONLY: "primary",
     ProcessorStep.EORA: "secondary",
@@ -61,13 +84,18 @@ _PROCESSOR_TYPES = {
     ProcessorStep.NATIVE: ("native_processor", "NativeProcessor"),
     ProcessorStep.PREPROCESSOR: ("module_preprocessor", "ModulePreProcessor"),
     ProcessorStep.GPTQ: ("gptq_processor", "GPTQProcessor"),
+    ProcessorStep.G2PTQ: ("g2ptq_processor", "G2PTQProcessor"),
     ProcessorStep.QQQ: ("qqq_processor", "QQQProcessor"),
+    ProcessorStep.TWLA: ("twla_processor", "TwlaProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
+    ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
+    ProcessorStep.LLVQ: ("llvq_processor", "LLVQProcessor"),
+    ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
+    ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
-    ProcessorStep.PARO: ("paroquant_processor", "ParoQuantProcessor"),
+    ProcessorStep.PARO: ("paro_processor", "ParoProcessor"),
     ProcessorStep.EXL3: ("exllamav3_processor", "EXL3Processor"),
-    ProcessorStep.FP8_GSQ: ("fp8_gsq_processor", "FP8GSQProcessor"),
     ProcessorStep.WEIGHT_ONLY: ("weight_only_processor", "WeightOnlyProcessor"),
     ProcessorStep.EORA: ("eora_processor", "EoraProcessor"),
 }
@@ -127,6 +155,8 @@ class QuantizationRunPlan:
 
         has_gptaq = getattr(config, "gptaq", None) is not None
         has_foem = getattr(config, "foem", None) is not None
+        has_g2ptq = getattr(config, "g2ptq", None) is not None
+        has_jointq = getattr(config, "jointq", None) is not None
         weight_only = getattr(config, "uses_weight_only_lifecycle", lambda: False)()
 
         if weight_only:
@@ -136,6 +166,12 @@ class QuantizationRunPlan:
                 raise NotImplementedError("Weight-only quantization does not support GPTAQ/native activation capture.")
             if has_foem:
                 raise NotImplementedError("Weight-only quantization does not support FOEM/native activation capture.")
+            if has_g2ptq:
+                raise NotImplementedError(
+                    "Weight-only quantization does not support G2PTQ block-wise gradient capture."
+                )
+            if has_jointq:
+                raise NotImplementedError("Weight-only quantization does not support JointQ/native activation capture.")
             steps = (ProcessorStep.WEIGHT_ONLY,)
         else:
             if config.method == METHOD.EXL3:
@@ -145,18 +181,25 @@ class QuantizationRunPlan:
                     raise NotImplementedError("EXL3 quantization does not support GPTAQ/native activation capture.")
                 if has_foem:
                     raise NotImplementedError("EXL3 quantization does not support FOEM/native activation capture.")
-            if config.method == METHOD.FP8 and getattr(config, "gsq_calibration", False):
-                if needs_lora:
-                    raise NotImplementedError("Calibrated FP8 GSQ does not support adapter generation")
-                primary = ProcessorStep.FP8_GSQ
-            else:
-                try:
-                    primary = _CALIBRATED_PRIMARY[config.method]
-                except KeyError as exc:
-                    raise ValueError(f"No calibrated processor for {config.method}") from exc
+                if has_g2ptq:
+                    raise NotImplementedError(
+                        "EXL3 quantization does not support G2PTQ block-wise gradient capture."
+                    )
+                if has_jointq:
+                    raise NotImplementedError("EXL3 quantization does not support JointQ/native activation capture.")
+            try:
+                primary = _CALIBRATED_PRIMARY[config.method]
+            except KeyError as exc:
+                raise ValueError(f"No calibrated processor for {config.method}") from exc
+            if has_g2ptq:
+                if config.method is not METHOD.GPTQ:
+                    raise NotImplementedError(
+                        f"{config.method} quantization does not support G2PTQ block-wise gradient capture."
+                    )
+                primary = ProcessorStep.G2PTQ
 
             steps_list = []
-            if has_gptaq or (has_foem and config.foem.alpha > 0):
+            if native_correction_requested(config):
                 steps_list.append(ProcessorStep.NATIVE)
             if getattr(config, "preprocessors", None):
                 steps_list.append(ProcessorStep.PREPROCESSOR)
@@ -186,6 +229,10 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
+        if self.method == METHOD.OSTQUANT:
+            # The GPTQ processor can resume its own state, but the preceding
+            # model-wide OST fusion is absent from layer checkpoints.
+            return False
         roles = tuple(
             CheckpointSupport(
                 _CHECKPOINT_ROLE_BY_STEP.get(step, CheckpointSupport.UNSUPPORTED.value)

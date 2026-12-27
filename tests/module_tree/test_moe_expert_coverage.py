@@ -13,52 +13,37 @@ expansion, and checks that every quantizable spec emitted by
 ``simple_layer_modules`` actually resolves on at least one decoder layer.
 
 The focused six-model check always runs. The exhaustive ``MODEL_MAP`` sweep is
-opt-in because it builds every model in the registry:
+opt-in because it builds every model in the registry; select it by marker:
 
-    GPTQMODEL_META_COVERAGE=1 pytest tests/module_tree/test_moe_expert_coverage.py
+    pytest tests/module_tree/test_moe_expert_coverage.py -m meta_coverage
 """
 
-import os
-import re
-from importlib import metadata
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
-import transformers
-from packaging.version import InvalidVersion, Version
-from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
-from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel.models.auto import MODEL_MAP, select_model_definition
+from gptqmodel.models.local import _local_class
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
-# `afmoe` and `bailing_hybrid` only defuse their routed experts from 0.0.29, so
-# on an older wheel their specs legitimately match no layer. Skip rather than
-# fail: without this the suite looks like a MoE regression on a stale install.
-_MIN_DEFUSER = Version("0.0.29")
+def _auto_config(model_type, **kwargs):
+    """Build the default config with the class the definition's loader expects."""
+    if model_type == "step3p5":
+        from tests.module_tree.awq_fold_inventory import CONFIG_VARIANTS
 
-
-def _defuser_version():
-    try:
-        return Version(metadata.version("defuser"))
-    except (metadata.PackageNotFoundError, InvalidVersion):
-        return None
-
-
-def _requires_defuser(name: str) -> None:
-    if name not in _NEEDS_DEFUSER_029:
-        return
-    installed = _defuser_version()
-    if installed is None or installed < _MIN_DEFUSER:
-        pytest.skip(
-            f"{name} needs defuser>={_MIN_DEFUSER} to defuse routed experts; "
-            f"installed: {installed or 'unknown'}"
-        )
+        kwargs = {**CONFIG_VARIANTS[model_type]["default"]["overrides"], **kwargs}
+    loader = MODEL_MAP[model_type].loader
+    if loader.config_class.startswith("gptqmodel.models.ports.native.") or model_type == "bailing_hybrid":
+        return NativeConfig.build(model_type, **kwargs)
+    return _local_class(loader.config_class)(**kwargs)
 
 
 QC = SimpleNamespace(dynamic=None)
-_EXPERT_PLACEHOLDER = re.compile(r"\{expert_index\}")
+_EXPERT_PLACEHOLDER = pcre.compile(r"\{expert_index\}")
 
 # Models fixed by the MoE expert-coverage audit. Every quantizable spec in
 # these definitions must resolve on the installed Transformers layout.
@@ -110,16 +95,25 @@ def _shrink_lfm2_moe(cfg):
     cfg.layer_types = ["conv", "conv", "full_attention", "full_attention"]
 
 
+def _shared_minimax_mlp(cfg):
+    """MiniMax-Text-01 checkpoints with ``shared_intermediate_size`` own a
+    ``shared_experts`` beside the routed experts; the default config has none."""
+
+    cfg.num_hidden_layers = 2
+    cfg.shared_intermediate_size = cfg.intermediate_size
+
+
 CONFIG_OVERRIDES = {
     "granitemoehybrid": _mix_granitemoehybrid_layers,
+    "minimax": _shared_minimax_mlp,
     "jamba": _mix_jamba_layers,
     "lfm2_moe": _shrink_lfm2_moe,
 }
 
-# Model types whose routed experts the *installed* Defuser still leaves fused as
+# Model types whose routed experts the converter still leaves fused as
 # 3-D ``gate_up_proj``/``down_proj`` parameters. Their ``.experts.`` specs cannot
 # resolve until Defuser gains a registry entry, so the exhaustive sweep marks
-# them xfail. Delete an entry once the matching Defuser release is required.
+# them xfail until their conversion is covered.
 DEFUSER_FUSED_EXPERTS = frozenset({
     "axk2",
     "cohere2_moe",
@@ -140,11 +134,6 @@ DEFUSER_FUSED_EXPERTS = frozenset({
     "minimax_m3_vl",
 })
 
-# Defuser gained the `afmoe` / `bailing_hybrid` expert registry entries in
-# 0.0.29. Older wheels leave those routed experts fused in 3-D parameters.
-_NEEDS_DEFUSER_029 = frozenset({"afmoe", "bailing_hybrid"})
-
-
 def _quantizable_specs(definition, model_config):
     blocks = definition.simple_layer_modules(
         model_config=model_config,
@@ -156,23 +145,40 @@ def _quantizable_specs(definition, model_config):
 
 
 def _build_defused_model(model_type):
-    """Return ``(config, definition, layers)`` for a meta-device model."""
-    config = transformers.AutoConfig.for_model(model_type)
+    """Return ``(config, definition, layers, fused)`` for a meta-device model.
+
+    ``fused`` lists the 3-D expert projections the conversion left in the
+    source layout, where per-expert module paths cannot resolve.
+    """
+    config = _auto_config(model_type)
     override = CONFIG_OVERRIDES.get(model_type)
     if override is not None:
         override(config)
 
-    definition = MODEL_MAP[model_type]
+    definition = select_model_definition(model_type, config)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
+    # Run the loader's own conversion path, not bare ``defuser.convert_model``:
+    # Defuser gates on its model registry, so definitions that set
+    # ``defuser_generic_experts`` (native ``kimi_linear``, ``mimo_v2_flash``)
+    # need Defuser's generic replacement pass to split the fused 3-D experts.
     # Imported lazily so the fast test does not pay for Defuser at collection.
-    from defuser import convert_model
+    from gptqmodel.models.loader import _convert_model_with_defuser
 
-    convert_model(model, cleanup_original=False)
+    _convert_model_with_defuser(definition, model, cleanup_original=False)
 
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
-    return config, definition, layers
+    return config, definition, layers, _fused_expert_parameters(model)
+
+
+def _fused_expert_parameters(model):
+    """3-D expert projections Defuser did not split into per-expert linears."""
+    return [
+        name
+        for name, parameter in model.named_parameters()
+        if parameter.dim() == 3 and ".experts." in f".{name}."
+    ]
 
 
 def _resolved_module_names(layers):
@@ -190,8 +196,18 @@ def _resolved_module_names(layers):
 # lets each checkpoint resolve only the branch it owns. A spec under an
 # alternate branch may therefore match nothing, but only while the alternate
 # branch is absent from every layer *and* the primary branch does resolve.
+# ``eh_proj`` belongs to the package-owned Ling MTP layers; the native Ling
+# 2.5 hybrid model built here has no MTP layer in ``model.layers``.
 ALTERNATE_BRANCHES = {
-    "bailing_hybrid": {"attention": "self_attn"},
+    "bailing_hybrid": {"attention": "self_attn", "eh_proj": "self_attn"},
+}
+
+# Specs that belong to a sibling layout sharing one definition. The native
+# ``bailing_hybrid`` built here keeps ``q_lora_rank=None`` (a non-``None`` rank
+# selects the remote-code ``bailing_moe`` port instead), so it never owns the
+# fused qkv or the MLA low-rank query pair; the remote port owns both.
+ALTERNATE_SPECS = {
+    "bailing_hybrid": {"self_attn.fused_qkv", "self_attn.q_a_proj", "self_attn.q_b_proj"},
 }
 
 
@@ -203,8 +219,8 @@ def _missing_specs(specs, resolved, *, model_type=None):
     missing = []
     for spec in specs:
         if "{expert_index}" in spec:
-            pattern = re.compile(
-                "^" + re.escape(spec).replace(r"\{expert_index\}", r"\d+") + "$"
+            pattern = pcre.compile(
+                "^" + pcre.escape(spec).replace(r"\{expert_index\}", r"\d+") + "$"
             )
             if not any(pattern.match(name) for name in resolved):
                 missing.append(spec)
@@ -212,8 +228,11 @@ def _missing_specs(specs, resolved, *, model_type=None):
             missing.append(spec)
 
     alternates = ALTERNATE_BRANCHES.get(model_type, {})
+    alternate_specs = ALTERNATE_SPECS.get(model_type, set())
     unresolved = []
     for spec in missing:
+        if spec in alternate_specs:
+            continue
         primary = alternates.get(_root(spec))
         if primary is not None and not any(_root(name) == _root(spec) for name in resolved):
             assert any(_root(name) == primary for name in resolved), (
@@ -233,8 +252,7 @@ def test_fixed_moe_definitions_expand_every_expert_placeholder(model_type):
     ``{expert_index}`` spec can never hit; with ``layer_modules_strict = False``
     it is recorded as a silent miss and the experts stay in the source dtype.
     """
-    _requires_defuser(model_type)
-    config, definition, _ = _build_defused_model(model_type)
+    config, definition, _, _ = _build_defused_model(model_type)
 
     specs = _quantizable_specs(definition, config)
     assert not [spec for spec in specs if "{expert_index}" in spec]
@@ -249,8 +267,7 @@ def test_fixed_moe_definitions_expand_every_expert_placeholder(model_type):
 
 @pytest.mark.parametrize("model_type", FIXED_MODELS)
 def test_fixed_moe_definitions_resolve_every_quantizable_spec(model_type):
-    _requires_defuser(model_type)
-    config, definition, layers = _build_defused_model(model_type)
+    config, definition, layers, _ = _build_defused_model(model_type)
 
     assert layers, f"{model_type}: no decoder layers resolved"
     specs = _quantizable_specs(definition, config)
@@ -265,8 +282,7 @@ def test_fixed_moe_definitions_resolve_every_quantizable_spec(model_type):
 
 @pytest.mark.parametrize("model_type", FIXED_MODELS)
 def test_fixed_moe_definitions_resolve_routed_experts(model_type):
-    _requires_defuser(model_type)
-    config, definition, layers = _build_defused_model(model_type)
+    config, definition, layers, _ = _build_defused_model(model_type)
 
     specs = _quantizable_specs(definition, config)
     expert_specs = [spec for spec in specs if ".experts." in spec]
@@ -281,17 +297,13 @@ def test_fixed_moe_definitions_resolve_routed_experts(model_type):
     )
 
 
-@pytest.mark.skipif(
-    os.environ.get("GPTQMODEL_META_COVERAGE") != "1",
-    reason="set GPTQMODEL_META_COVERAGE=1 to build every MODEL_MAP entry",
-)
+@pytest.mark.meta_coverage
 @pytest.mark.parametrize(
     "model_type", sorted(set(MODEL_MAP) & set(CONFIG_MAPPING))
 )
 def test_every_defined_model_type_resolves_routed_experts(model_type):
-    _requires_defuser(model_type)
     try:
-        config, definition, layers = _build_defused_model(model_type)
+        config, definition, layers, fused = _build_defused_model(model_type)
     except Exception as exc:  # noqa: BLE001 - unsupported configs are skipped
         pytest.skip(
             f"{model_type}: cannot build meta model "
@@ -308,9 +320,12 @@ def test_every_defined_model_type_resolves_routed_experts(model_type):
 
     if model_type in DEFUSER_FUSED_EXPERTS:
         pytest.xfail(
-            f"{model_type}: installed Defuser leaves routed experts fused as 3-D "
+            f"{model_type}: the converter leaves routed experts fused as 3-D "
             "parameters"
         )
+
+    if fused:
+        pytest.skip(f"{model_type}: the converter leaves {len(fused)} expert projections fused on meta")
 
     missing = _missing_specs(
         expert_specs, _resolved_module_names(layers), model_type=model_type

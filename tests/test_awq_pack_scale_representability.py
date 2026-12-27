@@ -191,7 +191,7 @@ def test_allspark_rejects_unrepresentable_scale(scale):
         (
             float(torch.nextafter(torch.tensor(2.0**-25), torch.tensor(torch.inf))),
             2.0**-24,
-            65,
+            129,
         ),
     ],
     ids=["max-finite", "just-below-overflow-midpoint", "min-subnormal", "just-above-underflow-midpoint"],
@@ -202,6 +202,19 @@ def test_allspark_representable_scale_boundaries_keep_their_codes(scale, weight,
     hf_pack_layer(module, _make_linear(weight), _scales(scale), _zeros(128))
 
     assert _first_code(module) == expected
+
+
+def test_allspark_pack_preserves_wide_source_weight_at_rounding_boundary():
+    module = _make_allspark_module()
+    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, dtype=torch.float64)
+    with torch.no_grad():
+        linear.weight[:, :IN_FEATURES // 2] = 0.5
+        linear.weight[:, IN_FEATURES // 2:] = 0.5 + 2.0**-26
+
+    hf_pack_layer(module, linear, _scales(1.0), _zeros(128))
+    codes, _ = unpack_awq(module.qweight, None, module.bits, count=OUT_FEATURES)
+    assert (codes[:IN_FEATURES // 2] == 128).all()
+    assert (codes[IN_FEATURES // 2:] == 129).all()
 
 
 def test_allspark_failed_pack_leaves_module_state_intact():

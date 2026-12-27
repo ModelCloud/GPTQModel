@@ -1,0 +1,71 @@
+--- a/internvl/configuration_internvl.py
++++ b/internvl/configuration_internvl.py
+@@ -17,14 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
+ @strict
+-class InternVLVisionConfig(ConfigBase):
++class InternVLVisionConfig(ModelingConfig):
+     r"""
+     projection_dropout (`float`, *optional*, defaults to 0.0):
+         Dropout probability for the projection layer.
+@@ -87,7 +87,7 @@
+ 
+ @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
+ @strict
+-class InternVLConfig(ConfigBase):
++class InternVLConfig(ModelingConfig):
+     r"""
+     downsample_ratio (`float`, *optional*, defaults to 0.5):
+         Factor by which to downsample the image.
+@@ -109,7 +109,7 @@
+ 
+     model_type = "internvl"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen2"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen2"),
+         "vision_config": InternVLVisionConfig,
+     }
+ 
+--- a/internvl/processing_internvl.py
++++ b/internvl/processing_internvl.py
+@@ -20,7 +20,9 @@
+ 
+ from ...runtime import BatchFeature
+ from ...runtime import ImageInput, concatenate_list
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+--- a/internvl/video_processing_internvl.py
++++ b/internvl/video_processing_internvl.py
+@@ -19,9 +19,13 @@
+ import torchvision.transforms.v2.functional as tvF
+ 
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

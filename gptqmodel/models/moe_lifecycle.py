@@ -96,6 +96,17 @@ def _get_module_by_relative_path(parent: nn.Module, relative_path: str) -> Optio
     return current
 
 
+def _is_nonempty_expert_container(module: Optional[nn.Module]) -> bool:
+    """Whether ``module`` can be enumerated as a non-empty expert container."""
+
+    if module is None or not hasattr(module, "__iter__"):
+        return False
+    try:
+        return len(module) > 0
+    except TypeError:
+        return next(iter(module), None) is not None
+
+
 class MoELifecycleHooks:
     """
     Base class for model-specific MoE lifecycle hooks.
@@ -105,12 +116,6 @@ class MoELifecycleHooks:
 
     Main use case: Forward whole calibration dataset to all experts instead of only routed ones.
     """
-
-    # Legacy overrides for definitions whose tree predates explicit MoE
-    # container paths. New definitions should tag ``experts``/``shared_*``
-    # leaves so the module plan can resolve them exactly.
-    expert_block_names = ()
-    shared_expert_block_names = ()
 
     def get_moe_block(self, layer_module: nn.Module, model_class: type) -> Optional[nn.Module]:
         """
@@ -157,124 +162,34 @@ class MoELifecycleHooks:
         """
         return self.get_moe_block(layer_module, model_class)
 
-    def get_experts_module(self, moe_block: nn.Module, model_class: type) -> Optional[nn.Module]:
-        """
-        Extract experts module from MoE block by checking common attribute names.
-
-        Args:
-            moe_block: The MoE block module
-            model_class: The model class (for compatibility, unused)
-
-        Returns:
-            The experts module, or None if not found
-
-        Example:
-            Returns moe_block.experts if it exists
-        """
+    def _container_name(self, moe_block: nn.Module, model_class=None, *, shared: bool) -> Optional[str]:
+        """Return the plan's routed or shared expert container under ``moe_block``."""
         plan = getattr(self, "module_plan", None) or _module_plan(model_class)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.expert_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return getattr(moe_block, container)
+        if plan is None:
             return None
-
-        # Legacy hooks without a tree plan may explicitly declare container names.
-        name = self.get_experts_module_name(moe_block)
-        if name:
-            experts_module = getattr(moe_block, name)
-            return experts_module
-
+        for root in plan.moe_roots():
+            container = plan.shared_container_leaf(root.template) if shared else plan.expert_container_leaf(root.template)
+            if container and hasattr(moe_block, container):
+                return container
         return None
+
+    def get_experts_module(self, moe_block: nn.Module, model_class: type) -> Optional[nn.Module]:
+        """Return the routed experts container the module plan declares for ``moe_block``."""
+        name = self._container_name(moe_block, model_class, shared=False)
+        return getattr(moe_block, name) if name else None
 
     def get_experts_module_name(self, moe_block: nn.Module) -> Optional[str]:
-        """
-        Get the attribute name for experts module if it exists.
-
-        Args:
-            moe_block: The MoE block module
-
-        Returns:
-            The attribute name ('experts', 'expert_list', 'expert_modules', etc.) or None
-
-        Example:
-            name = hooks.get_experts_module_name(moe_block)
-            if name:
-                experts = getattr(moe_block, name)
-        """
-        plan = getattr(self, "module_plan", None)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.expert_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return container
-            return None
-
-        # Legacy hooks without a tree plan may explicitly declare container names.
-        for name in self.expert_block_names:
-            if hasattr(moe_block, name):
-                return name
-        return None
+        """Return the attribute name of the plan's routed experts container."""
+        return self._container_name(moe_block, shared=False)
 
     def get_shared_experts_module_name(self, moe_block: nn.Module) -> Optional[str]:
-        """
-        Get the attribute name for shared experts module if it exists.
-
-        Args:
-            moe_block: The MoE block module
-
-        Returns:
-            The attribute name ('shared_experts', 'shared_expert', etc.) or None
-
-        Example:
-            name = hooks.get_shared_experts_module_name(moe_block)
-            if name:
-                shared_experts = getattr(moe_block, name)
-        """
-        plan = getattr(self, "module_plan", None) or _module_plan(self)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.shared_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return container
-            return None
-
-        # Legacy hooks without a tree plan may explicitly declare container names.
-        for name in self.shared_expert_block_names:
-            if hasattr(moe_block, name):
-                return name
-        return None
+        """Return the attribute name of the plan's shared experts container."""
+        return self._container_name(moe_block, shared=True)
 
     def get_shared_experts_module(self, moe_block: nn.Module, model_class: type) -> Optional[nn.Module]:
-        """
-        Extract shared experts module from MoE block by checking common attribute names.
-
-        Args:
-            moe_block: The MoE block module
-            model_class: The model class (for compatibility, unused)
-
-        Returns:
-            The shared experts module, or None if not found (shared experts are optional)
-
-        Example:
-            Returns moe_block.shared_experts or moe_block.shared_expert if either exists
-        """
-        plan = getattr(self, "module_plan", None) or _module_plan(model_class)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.shared_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return getattr(moe_block, container)
-            return None
-
-        # Legacy hooks without a tree plan may explicitly declare a name.
-        name = self.get_shared_experts_module_name(moe_block)
-        if name:
-            shared_experts_module = getattr(moe_block, name)
-            return shared_experts_module
-
-        # This is normal - not all MoE models have shared experts
-        return None
+        """Return the shared experts container the module plan declares for ``moe_block``."""
+        name = self._container_name(moe_block, model_class, shared=True)
+        return getattr(moe_block, name) if name else None
 
     def get_subset_execution_order(
             self,
@@ -523,17 +438,31 @@ class ExpertProjectionMoELifecycleHooks(MoELifecycleHooks):
         # only part of expert projections might be loaded,
         # so we need to check all subset keys instead of just the first expert
         has_expert_projs = False
-        if experts_module is not None and hasattr(experts_module, '__iter__') and len(
-                experts_module) > 0 and experts_attr_name and moe_block_prefix:
-            # Check all subset keys for any expert projections
+        subset_has_expert_projs = False
+        if experts_attr_name and moe_block_prefix:
             expert_prefix = f"{moe_block_prefix}.{experts_attr_name}."
             for key in subset.keys():
                 if key.startswith(expert_prefix):
                     # Extract the expert index and projection name from the key
                     parts = key[len(expert_prefix):].split('.')
                     if len(parts) >= 2 and parts[1] in proj_names:
-                        has_expert_projs = True
+                        subset_has_expert_projs = True
                         break
+        if subset_has_expert_projs:
+            has_expert_projs = _is_nonempty_expert_container(experts_module)
+            if not has_expert_projs:
+                container = (
+                    type(experts_module).__name__
+                    if experts_module is not None
+                    else "None"
+                )
+                log.warn(
+                    "ExpertsRoutingBypass was requested but the routed-expert "
+                    f"container `{container}` at `{moe_block_prefix}.{experts_attr_name}` "
+                    "is not iterable (or is empty). Every expert will not see the "
+                    "full calibration batch; falling back to native routing. Make "
+                    "the container iterable/len-able, or use ExpertsRoutingOverride."
+                )
 
         def run_shared_experts():
             nonlocal expert_count, stop_forward_raised
@@ -549,7 +478,11 @@ class ExpertProjectionMoELifecycleHooks(MoELifecycleHooks):
 
         def run_routed_experts():
             nonlocal expert_count, stop_forward_raised
-            if not has_expert_projs or experts_module is None or not hasattr(experts_module, '__iter__') or not experts_attr_name:
+            if (
+                not has_expert_projs
+                or not experts_attr_name
+                or not _is_nonempty_expert_container(experts_module)
+            ):
                 return
 
             if hidden_states.dim() == 3:
@@ -646,13 +579,13 @@ class ExpertProjectionMoELifecycleHooks(MoELifecycleHooks):
 
 class GateUpDownMoELifecycleHooks(ExpertProjectionMoELifecycleHooks):
     """
-    MoE lifecycle hooks for models using gate_proj/up_proj/down_proj naming.
+    MoE lifecycle hooks for models using canonical gate/up/down naming.
 
     Used by: GLM-4, Qwen2-MoE, Mixtral, Phi-3 MoE, most Llama-based MoE models
     """
-    gate_proj_name = "gate_proj"
-    up_proj_name = "up_proj"
-    down_proj_name = "down_proj"
+    gate_proj_name = "gate"
+    up_proj_name = "up"
+    down_proj_name = "down"
 
 
 class W1W3W2MoELifecycleHooks(ExpertProjectionMoELifecycleHooks):

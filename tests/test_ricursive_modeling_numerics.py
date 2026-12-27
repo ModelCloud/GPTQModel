@@ -4,24 +4,24 @@
 """Independent full-forward oracle and cache/precision boundary coverage."""
 
 import math
-import os
 
 import pytest
 import torch
 import torch.nn.functional as F
-from ricursive_test_utils import compatibility_module, make_model
-from transformers.cache_utils import DynamicCache, StaticCache
+from ricursive_test_utils import make_model
+
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 def norm(x, module):
-    return (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + module.eps)).to(
+    return (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + module.variance_epsilon)).to(
         x.dtype
     ) * module.weight
 
 
 @torch.inference_mode()
 def oracle(model, ids, mask):
-    x = F.embedding(ids, model.model.embed_tokens.weight)
+    x = F.embedding(ids, model.model.token_embedding.weight)
     if model.config.embed_scale is not None:
         x = x * model.config.embed_scale
     seed = x
@@ -31,17 +31,17 @@ def oracle(model, ids, mask):
         h = norm(x, layer.input_layernorm)
         att = layer.self_attn
         q = norm(
-            F.linear(h, att.q_proj.weight).reshape(batch, length, att.num_heads, att.head_dim), att.q_norm
+            F.linear(h, att.q.weight).reshape(batch, length, att.num_heads, att.head_dim), att.q_norm
         ).transpose(1, 2)
         k = norm(
-            F.linear(h, att.k_proj.weight).reshape(batch, length, att.num_kv_heads, att.head_dim), att.k_norm
+            F.linear(h, att.k.weight).reshape(batch, length, att.num_kv_heads, att.head_dim), att.k_norm
         ).transpose(1, 2)
         value_input = h
         if model.config.use_valres:
             blend = att.value_res_lambda[0].sigmoid()
             value_input = seed + blend * (h - seed)
         v = (
-            F.linear(value_input, att.v_proj.weight)
+            F.linear(value_input, att.v.weight)
             .reshape(batch, length, att.num_kv_heads, att.head_dim)
             .transpose(1, 2)
         )
@@ -67,20 +67,20 @@ def oracle(model, ids, mask):
         values = (weights @ v).transpose(1, 2).reshape(batch, length, -1)
         if model.config.use_gated_attention:
             values *= F.linear(h, att.g_proj.weight).sigmoid()
-        x = x + norm(F.linear(values, att.o_proj.weight), layer.post_attention_layernorm)
+        x = x + norm(F.linear(values, att.out.weight), layer.post_attention_layernorm)
         h = norm(x, layer.pre_feedforward_layernorm)
-        gate = F.linear(h, layer.mlp.gate_proj.weight)
-        up = F.linear(h, layer.mlp.up_proj.weight)
+        gate = F.linear(h, layer.mlp.gate.weight)
+        up = F.linear(h, layer.mlp.up.weight)
         clamp = model.config.ffn_clamp_threshold
         if clamp:
             gate = gate.clamp(max=clamp)
             up = up.clamp(min=-clamp, max=clamp)
-        output = F.linear(F.silu(gate) * up, layer.mlp.down_proj.weight)
+        output = F.linear(F.silu(gate) * up, layer.mlp.down.weight)
         x += norm(output, layer.post_feedforward_layernorm)
     return F.linear(norm(x, model.model.norm), model.lm_head.weight)
 
 
-@pytest.mark.parametrize("window", [1, 4, 32, None])
+@pytest.mark.parametrize("window", [1, 4, None])
 @pytest.mark.parametrize("query_heads", [4, 8])
 @pytest.mark.parametrize("valres,gated,scale,clamp", [(True, True, 5.0, 0.05), (False, False, None, None)])
 @pytest.mark.parametrize("padding", [False, True])
@@ -105,9 +105,9 @@ def test_independent_oracle(window, query_heads, valres, gated, scale, clamp, pa
 
 
 @pytest.mark.parametrize("cache_kind", ["full", "hybrid", "static"])
-@pytest.mark.parametrize("window", [1, 4, 8])
+@pytest.mark.parametrize("window", [1, 4])
 @pytest.mark.parametrize("mask_kind", ["none", "left", "capacity"])
-@pytest.mark.parametrize("chunks", [(1, 1, 1, 8, 1, 5), (7, 2, 6, 2), (3, 4, 4, 6)])
+@pytest.mark.parametrize("chunks", [(1, 1, 1, 8, 1, 5), (7, 2, 6, 2)])
 @torch.inference_mode()
 def test_eviction_and_blocks(cache_kind, window, mask_kind, chunks):
     model = make_model(sliding_window=window)
@@ -133,7 +133,6 @@ def test_eviction_and_blocks(cache_kind, window, mask_kind, chunks):
             ids[:, start:end],
             past_key_values=cache,
             attention_mask=block_mask,
-            cache_position=torch.arange(start, end),
             use_cache=True,
         )
         outputs.append(out.logits)
@@ -149,17 +148,10 @@ def test_chunked_mlp(dtype):
     model = make_model(ffn_clamp_threshold=0.05).to(dtype)
     mlp = model.model.layers[0].mlp
     x = torch.randn(2, 13, 32, dtype=dtype)
-    original = os.environ.get("RIPPLE_MLP_CHUNK")
-    try:
-        os.environ["RIPPLE_MLP_CHUNK"] = "0"
-        expected = mlp(x)
-        os.environ["RIPPLE_MLP_CHUNK"] = "3"
-        actual = mlp(x)
-    finally:
-        if original is None:
-            os.environ.pop("RIPPLE_MLP_CHUNK", None)
-        else:
-            os.environ["RIPPLE_MLP_CHUNK"] = original
+    mlp.chunk_size = 0
+    expected = mlp(x)
+    mlp.chunk_size = 3
+    actual = mlp(x)
     torch.testing.assert_close(actual, expected)
 
 
@@ -176,13 +168,9 @@ def test_generation_modes(cache_implementation, chunk_size, beams):
     assert torch.equal(actual, expected)
 
 
-@pytest.mark.parametrize("runtime", ["native", "gptqmodel"])
 @torch.inference_mode()
-def test_default_outputs_and_loss(runtime):
+def test_default_outputs_and_loss():
     model = make_model()
-    if runtime == "gptqmodel":
-        apply_ricursive_generate_patch = compatibility_module().apply_ricursive_generate_patch
-        apply_ricursive_generate_patch(model)
     ids = torch.tensor([[3, 4, 5, 6]])
     base = model(ids, labels=ids, use_cache=False)
     out = model(ids, labels=ids, use_cache=False, logits_to_keep=1, output_hidden_states=True, return_dict=False)

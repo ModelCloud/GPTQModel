@@ -6,7 +6,7 @@ The AllSpark GEMM already had a zero-point branch (``has_zp``); this module adds
 the missing half: AWQ's on-disk layout. GPTQ-8bit and AWQ-8bit differ only by a
 per-group zero point, so both share one kernel:
 
-* GPTQ 8-bit: codes packed along K, neutral zero point 128, per-channel scale.
+* GPTQ 8-bit: codes packed along K, neutral zero point 128, per-channel or grouped scale.
 * AWQ 8-bit: codes packed along N, arbitrary per-group zero point and scale.
 
 The AWQ tensors are unpacked with the shared AWQ packer helpers, then repacked
@@ -57,6 +57,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.packing_math import scale_to_storage_dtype
 from ...utils.rocm import IS_ROCM
+from ._compile_support import COMPILE_LEVEL
 from ._runtime_cache import tensor_cache_key
 
 
@@ -73,8 +74,8 @@ class AllSparkAwqLinear(AWQuantLinear):
     # GPTQ module: the numbers come first, promotion to AUTO later.
     SUPPORTS_FORMATS = {FORMAT.GEMM: 0}
     SUPPORTS_BITS = [8]
-    # Per-channel only: one scale/zero row covers all of K.
-    SUPPORTS_GROUP_SIZE = [-1]
+    # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
+    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
     SUPPORTS_DESC_ACT = [True, False]
     SUPPORTS_SYM = [True, False]
     SUPPORTS_SHARDS = False
@@ -91,6 +92,16 @@ class AllSparkAwqLinear(AWQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "allspark"
+    # PACK_ARGS: inherited from AWQuantLinear. The only packer here is the AWQ
+    # `pack()`; the `pack_impl` route calls pack_original, which this class lacks.
+
+    # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
+    # ``torch.cuda.graph`` capture both run with matching output. The packed
+    # layout is derived in ``post_init``, so a capture does not cross the
+    # ``packed_ready()`` data-pointer check; dynamo stops at EAGER on
+    # ``tensor.is_inference()``.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
 
     @classmethod
     def validate_device(cls, device):
@@ -128,6 +139,10 @@ class AllSparkAwqLinear(AWQuantLinear):
     ):
         if bits != 8:
             raise ValueError(f"AWQ AllSpark supports bits=8 only, got {bits}")
+        if group_size not in (-1, 32, 64, 128) and group_size != in_features:
+            raise ValueError(
+                f"AWQ AllSpark supports group_size in {{-1, 32, 64, 128}} (or K), got {group_size}"
+            )
         self.compute_dtype = kwargs.get("dtype") or torch.float16
         super().__init__(
             bits=bits,
@@ -159,6 +174,11 @@ class AllSparkAwqLinear(AWQuantLinear):
         # layouts (WMMA fragments on ROCm, N32K16 on CUDA), and pairing a buffer
         # with the wrong kernel yields garbage rather than an error.
         self._hip = IS_ROCM
+        if in_features % self.group_size:
+            raise ValueError(
+                f"AWQ AllSpark requires in_features ({in_features}) to be divisible by "
+                f"group_size ({self.group_size})."
+            )
 
     def _apply(self, fn, recurse=True):
         """Move an FP32 checkpoint bias without narrowing its stored values."""
@@ -194,16 +214,21 @@ class AllSparkAwqLinear(AWQuantLinear):
             return None
         key = tensor_cache_key(bias)
         if self._bias_key != key:
-            self._bias_value = narrow_bias_for_kernel(bias, self.compute_dtype)
+            # A caller may replace the buffer with an ``nn.Parameter``. The
+            # derived kernel copy is a cache, not model state: keep it a plain
+            # tensor so it never lands in ``state_dict``.
+            derived = narrow_bias_for_kernel(bias, self.compute_dtype)
+            self._bias_value = (
+                derived.detach() if isinstance(derived, torch.nn.Parameter) else derived
+            )
             self._bias_key = key
         return self._bias_value
 
     @property
     def _kernel_group_size(self) -> int:
-        # The kernel keeps one scale/zero row per output channel, so the only
-        # accepted grouping is "all of K". ``group_size == in_features`` is how
-        # the base class spells -1 internally.
-        return -1
+        # Preserve the user's spelling (-1 or K) for the single-group alias;
+        # grouped sizes arrive as their explicit positive value.
+        return self.requested_group_size
 
     def pack(self, linear: torch.nn.Module, scales: torch.Tensor,
              zeros: torch.Tensor, g_idx: torch.Tensor = None):
@@ -213,24 +238,25 @@ class AllSparkAwqLinear(AWQuantLinear):
         along N. Uses the shared ``pack_awq`` helper so a checkpoint written
         here is byte-compatible with the other AWQ backends.
         """
-        from ...quantization.awq.utils.packing_utils import pack_awq
+        from gptqmodel_torch.awq import awq_affine_codes
+
+        from ...quantization.awq.utils.packing_utils import pack_awq, source_weight_out_in
 
         del g_idx
         assert scales is not None and zeros is not None
 
-        if self.requested_group_size not in (-1, self.in_features):
-            raise ValueError(
-                "AWQ AllSpark supports group_size=-1 only, got "
-                f"{self.requested_group_size}"
-            )
-        scales = scales.t().contiguous()
-        zeros = zeros.t().contiguous()
-        scale_zeros = zeros * scales
-
         scale_dtype = self.scales.dtype if getattr(self, "scales", None) is not None else self.compute_dtype
         # Reject an unrepresentable storage cast before replacing module state.
-        stored_scales = scale_to_storage_dtype(scales, scale_dtype).clone()
-        self.register_buffer("scales", stored_scales)
+        stored_scales = scale_to_storage_dtype(scales, scale_dtype)
+        weight = source_weight_out_in(linear)
+        # Use the stored scale grid (#5605) and keep the source weight's
+        # historical promotion with the FP32 affine offset.
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, self.group_size, self.maxq, weight_dtype=weight.dtype,
+        ).t().to(torch.int32).contiguous()
+        qweight, qzeros = pack_awq(intweight, zeros.t().contiguous().to(torch.int32), self.bits)
+
+        self.register_buffer("scales", stored_scales.t().contiguous().clone())
         if linear.bias is not None:
             # Keep the source width; an FP32 bias must stay FP32 through the
             # kernel's FP32 epilogue instead of narrowing to the activation
@@ -239,14 +265,6 @@ class AllSparkAwqLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        weight = linear.weight.data
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.t() + scale_zeros.index_select(0, group_index))
-            / self.scales.index_select(0, group_index)
-        ).clamp_(0, self.maxq).to(torch.int32).contiguous()
-
-        qweight, qzeros = pack_awq(intweight, zeros.to(torch.int32), self.bits)
         self.register_buffer("qweight", qweight)
         self.register_buffer("qzeros", qzeros)
         # A re-pack replaces the checkpoint tensors, so any kernel layout built
@@ -315,7 +333,7 @@ class AllSparkAwqLinear(AWQuantLinear):
                 )
         else:
             if not prewarm_allspark_extension():
-                raise RuntimeError("AllSpark CUDA extension failed to build")
+                raise RuntimeError("AllSpark extension failed to build")
             packed, packed_scales, packed_zeros = allspark_repack_awq(
                 self.qweight.data,
                 self.qzeros.data,
@@ -356,5 +374,6 @@ class AllSparkAwqLinear(AWQuantLinear):
                 self.out_features,
                 b_qzeros=self.zeros_packed,
                 bias=bias,
+                group_size=self._kernel_group_size,
             )
         return out.reshape(shape).to(x.dtype)

@@ -1,0 +1,5 @@
+Independent implementation of the architecture described by Translated in
+https://arxiv.org/abs/2611.16956 and the Lara-4-Mini-Base model card:
+https://huggingface.co/translated/Lara-4-Mini-Base . This package uses GPT-QModel's
+existing attention, Gated DeltaNet, and routed-expert components. The model's
+weights have separate license terms and are not distributed by GPT-QModel.

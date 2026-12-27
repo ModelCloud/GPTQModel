@@ -6,6 +6,7 @@
 
 from functools import lru_cache
 
+from ..utils.mlx_runtime import all_finite as _all_finite
 from .mlx_exl3_block_ldl import exl3_block_ldl_mlx
 
 
@@ -42,33 +43,35 @@ def _exl3_hessian_transform_kernel(axis: int):
             } else {
                 value *= signs[row];
             }
+            // The first five butterflies stay inside a warp, so they run as
+            // register shuffles with no barrier. Only the two cross-warp
+            // strides need threadgroup memory, and they share two barriers
+            // instead of the four the serial loop spent on them.
+            for (uint stride = 1; stride < 32; stride <<= 1) {
+                float other = simd_shuffle_xor(value, stride);
+                value = (lane & stride) == 0
+                    ? value + other
+                    : other - value;
+            }
             current[lane] = value;
             threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            for (uint stride = 1; stride < 128; stride <<= 1) {
-                uint partner = lane ^ stride;
-                float own = current[lane];
-                float other = current[partner];
-                next_values[lane] = (lane & stride) == 0
-                    ? own + other
-                    : other - own;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                current[lane] = next_values[lane];
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-            }
+            float partner32 = current[lane ^ 32u];
+            value = (lane & 32u) == 0
+                ? value + partner32
+                : partner32 - value;
+            next_values[lane] = value;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float partner64 = next_values[lane ^ 64u];
+            value = (lane & 64u) == 0
+                ? value + partner64
+                : partner64 - value;
 
             // The two order-128 transforms contribute 1/sqrt(128) each.
             // Applying their combined factor once avoids an intermediate
             // rounding pass and the factor is exactly representable.
-            output[element] = current[lane] * (AXIS == 0 ? 0.0078125f : 1.0f);
+            output[element] = value * (AXIS == 0 ? 0.0078125f : 1.0f);
         """,
     )
-
-
-def _all_finite(array, *, stream):
-    import mlx.core as mx
-
-    return bool(mx.all(mx.isfinite(array, stream=stream), stream=stream).item())
 
 
 def _validate_transform_size(columns):
@@ -115,6 +118,7 @@ def exl3_finalize_hessian_mlx(
     *,
     sample_count: int,
     sigma_reg: float = 0.025,
+    input_scales=None,
     block_size: int = 16,
 ):
     """Finalize an accumulated EXL3 Hessian and return its LDLQ inputs.
@@ -124,7 +128,8 @@ def exl3_finalize_hessian_mlx(
     is ``(fallback, transformed_hessian, factor, regularized_diagonal)``.
     ``factor`` is ``None`` for an empty or numerically uncalibrated capture;
     otherwise it is the normalized block-lower factor with a zero scalar
-    diagonal expected by EXL3 LDLQ.
+    diagonal expected by EXL3 LDLQ. Supplying a projection's signed input
+    scales requests its unit-RMS congruence and post-scaling regularizer.
     """
     import math
 
@@ -188,7 +193,40 @@ def exl3_finalize_hessian_mlx(
 
     diagonal = base_diagonal + regularization
     parameters = mx.array([inverse_count, regularization], dtype=mx.float32)
-    transformed = _transform_hessian(hessian, signs, parameters)
+    if input_scales is None or fallback:
+        transformed = _transform_hessian(hessian, signs, parameters)
+    else:
+        # Metal lacks FP64. Share the calibrated transform with the Torch
+        # quantizer on host, then return its symmetric FP32 result to MLX LDLQ.
+        import torch
+
+        from gptqmodel_nfx._mlx_bridge import to_mx, to_torch
+
+        from ..exllamav3.modules.quant.exl3_lib.quantize import (
+            _normalize_su_for_hessian,
+            regularize_and_transform_hessian_,
+        )
+
+        if input_scales.shape != (columns, 1) or input_scales.dtype != mx.float32:
+            raise ValueError("input_scales must be float32 with shape (input_features, 1)")
+        if not _all_finite(input_scales, stream=mx.cpu):
+            raise ValueError("input_scales must contain finite values")
+        # ``clone`` matters: a DLPack view of a CPU-stream array aliases the
+        # MLX buffer, and the transform below mutates its input in place.
+        signed, _ = _normalize_su_for_hessian(
+            to_torch(mx.contiguous(input_scales), device="cpu", dtype=torch.float32).clone(),
+            to_torch(mx.contiguous(signs), device="cpu", dtype=torch.float32)
+            .reshape(-1, 1)
+            .clone(),
+        )
+        mean_h = to_torch(mx.contiguous(hessian), device="cpu", dtype=torch.float32).clone()
+        mean_h.div_(sample_count)
+        effective_mean = (mean_h.diagonal().double() * signed[:, 0].double().square()).mean()
+        fallback = effective_mean.item() < 1e-20
+        regularize_and_transform_hessian_(
+            mean_h, su=signed, diag_mean=effective_mean, quant_args={"sigma_reg": sigma_reg},
+        )
+        transformed = to_mx(mean_h)
     mx.eval(diagonal)
     if not _all_finite(transformed, stream=mx.gpu) or not _all_finite(
         diagonal, stream=mx.cpu

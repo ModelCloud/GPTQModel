@@ -22,16 +22,10 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
-from transformers import (
-    AutoConfig,
-    AutoModelForCausalLM,
-    PretrainedConfig,
-    PreTrainedModel,
-    PreTrainedTokenizerFast,
-)
 
-from gptqmodel import BACKEND, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, ConfigBase, ModelBase, QuantizeConfig
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
@@ -45,7 +39,7 @@ _PIXEL_FEATURES = 16
 _BATCHES = 8
 
 
-class TinyParallelCalibrationConfig(PretrainedConfig):
+class TinyParallelCalibrationConfig(ConfigBase):
     model_type = "tiny_parallel_calibration_4116"
 
     def __init__(
@@ -128,7 +122,7 @@ class _VisionBlock(nn.Module):
         return hidden_states + self.mlp(hidden_states + self.self_attn(hidden_states))
 
 
-class TinyParallelCalibrationModel(PreTrainedModel):
+class TinyParallelCalibrationModel(ModelBase):
     config_class = TinyParallelCalibrationConfig
     base_model_prefix = "model"
     main_input_name = "input_ids"
@@ -171,10 +165,41 @@ class TinyParallelCalibrationModel(PreTrainedModel):
         return self.lm_head(text)
 
 
+class _FixtureModelLoader:
+    """Fixture-local loader for a synthetic type with no package-owned port."""
+
+    def __init__(self, config_class, model_class):
+        self._config_class = config_class
+        self._model_class = model_class
+
+    def load_config(self, src, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        return self._config_class.load(src, **kwargs)
+
+    def build(self, config, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        return self._model_class.build(config, **kwargs)
+
+    def load(self, src, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        if kwargs.get("config") is None:
+            kwargs["config"] = self.load_config(src, **kwargs)
+        kwargs.setdefault("use_kernels", False)
+        return self._model_class.load(src, **kwargs)
+
+
+_FIXTURE_LOADER = _FixtureModelLoader(
+    TinyParallelCalibrationConfig, TinyParallelCalibrationModel
+)
+
+
 class ParallelCalibrationQModel(BaseQModel):
     """Unknown model type: the tree comes from ``module_tree="auto"``."""
 
-    loader = AutoModelForCausalLM
+    loader = _FIXTURE_LOADER
     layer_modules_strict = False
     module_tree = None
 
@@ -184,16 +209,29 @@ class ParallelCalibrationQModel(BaseQModel):
         return calibration_dataset
 
 
-AutoConfig.register(
-    TinyParallelCalibrationConfig.model_type,
-    TinyParallelCalibrationConfig,
-    exist_ok=True,
-)
-AutoModelForCausalLM.register(
-    TinyParallelCalibrationConfig,
-    TinyParallelCalibrationModel,
-    exist_ok=True,
-)
+def install_fixture_loader(monkeypatch):
+    """Route ``load`` config selection through the fixture loader.
+
+    ``BaseQModel._load_source`` resolves the config through
+    ``gptqmodel.models.loader.load_model_config``, which rejects model types
+    without a package-owned port. This synthetic test type has no production
+    port, so select its config through the fixture-local loader instead.
+    """
+
+    import gptqmodel.models.loader as loader_module
+
+    monkeypatch.setattr(
+        loader_module,
+        "load_model_config",
+        lambda src, **kwargs: _FIXTURE_LOADER.load_config(
+            src, **kwargs
+        ),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _use_fixture_loader(monkeypatch):
+    install_fixture_loader(monkeypatch)
 
 
 def _build_fixture(
@@ -204,21 +242,21 @@ def _build_fixture(
         vision_hidden=vision_hidden,
         num_vision_layers=num_vision_layers,
     )
-    TinyParallelCalibrationModel(config).save_pretrained(tmp_path)
+    TinyParallelCalibrationModel(config).save(dst=tmp_path)
     tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
     tokenizer.pre_tokenizer = Whitespace()
     tokenizer.train_from_iterator(
         ["tiny parallel calibration sample"] * 4,
         WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"]),
     )
-    fast = PreTrainedTokenizerFast(
+    fast = TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
         pad_token="[PAD]",
     )
-    fast.save_pretrained(tmp_path)
+    fast.save(dst=tmp_path)
     return fast
 
 
@@ -256,7 +294,7 @@ def _quantize(
     tokenizer = _build_fixture(
         tmp_path, text_hidden=text_hidden, vision_hidden=vision_hidden
     )
-    model = ParallelCalibrationQModel.from_pretrained(
+    model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
         quantize_config=QuantizeConfig(
             bits=4, group_size=32, device="cpu", desc_act=False
@@ -297,10 +335,12 @@ def _quantize(
         ]
     try:
         model.quantize(
-            _calibration(tokenizer, include_pixel_values=include_pixel_values),
-            batch_size=1,
+            CalibrationConfig(
+                dataset=_calibration(tokenizer, include_pixel_values=include_pixel_values),
+                batch_size=1,
+                min_length=1,
+            ),
             backend=BACKEND.TORCH,
-            calibration_data_min_length=1,
         )
     finally:
         text_handle.remove()
@@ -407,7 +447,7 @@ def test_single_branch_replay_context_is_unchanged(tmp_path):
         vision_hidden=64,
         num_vision_layers=0,
     )
-    model = ParallelCalibrationQModel.from_pretrained(
+    model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
         quantize_config=QuantizeConfig(
             bits=4, group_size=32, device="cpu", desc_act=False
@@ -430,10 +470,12 @@ def test_single_branch_replay_context_is_unchanged(tmp_path):
     )
     try:
         model.quantize(
-            calibration,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
             backend=BACKEND.TORCH,
-            calibration_data_min_length=1,
         )
     finally:
         handle.remove()

@@ -14,12 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import transformers
 
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.auto import NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -29,8 +29,8 @@ MODEL_CASES = (
     pytest.param(("granitemoe_swa", 64), id="granitemoe_swa-shared"),
     pytest.param(("granitemoe_swa", 0), id="granitemoe_swa-no-shared"),
 )
-MOE_ROOT = "block_sparse_moe"
-EXPERTS = "block_sparse_moe.experts"
+MOE_ROOT = "mlp"
+EXPERTS = "mlp.experts"
 
 
 def _config(model_type: str, shared_intermediate_size: int | None = None):
@@ -54,7 +54,7 @@ def _config(model_type: str, shared_intermediate_size: int | None = None):
             num_experts_per_tok=2,
             shared_intermediate_size=shared_intermediate_size,
         )
-    return transformers.AutoConfig.for_model(model_type, **kwargs)
+    return NativeConfig.build(model_type, **kwargs)
 
 
 @pytest.fixture(scope="module", params=MODEL_CASES)
@@ -64,7 +64,7 @@ def case(request):
     definition = MODEL_MAP[model_type]
 
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
 
     wrapper = definition(model=model, quantized=False, quantize_config=None)
@@ -91,8 +91,8 @@ def case(request):
 def test_quantizable_specs_resolve_on_the_real_model(case):
     specs = set(case.specs)
     if case.model_type == "granitemoe_swa" and case.config.shared_intermediate_size == 0:
-        assert all(layer.shared_mlp is None for layer in case.layers)
-        specs.difference_update({"shared_mlp.input_linear", "shared_mlp.output_linear"})
+        assert all(layer.shared_experts is None for layer in case.layers)
+        specs.difference_update({"shared_experts.input_linear", "shared_experts.output_linear"})
     for layer in case.layers:
         assert specs == set(find_modules(layer)), case.model_type
 
@@ -147,31 +147,31 @@ def test_moe_experts_are_defused_into_quantizable_linears(case):
         assert not any(param.dim() == 3 for param in experts.parameters())
         for expert_idx in range(case.config.num_local_experts):
             expert = experts._modules[str(expert_idx)]
-            assert isinstance(expert.gate_proj, torch.nn.Linear)
-            assert isinstance(expert.up_proj, torch.nn.Linear)
-            assert isinstance(expert.down_proj, torch.nn.Linear)
+            assert isinstance(expert.gate, torch.nn.Linear)
+            assert isinstance(expert.up, torch.nn.Linear)
+            assert isinstance(expert.down, torch.nn.Linear)
 
 
 def test_roles_and_moe_families_reach_the_consumers(case):
     plan = case.plan
-    assert plan.roles("self_attn.q_proj") == ("q",)
-    assert plan.roles("self_attn.k_proj") == ("k",)
-    assert plan.roles("self_attn.v_proj") == ("v",)
-    assert plan.roles("self_attn.o_proj") == ("o",)
+    assert plan.roles("self_attn.q") == ("q",)
+    assert plan.roles("self_attn.k") == ("k",)
+    assert plan.roles("self_attn.v") == ("v",)
+    assert plan.roles("self_attn.out") == ("o",)
 
     if case.model_type == "granitemoe_swa":
         assert tuple(spec.template for spec in plan.moe_roots()) == (MOE_ROOT,)
         assert plan.expert_container_leaf(MOE_ROOT) == "experts"
-        assert plan.is_expert(f"{EXPERTS}.0.gate_proj")
-        assert plan.expert_root(f"{EXPERTS}.3.down_proj") == f"{EXPERTS}.3"
-        assert plan.same_moe_family(f"{EXPERTS}.3.gate_proj", f"{EXPERTS}.3.down_proj")
-        assert not plan.same_moe_family(f"{EXPERTS}.3.gate_proj", f"{EXPERTS}.4.down_proj")
-        assert plan.find("shared_mlp.input_linear").quantize
-        assert plan.find("shared_mlp.output_linear").quantize
+        assert plan.is_expert(f"{EXPERTS}.0.gate")
+        assert plan.expert_root(f"{EXPERTS}.3.down") == f"{EXPERTS}.3"
+        assert plan.same_moe_family(f"{EXPERTS}.3.gate", f"{EXPERTS}.3.down")
+        assert not plan.same_moe_family(f"{EXPERTS}.3.gate", f"{EXPERTS}.4.down")
+        assert plan.find("shared_experts.input_linear").quantize
+        assert plan.find("shared_experts.output_linear").quantize
     else:
-        assert plan.roles("mlp.gate_proj") == ("gate",)
-        assert plan.roles("mlp.up_proj") == ("up",)
-        assert plan.roles("mlp.down_proj") == ("down",)
+        assert plan.roles("mlp.gate") == ("gate",)
+        assert plan.roles("mlp.up") == ("up",)
+        assert plan.roles("mlp.down") == ("down",)
 
 
 def test_undeclared_descendants_are_rejected(case):
@@ -196,15 +196,15 @@ def test_moe_plan_reaches_live_hooks_and_looper_grouping(case):
     assert hooks.module_plan is case.plan
     for layer in case.layers:
         block = hooks.get_moe_block(layer, case.wrapper)
-        assert block is layer.block_sparse_moe
+        assert block is layer.mlp
         assert hooks.get_experts_module(block, case.wrapper) is block.experts
         # The shared MLP is a decoder sibling, outside the routed MoE root.
         assert hooks.get_shared_experts_module(block, case.wrapper) is None
         for index in range(case.config.num_local_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 name = f"{EXPERTS}.{index}.{projection}"
                 expected = f"{EXPERTS}.{index}"
                 assert looper._extract_moe_group_key(name) == expected
                 assert weight_only._extract_moe_group_key(name) == expected
                 assert looper._extract_moe_group_key(name + ".unknown") is None
-    assert looper._extract_moe_group_key("shared_mlp.input_linear") is None
+    assert looper._extract_moe_group_key("shared_experts.input_linear") is None

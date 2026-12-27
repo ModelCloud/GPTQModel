@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import threading
+import time
 from typing import TYPE_CHECKING, Dict, Optional, Set, Tuple, Union
 
 import torch
 
-from .env import env_flag
+from .kernel import get_kernel_config
 from .logger import setup_logger
 from .rocm import quantize_tuning
 from .torch import TORCH_GTE_210, as_torch_device
@@ -33,6 +35,9 @@ _LINEAR_PREWARM_DEVICE_TYPES = ("cuda", "xpu", "npu")
 # A prewarm is a one-time library init that takes seconds; the bound only exists
 # so that a wedged init can never stall the caller indefinitely.
 _LINEAR_PREWARM_JOIN_TIMEOUT = 120.0
+# Interpreter shutdown must not wait on a wedged accelerator init either. This
+# is a total bound across every in-flight prewarm thread.
+_PREWARM_EXIT_JOIN_TIMEOUT = 30.0
 
 # Prewarm payloads.  Each name keys its own one-per-process registry, so the
 # payloads dedupe independently while sharing the join machinery.
@@ -277,8 +282,8 @@ def _run_quantize_prewarm(
         lambda: a32.std(dim=1),
         lambda: torch.var(a32, dim=1),
         lambda: torch.cumsum(a32, dim=1),
-        lambda: torch.sort(a32, dim=1),
-        lambda: torch.argsort(a32, dim=1),
+        lambda: torch.sort(a32, dim=1, stable=True),
+        lambda: torch.argsort(a32, dim=1, stable=True),
         ),
         # gather / scatter / masking in the block loop
         "gather": (
@@ -355,7 +360,7 @@ def _linear_prewarm_device(device: Optional[Union[str, torch.device]]) -> Option
 def _kick_prewarm(
     payload: str,
     runner,
-    env_name: str,
+    enabled: bool,
     device: Optional[Union[str, torch.device]] = None,
     dtype: torch.dtype = torch.float16,
 ) -> Optional[threading.Thread]:
@@ -367,7 +372,7 @@ def _kick_prewarm(
     process. Best-effort by design: unsupported devices/dtypes and runtime
     failures are ignored (debug-logged) so callers can invoke unconditionally.
     """
-    if not env_flag(env_name, default=True):
+    if not enabled:
         return None
 
     if dtype not in _LINEAR_PREWARM_DTYPES:
@@ -415,6 +420,46 @@ def _kick_prewarm(
     return thread
 
 
+def _join_prewarm_threads(timeout: Optional[float] = None) -> None:
+    """
+    Join in-flight prewarm threads before the interpreter tears the runtime down.
+
+    The workers are daemons because a prewarm is best-effort and must never
+    keep a caller alive. That leaves them running while CPython finalizes,
+    though, and a daemon thread inside the accelerator runtime at that point
+    can abort the process (``terminate called without an active exception``,
+    SIGABRT) instead of returning the caller's status. Joining here runs before
+    interpreter finalization, so the worker can finish normally.
+
+    Best-effort by construction: dead, unstarted and already-joined threads are
+    skipped, and a wedged prewarm is abandoned after a bounded total timeout so
+    process exit cannot hang.
+    """
+    if timeout is None:
+        timeout = _PREWARM_EXIT_JOIN_TIMEOUT
+
+    deadline = time.monotonic() + timeout
+    current = threading.current_thread()
+    with _LINEAR_PREWARM_LOCK:
+        threads = [thread for thread in _LINEAR_PREWARM_THREADS.values() if thread is not current]
+
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            # A thread is registered before `start()`; if that call failed the
+            # entry is removed, but a concurrent snapshot can still observe a
+            # thread that was never started, and joining one raises.
+            if thread.ident is not None and thread.is_alive():
+                thread.join(remaining)
+        except Exception as exc:
+            log.debug(f"prewarm exit join skipped for {thread.name}: {exc}")
+
+
+atexit.register(_join_prewarm_threads)
+
+
 def kick_torch_linear_prewarm(
     device: Optional[Union[str, torch.device]] = None,
     dtype: torch.dtype = torch.float16,
@@ -427,9 +472,15 @@ def kick_torch_linear_prewarm(
     while the caller still has CPU-bound work to do (e.g. loading model weights)
     hides that init instead of stalling the first real forward pass.
 
-    Set `GPTQMODEL_LINEAR_PREWARM=0` to disable.
+    Set `KernelConfig(linear_prewarm=False)` to disable.
     """
-    return _kick_prewarm(_PREWARM_LINEAR, _run_linear_prewarm, "GPTQMODEL_LINEAR_PREWARM", device, dtype)
+    return _kick_prewarm(
+        _PREWARM_LINEAR,
+        _run_linear_prewarm,
+        get_kernel_config().linear_prewarm,
+        device,
+        dtype,
+    )
 
 
 def kick_torch_quantize_prewarm(
@@ -445,9 +496,15 @@ def kick_torch_quantize_prewarm(
     work to do (loading model weights) keeps that load off the quantization
     critical path.
 
-    Set `GPTQMODEL_QUANTIZE_PREWARM=0` to disable.
+    Set `KernelConfig(quantize_prewarm=False)` to disable.
     """
-    return _kick_prewarm(_PREWARM_QUANTIZE, _run_quantize_prewarm, "GPTQMODEL_QUANTIZE_PREWARM", device, dtype)
+    return _kick_prewarm(
+        _PREWARM_QUANTIZE,
+        _run_quantize_prewarm,
+        get_kernel_config().quantize_prewarm,
+        device,
+        dtype,
+    )
 
 
 def await_torch_linear_prewarm(

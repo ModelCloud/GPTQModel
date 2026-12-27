@@ -18,14 +18,13 @@ import os
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 # -- end do not touch
 
 
 # from models.model_test import ModelTest  # noqa: E402
 from eora_calibration_data_construction import construct_c4, construct_mmlu
 
-from gptqmodel import GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel  # noqa: E402
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 
@@ -74,7 +73,7 @@ if __name__ == '__main__':
     desc_act = True
     rank = args.eora_rank
     batch_size = 1
-    calibration_dataset_concat_size = 0  # disable
+    calibration_dataset_concat_size = None  # disable
 
     if args.quant_save_path is not None:
         quant_path = args.quant_save_path
@@ -93,11 +92,11 @@ if __name__ == '__main__':
 
     eora = Lora(
         # for quant, path is save path. for load, it is loading path
-        path=os.path.join(quant_path, eora_path),
+        path=eora_path,
         rank=rank,
     )
 
-    quant_config = QuantizeConfig(
+    quant_config = GPTQConfig(
         bits=bits,
         group_size=group_size,
         desc_act=desc_act,  # bitblas only supports DESC_ACT=False
@@ -105,32 +104,36 @@ if __name__ == '__main__':
     )
 
     model = GPTQModel.load(
-        model_id_or_path=NATIVE_MODEL_ID,
+        src=NATIVE_MODEL_ID,
         quantize_config=quant_config,
     )
 
     if args.eora_dataset == "c4":
         model.quantize(
-            calibration=calibration_dataset,
-            batch_size=batch_size,
-            calibration_concat_size=calibration_dataset_concat_size,
+            CalibrationConfig(
+                dataset=calibration_dataset,
+                batch_size=batch_size,
+                concat_size=calibration_dataset_concat_size,
+            ),
         )  #
     else:
 
         eora_calibration_dataset = construct_mmlu()
 
         model.quantize(
-            calibration=calibration_dataset,
-            batch_size=batch_size,
-            calibration_concat_size=calibration_dataset_concat_size,
-            adapter_calibration_dataset=eora_calibration_dataset
+            CalibrationConfig(
+                dataset=calibration_dataset,
+                batch_size=batch_size,
+                concat_size=calibration_dataset_concat_size,
+                adapter_dataset=eora_calibration_dataset,
+            ),
         )  #
 
 
     # EoRA adapter is saved according to Lora.path property
     # if Lora.path is not set, we will save the lora as "lora.safetensors" in the same path as quant model
     # You can also pass `eora_path` to `model.save()` to override this save path
-    model.save(quant_path)
+    model.save(dst=quant_path)
 
     del model
     torch_empty_cache()

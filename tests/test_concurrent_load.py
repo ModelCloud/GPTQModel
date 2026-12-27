@@ -59,7 +59,7 @@ def inspect(model):
     meta = [name for name, p in params.items() if p.is_meta]
     tied = (
         model.model.lm_head.weight.data_ptr()
-        == model.model.model.embed_tokens.weight.data_ptr()
+        == model.model.model.token_embedding.weight.data_ptr()
     )
     return dtypes, meta, tied, torch.get_default_dtype()
 

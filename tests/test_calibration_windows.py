@@ -255,3 +255,12 @@ def test_missing_calibration_file_is_reported_not_silently_skipped(tmp_path):
     missing = str(tmp_path / "absent.json.gz")
     with pytest.raises(FileNotFoundError, match="calibration file not found"):
         cal.load_calibration_records(missing)
+
+
+def test_jsonl_record_budget_stops_reading_after_requested_usable_prefix(tmp_path):
+    from gptqmodel.utils import calibration as cal
+
+    path = tmp_path / "prefix.jsonl"
+    path.write_text('\n{"text": "first"}\n{"text": ""}\n{"text": "second"}\n{invalid\n')
+
+    assert cal.load_calibration_records(str(path), rows=2) == ["first", "second"]

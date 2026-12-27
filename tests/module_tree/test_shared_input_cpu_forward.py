@@ -9,22 +9,29 @@ every quantizable module of every decoder layer, and asserts the plan derived fr
 definition matches the activations actually observed.
 """
 
-from copy import deepcopy
-from functools import lru_cache
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 import transformers
-from defuser import convert_model
+from eager_ssm_kernels import eager_torch_ssm_kernels as _eager_torch_mamba_kernels
 
 from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.configuration import ModelingConfig
+from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
+from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.models.ports.spark2_5.configuration_spark import Spark2_5Config
+from gptqmodel.models.ports.spark2_5.modeling_spark import Spark2_5ForCausalLM
 from gptqmodel.models.shared_input import build_shared_input_plan, probe_shared_inputs
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, canonicalize_moe_router
+from gptqmodel_torch.defusing import convert_model
 
 
 QC = SimpleNamespace(dynamic=None)
 VOCAB = 64
-SPARK_MODEL_ID = "XHToken/Spark-X2.5-4B"
 
 _DENSE = {
     "hidden_size": 32,
@@ -40,6 +47,16 @@ def _cfg(name, **overrides):
     kwargs = dict(_DENSE)
     kwargs.update(overrides)
     return getattr(transformers, name)(**kwargs)
+
+
+def _vendored_cfg(module, name, **overrides):
+    """Build the vendored config whose runtime the definition describes."""
+
+    import importlib
+
+    kwargs = dict(_DENSE)
+    kwargs.update(overrides)
+    return getattr(importlib.import_module(module), name)(**kwargs)
 
 
 def _linear_attn_cfg(name):
@@ -90,14 +107,11 @@ def _jamba_cfg():
     )
 
 
-@lru_cache(maxsize=1)
-def _load_spark_config():
-    return transformers.AutoConfig.from_pretrained(SPARK_MODEL_ID, trust_remote_code=True)
-
-
 def _spark_cfg():
-    # Use the published remote config/model code, but shrink it to a tiny CPU fixture.
-    cfg = deepcopy(_load_spark_config())
+    # Use the pinned release config through the package-owned class, then shrink it.
+    cfg = Spark2_5Config.load(
+        Path(__file__).resolve().parents[1] / "fixtures/ports/spark2_5/fixtures"
+    )
     cfg.vocab_size = VOCAB
     cfg.hidden_size = 32
     cfg.intermediate_size = 48
@@ -114,9 +128,9 @@ def _spark_cfg():
 
 # name -> (config factory, expected shared (leader, follower) pairs that must be verified in layer 0)
 _DENSE_PAIRS = [
-    ("self_attn.q_proj", "self_attn.k_proj"),
-    ("self_attn.q_proj", "self_attn.v_proj"),
-    ("mlp.gate_proj", "mlp.up_proj"),
+    ("self_attn.q", "self_attn.k"),
+    ("self_attn.q", "self_attn.v"),
+    ("mlp.gate", "mlp.up"),
 ]
 
 CASES = {
@@ -137,14 +151,20 @@ CASES = {
     "gemma2": (lambda: _cfg("Gemma2Config", head_dim=16), _DENSE_PAIRS),
     "gemma3_text": (lambda: _cfg("Gemma3TextConfig", head_dim=16), _DENSE_PAIRS),
     "phi3": (
-        lambda: _cfg("Phi3Config", pad_token_id=0, eos_token_id=1, bos_token_id=2),
+        lambda: _vendored_cfg(
+            "gptqmodel.models.ports.native.phi3.configuration_phi3",
+            "Phi3Config",
+            pad_token_id=0,
+            eos_token_id=1,
+            bos_token_id=2,
+        ),
         [],
     ),
     "qwen3_moe": (
         lambda: _cfg(
             "Qwen3MoeConfig", num_experts=2, num_experts_per_tok=2, moe_intermediate_size=16, decoder_sparse_step=1
         ),
-        [("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"), ("mlp.experts.1.gate_proj", "mlp.experts.1.up_proj")],
+        [("mlp.experts.0.gate", "mlp.experts.0.up"), ("mlp.experts.1.gate", "mlp.experts.1.up")],
     ),
     "qwen2_moe": (
         lambda: _cfg(
@@ -155,7 +175,7 @@ CASES = {
             shared_expert_intermediate_size=16,
             decoder_sparse_step=1,
         ),
-        [("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"), ("mlp.experts.1.gate_proj", "mlp.experts.1.up_proj")],
+        [("mlp.shared_expert.gate", "mlp.shared_expert.up"), ("mlp.experts.1.gate", "mlp.experts.1.up")],
     ),
     "mixtral": (
         lambda: _cfg("MixtralConfig", num_local_experts=2, num_experts_per_tok=2),
@@ -179,9 +199,9 @@ CASES = {
         ),
         [
             ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
-            ("mlp.gate_proj", "mlp.up_proj"),
-            ("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"),
-            ("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"),
+            ("mlp.gate", "mlp.up"),
+            ("mlp.experts.0.gate", "mlp.experts.0.up"),
+            ("mlp.shared_experts.gate", "mlp.shared_experts.up"),
         ],
     ),
     "glm4_moe": (
@@ -197,30 +217,30 @@ CASES = {
             topk_group=1,
         ),
         [
-            ("self_attn.q_proj", "self_attn.v_proj"),
-            ("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"),
-            ("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"),
+            ("self_attn.q", "self_attn.v"),
+            ("mlp.shared_experts.gate", "mlp.shared_experts.up"),
+            ("mlp.experts.0.gate", "mlp.experts.0.up"),
         ],
     ),
     "qwen3_5_moe": (
         lambda: _linear_attn_cfg("Qwen3_5MoeTextConfig"),
         [
-            ("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"),
+            ("mlp.shared_expert.gate", "mlp.shared_expert.up"),
             ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "qwen3_5_text": (
         lambda: _linear_attn_cfg("Qwen3_5TextConfig"),
         [
-            ("mlp.gate_proj", "mlp.up_proj"),
+            ("mlp.gate", "mlp.up"),
             ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "qwen3_next": (
         lambda: _linear_attn_cfg("Qwen3NextConfig"),
-        [("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"), ("self_attn.q_proj", "self_attn.v_proj")],
+        [("mlp.shared_expert.gate", "mlp.shared_expert.up"), ("self_attn.q", "self_attn.v")],
     ),
     "gpt_oss": (
         lambda: _cfg(
@@ -246,10 +266,16 @@ CASES = {
             num_experts_per_tok=2,
             head_dim=16,
         ),
-        [("feed_forward.experts.0.gate_proj", "feed_forward.experts.0.up_proj")],
+        [("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj")],
     ),
     "glm": (
-        lambda: _cfg("GlmConfig", pad_token_id=0, eos_token_id=1, bos_token_id=2),
+        lambda: _vendored_cfg(
+            "gptqmodel.models.ports.native.glm.configuration_glm",
+            "GlmConfig",
+            pad_token_id=0,
+            eos_token_id=1,
+            bos_token_id=2,
+        ),
         _DENSE_PAIRS,
     ),
     "exaone4": (lambda: _cfg("Exaone4Config"), _DENSE_PAIRS),
@@ -257,7 +283,7 @@ CASES = {
     "apertus": (
         lambda: _cfg("ApertusConfig"),
         # Apertus' MLP has no gate projection.
-        [("self_attn.q_proj", "self_attn.k_proj"), ("self_attn.q_proj", "self_attn.v_proj")],
+        [("self_attn.q", "self_attn.k"), ("self_attn.q", "self_attn.v")],
     ),
     "gemma4_text": (lambda: _cfg("Gemma4TextConfig", head_dim=16), _DENSE_PAIRS),
     # Issue #4041 item 3: dense siblings that read one activation but carried
@@ -265,39 +291,39 @@ CASES = {
     "opt": (
         lambda: _cfg("OPTConfig", ffn_dim=48),
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "starcoder2": (
         lambda: _cfg("Starcoder2Config"),
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "gptj": (
         _gptj_cfg,
         [
-            ("attn.q_proj", "attn.k_proj"),
-            ("attn.q_proj", "attn.v_proj"),
+            ("attn.q", "attn.k"),
+            ("attn.q", "attn.v"),
         ],
     ),
     "phi": (
         lambda: _cfg("PhiConfig"),
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "jamba": (
         _jamba_cfg,
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
-            ("feed_forward.gate_proj", "feed_forward.up_proj"),
-            ("feed_forward.experts.0.gate_proj", "feed_forward.experts.0.up_proj"),
-            ("feed_forward.experts.1.gate_proj", "feed_forward.experts.1.up_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
+            ("mlp.gate", "mlp.up"),
+            ("mlp.experts.0.gate", "mlp.experts.0.up"),
+            ("mlp.experts.1.gate", "mlp.experts.1.up"),
         ],
     ),
     "lfm2": (
@@ -305,9 +331,171 @@ CASES = {
         [
             ("self_attn.q_proj", "self_attn.k_proj"),
             ("self_attn.q_proj", "self_attn.v_proj"),
-            ("feed_forward.w1", "feed_forward.w3"),
+            ("mlp.w1", "mlp.w3"),
         ],
     ),
+}
+
+
+# EXL3-only families declare `:in=x` on their routed expert gate/up leaves.
+# Their attention and shared-expert leaves stay untagged (out of scope here), so
+# these cases verify the declared expert groups only instead of the whole layer.
+def _dsv4_cfg():
+    return transformers.DeepseekV4Config(
+        vocab_size=VOCAB,
+        hidden_size=32,
+        intermediate_size=48,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        moe_intermediate_size=16,
+        n_routed_experts=2,
+        num_experts_per_tok=2,
+        n_shared_experts=1,
+        first_k_dense_replace=1,
+        q_lora_rank=16,
+        kv_lora_rank=16,
+        qk_rope_head_dim=8,
+        qk_nope_head_dim=8,
+        v_head_dim=16,
+        n_group=1,
+        topk_group=1,
+        mlp_layer_types=["moe", "moe"],
+    )
+
+
+def _glm_moe_dsa_cfg():
+    return transformers.GlmMoeDsaConfig(
+        vocab_size=VOCAB,
+        hidden_size=32,
+        intermediate_size=48,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        moe_intermediate_size=16,
+        n_routed_experts=2,
+        num_experts_per_tok=2,
+        n_shared_experts=1,
+        first_k_dense_replace=1,
+        head_dim=16,
+        n_group=1,
+        topk_group=1,
+    )
+
+
+def _glm5_next_cfg():
+    cfg = CONFIG_MAPPING["glm5_next"]()
+    text = cfg.text_config
+    text.vocab_size = VOCAB
+    text.hidden_size = 32
+    text.intermediate_size = 48
+    text.moe_intermediate_size = 16
+    # The loader appends the checkpoint-only MTP block after exactly 45 targets.
+    text.num_hidden_layers = 45
+    text.num_attention_heads = 2
+    text.num_key_value_heads = 2
+    text.n_shared_experts = 1
+    text.n_routed_experts = 2
+    text.num_experts_per_tok = 2
+    text.kv_lora_rank = 16
+    text.q_lora_rank = 16
+    text.qk_rope_head_dim = 0
+    text.v_head_dim = 16
+    text.qk_nope_head_dim = 8
+    text.n_group = 1
+    text.topk_group = 1
+    text.head_dim = 16
+    text.max_position_embeddings = 64
+    text.pad_token_id = 0
+    text.bos_token_id = 1
+    text.eos_token_id = 2
+    text.index_n_heads = 2
+    text.index_head_dim = 8
+    text.index_topk = 16
+    text.index_kpool = 16
+    text.linear_num_heads = 2
+    text.linear_head_dim = 8
+    text.mlp_layer_types = ["dense", "dense", "dense"] + ["sparse"] * 42
+    vision = cfg.vision_config
+    vision.hidden_size = 32
+    vision.intermediate_size = 48
+    vision.num_hidden_layers = 1
+    vision.num_attention_heads = 2
+    vision.patch_size = 2
+    for name in ("adapter_out_dim", "adapter_in_dim"):
+        if hasattr(vision, name):
+            setattr(vision, name, 32)
+    return cfg
+
+
+def _dots3_note_cfg():
+    cfg = CONFIG_MAPPING["dots3_note"]()
+    text = cfg.text_config
+    text.vocab_size = VOCAB
+    text.hidden_size = 32
+    text.intermediate_size = 48
+    text.moe_intermediate_size = 16
+    text.shared_experts_intermediate_size = 16
+    text.num_hidden_layers = 2
+    text.num_attention_heads = 2
+    text.num_key_value_heads = 2
+    text.n_shared_experts = 1
+    text.n_routed_experts = 2
+    text.num_experts_per_tok = 2
+    text.kv_lora_rank = 16
+    text.q_lora_rank = 16
+    text.qk_rope_head_dim = 8
+    text.v_head_dim = 16
+    text.qk_nope_head_dim = 16
+    text.n_group = 1
+    text.topk_group = 1
+    text.head_dim = 32
+    text.max_position_embeddings = 64
+    text.pad_token_id = 0
+    text.bos_token_id = 1
+    text.eos_token_id = 2
+    text.index_n_heads = 2
+    text.index_head_dim = 8
+    text.index_topk = 16
+    text.mlp_layer_types = ["dense", "sparse"]
+    text.layer_types = ["indexed_attention", "indexed_attention"]
+    vision = cfg.vision_config
+    vision.hidden_size = 32
+    vision.intermediate_size = 48
+    vision.num_hidden_layers = 1
+    vision.num_attention_heads = 2
+    vision.patch_size = 2
+    vision.adapter_in_dim = 32
+    vision.adapter_out_dim = 32
+    audio = cfg.audio_config
+    audio.hidden_size = 32
+    audio.intermediate_size = 48
+    audio.num_hidden_layers = 1
+    audio.num_attention_heads = 2
+    audio.adapter_input_size = 32
+    audio.adapter_out_dim = 32
+    return cfg
+
+
+_EXPERT_PAIRS = [
+    ("mlp.experts.0.gate", "mlp.experts.0.up"),
+    ("mlp.experts.1.gate", "mlp.experts.1.up"),
+]
+
+# name -> (config factory, builder, expected expert pairs, first sparse layer)
+def _dots3_note_text_cfg():
+    return _dots3_note_cfg().text_config
+
+
+_PARTIAL_CASES = {
+    "deepseek_v4": (_dsv4_cfg, "hf", _EXPERT_PAIRS, 0),
+    # The text backbone is what the composite case above loads; exercise it
+    # directly so its `shared_input_verified_model_types` claim is backed by a
+    # real forward.
+    "dots3_note_text": (_dots3_note_text_cfg, "port", _EXPERT_PAIRS, 1),
+    "glm_moe_dsa": (_glm_moe_dsa_cfg, "hf", _EXPERT_PAIRS, 1),
+    "glm5_next": (_glm5_next_cfg, "port", _EXPERT_PAIRS, 3),
+    "dots3_note": (_dots3_note_cfg, "port", _EXPERT_PAIRS, 1),
 }
 
 
@@ -317,26 +505,72 @@ def _build(name):
     cfg = factory()
     qmodel_cls = MODEL_MAP[cfg.model_type]
     if name == "spark2_5":
-        qmodel_cls.before_model_load(qmodel_cls, SPARK_MODEL_ID, False)
-        model = transformers.AutoModelForCausalLM.from_config(cfg, trust_remote_code=True).eval()
+        model = Spark2_5ForCausalLM(cfg).eval()
+    elif isinstance(cfg, ModelingConfig):
+        # Vendored configs describe the canonical runtime (`mlp.down`); the
+        # stock Transformers classes still use the released `down_proj`.
+        model = qmodel_cls.loader.build(cfg).eval()
+        _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
     else:
         model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
-    convert_model(model, cleanup_original=False)
+        convert_model(model, cleanup_original=False)
     layers = model
     for part in qmodel_cls.extract_layers_node()[0].split("."):
         layers = getattr(layers, part)
     return cfg, qmodel_cls, model, layers, expected_pairs
 
 
+def _build_partial(name):
+    factory, kind, expected_pairs, layer_index = _PARTIAL_CASES[name]
+    torch.manual_seed(0)
+    cfg = factory()
+    qmodel_cls = MODEL_MAP[cfg.model_type]
+    if kind == "hf":
+        model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
+        convert_model(model, cleanup_original=False)
+    else:
+        model = qmodel_cls.loader.build(cfg).eval()
+        _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
+    layers = model
+    for part in qmodel_cls.extract_layers_node()[0].split("."):
+        layers = getattr(layers, part)
+    return cfg, qmodel_cls, model, layers, expected_pairs, layer_index
+
+
 def _probe_layer(model, layer, plan):
     input_ids = torch.randint(0, VOCAB, (2, 6))
-    return probe_shared_inputs(layer, plan, lambda: model(input_ids, use_cache=False))
+
+    class _CanonicalNames:
+        def named_modules(self):
+            return iter(_canonical_live(layer, plan).items())
+
+    with _eager_torch_mamba_kernels():
+        return probe_shared_inputs(_CanonicalNames(), plan, lambda: model(input_ids, use_cache=False))
+
+
+def _canonical_live(layer, plan=None):
+    """Map released module spellings onto the canonical plan vocabulary."""
+    live = {}
+    for name, module in layer.named_modules():
+        router = canonicalize_moe_router(name)
+        if router != name:
+            live[router] = module
+            continue
+        canonical = canonicalize_checkpoint_key(name)
+        if canonical != name and plan is not None and name not in plan.modules:
+            live[canonical] = module
+        else:
+            live[name] = module
+    return live
 
 
 def _verified_model_types():
     """(model_type, definition class) pairs exercised by the real-forward cases above."""
     covered = {}
     for factory, _ in CASES.values():
+        cfg = factory()
+        covered[cfg.model_type] = MODEL_MAP[cfg.model_type]
+    for factory, _, _, _ in _PARTIAL_CASES.values():
         cfg = factory()
         covered[cfg.model_type] = MODEL_MAP[cfg.model_type]
     return covered
@@ -352,6 +586,14 @@ def test_only_real_forward_verified_definitions_dedup(model_type):
     model_cls = MODEL_MAP[model_type]
     covered = _verified_model_types()
     cfg = SimpleNamespace(model_type=model_type)
+    if model_type == "interns1":
+        cfg = InternS1Config(text_config={"model_type": "qwen3"})
+    elif model_type == "internvl_chat":
+        cfg = InternVLChatConfig(llm_config={"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"})
+    elif model_type == "jev":
+        from gptqmodel.models.ports.jev import JevConfig
+
+        cfg = JevConfig()
     if isinstance(model_cls.dynamic_expert_index, str):
         setattr(cfg, model_cls.dynamic_expert_index, 2)
     plan = model_cls.shared_input_plan(cfg, QC)
@@ -396,7 +638,7 @@ def test_plan_matches_real_forward_inputs(name):
     assert template_plan.shared_groups
 
     for layer_index, layer in enumerate(layers):
-        live = set(dict(layer.named_modules()))
+        live = _canonical_live(layer, template_plan)
         plan = template_plan.filter_modules(live)
         report = _probe_layer(model, layer, plan)
 
@@ -413,7 +655,7 @@ def test_plan_matches_real_forward_inputs(name):
 
         # Every planned module is a real Linear layer in the tiny model.
         for module in plan.modules:
-            assert isinstance(layer.get_submodule(module), torch.nn.Linear), (name, module)
+            assert isinstance(live[module], torch.nn.Linear), (name, module)
 
         if layer_index == 0:
             for leader, follower in expected_pairs:
@@ -422,13 +664,46 @@ def test_plan_matches_real_forward_inputs(name):
                     assert plan.group_for(leader).key in report.verified
 
 
+@pytest.mark.parametrize("name", sorted(_PARTIAL_CASES))
+def test_declared_expert_groups_match_real_forward(name):
+    """Verify the routed-expert `:in=x` groups these EXL3-only families declare.
+
+    Their attention and shared-expert leaves are not tagged in this change, so
+    only the declared expert groups are probed; the full-layer contract test
+    above stays reserved for definitions whose whole tree is tagged.
+    """
+
+    cfg, qmodel_cls, model, layers, expected_pairs, layer_index = _build_partial(name)
+    assert qmodel_cls.shared_input_verified(cfg)
+    template_plan = qmodel_cls.shared_input_plan(cfg, QC)
+    assert {group.key for group in template_plan.shared_groups} == {
+        "mlp.experts.0:in=x",
+        "mlp.experts.1:in=x",
+    }
+
+    layer = layers[layer_index]
+    live = dict(layer.named_modules())
+    expert_plan = template_plan.filter_modules(
+        [m for m in template_plan.modules if "mlp.experts." in m and m in live]
+    )
+    report = _probe_layer(model, layer, expert_plan)
+
+    assert report.ok, f"{name} layer {layer_index}:\n{report.describe()}"
+    assert report.undeclared == ()
+    assert report.missing_modules == ()
+    assert report.unverified == ()
+    for leader, follower in expected_pairs:
+        assert expert_plan.shares_input(leader, follower), (name, leader, follower)
+        assert expert_plan.group_for(leader).key in report.verified
+
+
 @pytest.mark.parametrize("name", ["llama", "qwen3_moe", "deepseek_v3"])
 def test_plan_covers_every_quantizable_linear(name):
     cfg, qmodel_cls, model, layers, _ = _build(name)
     template_plan = qmodel_cls.shared_input_plan(cfg, QC)
-    non_quantized = {"mlp.gate", "self_attn.q_norm", "self_attn.k_norm"}
+    non_quantized = {"mlp.router", "self_attn.q_norm", "self_attn.k_norm"}
     for layer in layers:
-        live = dict(layer.named_modules())
+        live = _canonical_live(layer, template_plan)
         plan = template_plan.filter_modules(live)
         linears = {n for n, m in live.items() if isinstance(m, torch.nn.Linear)} - non_quantized
         assert linears == set(plan.modules)
@@ -558,4 +833,3 @@ def test_moe_unrouted_expert_is_reported_unverified():
     routed = [m for m in plan.modules if m.startswith("mlp.experts.") and report.call_counts[m]]
     assert len(routed) == 3  # exactly one expert (gate/up/down) ran for the single token
     assert len(report.unverified) == 3 * 2  # 3 idle experts x (gate/up group, down group)
-

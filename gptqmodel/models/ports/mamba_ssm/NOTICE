@@ -1,0 +1,5 @@
+Mamba and Mamba-2 implement selective state-space sequence models by Albert Gu
+and Tri Dao. Architecture descriptions: https://arxiv.org/abs/2312.00752 and
+https://arxiv.org/abs/2405.21060. Checkpoint layouts were verified against
+the Transformers 5.25.1 reference at runtime. The port reuses GPT-QModel's
+existing Falcon Mamba and Zamba2 convolution, selective scan and cache code.

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+from ctypes import c_float
 from typing import Any, Dict, List, Optional
 
 import torch
@@ -20,7 +21,9 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
-from ...utils.torch import torch_compile
+from ...utils.python import has_gil_disabled
+from ...utils.rocm import IS_ROCM
+from ...utils.torch import dynamo_is_compiling, torch_compile
 from ...utils.vptq import (
     unpack_vptq_indices,
     vptq_group_setting,
@@ -29,10 +32,33 @@ from ...utils.vptq import (
     vptq_packed_words,
 )
 from . import WeightOnlyQuantLinear
-from ._numerics import bias_narrows_losslessly, linear_fp32_reduce, linear_needs_wide_bias
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import (
+    bias_narrows_losslessly,
+    codebook_rounding_dtype,
+    linear_fp32_reduce,
+    linear_needs_wide_bias,
+    linear_wide_bias,
+)
+from ._runtime_cache import tensor_cache_key
 
 
 log = setup_logger()
+
+
+# Round-to-nearest overflow midpoints. FP32 arithmetic has already rounded
+# the bound, so wider activations only need it to be finite.
+_FP16_OVERFLOW = 65520.0
+_BF16_OVERFLOW = 2.0**128 - 2.0**119
+# BF16 rounds this midpoint between 65280 and 65536 up to 65536,
+# which overflows the subsequent FP16 cast.
+_BF16_TO_FP16_OVERFLOW = 65408.0
+
+# Limit decoded weight scratch during autoregressive decode. Keep a single
+# GEMM for prefill, where splitting output rows can select a slower GEMM.
+_VPTQ_FORWARD_TILE_BYTES = 96 * 1024 * 1024
+_VPTQ_FORWARD_TILE_MAX_ROWS = 4096
+_VPTQ_TILED_MAX_TOKENS = 16
 
 
 def _as_pair(value: Any, name: str) -> List[int]:
@@ -42,7 +68,40 @@ def _as_pair(value: Any, name: str) -> List[int]:
 
 
 class VPTQLinear(WeightOnlyQuantLinear):
-    """Weight-only VPTQ linear layer with the portable Torch implementation."""
+    """Portable VPTQ linear layer. See docs/vptq.md for the forward contract."""
+
+    # Packed codebook indices plus the codebooks that decode them. The
+    # residual/outlier codebooks, their indices, the norm scales and the
+    # permutation exist only when the layer was configured with them, so the
+    # validator skips a suffix whose live tensor is absent.
+    CHECKPOINT_REQUIRED_BUFFERS = (
+        "indices",
+        "centroids.weight",
+        "res_centroids.weight",
+        "outlier_centroids.weight",
+        "outlier_indices",
+        "weight_scale",
+        "weight_bias",
+        "perm",
+    )
+
+    # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
+    # inductor and reduce-overhead pass, and an explicit torch.cuda.graph
+    # capture succeeds with output matching eager.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
+    # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
+    # dynamo/aot_eager/inductor all pass. CUDA-graph capture is CUDA-only, so
+    # the portable CPU forward's ceiling is INDUCTOR.
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
+    SUPPORTS_GRAPH_CAPTURE = True
+    # Static-cache `generate()` adds one model graph with zero breaks and
+    # decodes 3.5-5.0x faster than eager: Qwen2.5-0.5B-Instruct VPTQ, fp16,
+    # RTX 4090 (sm_89), torch 2.15.0+cu132, 4 left-padded prompts x 32 greedy
+    # tokens: 0.70 s -> 0.14 s (#5102). The layer-local `dequantize` compile
+    # exists on both paths, so the model graph is the delta. AUTO selects this
+    # kernel on ROCm (the CUDA kernel cannot run there), so the previous
+    # unmeasured opt-out cost every ROCm VPTQ checkpoint by default.
+    SUPPORTS_COMPILE = True
 
     SUPPORTS_BACKENDS = [BACKEND.VPTQ_TORCH]
     SUPPORTS_METHODS = [METHOD.VPTQ]
@@ -64,6 +123,11 @@ class VPTQLinear(WeightOnlyQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "vptq"
+
+    # The activation-independent decode bound derived from the packed payload.
+    _codebook_range_key = None
+    _codebook_bound = math.inf
+    _codebook_bound_precomputed = None
 
     def __init__(
         self,
@@ -142,6 +206,11 @@ class VPTQLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 "VPTQLinear: `npercent` > 0 requires positive `vector_lens[0]` and `num_centroids[0]` > 1."
             )
+        # Preserve the compiled group-major gather for plain NVIDIA codebooks.
+        # Its single GEMM avoids the measured launch overhead of tiled decode.
+        self._cuda_group_major_eligible = not IS_ROCM and not (
+            self.enable_residual or self.enable_norm or self.enable_outlier or self.enable_perm
+        )
         self.outlier_size, self.group_size, self.group_num = vptq_group_setting(
             self.in_features,
             npercent=self.npercent,
@@ -277,6 +346,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
     def post_init(self):
         self._validate_loaded_state()
         super().post_init()
+        self._refresh_codebook_bound()
         self.optimize()
 
     def optimize(self, backend: str = None, mode: str = None, fullgraph: bool = False):
@@ -295,14 +365,42 @@ class VPTQLinear(WeightOnlyQuantLinear):
             log.info.once("Optimize: `VPTQLinear` torch.compile skipped on NPU.")
             return
 
+        if has_gil_disabled():
+            # `dequantize` is one code object shared by every VPTQ layer, so a
+            # per-module `torch.compile` wrapper makes dynamo trace and guard
+            # that code object once per layer. Under free-threading a compiled
+            # call on one layer can then read the cache entry another thread is
+            # still tracing and return silently wrong tensors (#5228); the
+            # model-level forward compile still serves the graph. Re-enable
+            # once dynamo's per-code-object cache is thread-safe.
+            self.optimized = True
+            log.info.once(
+                "Optimize: `VPTQLinear` per-layer torch.compile skipped on "
+                "free-threaded Python (GIL disabled)."
+            )
+            return
+
         if backend is None:
             backend = "inductor" if device_type != "mps" else "aot_eager"
-        self.dequantize = torch_compile(
-            self.dequantize,
-            backend=backend,
-            mode=mode,
-            fullgraph=fullgraph,
-        )
+        # A tiled layer calls ``dequantize`` once per bounded tile with
+        # different Python integer bounds. Let Dynamo reuse a graph across
+        # equal-shaped interior tiles. The initial slice or padded tail can
+        # still require a specialization.
+        if self._cuda_group_major_eligible and device_type == "cuda":
+            self._dequantize_cuda_group_major = torch_compile(
+                self._dequantize_cuda_group_major,
+                backend=backend,
+                mode=mode,
+                fullgraph=fullgraph,
+            )
+        else:
+            self.dequantize = torch_compile(
+                self.dequantize,
+                backend=backend,
+                mode=mode,
+                fullgraph=fullgraph,
+                dynamic=True if self._forward_tile_bounds() is not None else None,
+            )
         super().optimize()
 
     def _promote_stored_bias(
@@ -318,9 +416,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
 
         if bias is None or not linear_needs_wide_bias(x, bias):
             return bias
-        # Not cached: an in-place ``.data`` write does not bump a version
-        # counter, and the check is a few microseconds on a device.
-        if bias_narrows_losslessly(bias, x.dtype):
+        # The optional exact-cast check uses FP64. Devices without
+        # guaranteed FP64 support can pass the stored bias to the wide epilogue.
+        if bias.device.type in ("cpu", "cuda") and bias_narrows_losslessly(bias, x.dtype):
             return bias.to(dtype=x.dtype)
         return bias
 
@@ -330,18 +428,140 @@ class VPTQLinear(WeightOnlyQuantLinear):
                 f"VPTQLinear `{self.name}`: unexpected `indices` shape {tuple(self.indices.shape)}; "
                 f"expected {(self.group_num, self.num_indices, self.packed_words)}."
             )
+        centroids = getattr(self, "centroids", None)
+        if centroids is not None:
+            expected_centroids = self.group_num * self.num_centroids * self.vector_len
+            if centroids.weight.numel() < expected_centroids:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `centroids` has {centroids.weight.numel()} elements; "
+                    f"expected at least {expected_centroids}."
+                )
+        if getattr(self, "enable_residual", False):
+            res_centroids = getattr(self, "res_centroids", None)
+            if res_centroids is not None:
+                expected_res = self.group_num * self.num_res_centroids * self.vector_len
+                if res_centroids.weight.numel() < expected_res:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `res_centroids` has {res_centroids.weight.numel()} elements; "
+                        f"expected at least {expected_res}."
+                    )
         # Outlier codes are codebook rows read by the CUDA kernel. The
         # quantizer bounds them; a checkpoint does not have to.
-        if getattr(self, "enable_outlier", False) and self.outlier_indices.numel() > 0:
-            low = int(self.outlier_indices.min())
-            high = int(self.outlier_indices.max())
-            if low < 0 or high >= self.outlier_num_centroids:
+        if getattr(self, "enable_outlier", False):
+            outlier_num_indices = getattr(self, "outlier_num_indices", None)
+            outlier_size = getattr(self, "outlier_size", None)
+            if outlier_num_indices is not None and outlier_size is not None:
+                expected_outlier_indices = outlier_num_indices * outlier_size
+                if self.outlier_indices.numel() < expected_outlier_indices:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `outlier_indices` has {self.outlier_indices.numel()} elements; "
+                        f"expected at least {expected_outlier_indices}."
+                    )
+            outlier_centroids = getattr(self, "outlier_centroids", None)
+            if outlier_centroids is not None:
+                expected_outlier_centroids = self.outlier_num_centroids * self.outlier_vector_len
+                if outlier_centroids.weight.numel() < expected_outlier_centroids:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `outlier_centroids` has {outlier_centroids.weight.numel()} elements; "
+                        f"expected at least {expected_outlier_centroids}."
+                    )
+            if self.outlier_indices.numel() > 0:
+                low = int(self.outlier_indices.min())
+                high = int(self.outlier_indices.max())
+                if low < 0 or high >= self.outlier_num_centroids:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: outlier index is outside "
+                        f"[0, {self.outlier_num_centroids}): got min={low} max={high}."
+                    )
+        if getattr(self, "enable_norm", False):
+            expected_norm = self.in_features if self.norm_dim == 0 else self.out_features
+            if self.weight_scale.numel() < expected_norm:
                 raise ValueError(
-                    f"VPTQLinear `{self.name}`: outlier index is outside "
-                    f"[0, {self.outlier_num_centroids}): got min={low} max={high}."
+                    f"VPTQLinear `{self.name}`: `weight_scale` has {self.weight_scale.numel()} elements; "
+                    f"expected at least {expected_norm}."
                 )
+            if self.weight_bias.numel() < expected_norm:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `weight_bias` has {self.weight_bias.numel()} elements; "
+                    f"expected at least {expected_norm}."
+                )
+        # Non-power-of-two codebooks admit packed bit-patterns >= num_centroids.
+        index_bits = getattr(self, "index_bits", None)
+        group_size = getattr(self, "group_size", None)
+        num_centroids = getattr(self, "num_centroids", None)
+        if (
+            index_bits is not None
+            and group_size is not None
+            and num_centroids is not None
+            and self.indices.numel() > 0
+        ):
+            enable_residual = getattr(self, "enable_residual", False)
+            res_bits = self.res_index_bits if enable_residual else 0
+            num_res_centroids = getattr(self, "num_res_centroids", 0) if enable_residual else 0
+            check_main = num_centroids < (1 << index_bits)
+            check_res = enable_residual and res_bits > 0 and num_res_centroids < (1 << res_bits)
+            if check_main or check_res:
+                main_idx, res_idx = unpack_vptq_indices(
+                    self.indices,
+                    index_bits,
+                    group_size,
+                    res_bits=res_bits,
+                )
+                in_features = getattr(self, "in_features", self.group_num * group_size)
+                outlier_size = getattr(self, "outlier_size", 0) if getattr(self, "enable_outlier", False) else 0
+                main_channels = max(0, in_features - outlier_size)
+                if main_channels > 0:
+                    flat_main = main_idx.permute(1, 0, 2).reshape(self.num_indices, -1)[:, :main_channels]
+                    if check_main and int(flat_main.max()) >= num_centroids:
+                        raise ValueError(
+                            f"VPTQLinear `{self.name}`: packed main index {int(flat_main.max())} "
+                            f"is outside [0, {num_centroids})."
+                        )
+                    if check_res and res_idx is not None:
+                        flat_res = res_idx.permute(1, 0, 2).reshape(self.num_indices, -1)[:, :main_channels]
+                        if int(flat_res.max()) >= num_res_centroids:
+                            raise ValueError(
+                                f"VPTQLinear `{self.name}`: packed residual index {int(flat_res.max())} "
+                                f"is outside [0, {num_res_centroids})."
+                            )
         if self.enable_perm:
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64)).to(torch.int32))
+            in_features = getattr(self, "in_features", None)
+            if in_features is not None:
+                if self.perm.numel() != in_features:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` has {self.perm.numel()} elements; "
+                        f"expected {in_features}."
+                    )
+                if self.perm.shape != (in_features,):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` has shape {tuple(self.perm.shape)}; "
+                        f"expected ({in_features},)."
+                    )
+                if self.perm.is_floating_point() or self.perm.is_complex():
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` must use an integer dtype, "
+                        f"got {self.perm.dtype}."
+                    )
+                perm = self.perm.to(torch.int64)
+                expected_perm = torch.arange(
+                    in_features, dtype=torch.int64, device=perm.device
+                )
+                if not torch.equal(torch.sort(perm, stable=True).values, expected_perm):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` must be a permutation of "
+                        f"0..{in_features - 1} without duplicates or out-of-range entries."
+                    )
+                if self.inverse_perm.numel() != in_features:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `inverse_perm` has {self.inverse_perm.numel()} elements; "
+                        f"expected {in_features}."
+                    )
+                if self.inverse_perm.shape != (in_features,):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `inverse_perm` has shape "
+                        f"{tuple(self.inverse_perm.shape)}; expected ({in_features},)."
+                    )
+            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
 
     # ------------------------------------------------------------------
     # packing API
@@ -368,17 +588,44 @@ class VPTQLinear(WeightOnlyQuantLinear):
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
         """Copy a `VPTQQuantResult` into this module's buffers."""
 
+        if not hasattr(result, "centroids") or not hasattr(result, "indices"):
+            raise ValueError(
+                f"VPTQLinear `{self.name}`: `vptq_result` must provide codebooks and indices."
+            )
+        quantized_weight = getattr(result, "quantized_weight", None)
+        if quantized_weight is not None and not bool(
+            torch.isfinite(quantized_weight).all()
+        ):
+            raise ValueError(
+                f"VPTQLinear `{self.name}`: `quantized_weight` contains non-finite values."
+            )
+        stats = getattr(result, "stats", None)
+        if isinstance(stats, dict) and stats.get("loss") is not None:
+            try:
+                loss_value = float(stats["loss"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `loss` must be a finite scalar."
+                ) from exc
+            if not math.isfinite(loss_value):
+                raise ValueError(f"VPTQLinear `{self.name}`: `loss` must be finite.")
+
         device = self.centroids.weight.device
         codebooks = []
         for cidx in range(1, self.group_num + 1):
             codebook = result.centroids.get(cidx)
             if codebook is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing codebook for group {cidx}.")
-            codebooks.append(codebook.to(device=device, dtype=self.codebook_dtype))
-        self.centroids.weight.data.copy_(
-            torch.stack(codebooks, dim=0).reshape(self.group_num, -1)
-        )
+            converted = codebook.to(device=device, dtype=self.codebook_dtype)
+            if not bool(torch.isfinite(converted).all()):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: codebook for group {cidx} cannot be "
+                    f"represented as finite {self.codebook_dtype} values."
+                )
+            codebooks.append(converted)
+        codebook_buffer = torch.stack(codebooks, dim=0).reshape(self.group_num, -1)
 
+        res_codebook_buffer = None
         if self.enable_residual:
             res_codebooks = []
             for cidx in range(1, self.group_num + 1):
@@ -387,18 +634,29 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     raise ValueError(
                         f"VPTQLinear `{self.name}`: missing residual codebook for group {cidx}."
                     )
-                res_codebooks.append(codebook.to(device=device, dtype=self.codebook_dtype))
-            self.res_centroids.weight.data.copy_(
-                torch.stack(res_codebooks, dim=0).reshape(self.group_num, -1)
-            )
+                converted = codebook.to(device=device, dtype=self.codebook_dtype)
+                if not bool(torch.isfinite(converted).all()):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: residual codebook for group {cidx} "
+                        f"cannot be represented as finite {self.codebook_dtype} values."
+                    )
+                res_codebooks.append(converted)
+            res_codebook_buffer = torch.stack(res_codebooks, dim=0).reshape(self.group_num, -1)
 
+        outlier_codebook_buffer = None
+        outlier_indices_buffer = None
         if self.enable_outlier:
             codebook = result.centroids.get(0)
             if codebook is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing outlier codebook.")
-            self.outlier_centroids.weight.data.copy_(
-                codebook.to(device=device, dtype=self.codebook_dtype).reshape(1, -1)
-            )
+            outlier_codebook_buffer = codebook.to(
+                device=device, dtype=self.codebook_dtype
+            ).reshape(1, -1)
+            if not bool(torch.isfinite(outlier_codebook_buffer).all()):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: outlier codebook cannot be represented "
+                    f"as finite {self.codebook_dtype} values."
+                )
             outlier_indices = result.indices.get(0)
             if outlier_indices is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing outlier indices.")
@@ -407,10 +665,10 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     f"VPTQLinear `{self.name}`: outlier index exceeds the "
                     f"{self.outlier_num_centroids}-entry outlier codebook."
                 )
-            self.outlier_indices.data.copy_(
-                outlier_indices.to(device=device, dtype=torch.int32).reshape(
-                    1, self.outlier_num_indices, self.outlier_size
-                )
+            outlier_indices_buffer = outlier_indices.to(
+                device=device, dtype=torch.int32
+            ).reshape(
+                1, self.outlier_num_indices, self.outlier_size
             )
 
         from ...utils.vptq import pack_vptq_indices
@@ -449,22 +707,51 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     res_bits=self.res_index_bits,
                 )
             )
-        self.indices.data.copy_(torch.stack(index_rows, dim=0).to(device=device, dtype=torch.int32))
+        index_buffer = torch.stack(index_rows, dim=0).to(
+            device=device, dtype=torch.int32
+        )
 
+        weight_scale_buffer = None
+        weight_bias_buffer = None
         if self.enable_norm:
-            self.weight_scale.data.copy_(
-                result.weight_scale.to(device=device, dtype=self.codebook_dtype)
+            if result.weight_scale is None:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: missing `weight_scale` for a normalized layer."
+                )
+            if result.weight_bias is None:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: missing `weight_bias` for a normalized layer."
+                )
+            weight_scale_buffer = result.weight_scale.to(
+                device=device, dtype=self.codebook_dtype
             )
-            self.weight_bias.data.copy_(
-                result.weight_bias.to(device=device, dtype=self.codebook_dtype)
+            if not bool(torch.isfinite(weight_scale_buffer).all()) or not bool(
+                (weight_scale_buffer > 0).all()
+            ):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `weight_scale` must remain finite and positive "
+                    f"when stored as {self.codebook_dtype}."
+                )
+            weight_bias_buffer = result.weight_bias.to(
+                device=device, dtype=self.codebook_dtype
             )
+            if not bool(torch.isfinite(weight_bias_buffer).all()):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `weight_bias` cannot be represented as "
+                    f"finite {self.codebook_dtype} values."
+                )
+        perm_buffer = None
+        inverse_perm_buffer = None
         if self.enable_perm:
             perm = result.perm
             if perm is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing permutation.")
-            self.perm.data.copy_(perm.to(device=device, dtype=torch.int32))
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64)).to(torch.int32))
+            perm_buffer = perm.to(device=device, dtype=torch.int32)
+            inverse_perm_buffer = torch.argsort(
+                perm_buffer.to(torch.int64), stable=True
+            ).to(torch.int32)
 
+        bias_buffer = None
         if bias is not None:
             if getattr(self, "bias", None) is None:
                 raise ValueError(
@@ -480,7 +767,23 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     f"VPTQLinear `{self.name}`: bias values cannot be stored exactly "
                     f"as {self.bias.dtype}."
                 )
-            self.bias.data.copy_(stored)
+            bias_buffer = stored
+
+        self.centroids.weight.data.copy_(codebook_buffer)
+        if res_codebook_buffer is not None:
+            self.res_centroids.weight.data.copy_(res_codebook_buffer)
+        if outlier_codebook_buffer is not None:
+            self.outlier_centroids.weight.data.copy_(outlier_codebook_buffer)
+            self.outlier_indices.data.copy_(outlier_indices_buffer)
+        self.indices.data.copy_(index_buffer)
+        if weight_scale_buffer is not None:
+            self.weight_scale.data.copy_(weight_scale_buffer)
+            self.weight_bias.data.copy_(weight_bias_buffer)
+        if perm_buffer is not None:
+            self.perm.data.copy_(perm_buffer)
+            self.inverse_perm.copy_(inverse_perm_buffer)
+        if bias_buffer is not None:
+            self.bias.data.copy_(bias_buffer)
 
         # ``.data.copy_`` does not bump the version counter of an inference
         # tensor, so any derived key over these buffers must be dropped here
@@ -488,73 +791,267 @@ class VPTQLinear(WeightOnlyQuantLinear):
         self._clear_runtime_weight_cache()
 
     # ------------------------------------------------------------------
+    # codebook decode range
+    # ------------------------------------------------------------------
+    def _compute_codebook_bound(self) -> float:
+        """Bound the magnitude after FP32 reconstruction and normalization."""
+
+        weight = self.centroids.weight
+        if weight.numel() == 0 or weight.device.type == "meta":
+            return 0.0
+        with torch.no_grad():
+            bound = weight.detach().abs().max().float()
+            if self.enable_residual:
+                bound = bound + self.res_centroids.weight.detach().abs().max().float()
+            if self.enable_outlier:
+                outlier = self.outlier_centroids.weight.detach().abs().max().float()
+                bound = torch.maximum(bound, outlier)
+            if not self.enable_norm:
+                return float(bound.item())
+            scale = self.weight_scale.detach().abs().max().float()
+            offset = self.weight_bias.detach().abs().max().float()
+            decoded, scale, offset = torch.stack((bound, scale, offset)).cpu().tolist()
+
+        # Mirror each FP32 rounding before the output casts. Normalization
+        # can shrink the weight, but cannot recover an overflowing decode.
+        if not all(map(math.isfinite, (decoded, scale, offset))):
+            return math.inf
+        product = decoded * scale
+        separate = c_float(c_float(product).value + offset).value
+        # Compilers can fuse the affine operations. The FP32 scalar product
+        # is exact in FP64; advance the sum to cover a rounded-down FP64 add.
+        fused = c_float(math.nextafter(product + offset, math.inf)).value
+        return max(separate, fused)
+
+    def _refresh_codebook_bound(self) -> None:
+        # Compilation and CUDA graph capture use a host scalar prepared after
+        # load and device moves. Neither path performs a device-to-host read.
+        self._codebook_range_key = None
+        self._codebook_bound_precomputed = self._compute_codebook_bound()
+
+    def clear_weight_cache(self) -> None:
+        """Drop the derived decode-range bound after a load, move or mutation."""
+
+        self._codebook_range_key = None
+        self._codebook_bound = math.inf
+        # A module built with register_buffers=False has no packed payload yet.
+        if hasattr(self, "indices"):
+            self._refresh_codebook_bound()
+
+    def _codebook_magnitude_bound(self) -> float:
+        weight = self.centroids.weight
+        if weight.device.type == "meta":
+            return 0.0
+        if dynamo_is_compiling() or (
+            weight.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+        ):
+            precomputed = self._codebook_bound_precomputed
+            return math.inf if precomputed is None else precomputed
+        key = (
+            tensor_cache_key(weight),
+            tensor_cache_key(self.res_centroids.weight) if self.enable_residual else None,
+            tensor_cache_key(self.outlier_centroids.weight) if self.enable_outlier else None,
+            tensor_cache_key(self.weight_scale) if self.enable_norm else None,
+            tensor_cache_key(self.weight_bias) if self.enable_norm else None,
+        )
+        if key == self._codebook_range_key:
+            return self._codebook_bound
+        bound = self._compute_codebook_bound()
+        self._codebook_bound = bound
+        self._codebook_range_key = key
+        if self._codebook_bound_precomputed is not None:
+            self._codebook_bound_precomputed = bound
+        return bound
+
+    def _codebook_range_fits_dtype(
+        self, dtype: torch.dtype, rounding_dtype: torch.dtype | None = None
+    ) -> bool:
+        if rounding_dtype is None:
+            rounding_dtype = codebook_rounding_dtype(dtype, self.centroids.weight.dtype)
+        bound = self._codebook_magnitude_bound()
+        if dtype == torch.float16:
+            limit = _BF16_TO_FP16_OVERFLOW if rounding_dtype == torch.bfloat16 else _FP16_OVERFLOW
+        elif rounding_dtype == torch.float16:
+            limit = _FP16_OVERFLOW
+        elif dtype == torch.bfloat16 or rounding_dtype == torch.bfloat16:
+            limit = _BF16_OVERFLOW
+        else:
+            limit = math.inf
+        return bound < limit
+
+    def _forward_tile_rows(self, *, wide: bool = False) -> int:
+        """Return the output-row count decoded by one forward tile."""
+
+        # Budget for the gathered values, the contiguous tile and unpacked
+        # indices. Use the padded input width, which is decoded before trim.
+        stored_bytes = self.centroids.weight.element_size()
+        if wide:
+            # Arithmetic, outlier concatenation, and permutation can each
+            # hold two FP64 tiles at once.
+            two_wide_tiles = (
+                self.enable_residual or self.enable_norm or self.enable_outlier or self.enable_perm
+            )
+            per_element = 18 if two_wide_tiles else 10 + stored_bytes
+        else:
+            per_element = 10 if (self.enable_residual or self.enable_norm) else 2 * stored_bytes + 2
+        columns = self.outlier_size + self.group_num * self.group_size
+        budget = _VPTQ_FORWARD_TILE_BYTES // (per_element * columns)
+        rows = min(_VPTQ_FORWARD_TILE_MAX_ROWS, budget)
+        return max(self.vector_len, (rows // self.vector_len) * self.vector_len)
+
+    def _forward_tile_bounds(
+        self, *, wide: bool = False
+    ) -> Optional[List[tuple[int, int, int, int]]]:
+        """Return per-tile index-row and output-row bounds, or None if one tile."""
+
+        tile_indices = self._forward_tile_rows(wide=wide) // self.vector_len
+        if self.num_indices <= tile_indices:
+            return None
+        bounds = []
+        for start in range(0, self.num_indices, tile_indices):
+            end = min(self.num_indices, start + tile_indices)
+            bounds.append(
+                (
+                    start,
+                    end,
+                    start * self.vector_len,
+                    min(end * self.vector_len, self.out_features),
+                )
+            )
+        return bounds
+
+    # ------------------------------------------------------------------
     # runtime
     # ------------------------------------------------------------------
     @torch.no_grad()
-    def dequantize(self) -> torch.Tensor:
-        """Reconstruct the dense weight matrix from codebooks and indices."""
+    def dequantize(
+        self,
+        dtype: Optional[torch.dtype] = None,
+        *,
+        device: torch.device | None = None,
+        index_start: int = 0,
+        index_end: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Reconstruct the dense weight matrix from codebooks and indices.
 
-        device = self.centroids.weight.device
-        centroids = self.centroids.weight.view(self.group_num, self.num_centroids, self.vector_len)
+        The codebook reduction runs in FP32 unless FP64 is requested.
+        An explicit ``device`` moves the packed operands before decoding.
+        When ``dtype`` is omitted the historical codebook storage dtype is
+        returned. Rounding to a narrower dtype is only safe when that dtype can
+        represent the result, so callers that need a wider range (for example
+        BF16 inference from an FP16 checkpoint) must pass it here instead of
+        narrowing and widening again (#5609).
 
+        ``index_start``/``index_end`` optionally restrict the decode to an
+        output-index range ``[index_start, index_end)`` over ``num_indices``.
+        The result then contains only the corresponding output rows (the last
+        row padding is trimmed), which lets :meth:`forward` reconstruct bounded
+        tiles instead of the whole layer (#10601).
+        """
+
+        if device is None:
+            device = self.centroids.weight.device
+        if index_end is None:
+            index_end = self.num_indices
+        if not (0 <= index_start <= index_end <= self.num_indices):
+            raise ValueError(
+                f"VPTQLinear `{self.name}`: invalid index range "
+                f"[{index_start}, {index_end}) for {self.num_indices} indices."
+            )
+        chunk = index_end - index_start
+        row_start = index_start * self.vector_len
+        row_end = min(index_end * self.vector_len, self.out_features)
+        out_dtype = self.centroids.weight.dtype if dtype is None else dtype
+        if chunk == 0:
+            return torch.empty((0, self.in_features), dtype=out_dtype, device=device)
+        valid_rows = row_end - row_start
+        arithmetic_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        # Residual addition and normalization need the wide arithmetic dtype.
+        # Without them the decoded values are just gathered codebook entries,
+        # so casting each codebook once (a tiny table) avoids materializing a
+        # full FP32 copy of the layer.
+        needs_arithmetic = self.enable_residual or self.enable_norm
+        gather_dtype = arithmetic_dtype if needs_arithmetic else self.centroids.weight.dtype
+        centroids = self.centroids.weight.to(device=device).view(
+            self.group_num, self.num_centroids, self.vector_len
+        )
+        packed = self.indices[:, index_start:index_end, :].to(device=device)
         indices, res_indices = unpack_vptq_indices(
-            self.indices,
+            packed,
             self.index_bits,
             self.group_size,
             res_bits=self.res_index_bits,
         )
+        del packed
 
-        # Flatten the codebook and add one group offset per row. Advanced
-        # indexing is faster than an expanded gather on CPU and avoids the
-        # per-element broadcast tensor.
-        flat_centroids = centroids.reshape(-1, self.vector_len)
-        group_offsets = (
-            torch.arange(self.group_num, device=device, dtype=torch.int64)[:, None]
-            * self.num_centroids
+        # Transpose the codebook to [vector_len, group, centroid] so a tile
+        # gather already places the vector lanes in row order. Keep the group
+        # axis separate so indexing does not materialize a full offset tensor.
+        table = centroids.permute(2, 0, 1)
+        if gather_dtype != self.centroids.weight.dtype:
+            table = table.to(gather_dtype)
+        table = table.contiguous()
+
+        # Index each group separately so the gather needs no flattened
+        # per-element offset tensor. Advanced indexing is faster than an
+        # expanded gather on CPU.
+        group_index = (
+            torch.arange(self.group_num, device=device, dtype=torch.int64)[:, None, None]
         )
-        selected = flat_centroids[indices.reshape(self.group_num, -1) + group_offsets]
-        selected = selected.view(
-            self.group_num, self.num_indices, self.group_size, self.vector_len
-        ).permute(0, 1, 3, 2)
-        qweight = selected.float().reshape(self.group_num, -1, self.group_size)
-        qweight = qweight.permute(1, 0, 2).reshape(-1, self.group_num * self.group_size)
+        selected = table[:, group_index, indices]
+        del indices
 
         if self.enable_residual:
-            res_centroids = self.res_centroids.weight.view(
+            res_centroids = self.res_centroids.weight.to(device=device).view(
                 self.group_num, self.num_res_centroids, self.vector_len
             )
-            flat_res_centroids = res_centroids.reshape(-1, self.vector_len)
-            res_group_offsets = (
-                torch.arange(self.group_num, device=device, dtype=torch.int64)[:, None]
-                * self.num_res_centroids
-            )
-            selected_res = flat_res_centroids[
-                res_indices.reshape(self.group_num, -1) + res_group_offsets
-            ]
-            selected_res = selected_res.view(
-                self.group_num, self.num_indices, self.group_size, self.vector_len
-            ).permute(0, 1, 3, 2)
-            res_qweight = selected_res.float().reshape(self.group_num, -1, self.group_size)
-            qweight = qweight + res_qweight.permute(1, 0, 2).reshape(
-                -1, self.group_num * self.group_size
-            )
+            res_table = res_centroids.permute(2, 0, 1)
+            if gather_dtype != self.res_centroids.weight.dtype:
+                res_table = res_table.to(gather_dtype)
+            res_table = res_table.contiguous()
+            selected.add_(res_table[:, group_index, res_indices])
+        del res_indices, group_index
 
-        if self.row_padding > 0:
-            qweight = qweight[: -self.row_padding]
+        # The gathered tile is ordered [vector_len, group, index_row, channel]
+        # and is non-contiguous once the row dimensions move to the front.
+        # Copy it once, straight into the final dtype when no arithmetic norm
+        # still has to run on the wide values.
+        layout = selected.permute(2, 0, 1, 3)
+        if self.enable_norm:
+            qweight = layout.contiguous()
+        else:
+            qweight = torch.empty(layout.shape, dtype=out_dtype, device=layout.device)
+            qweight.copy_(layout)
+        del selected, layout
+        qweight = qweight.reshape(
+            chunk * self.vector_len, self.group_num * self.group_size
+        )
+
+        if self.row_padding > 0 or valid_rows != qweight.shape[0]:
+            qweight = qweight[:valid_rows]
 
         if self.enable_outlier:
-            outlier_centroids = self.outlier_centroids.weight.view(
+            outlier_centroids = self.outlier_centroids.weight.to(device=device).view(
                 1, self.outlier_num_centroids, self.outlier_vector_len
             )
-            outlier_indices = self.outlier_indices.to(torch.int64)
+            outlier_first = row_start // self.outlier_vector_len
+            outlier_last = (row_end - 1) // self.outlier_vector_len + 1
+            outlier_indices = self.outlier_indices[
+                :, outlier_first:outlier_last, :
+            ].to(device=device, dtype=torch.int64)
             flat_outlier_centroids = outlier_centroids.reshape(-1, self.outlier_vector_len)
             selected_outlier = flat_outlier_centroids[outlier_indices.reshape(1, -1)]
             selected_outlier = selected_outlier.view(
-                1, self.outlier_num_indices, self.outlier_size, self.outlier_vector_len
+                1,
+                outlier_last - outlier_first,
+                self.outlier_size,
+                self.outlier_vector_len,
             ).permute(0, 1, 3, 2)
             qweight_outlier = selected_outlier.reshape(-1, self.outlier_size)
-            if self.outlier_row_padding > 0:
-                qweight_outlier = qweight_outlier[: -self.outlier_row_padding]
+            local_start = row_start - outlier_first * self.outlier_vector_len
+            qweight_outlier = qweight_outlier[
+                local_start : local_start + valid_rows
+            ]
             qweight = torch.cat([qweight_outlier, qweight], dim=1)
 
         if qweight.shape[1] > self.in_features:
@@ -563,29 +1060,98 @@ class VPTQLinear(WeightOnlyQuantLinear):
             qweight = qweight[:, : self.in_features]
 
         if self.enable_perm:
-            qweight = qweight[:, self.inverse_perm.to(torch.int64)]
+            qweight = qweight[:, self.inverse_perm.to(device=device, dtype=torch.int64)]
 
         if self.enable_norm:
-            if self.norm_dim == 0:
-                qweight = qweight * self.weight_scale.float() + self.weight_bias.float()
-            else:
-                qweight = qweight * self.weight_scale.float().unsqueeze(1) + self.weight_bias.float().unsqueeze(1)
+            scale = self.weight_scale.to(device=device, dtype=arithmetic_dtype)
+            offset = self.weight_bias.to(device=device, dtype=arithmetic_dtype)
+            if self.norm_dim != 0:
+                scale = scale[row_start:row_end].unsqueeze(1)
+                offset = offset[row_start:row_end].unsqueeze(1)
+            qweight.mul_(scale).add_(offset)
 
-        if qweight.device != device:
-            qweight = qweight.to(device)
-        return qweight.to(self.centroids.weight.dtype)
+        return qweight.to(out_dtype)
+
+    @torch.no_grad()
+    def _dequantize_cuda_group_major(self, dtype: torch.dtype) -> torch.Tensor:
+        """Decode the whole weight with the group-major CUDA gather."""
+
+        device = self.centroids.weight.device
+        flat_centroids = self.centroids.weight.view(-1, self.vector_len)
+        indices, _ = unpack_vptq_indices(self.indices, self.index_bits, self.group_size)
+        offsets = torch.arange(self.group_num, device=device, dtype=torch.int64)[:, None]
+        offsets = offsets * self.num_centroids
+        selected = flat_centroids[indices.reshape(self.group_num, -1) + offsets]
+        selected = selected.view(
+            self.group_num, self.num_indices, self.group_size, self.vector_len
+        ).permute(0, 1, 3, 2)
+        arithmetic_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        weight = selected.to(arithmetic_dtype).reshape(self.group_num, -1, self.group_size)
+        weight = weight.permute(1, 0, 2).reshape(-1, self.group_num * self.group_size)
+        if self.row_padding:
+            weight = weight[:-self.row_padding]
+        return weight[:, :self.in_features].to(dtype)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         bias = getattr(self, "bias", None)
         if self.input_rows(x) == 0:
-            out = self.empty_linear_output(x)
-            if self.adapter is not None:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            return self.empty_linear_output(x)
 
-        weight = self.dequantize().to(dtype=x.dtype, device=x.device)
-        bias = self._promote_stored_bias(x, bias)
-        out = linear_fp32_reduce(x, weight, bias)
+        rounding_dtype = codebook_rounding_dtype(x.dtype, self.centroids.weight.dtype)
+        wide = not self._codebook_range_fits_dtype(x.dtype, rounding_dtype)
+        use_group_major = self._cuda_group_major_eligible and x.is_cuda
+        tile_bounds = (
+            self._forward_tile_bounds(wide=wide)
+            if not use_group_major and x.numel() // self.in_features <= _VPTQ_TILED_MAX_TOKENS
+            else None
+        )
+        if not wide:
+            promoted_bias = self._promote_stored_bias(x, bias)
+            if tile_bounds is None:
+                decode = self._dequantize_cuda_group_major if use_group_major else self.dequantize
+                weight = decode(dtype=rounding_dtype).to(dtype=x.dtype, device=x.device)
+                out = linear_fp32_reduce(x, weight, promoted_bias)
+            else:
+                tiles = []
+                for index_start, index_end, row_start, row_end in tile_bounds:
+                    weight = self.dequantize(
+                        dtype=rounding_dtype,
+                        index_start=index_start,
+                        index_end=index_end,
+                    ).to(dtype=x.dtype, device=x.device)
+                    tile_bias = (
+                        None if promoted_bias is None else promoted_bias[row_start:row_end]
+                    )
+                    tiles.append(linear_fp32_reduce(x, weight, tile_bias))
+                    del weight
+                out = torch.cat(tiles, dim=-1)
+        else:
+            # Use the host for wide arithmetic on devices where FP64 is
+            # unavailable or optional. Only packed operands cross devices
+            # before reconstruction, and the result returns in the input dtype.
+            device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
+            if tile_bounds is None:
+                if use_group_major and self.centroids.weight.device == device:
+                    weight = self._dequantize_cuda_group_major(torch.float64)
+                else:
+                    weight = self.dequantize(dtype=torch.float64, device=device)
+                out = linear_wide_bias(x.to(device=device), weight, bias).to(
+                    device=x.device
+                )
+            else:
+                wide_x = x.to(device=device)
+                tiles = []
+                for index_start, index_end, row_start, row_end in tile_bounds:
+                    weight = self.dequantize(
+                        dtype=torch.float64,
+                        device=device,
+                        index_start=index_start,
+                        index_end=index_end,
+                    )
+                    tile_bias = None if bias is None else bias[row_start:row_end]
+                    tiles.append(linear_wide_bias(wide_x, weight, tile_bias))
+                    del weight
+                out = torch.cat(tiles, dim=-1).to(device=x.device)
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)
         return out

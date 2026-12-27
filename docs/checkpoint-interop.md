@@ -1,10 +1,10 @@
-# Checkpoint interop: module filters, format changes, save, Marlin, export, and mixed-bit dequantization
+# Checkpoint interop: module filters, format changes, save, Marlin, and dequantization
 
 This page describes how GPT-QModel reads third-party checkpoints and how it
-saves and exports them without changing the caller's live model. It covers the
+saves and dequantizes them without changing the caller's live model. It covers the
 interop fixes shipped for issue #4053: producer module filters, format-changing
 re-saves, `save_pretrained()` layout safety, `save()` model replacement, Marlin
-activation-order indices, `is_marlin_format`, `GPTQModel.export`, and
+activation-order indices, `is_marlin_format`, dense dequantization, and
 per-module `dynamic` bit widths in `dequantize_model`.
 
 Two rules run through every flow: the checkpoint's stored metadata and tensors
@@ -17,6 +17,33 @@ records only the emitted layout, and the v1/v2 conversion runs only when a
 state dict crosses a serialization boundary. It is idempotent and driven by the
 layout marker that travels with that same state dict. Checkpoints never persist
 the marker itself.
+
+## Canonical GPTQ exports in the Transformers bridge
+
+GPT-QModel's normal writer publishes canonical tensor names and keeps a
+save-specific identifier in both the config and the safetensors headers.
+While Optimum's Transformers bridge still owns its released module names,
+the package-owned GPTQ format hook reads the matching canonical payloads
+into its existing buffers before the qzero conversion. It compares the
+selected publication identifier before restoring any tensor and keeps
+ordinary released-name checkpoints on their normal load path.
+
+| Selected artifact | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Canonical GPTQ export and released Transformers model | Alias tensors stay unused and logits can be invalid | Restore aliased payloads before kernel initialization |
+| Released names that already match | Load existing weights | Load existing weights |
+| Canonical artifact without matching export metadata | Load can return uninitialized packed slots | Raise an actionable checkpoint error |
+
+```mermaid
+flowchart TD
+    H["Optimum calls hf_convert_gptq_v1_to_v2_format"] --> R["_restore_hf_bridge_canonical_weights"]
+    R --> I{"Matching config and shard publication identifier?"}
+    I -->|Canonical artifact requires confirmation| E["Raise and direct the caller to GPTQModel.load"]
+    I -->|Matching publication| M["Resolve canonical tensor names to existing Transformers slots"]
+    I -->|Released checkpoint and no aliases| C["Continue with existing weights"]
+    M --> C["Copy exact payloads before qzero conversion"]
+    C --> P["Continue standard Transformers kernel post-initialization"]
+```
 
 ## 1. Producer-declared module filters
 
@@ -57,27 +84,72 @@ flowchart TD
 Plain names become a module-boundary regex that also covers children because
 `dynamic` matching is start-anchored while the producer keys name modules
 (substrings / prefixes). llm-compressor's `re:` prefix is stripped and the
-regex kept verbatim. On export, `-:` exclusions are written to
-`modules_to_not_convert` as plain module names (not `pcre.escape`d regexes) so
-substring-matching consumers such as vLLM can skip them.
+regex kept verbatim. On export, `-:` exclusions are resolved against the saved
+model and written to `modules_to_not_convert` as the concrete dense module
+names, never as regexes, so substring-matching consumers such as vLLM and
+SGLang can skip them. If no model is available to resolve a regex rule, the key
+is omitted instead of publishing an unmatched pattern; vLLM then autodetects
+the dense layers from the safetensors dtypes.
 
 `validate_checkpoint_qweights` now covers the AWQ formats (and shared
 Marlin/BitBLAS formats) as well as GPTQ. A module the loader decided to quantize
 must have its `qweight` in the checkpoint; otherwise the load raises instead of
 leaving a zero-filled placeholder that produces NaN.
 
+### Native dynamic rules on released module paths
+
+When an older GPTQ checkpoint supplies native dynamic rules, the loader
+resolves its real checkpoint owners before constructing quantized modules.
+The first declared rule matching either the published spelling or the live
+owner determines an aliased module's configuration. A saved checkpoint
+carries those decisions under its canonical runtime paths.
+
+| Rule | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Released name excludes a dense owner | Install a packed placeholder and report missing payload | Keep the declared owner dense |
+| Released name changes quantization bits | Apply the default or a later canonical rule | Preserve the first matching override |
+
+```mermaid
+flowchart TD
+    L["GPTQModel builds the dense reload or export shell"] --> D["_canonicalize_checkpoint_dynamic"]
+    D --> A["Resolve physical checkpoint names to live owners"]
+    A --> R["Choose the applicable ordered rule"]
+    R --> Q["Install modules using canonical dynamic rules"]
+    Q --> S["Preserve canonical rules on re-save"]
+```
+
+### Qwen2-VL and Qwen2.5-VL source-layout exports
+
+The composite Qwen VL definitions export the released checkpoint namespace
+for external readers. The export restores both the decoder wrapper and
+published leaf names. The dense vision tower keeps its own published names,
+including `attn.qkv` and each variant's MLP leaves. GPT-QModel continues to
+accept earlier exports that used native leaves under the source wrapper.
+
+| Component | Previous artifact | Current artifact |
+| --- | --- | --- |
+| Quantized decoder gate | `model.layers.N.mlp.gate.qweight` | `model.layers.N.mlp.gate_proj.qweight` |
+| Dense vision attention | `visual.blocks.N.self_attn.fused_qkv.weight` | `visual.blocks.N.attn.qkv.weight` |
+
+```mermaid
+flowchart TD
+    C["Collect packed decoder and dense vision tensors"] --> W["Convert the published wrappers"]
+    W --> P["Resolve the decoder and vision checkpoint leaves"]
+    P --> S["Publish the source-layout artifact"]
+```
+
 ## 2. Re-saving a loaded checkpoint under a different format
 
 `models/loader.py` records the on-disk layout and the core packing parameters
-when a checkpoint is loaded. `models/writer.py::save_quantized` validates the
+when a checkpoint is loaded. `models/writer.py::_save_quantized` validates the
 requested target before writing anything, and `get_model_with_quantize` applies
 the exact conversion when it rebuilds the export shell.
 
 ```mermaid
 flowchart TD
-    A["from_quantized"] --> B["record _checkpoint_format_on_disk<br/>and layout snapshot"]
+    A["_load_quantized"] --> B["record _checkpoint_format_on_disk<br/>and layout snapshot"]
     B --> C["user sets quantize_config.format = X"]
-    C --> D["save_quantized"]
+    C --> D["_save_quantized"]
     D --> E{"resolve_resave_format_conversion"}
     E -- "same format" --> F["copy source tensors"]
     E -- "GPTQ v1 <-> GPTQ v2" --> G["convert qzeros<br/>v1: stored = logical - 1"]
@@ -97,7 +169,10 @@ weight layout and is refused with an actionable error.
 ## 3. `save_pretrained()` and runtime kernel layouts
 
 `transformers`' `save_pretrained()` calls `state_dict()`, which serializes the
-live module buffers. Some kernels keep a converted runtime layout:
+live module buffers. Some kernels keep a converted runtime layout. "Checkpoint
+write" below means a GPT-QModel writer (`model.save(dst=directory)`)
+or the `save_pretrained()` of a model loaded through the Transformers bridge;
+both run inside `checkpoint_serialization()`:
 
 | Kernel | Runtime state | Save behaviour |
 | --- | --- | --- |
@@ -127,9 +202,9 @@ dict to live (`_load_from_state_dict`) and live to emitted
 The incoming layout is taken from the marker that belongs to the same state
 dict, never from the module's default buffer. When the words and their marker
 already match the live layout, the load is a no-op. That matters because
-`accelerate` with `device_map=None` loads a sharded checkpoint by calling
-`set_model_state_dict` once per shard and refilling every missing key from the
-module's own buffers. Converting those refilled words again shifted every zero
+Accelerate's former `device_map=None` path loaded a sharded checkpoint by
+calling `set_model_state_dict` once per shard and refilling every missing key
+from the module's own buffers. Converting those refilled words again shifted every zero
 point once per shard (issue #4166). The export shell used by `save()` also
 declares the source layout before loading and passes `device_map={"": "cpu"}`
 so each tensor is loaded exactly once.
@@ -162,12 +237,13 @@ returns the runtime tensors. This is required because PEFT's
 `set_peft_model_state_dict` calls `model.state_dict()`, so an unconditional
 raise made *loading* an adapter fail on the default CUDA kernel.
 
-`PreTrainedModel.save_pretrained()` is wrapped once at import
-(`gptqmodel._patch_transformers_save_pretrained_runtime_layout_guard`) so it
-runs inside that scope. Without the wrapper the Transformers writer collected
-`state_dict()` on the read-only side and published the private layout with no
-error: the directory then reloaded as garbage (ExLlamaV2) or with a shape error
-(Marlin), and AUTO picks those kernels by default on CUDA.
+GPT-QModel never patches Transformers. Instead, the bridge that Transformers'
+GPTQ and AWQ quantizers already call (`hf_gptqmodel_post_init`) wraps
+`save_pretrained` on that loaded model instance only. A bridge-loaded model
+therefore collects `state_dict()` on the refusing side, while PEFT's read-only
+collection and models loaded by `GPTQModel.load` keep the live tensors. Save
+GPT-QModel models with `model.save(dst=directory)`, which never
+publish a runtime layout.
 
 ```mermaid
 flowchart TD
@@ -180,17 +256,19 @@ flowchart TD
     G --> H{"runtime layout applied<br/>AND checkpoint_serialization() active"}
     H -- yes --> I["raise: checkpoint layout<br/>cannot be reconstructed"]
     H -- "no (read-only, e.g. PEFT)" --> E
-    A --> J["PreTrainedModel.save_pretrained<br/>wrapper enters the scope"]
-    J --> G
+    S["GPTQModel.save / module-replacement writer"] --> T["checkpoint_serialization()"]
+    T --> B
+    P["HF bridge hf_gptqmodel_post_init"] --> Q["instance save_pretrained wrapper"]
+    Q --> T
 ```
 
 GPT-QModel's own writers enter that scope before they collect tensors: the
-module-replacement path in `models/writer.py` wraps `module.state_dict()`, and
-the Transformers wrapper covers `PreTrainedModel.save_pretrained()`.
-`save_quantized()` builds a separate export shell that owns the raw checkpoint
+module-replacement path in `models/writer.py` wraps `module.state_dict()`.
+`_save_quantized()` builds a separate export shell that owns the raw checkpoint
 tensors, so it never serializes a runtime layout in the first place.
 
-A caller that bypasses both writers — `torch.save(model.state_dict())` — cannot
+A caller that bypasses GPT-QModel's writers — `torch.save(model.state_dict())`,
+or `save_pretrained` on a model that did not come through the bridge — cannot
 be intercepted at save time, so the payload marks itself instead: the
 `qzeros_format` buffer is written as `0` for a runtime layout, and
 `_load_from_state_dict` raises `RuntimeError` when that value reaches a module
@@ -202,14 +280,14 @@ because that is how ExLlamaV2 rebinds finalized words between matching layers.
 That marker is deliberately **not** persisted in a checkpoint.
 `PackedGroupedQuantLinear._write_state_dict_layout_marker` removes the
 persistent buffer from the destination while `checkpoint_serialization()` is
-active, so HF `save_pretrained()` writes exactly the tensor set that
-`GPTQModel.save()` writes: no `*.qzeros_format` key per quantized layer. The
-tensor is still emitted for read-only `state_dict()` transports — a plain dict
-copy or a safetensors round trip within a live process — which is what keeps
-the v1/v2 label attached when `_metadata` is dropped (#4125 item 3). A
-checkpoint reload resolves its layout from `config.json`'s `checkpoint_format`,
-so the persisted marker is redundant and was only publishing a key that the
-GPTQ/AWQ format does not describe.
+active, so a GPT-QModel checkpoint write carries no `*.qzeros_format` key per
+quantized layer, including the bridge's `save_pretrained()` scope. The tensor
+is still emitted for read-only `state_dict()` transports — a plain dict copy or
+a safetensors round trip within a live process — which is what keeps the v1/v2
+label attached when `_metadata` is dropped (#4125 item 3). A checkpoint reload
+resolves its layout from `config.json`'s `checkpoint_format`, so the persisted
+marker is redundant and was only publishing a key that the GPTQ/AWQ format does
+not describe.
 
 ```mermaid
 flowchart TD
@@ -226,7 +304,7 @@ checkpoint and never serializes the runtime kernel layout.
 
 ## 4. Save keeps the live model
 
-`save_quantized()` needs a shell model that owns the raw checkpoint tensors for
+`_save_quantized()` needs a shell model that owns the raw checkpoint tensors for
 loaded quantized models. It builds that shell with
 `get_model_with_quantize()` but keeps it in a local (`model_for_save`).
 `self.model` is never replaced, so inference after `save()` still uses the
@@ -234,7 +312,7 @@ kernel the caller loaded.
 
 ```mermaid
 flowchart TD
-    A["save_quantized()"] --> B{"load_quantized_model<br/>and format != EXL3?"}
+    A["_save_quantized()"] --> B{"load_quantized_model<br/>and format != EXL3?"}
     B -- no --> C["model_for_save = self.model"]
     B -- yes --> D["model_for_save = get_model_with_quantize(qcfg, model_local_path)"]
     D --> E["write config from model_for_save"]
@@ -247,7 +325,7 @@ flowchart TD
     style H fill:#d9f2d9,stroke:#2e7d32
 ```
 
-Before this change `save_quantized()` assigned the shell to `self.model`. For a
+Before this change `_save_quantized()` assigned the shell to `self.model`. For a
 Marlin checkpoint that shell was an fp16 `TorchCpuAvx512Linear` model with no
 `post_init`, and the caller's logits moved by relative 1.47 after `save()`.
 
@@ -307,34 +385,128 @@ flowchart TD
     style X fill:#f8d7da,stroke:#b02a37
 ```
 
-## 7. `export(..., "hf")` routes through the checkpoint dequantizer
+## 7. Dense dequantization with `dequantize_model`
 
-`GPTQModel.export()` sends `format="hf"` to
-`gptqmodel.utils.model_dequant.dequantize_model()` before selecting a runtime
-backend. That decoder handles AWQ GEMM/GEMV layouts, GPTQ, quantized
-embeddings, and checkpoints that only ship `quantize_config.json`. The output
-is a dense Transformers directory that reloads with
-`AutoModelForCausalLM.from_pretrained()`.
+`gptqmodel.utils.model_dequant.dequantize_model()` writes a dense Transformers
+directory from a quantized checkpoint. It handles AWQ GEMM/GEMV layouts, GPTQ,
+SINQ, quantized embeddings, and checkpoints that only ship `quantize_config.json`.
+The output reloads with `AutoModelForCausalLM.from_pretrained()`.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.export(model, target, format)"] --> B{"format == hf?"}
-    B -- yes --> C["resolve local snapshot"]
-    C --> D["dequantize_model(source, target, trust_remote_code)"]
-    D --> E["config.json without quantization_config"]
-    E --> F["dense safetensors + copied aux files"]
-    B -- no --> G["AutoConfig + backend selection"]
-    G --> H["GPTQModel.load"]
-    H --> I["format == mlx: convert_gptq_to_mlx_weights"]
-    style D fill:#fff4cc,stroke:#b8860b
-    style F fill:#d9f2d9,stroke:#2e7d32
+    A["dequantize_model(source, target)"] --> B["resolve local snapshot / read config"]
+    B --> C["detect_format + resolve_dense_target_dtype"]
+    C --> D["config.json without quantization_config"]
+    D --> E["dense safetensors + copied aux files"]
+    style C fill:#fff4cc,stroke:#b8860b
+    style E fill:#d9f2d9,stroke:#2e7d32
 ```
 
-The old path loaded the model with a runtime backend and called
+The decoder replaced the older runtime-backed path that called
 `nn_modules.qlinear.torch.dequantize_model()`. That function accepted only
 `TorchLinear` (so AWQ failed), turned quantized embeddings into `nn.Linear`
-(shape error on forward), and hard-coded fp16. The new path never selects a
-runtime kernel for `hf`.
+(shape error on forward), and hard-coded fp16. The checkpoint-level path never
+selects a runtime kernel.
+
+The dense dtype is the checkpoint's own: with no explicit `target_dtype`,
+`dequantize_model()` calls `resolve_dense_target_dtype(config)`, which reads
+`dtype`, legacy `torch_dtype`, or `text_config` and accepts float16, bfloat16
+and float32. Only a checkpoint that declares none of them falls back to
+bfloat16. An fp16 GPTQ checkpoint therefore dequantizes to `dtype=float16` with F16
+tensors instead of being rewritten as bf16 (#4455).
+
+### Fused MLP and expert projections
+
+Defuser splits a Transformers 5.26 fused `gate_up_proj` or 3-D expert bank
+into quantizable per-projection modules. Dense export now reconstructs the
+receiving schema instead of publishing those split names. A model definition
+opts in with `dense_export_fusions()`, which returns `DenseExportFusion` specs
+for each target; Phi-3 and Mixtral use this hook for `gate_up_proj` and the
+Mixtral `experts.gate_up_proj` / `experts.down_proj` banks. Export preserves
+the tensor layout of an already fused checkpoint.
+Mixtral maps the legacy `block_sparse_moe` prefix to `mlp` during header
+planning, shard collection, resume selection, and publication.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Split source weights | One-to-one remap published `gate_proj` / `up_proj` and per-expert `.0.gate_proj.weight` | `dense_export_fusions()` plans the fused target and its ordered source keys |
+| Cross-shard sources | Each shard was written independently | `_DenseExportFusionCollector` spools incomplete fragments beside the output directory, deletes them when their target is assembled, and emits the target on the shard that completes it |
+| Resume | Every completed shard was reused | Shards containing fusion source keys are rebuilt so the fused target is never reconstructed from a partial export |
+| Incomplete or conflicting sources | Split tensors were emitted and Transformers silently initialized the missing fused parameter | Export raises `ValueError` instead of publishing an incomplete layout |
+
+`_DENSE_EXPORT_KEY_VOCABULARY` is bumped to `published_v5` so a `resume=True`
+export rebuilds shards written under the previous one-to-one layout.
+
+```mermaid
+flowchart TD
+    A["dequantize_model(source, target)"] --> P{"_resolve_dense_export_fusion_hook"}
+    P -- no hook --> E
+    P -- hook --> B["_collect_source_file_keys<br/>normalize source keys"]
+    B --> C["_resolve_dense_export_fusions<br/>call model dense_export_fusions"]
+    C --> D{"fusions?"}
+    D -- no --> E["_remap_export_tensors + write shard"]
+    D -- yes --> F["_DenseExportFusionCollector.process_shard"]
+    F --> G{"all source members collected?"}
+    G -- no --> H["spool fragments beside the output directory"]
+    H --> I["write remaining tensors"]
+    G -- yes --> J["assemble and emit fused target<br/>release consumed fragments"]
+    J --> I
+    I --> K["_remap_export_tensors + write shard"]
+    K --> L{"more shards?"}
+    L -- yes --> F
+    L -- no --> M["finish validates every target"]
+    M -- missing --> X["ValueError"]
+    M -- complete --> N["publish dense index and config"]
+    style X fill:#f8d7da,stroke:#b02a37
+    style N fill:#d9f2d9,stroke:#2e7d32
+```
+
+### The `GPTQModel.export()` and MLX conversion APIs were removed
+
+`GPTQModel.export(src, target_path, format)` no longer exists. It
+was a static convenience wrapper that guessed a runtime backend from
+`quantization_config` and then either called `dequantize_model()` (`format="hf"`)
+or `GPTQModel.load()` + the MLX backend's internal conversion
+(`format="mlx"`). Both destinations are checkpoint-level operations that own
+their own arguments, so the wrapper only duplicated dispatch and could select a
+decoder that does not understand the stored layout.
+
+| Need | Replacement |
+| --- | --- |
+| Dense Transformers checkpoint | `gptqmodel.utils.model_dequant.dequantize_model(source, target, target_dtype=None, device=None, resume=False, trust_remote_code=False)` |
+| MLX-LM weights and config | No public replacement. MLX inference is `GPTQModel.load(source, backend=BACKEND.MLX)`; the conversion is an internal step of that backend (`gptqmodel.utils.mlx._convert_gptq_to_mlx_weights`). Producing stock MLX-LM weights for `mlx_lm.utils.save_model` is not a supported public operation. |
+| Hugging Face repo id instead of a local path | `gptqmodel.utils.hub.snapshot_download(repo_id=...)` first |
+
+```mermaid
+flowchart TD
+    subgraph REMOVED["Removed flow"]
+        A["GPTQModel.export(model, target, format)"] --> B{"format"}
+        B -- hf --> C["snapshot_download when not local"]
+        C --> D["dequantize_model()"]
+        B -- mlx --> E["guess backend from quant_method"]
+        E --> F["GPTQModel.load()"]
+        F --> G["convert_gptq_to_mlx_weights<br/>stock_compatible=True (removed)"]
+        B -- other --> X["ValueError"]
+    end
+    style X fill:#f8d7da,stroke:#b02a37
+```
+
+```mermaid
+flowchart TD
+    S["caller"] --> Q{"destination"}
+    Q -- "dense Transformers" --> R["snapshot_download for repo ids"]
+    R --> T["dequantize_model(source, target)"]
+    T --> U["dense safetensors + config<br/>without quantization_config"]
+    Q -- "MLX-LM" --> V["GPTQModel.load(source, backend=BACKEND.MLX)"]
+    V --> W["internal conversion<br/>(no public entry point)"]
+    W --> Y["MLX model, ready for generate()"]
+    style U fill:#d9f2d9,stroke:#2e7d32
+    style Y fill:#d9f2d9,stroke:#2e7d32
+```
+
+Calling `GPTQModel.export` raises `AttributeError`. There is no deprecation
+shim, warning, or hidden alias; `tests/test_export_api_removed.py` pins the
+absence of both the attribute and the call path.
 
 ## 8. `dequantize_model` resolves per-module bits
 
@@ -440,7 +612,7 @@ logits by `0.251` (v2 words into a v1-labelled target) and `0.130` (v1 words
 into a v2 target); both directions are now exact because the words describe
 their own layout.
 
-## 10. HF `quant_method` for RTN AWQ exports and packed GGUF
+## 10. HF `quant_method` for RTN AWQ exports, packed GGUF, SINQ and FP8
 
 `BaseQuantizeConfig.to_dict()` publishes `export_quant_method()`, not the
 internal quantizer `method`. An RTN config with `format="gemm"` therefore
@@ -452,33 +624,62 @@ back to GPTQ.
 
 Packed GGUF is different: `transformers` owns the `gguf` name and routes it to
 `GgufHfQuantizer`, which expects a `.gguf` file. GPT-QModel publishes
-`gptqmodel_gguf` instead and registers a refusing quantizer for that name.
-Every other GPT-QModel-only layout (`exl3`, `qqq`, `paroquant`, `macaq`,
-`nf12`, `tt-blockfloat`) is registered from
+`gptqmodel_gguf` instead, so plain Transformers only warns
+`Unknown quantization type` for it; load it with `GPTQModel.load`.
+SINQ has the same naming collision with a different layout: Transformers
+5.23 owns the plain `sinq` name with `SinqHfQuantizer`, which expects the
+official `W_q` / `meta` tensors. GPT-QModel's native SINQ checkpoint is
+GPTQ-shaped plus `sinq_scale`, so it publishes `gptqmodel_sinq` and accepts
+both spellings on load.
+FP8 is load-only. GPT-QModel no longer quantizes or exports FP8 weights and no
+longer publishes a `gptqmodel_fp8` alias, so `to_dict()` returns the plain
+`fp8` value and transformers' `FineGrainedFP8` remains the loader for the
+production layouts GPT-QModel consumes:
+
+- transformers `FineGrainedFP8` and DeepSeek/Qwen block scales, which store
+  `amax / 448` under `weight_scale_inv` and multiply it;
+- NVIDIA ModelOpt per-tensor scales;
+- MXFP8 and NVFP8 on hardware that supports them.
+
+Legacy GPT-QModel checkpoints that store an inverse scale still load when they
+declare `weight_scale_semantics="inverse"`; that spelling is accepted on load
+and never written. A checkpoint that still carries `quant_method: "fp8"`
+resolves to `METHOD.FP8`. The legacy `gptqmodel_fp8` name is also accepted on
+load and normalized to `METHOD.FP8`; it is never written again. Importing
+`gptqmodel` registers a refusing quantizer for `gptqmodel_fp8` and refuses
+the standard `fp8` name when the config declares `weight_scale_semantics:
+"inverse"`, because `FineGrainedFP8` would multiply the inverse scale. Both
+raise the same actionable "load with `GPTQModel.load`" error.
+
+Every other GPT-QModel-only layout (`bitsandbytes`, `exl3`, `qqq`, `paro`,
+`macaq`, `nf12`, `tt-blockfloat`, and the `gptqmodel_sinq` alias) is listed in
 `REFUSED_HF_QUANT_METHODS` in `gptqmodel/_quant_methods.py`.
 
-The registration only exists after `import gptqmodel`. Plain `transformers`
-without that import does **not** raise for these names; `5.22` logs
+GPT-QModel never registers into Transformers, so nothing refuses these names
+there: Transformers logs
 `Unknown quantization type, got <name> ... skip the quantization` and then
-random-initializes every linear layer. Importing `gptqmodel` (or loading
-through `GPTQModel.load`) installs the refusing quantizer, which turns the
-same checkpoint into an actionable `ValueError`.
+random-initializes every linear layer. These checkpoints load only through
+`GPTQModel.load`.
 
 ```mermaid
 flowchart TD
     A["BaseQuantizeConfig.to_dict"] --> B["export_quant_method()"]
     B --> C["_serialize_export_quant_method"]
     C -- "METHOD.GGUF" --> D["quant_method: gptqmodel_gguf"]
+    C -- "METHOD.SINQ" --> D2["quant_method: gptqmodel_sinq"]
     C -- "METHOD.AWQ" --> E["quant_method: awq"]
     C -- "METHOD.GPTQ" --> F["quant_method: gptq"]
     C -- "METHOD.EXL3 / QQQ / PARO / MACAQ / NF12 / TT_BLOCKFLOAT" --> L["quant_method: exl3, qqq, ..."]
     D --> G["transformers get_hf_quantizer"]
+    D2 --> G
     L --> G
-    G -- "gptqmodel_gguf" --> H["GPTQModelGGUFHfQuantizer.__init__<br/>raise ValueError"]
-    G -- "REFUSED_HF_QUANT_METHODS entry" --> K["GPTQModelRefusingHfQuantizer.__init__<br/>raise ValueError"]
+    G -- "gptqmodel_gguf" --> H["Unknown quantization type<br/>random weights"]
+    G -- "gptqmodel_sinq" --> H2["Unknown quantization type<br/>random weights"]
+    G -- "REFUSED_HF_QUANT_METHODS entry" --> K["Unknown quantization type<br/>random weights"]
     E --> I["AwqHfQuantizer"]
     F --> J["GptqHfQuantizer"]
     style H fill:#f8d7da,stroke:#b02a37
+    style H2 fill:#f8d7da,stroke:#b02a37
     style K fill:#f8d7da,stroke:#b02a37
     style I fill:#d9f2d9,stroke:#2e7d32
     style J fill:#d9f2d9,stroke:#2e7d32
@@ -486,10 +687,13 @@ flowchart TD
 
 Already-published GGUF checkpoints keep `quant_method: "gguf"` (plus
 `method: "gguf"`) and still load through `GPTQModel.load`; `gguf` remains
-accepted by `_normalize_quant_method`. Only new checkpoints publish the
-non-colliding name. `hf_compat_warnings` also warns at save time that a packed
-GGUF checkpoint is not loadable by plain Transformers, and emits the same
-save-time warning for every method in `REFUSED_HF_QUANT_METHODS`.
+accepted by `_normalize_quant_method`. An FP8 checkpoint that carries
+`quant_method: "fp8"` resolves to `METHOD.FP8`; the legacy `gptqmodel_fp8`
+spelling is accepted on load and normalized to `METHOD.FP8`. SINQ checkpoints
+publish `gptqmodel_sinq`; `GPTQModel.load` accepts both that alias and the
+plain `sinq` spelling. `hf_compat_warnings` warns at save time that a packed
+GGUF or SINQ checkpoint is not loadable by plain Transformers, and emits the
+same save-time warning for every method in `REFUSED_HF_QUANT_METHODS`.
 
 ## 11. `torch.save(model)` after `optimize()`
 
@@ -563,6 +767,113 @@ the module's own runtime layout and is copied as-is. A runtime layout that no
 longer matches the snapshot has no inverse, so export raises instead of writing
 `inf`.
 
+## 13. Checkpoint key layout: source renames are idempotent
+
+A GPT-QModel writer stores *runtime* names (`model.norm.weight`,
+`model.embed_tokens.weight`, `model.hc_head.*`, `lm_head.weight`). A
+Transformers `save_pretrained()` stores the *source* layout instead
+(`model.layers.N.attn.norm.weight`, `head.weight`,
+`model.layers.N.ffn.gate.bias`). `_checkpoint_key_converter`
+(`gptqmodel/models/loader.py:173`) bridges the two layouts for families that
+declare no explicit `checkpoint_key_for_load` / `checkpoint_key_for_save` by
+inverting the Transformers checkpoint conversion map and applying the declared
+renames. `to_runtime=True` maps checkpoint keys onto the shell for
+`load_checkpoint_in_model_then_tie_weights`
+(`gptqmodel/models/loader.py:3622`); `to_runtime=False` maps a runtime module
+name back to its checkpoint alias for `validate_checkpoint_qweights`
+(`gptqmodel/models/loader.py:3317`).
+
+Introduced by [PR #5162](https://github.com/ModelCloud/GPTQModel/pull/5162),
+which fixes #5131.
+
+### 13.1 Before: the source map ran on every key
+
+The converter returned the first matching rename for every key and assumed the
+map could not match a runtime name. That assumption fails for DeepSeek-V4,
+whose map carries `WeightRenaming("\\.norm\\." -> ".kv_norm.")` for the source
+key `layers.N.attn.norm.weight`: it also matches the runtime
+`model.norm.weight`, which then becomes `model.kv_norm.weight`. No runtime
+parameter carries that name, so the final norm was reported missing (#5131).
+
+```mermaid
+flowchart TD
+    A["checkpoint key<br/>model.norm.weight"] --> B{"explicit<br/>checkpoint_key_for_load?"}
+    B -- yes --> C["definition converter"]
+    B -- no --> D["inverted Transformers map<br/>for deepseek_v4"]
+    D --> E["first matching rename<br/>\\.norm\\. -> .kv_norm."]
+    E --> F["model.kv_norm.weight"]
+    F --> G["_unmaterialized_checkpoint_parameters<br/>utils/model.py:3165"]
+    G --> H{"every non-quantized<br/>parameter found?"}
+    H -- yes --> I["load into the shell"]
+    H -- "no (model.norm.weight)" --> J["RuntimeError: checkpoint does not<br/>provide 1 non-quantized parameter<br/>utils/model.py:3234"]
+    style J fill:#f8d7da,stroke:#b02a37
+    style F fill:#f8d7da,stroke:#b02a37
+```
+
+| Stage | Pre-fix behaviour | Evidence |
+| --- | --- | --- |
+| Converter build | inferred map, no knowledge of the shell's own names | `gptqmodel/models/loader.py:173` (pre-fix body returned `convert_hf_checkpoint_key` directly) |
+| Key application | first matching rename, applied to runtime keys too | `gptqmodel/utils/structure.py:2211` |
+| Missing-key check | converted the checkpoint key set the same way, then compared with `named_parameters` | `gptqmodel/utils/model.py:3186` |
+| Observable result | `model.norm.weight` -> `model.kv_norm.weight`, final norm reported missing | `gptqmodel/utils/model.py:3234` |
+| Pre-#4810 behaviour | the rename loaded nothing and the final norm kept its `1.0` init | issue #5131 A/B |
+
+### 13.2 After: the shell's own names are a fixed point
+
+`_runtime_checkpoint_names` (`gptqmodel/models/loader.py:153`) collects every
+parameter and buffer name of the shell. The converter keeps any key already in
+that set, and only adopts a rename chain when it lands on one. A source key that
+needs several declared renames (`layers.N.attn.norm.weight` needs `.attn.` ->
+`.self_attn.` and then `.norm.` -> `.kv_norm.`) is followed until it resolves or
+stops changing. Converting a checkpoint written by GPT-QModel is therefore the
+identity.
+
+```mermaid
+flowchart TD
+    A["checkpoint key"] --> B{"in the shell's parameter<br/>or buffer names?"}
+    B -- yes --> C["keep the key unchanged<br/>debug log if the map would rename it"]
+    B -- no --> D["apply one declared rename"]
+    D --> E{"changed and resolved<br/>on the shell?"}
+    E -- yes --> F["use the renamed key"]
+    E -- no --> G{"chain next rename<br/>bounded to 8 steps"}
+    G -- "lands on a shell name" --> F
+    G -- "stops changing" --> H["keep the single rename<br/>previous behaviour"]
+    style C fill:#d9f2d9,stroke:#2e7d32
+    style F fill:#d9f2d9,stroke:#2e7d32
+    style H fill:#fff4cc,stroke:#b8860b
+```
+
+### 13.3 Failure path
+
+The guard never makes a load succeed with the wrong tensor. If a checkpoint key
+is genuinely absent from the shell, it is still reported by
+`_unmaterialized_checkpoint_parameters` and the load raises; the guard only
+stops the converter from *creating* a name the shell does not own.
+
+```mermaid
+flowchart LR
+    A["runtime key<br/>model.norm.weight"] --> B{"shell owns it?"}
+    B -- yes --> C["keep it"]
+    B -- no --> D["source rename"]
+    C --> E{"checkpoint tensor present?"}
+    D --> E
+    E -- yes --> F["WeightLoader loads it"]
+    E -- no --> G["fail closed:<br/>unmaterialized parameter error"]
+    style G fill:#f8d7da,stroke:#b02a37
+```
+
+Notes for extension:
+
+- The guard is load-direction only. `to_runtime=False` is asked for
+  checkpoint-side module aliases, where a module name is not a parameter name.
+- Families with a multi-step source layout (DeepSeek-V3/V4, GPT-NeoX) now resolve
+  through the chain; families whose map matches once keep the previous single
+  rename.
+- A new family whose source pattern also matches a runtime name needs no code:
+  the shell's names win. A family whose source layout cannot be reached by
+  chaining still needs an explicit `checkpoint_key_for_load` /
+  `checkpoint_key_for_save` pair.
+
 ## Failure contract
 
 ### Producer filters, format changes, and `save_pretrained` (items 1-3)
@@ -574,7 +885,7 @@ longer matches the snapshot has no inverse, so export raises instead of writing
 | Missing `qweight` on an AWQ module | no validation, zero placeholder | clear `Missing required quantized weights` |
 | Format changed to another qzero layout | stale words copied under the new label | exact v1/v2 conversion |
 | Format changed to a different packing | stale words copied, silent garbage | `ValueError` before writing |
-| `save_pretrained()` on a Marlin/ExLlamaV2 model | runtime layout written as v1 | `RuntimeError` naming the kernel; read-only `state_dict()` still returns the runtime tensors |
+| `GPTQModel.save()` on a Marlin/ExLlamaV2 model | runtime layout written as v1 | `RuntimeError` naming the kernel; read-only `state_dict()` (e.g. PEFT) still returns the runtime tensors |
 
 ### State-dict round-trips, HF methods, and pickling (items 9-11)
 
@@ -588,8 +899,9 @@ longer matches the snapshot has no inverse, so export raises instead of writing
 | State dict copied through safetensors or a plain dict | layout metadata dropped, logits drift | layout recorded in the `qzeros_format` tensor, exact |
 | `PeftModel.from_pretrained()` on a Marlin base | `RuntimeError` from `state_dict()` | adapter loads; only checkpoint writes refuse |
 | RTN `format="gemm"` config | `quant_method: gptq` with `format: gemm` | `quant_method: awq` |
-| New packed GGUF checkpoint in plain HF | `gguf` routed to `GgufHfQuantizer`, random weights | `gptqmodel_gguf` raises an actionable `ValueError` once `gptqmodel` is imported; otherwise HF only warns |
-| `exl3` / `qqq` / `paroquant` / `macaq` / `nf12` / `tt-blockfloat` checkpoint in plain HF | `Unknown quantization type ... skip the quantization`, random weights | refusing quantizer raises once `gptqmodel` is imported; save-time warning otherwise |
+| New packed GGUF checkpoint in plain HF | `gguf` routed to `GgufHfQuantizer`, random weights | `gptqmodel_gguf` no longer collides with `gguf`; HF only warns, save-time warning names `GPTQModel.load` |
+| New SINQ checkpoint in plain HF | `sinq` routed to `SinqHfQuantizer`, which expects `W_q`/`meta`, random weights | `gptqmodel_sinq` no longer collides with `sinq`; HF only warns, save-time warning names `GPTQModel.load` |
+| `exl3` / `qqq` / `paro` / `macaq` / `nf12` / `tt-blockfloat` checkpoint in plain HF | `Unknown quantization type ... skip the quantization`, random weights | unchanged in HF (GPT-QModel registers no refusal); save-time warning names `GPTQModel.load` |
 | `torch.save(model)` after `optimize()` | `PicklingError` on the compiled bound method (FP8, EXL3 Torch, VPTQ) | round-trips; unpickled module runs eager |
 
 ### Save, Marlin, export, and mixed-bit dequantization (items 4-8)
@@ -600,9 +912,18 @@ longer matches the snapshot has no inverse, so export raises instead of writing
 | `is_marlin_format: false` | accepted and dropped |
 | Non-contiguous `g_idx`, `desc_act=False`, tile-aligned | activation-order decode |
 | Non-contiguous `g_idx`, `desc_act=False`, misaligned | `NotImplementedError`; use a non-Marlin backend |
-| `export("hf")` on AWQ / quantized embeddings / legacy config | dense reloadable directory |
-| Unknown/undetectable export format | `ValueError` from `detect_format` |
+| `dequantize_model()` on AWQ / quantized embeddings / legacy config | dense reloadable directory |
+| Unknown/undetectable checkpoint format | `ValueError` from `detect_format` |
 | `dynamic` bits override | applied per module, not globally |
+
+### Checkpoint key layout (item 13)
+
+| Situation | Before | After |
+| --- | --- | --- |
+| GPT-QModel checkpoint reloads its own `model.norm.weight` (DeepSeek-V4) | renamed to `model.kv_norm.weight`; `RuntimeError` naming the missing parameter | key kept; tensor loads |
+| Same checkpoint, before #4810 | final norm stayed at its `1.0` init with no warning | tensor loads with the saved values |
+| Transformers source layout (`layers.N.attn.norm.weight`) | first rename only (`.attn.` -> `.self_attn.`) | chain reaches `self_attn.kv_norm.weight` |
+| Checkpoint genuinely missing a non-quantized tensor | `RuntimeError` | `RuntimeError` (unchanged) |
 
 ## Tests
 
@@ -610,9 +931,63 @@ longer matches the snapshot has no inverse, so export raises instead of writing
 oracle, the Optimum inclusion parse, v1 to v2 re-save, the refusal path, the
 `save_pretrained` qzero bytes, the runtime-layout refusal hooks, the
 `load_state_dict(state_dict())` identity (Torch and Triton), the partial-load
-layout, `torch.save`/`torch.load`, and the packed-GGUF refusal. The items 4-8
+layout, and `torch.save`/`torch.load`. The items 4-8
 tests live beside their modules (`tests/test_q4_marlin.py`,
-`tests/test_model_dequant_dynamic_bits.py`, `tests/test_export.py`, and the
+`tests/test_model_dequant_dynamic_bits.py`, `tests/test_model_dequant_dense.py`, and the
 Marlin `g_idx` regressions). `tests/qcfg/test_config_serialization.py` pins the
 RTN export method, and `tests/test_checkpoint_compat.py` pins the GGUF
-`quant_method` alias and save-time warning.
+`quant_method` alias and save-time warning. `tests/test_sinq.py` pins the SINQ
+alias, required `sinq_scale`, checkpoint round trip, and save-time warning.
+
+Item 13 is pinned by
+`tests/test_deepseek_v4_support.py::test_rtn_round_trip_keeps_the_deepseek_v4_final_norm`
+(quantize, save, reload, final-norm values and logits),
+`tests/test_deepseek_v4_support.py::test_deepseek_v4_source_layout_keys_convert_to_runtime_names`
+(source-layout conversion and the runtime fixed point), and the
+`test_fallback_conversion_map_is_idempotent_on_runtime_names` parametrization in
+`tests/test_lazy_turtle_conversion_mapping.py` (DeepSeek-V4, Qwen3-MoE,
+GPT-NeoX). `test_deepseek_v4_source_map_would_rename_the_runtime_final_norm`
+keeps the #5131 trigger visible so the guard cannot silently become untested.
+
+### Save option validation
+
+The generic quantized writer parses `split_by`, resolves the effective
+`max_shard_size`, and normalizes safetensors metadata before opening the
+destination. A rejected option leaves the previous configuration, generation
+settings, and weight files available for a corrected retry.
+
+| Request | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Invalid layout, shard size, or metadata | The writer could replace sidecars before raising | The writer raises before changing the destination |
+| Valid request | Write sidecars and tensor payloads | Write sidecars and tensor payloads |
+
+```mermaid
+flowchart TD
+    S["_save_quantized"] --> P["Parse split_by and effective max_shard_size; normalize metadata"]
+    P --> V{"Valid options?"}
+    V -->|No| E["Raise before writing destination"]
+    V -->|Yes| W["Save configuration and stream safetensors"]
+```
+
+### Released module policies on the native loader
+
+Producer include and exclude declarations are resolved while the shell still
+owns its dense weights. The loader uses the actual checkpoint names and the
+same owner translation used for payload loading. AWQ exclusions become exact
+canonical rules before kernel construction. Optimum inclusion lists retain
+their resolved names when the checkpoint is saved again.
+
+| Policy | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Released AWQ exclusion | Attempt to quantize a dense canonical module | Keep the declared owner dense |
+| Released Optimum inclusion | Skip the intended canonical quantized module | Install its packed owner |
+| Re-save of a selective GPTQ checkpoint | Could drop the Optimum inclusion | Preserve the resolved inclusion in metadata |
+
+```mermaid
+flowchart TD
+    S["GPTQModel load or export shell"] --> F["_canonicalize_external_checkpoint_filters"]
+    F --> C["Resolve declared source module names against live dense owners"]
+    C --> P["_select_export_shell_modules applies owner filters"]
+    P --> Q["make_quant installs selected packed owners"]
+    Q --> W["Quantize config serializes the resolved policy"]
+```

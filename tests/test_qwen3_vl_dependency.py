@@ -4,6 +4,7 @@
 
 import builtins
 import sys
+import threading
 import types
 
 import pytest
@@ -37,7 +38,7 @@ def test_qwen3_vl_video_missing_dependency_has_install_hint(monkeypatch):
         }
     ]
 
-    with pytest.raises(ImportError, match="pip install qwen-vl-utils"):
+    with pytest.raises(ImportError, match=r"pip install 'gptqmodel\[video\]'"):
         base_qwen3_vl.BaseQwen3VLGPTQ.process_vision_info(messages)
 
 
@@ -59,39 +60,50 @@ def test_qwen3_vl_image_only_process_vision_info_returns_image_list():
     assert image_inputs == [image]
 
 
-class _LanguageModel(nn.Module):
-    """Minimal module layout the deepstack hook can register on."""
+def _module(**children):
+    """An nn.Module tree: the declared side-module paths resolve through registered children."""
+    module = nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
 
-    def __init__(self, embed_tokens, rotary_emb):
+
+class _LanguageModel(nn.Module):
+    """Minimal decoder stack: the outer replay hook registers on the owner of `layers`."""
+
+    def __init__(self, token_embedding, rotary_emb):
         super().__init__()
-        self.embed_tokens = embed_tokens
+        self.token_embedding = token_embedding
         self.rotary_emb = rotary_emb
+        self.layers = nn.ModuleList()
 
 
 def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
     instance = object.__new__(base_qwen3_vl.BaseQwen3VLGPTQ)
     nn.Module.__init__(instance)
-    inner_model = types.SimpleNamespace(
+    inner_model = _module(
         language_model=_LanguageModel(nn.Embedding(4, 4), nn.Identity()),
         visual=nn.Identity(),
     )
-    instance.model = types.SimpleNamespace(model=inner_model)
+    instance.model = _module(model=inner_model)
     instance.quantize_config = types.SimpleNamespace(
         device="cpu",
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
-    assert instance.model.model.language_model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.model.language_model.token_embedding.weight.device.type == "cpu"
 
 
 def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
     instance = object.__new__(base_qwen3_vl.BaseQwen3VLGPTQ)
     nn.Module.__init__(instance)
-    instance.model = types.SimpleNamespace(
+    instance.model = _module(
         language_model=_LanguageModel(nn.Embedding(4, 4), nn.Identity()),
         visual=nn.Identity(),
     )
@@ -100,11 +112,13 @@ def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
-    assert instance.model.language_model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.language_model.token_embedding.weight.device.type == "cpu"
 
 
 def test_qwen3_vl_layout_resolution_supports_nested_wrapper():
@@ -133,8 +147,8 @@ def test_qwen3_vl_layout_resolution_supports_nested_wrapper():
 def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout():
     instance = object.__new__(base_qwen3_vl.BaseQwen3VLGPTQ)
     nn.Module.__init__(instance)
-    instance.model = types.SimpleNamespace(
-        model=types.SimpleNamespace(
+    instance.model = _module(
+        model=_module(
             language_model=_LanguageModel(
                 nn.Embedding(4, 4, device="meta"),
                 nn.Linear(4, 4, device="meta"),
@@ -150,7 +164,7 @@ def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout
 
     materialized = {}
 
-    def fake_materialize(module, device):
+    def fake_materialize(module, device, module_path=None):
         replacement = nn.Linear(4, 4) if isinstance(module, nn.Linear) else nn.Embedding(4, 4)
         materialized[id(module)] = (replacement, device)
         return replacement
@@ -160,6 +174,6 @@ def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout
     instance.pre_quantize_generate_hook_start()
 
     assert instance.model.model.visual.weight.device == torch.device("cpu")
-    assert instance.model.model.language_model.embed_tokens.weight.device == torch.device("cpu")
+    assert instance.model.model.language_model.token_embedding.weight.device == torch.device("cpu")
     assert instance.model.model.language_model.rotary_emb.weight.device == torch.device("cpu")
     assert len(materialized) == 3

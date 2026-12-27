@@ -22,7 +22,9 @@ import unittest
 import pytest
 import torch
 import torch.nn as nn
+from module_tree.looper_doubles import ProcessorDouble
 
+from gptqmodel import CalibrationConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import QuantizeConfig
 
@@ -185,6 +187,49 @@ def _create_mock_thread_pool():
     return MockThreadPool()
 
 
+class _StageCaptureModelDouble:
+    capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
+    capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
+    finalize_input_capture_example = BaseQModel.finalize_input_capture_example
+    move_input_capture_example = BaseQModel.move_input_capture_example
+    prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
+    run_input_capture = BaseQModel.run_input_capture
+    _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
+    _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
+    prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
+    get_input_embeddings = BaseQModel.get_input_embeddings
+    get_input_embeddings_name = BaseQModel.get_input_embeddings_name
+
+    def __init__(self, model, *, device, calibration_data_device, compute_device_filter=None):
+        self.quantize_config = types.SimpleNamespace(
+            device=torch.device(device),
+            calibration_data_device=calibration_data_device,
+            compute_device_filter=compute_device_filter,
+        )
+        self.model = model
+        self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
+        self.ATTENTION_MASKS_DTYPE = torch.long
+        self.INPUT_EMBEDDING_EXTRA_ARGS = None
+        self.quant_region_timer = None
+
+    def shell_module_materialize(self, target_submodule, device, **kwargs):
+        del kwargs
+        return target_submodule
+
+    def get_base_modules(self, model):
+        return []
+
+    @classmethod
+    def get_modules_with_direct_meta_tensors(cls, model):
+        return []
+
+    def pre_quantize_generate_hook_start(self):
+        pass
+
+    def pre_quantize_generate_hook_end(self):
+        pass
+
+
 def test_stage_capture_cpu_device_stores_inputs_on_cpu(monkeypatch):
     """
     Test StageInputsCapture: with calibration_data_device='cpu',
@@ -212,46 +257,7 @@ def test_stage_capture_cpu_device_stores_inputs_on_cpu(monkeypatch):
 
     model = MinimalModel(hooked_layer)
 
-    # Create fake GPT-QModel with calibration_data_device="cpu"
-    class FakeGPTQModel:
-        capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
-        capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
-        finalize_input_capture_example = BaseQModel.finalize_input_capture_example
-        move_input_capture_example = BaseQModel.move_input_capture_example
-        prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
-        run_input_capture = BaseQModel.run_input_capture
-        _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
-
-        def __init__(self):
-            self.quantize_config = types.SimpleNamespace(
-                device=torch.device("cpu"),
-                calibration_data_device=torch.device("cpu"),
-                compute_device_filter=None,
-            )
-            self.model = model
-            self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-            self.ATTENTION_MASKS_DTYPE = torch.long
-            self.INPUT_EMBEDDING_EXTRA_ARGS = None
-            self.quant_region_timer = None
-
-        def shell_module_materialize(self, target_submodule, device, **kwargs):
-            del kwargs
-            return target_submodule
-
-        def get_base_modules(self, model):
-            return []
-
-        @classmethod
-        def get_modules_with_direct_meta_tensors(cls, model):
-            return []
-
-        def pre_quantize_generate_hook_start(self):
-            pass
-
-        def pre_quantize_generate_hook_end(self):
-            pass
-
-    gptq_model = FakeGPTQModel()
+    gptq_model = _StageCaptureModelDouble(model, device="cpu", calibration_data_device=torch.device("cpu"))
     looper = _DummyLooperForCapture(gptq_model)
 
     # Mock external dependencies
@@ -363,45 +369,12 @@ def test_stage_capture_balanced_mode_applies_compute_device_filter(monkeypatch):
     hooked_layer.full_name = "test_layer"
     model = MinimalModel(hooked_layer)
 
-    class FakeGPTQModel:
-        capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
-        capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
-        finalize_input_capture_example = BaseQModel.finalize_input_capture_example
-        move_input_capture_example = BaseQModel.move_input_capture_example
-        prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
-        run_input_capture = BaseQModel.run_input_capture
-        _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
-
-        def __init__(self):
-            self.quantize_config = types.SimpleNamespace(
-                device=torch.device("cuda:0"),
-                calibration_data_device="balanced",
-                compute_device_filter=compute_device_filter,
-            )
-            self.model = model
-            self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-            self.ATTENTION_MASKS_DTYPE = torch.long
-            self.INPUT_EMBEDDING_EXTRA_ARGS = None
-            self.quant_region_timer = None
-
-        def shell_module_materialize(self, target_submodule, device, **kwargs):
-            del kwargs
-            return target_submodule
-
-        def get_base_modules(self, model):
-            return []
-
-        @classmethod
-        def get_modules_with_direct_meta_tensors(cls, model):
-            return []
-
-        def pre_quantize_generate_hook_start(self):
-            pass
-
-        def pre_quantize_generate_hook_end(self):
-            pass
-
-    gptq_model = FakeGPTQModel()
+    gptq_model = _StageCaptureModelDouble(
+        model,
+        device="cuda:0",
+        calibration_data_device="balanced",
+        compute_device_filter=compute_device_filter,
+    )
     looper = _DummyLooperForCapture(gptq_model)
 
     # Track which devices are actually used
@@ -482,6 +455,10 @@ def test_stage_capture_balanced_mode_applies_compute_device_filter(monkeypatch):
     assert len(result.layer_inputs) == 3, f"Should have captured 3 batches, got {len(result.layer_inputs)}"
 
 
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2,
+    reason="Requires at least 2 CUDA devices"
+)
 def test_stage_capture_balanced_mode_empty_filter_fallback(monkeypatch):
     """
     Test StageInputsCapture: if compute_device_filter returns empty list,
@@ -522,45 +499,12 @@ def test_stage_capture_balanced_mode_empty_filter_fallback(monkeypatch):
     hooked_layer.full_name = "test_layer"
     model = MinimalModel(hooked_layer)
 
-    class FakeGPTQModel:
-        capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
-        capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
-        finalize_input_capture_example = BaseQModel.finalize_input_capture_example
-        move_input_capture_example = BaseQModel.move_input_capture_example
-        prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
-        run_input_capture = BaseQModel.run_input_capture
-        _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
-
-        def __init__(self):
-            self.quantize_config = types.SimpleNamespace(
-                device=torch.device("cuda:0"),
-                calibration_data_device="balanced",
-                compute_device_filter=compute_device_filter_returns_empty,
-            )
-            self.model = model
-            self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-            self.ATTENTION_MASKS_DTYPE = torch.long
-            self.INPUT_EMBEDDING_EXTRA_ARGS = None
-            self.quant_region_timer = None
-
-        def shell_module_materialize(self, target_submodule, device, **kwargs):
-            del kwargs
-            return target_submodule
-
-        def get_base_modules(self, model):
-            return []
-
-        @classmethod
-        def get_modules_with_direct_meta_tensors(cls, model):
-            return []
-
-        def pre_quantize_generate_hook_start(self):
-            pass
-
-        def pre_quantize_generate_hook_end(self):
-            pass
-
-    gptq_model = FakeGPTQModel()
+    gptq_model = _StageCaptureModelDouble(
+        model,
+        device="cuda:0",
+        calibration_data_device="balanced",
+        compute_device_filter=compute_device_filter_returns_empty,
+    )
     looper = _DummyLooperForCapture(gptq_model)
 
     used_devices = []
@@ -643,6 +587,7 @@ class _DummyGPTQModelForLooper:
     capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
     prepare_layer_replay_keep_mask = BaseQModel.prepare_layer_replay_keep_mask
+    dynamic_expert_index = None
 
     def __init__(
         self,
@@ -765,7 +710,7 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     Test that in balanced mode, batches are assigned to the device
     where their input already resides.
 
-    Tests: module_looper.py _run_forward_batches_parallel balanced mode logic
+    Tests: forward_executor.py ForwardExecutor.run_parallel balanced mode logic
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -794,9 +739,10 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # Real clones are modules; run_parallel releases them via .modules() (#6164).
+        return {device: torch.nn.Module() for device in target_devices}
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 4
 
         def _set_current_batch_index(self, _index):
@@ -819,14 +765,6 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -846,7 +784,7 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         [torch.zeros(1, 1, device=torch.device("cuda:1"))],
     ]
 
-    looper._run_forward_batches_parallel(
+    looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -860,6 +798,8 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         need_outputs=False,
         reuse_kv=False,
         devices=all_devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     # Verify batches were assigned to their input device
@@ -869,12 +809,16 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     assert batch_to_device.get(3) == torch.device("cuda:1"), "Batch 3 should run on cuda:1"
 
 
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2,
+    reason="Requires at least 2 CUDA devices"
+)
 def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeypatch):
     """
     Test that in balanced mode, if a batch's input device is not in
     forward_devices, it falls back to round-robin assignment.
 
-    Tests: module_looper.py _run_forward_batches_parallel fallback logic
+    Tests: forward_executor.py ForwardExecutor.run_parallel fallback logic
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -907,9 +851,10 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # Real clones are modules; run_parallel releases them via .modules() (#6164).
+        return {device: torch.nn.Module() for device in target_devices}
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 4
 
         def _set_current_batch_index(self, _index):
@@ -932,14 +877,6 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -959,7 +896,7 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         [torch.zeros(1, 1, device=torch.device("cuda:0"))],
     ]
 
-    looper._run_forward_batches_parallel(
+    looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -973,6 +910,8 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         need_outputs=False,
         reuse_kv=False,
         devices=forward_devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     # All batches should be assigned to either cuda:1 or cuda:2 (fallback)
@@ -990,10 +929,10 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
 
 def test_output_moved_to_input_device_in_single_mode(monkeypatch):
     """
-    Test that in _run_forward_batches_single, outputs are moved
+    Test that in ForwardExecutor.run_single, outputs are moved
     back to the same device as the input.
 
-    Tests: module_looper.py _run_forward_batches_single output device preservation
+    Tests: forward_executor.py ForwardExecutor.run_single output device preservation
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -1012,7 +951,7 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
 
     looper = ModuleLooper(model=gptq_model, processors=[])
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 1
 
         def _set_current_batch_index(self, _index):
@@ -1027,7 +966,7 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
     # that plain nn.Linear doesn't accept
     module = torch.nn.Linear(1, 1)
 
-    outputs = looper._run_forward_batches_single(
+    outputs = looper._forward_executor.run_single(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -1054,10 +993,10 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
 )
 def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
     """
-    Test that in _run_forward_batches_parallel, outputs are moved
+    Test that in ForwardExecutor.run_parallel, outputs are moved
     back to the same device as each batch's input.
 
-    Tests: module_looper.py _run_forward_batches_parallel output device preservation
+    Tests: forward_executor.py ForwardExecutor.run_parallel output device preservation
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -1080,9 +1019,10 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # Real clones are modules; run_parallel releases them via .modules() (#6164).
+        return {device: torch.nn.Module() for device in target_devices}
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 2
 
         def _set_current_batch_index(self, _index):
@@ -1113,14 +1053,6 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -1138,7 +1070,7 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         [torch.zeros(1, 4, device=torch.device("cuda:1"))],
     ]
 
-    outputs = looper._run_forward_batches_parallel(
+    outputs = looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -1152,6 +1084,8 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         need_outputs=True,
         reuse_kv=False,
         devices=all_devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     # Verify outputs are on same device as their inputs
@@ -1192,10 +1126,10 @@ def test_auto_forward_data_parallel_false_uses_single_mode(monkeypatch):
         single_called[0] = True
         return []
 
-    # Patch the forward_executor's run_single method (not looper's non-existent _run_forward_batches_single)
+    # Patch the forward executor's serial path to observe mode selection.
     looper._forward_executor.run_single = patched_single
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 1
 
         def _set_current_batch_index(self, _index):
@@ -1220,7 +1154,7 @@ def test_auto_forward_data_parallel_false_uses_single_mode(monkeypatch):
         reuse_kv=False,
     )
 
-    assert single_called[0], "Should have called _run_forward_batches_single"
+    assert single_called[0], "Should have called ForwardExecutor.run_single"
 
 
 # ============================================================================
@@ -1254,9 +1188,9 @@ class TestCalibrationDataDeviceIntegration:
         # Skip if model is missing (matching test_failsafe.py pattern)
         _skip_if_model_missing(self.NATIVE_MODEL_ID)
 
-        from transformers import AutoTokenizer
+        from gptqmodel import Tokenizer
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.NATIVE_MODEL_ID, use_fast=True)
+        self.tokenizer = Tokenizer.load(src=self.NATIVE_MODEL_ID)
         if not self.tokenizer.pad_token_id:
             self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
 
@@ -1312,7 +1246,7 @@ class TestCalibrationDataDeviceIntegration:
         quantize_config = self._create_quantize_config(calibration_data_device="cpu")
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
-        model.quantize(self.calibration_data, batch_size=1)
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
 
         save_path = str(tmp_path / "quantized")
         model.save(save_path)
@@ -1337,7 +1271,7 @@ class TestCalibrationDataDeviceIntegration:
         quantize_config = self._create_quantize_config(calibration_data_device="balanced")
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
-        model.quantize(self.calibration_data, batch_size=1)
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
 
         save_path = str(tmp_path / "quantized_balanced")
         model.save(save_path)
@@ -1401,7 +1335,7 @@ def test_run_input_capture_replaces_out_of_range_input_ids():
         )
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
-        model.quantize(self.calibration_data, batch_size=1)
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
 
         save_path = str(tmp_path / "quantized_cuda1")
         model.save(save_path)

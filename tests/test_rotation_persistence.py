@@ -11,11 +11,15 @@ from gptqmodel.quantization.config import QuantizeConfig
 
 @pytest.mark.parametrize("use_definition_plan", [True, False])
 def test_declared_norm_fusion_preserves_real_llama_forward(use_definition_plan):
-    from transformers import LlamaConfig, LlamaForCausalLM
-
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.models.module_plan import ModulePlan
     from gptqmodel.quantization.rotation.rotation import fuse_layer_norms
+
+    if use_definition_plan:
+        from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    else:
+        # The default reference plan still describes the upstream layout.
+        from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(42)
     model = LlamaForCausalLM(LlamaConfig(
@@ -79,9 +83,11 @@ def test_rotation_rejects_unsupported_intermediate_size_before_mutation():
     with pytest.raises(ValueError, match=r"intermediate_size`=4864"):
         validate_rotation_dimensions(config, "random")
 
-    # Supported widths must still pass.
+    # Supported widths must still pass. ``num_attention_heads=14`` is the real
+    # Qwen2-0.5B geometry, which gives the power-of-two ``head_dim`` the
+    # per-head V/O rotation needs.
     validate_rotation_dimensions(
-        Qwen2Config(hidden_size=896, intermediate_size=896), "hadamard"
+        Qwen2Config(hidden_size=896, intermediate_size=896, num_attention_heads=14), "hadamard"
     )
     validate_rotation_dimensions(
         Qwen2Config(hidden_size=2048, intermediate_size=8192), "hadamard"

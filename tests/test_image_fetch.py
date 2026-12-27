@@ -21,6 +21,16 @@ from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
 from gptqmodel.utils import image as image_utils
 from gptqmodel.utils.image import ImageFetchError, fetch_image, load_image_from_url
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 def _png_bytes(size=(8, 8)) -> bytes:
@@ -198,13 +208,15 @@ def test_load_image_from_url_uses_bounded_timeout(image_server, monkeypatch):
     assert observed["kwargs"]["timeout"] is not None
 
     # Check the network side of the subprocess boundary independently too.
-    original_get = image_utils.requests.get
+    import requests
+
+    original_get = requests.get
 
     def spy_get(url, **kwargs):
         observed["request"] = kwargs
         return original_get(url, **kwargs)
 
-    monkeypatch.setattr(image_utils.requests, "get", spy_get)
+    monkeypatch.setattr(requests, "get", spy_get)
     image_utils._download_image_bytes_in_worker(
         f"{base}/ok", timeout=(1.0, 2.0), max_bytes=1024,
         deadline=time.monotonic() + 10, total_timeout=10,
@@ -259,10 +271,16 @@ def test_permanent_request_errors_are_not_retried(monkeypatch):
     assert len(calls) == 1
 
 
-def test_invalid_env_limit_warns_and_falls_back(monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_BYTES", "abc")
-    with pytest.warns(RuntimeWarning):
-        assert image_utils._resolve_max_bytes(None) == image_utils.DEFAULT_IMAGE_FETCH_MAX_BYTES
+def test_image_fetch_limits_come_from_kernel_config():
+    configure_kernel(KernelConfig(image_fetch_max_bytes=16, image_fetch_max_pixels=10))
+    assert image_utils._resolve_max_bytes(None) == 16
+    assert image_utils._resolve_max_bytes(32) == 32
+    assert image_utils._resolve_max_pixels(None) == 10
+    assert image_utils._resolve_max_pixels(20) == 20
+    with pytest.raises(ValueError):
+        KernelConfig(image_fetch_max_bytes=0)
+    with pytest.raises(ValueError):
+        KernelConfig(image_fetch_max_pixels=0)
 
 
 def test_client_error_is_not_retried(image_server):
@@ -346,7 +364,8 @@ def test_header_drip_is_bounded_by_total_timeout(image_server):
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(
             f"{base}/header-drip",
-            timeout=(0.1, 0.1),
+            # Exercise the total deadline even when the worker starts quickly.
+            timeout=(1.0, 1.0),
             total_timeout=0.2,
             attempts=1, allow_private_addresses=True,
         )
@@ -417,13 +436,13 @@ def test_fetch_worker_is_reaped_on_caller_interrupt(image_server, monkeypatch):
 
 def test_decode_time_is_bounded_by_total_timeout(image_server, monkeypatch):
     base, _ = image_server
-    original_open = image_utils.Image.open
+    original_open = Image.open
 
     def slow_open(*args, **kwargs):
         time.sleep(0.4)
         return original_open(*args, **kwargs)
 
-    monkeypatch.setattr(image_utils.Image, "open", slow_open)
+    monkeypatch.setattr(Image, "open", slow_open)
     started = time.monotonic()
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(f"{base}/ok", total_timeout=0.2, attempts=1, allow_private_addresses=True)
@@ -438,17 +457,17 @@ def test_pixel_bomb_is_rejected_before_decode(image_server):
     assert "pixel limit" in str(excinfo.value)
 
 
-def test_max_pixels_env_override(image_server, monkeypatch):
+def test_max_pixels_config_override(image_server):
     base, _ = image_server
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_PIXELS", "10")
+    configure_kernel(KernelConfig(image_fetch_max_pixels=10))
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(f"{base}/ok", allow_private_addresses=True)
     assert "pixel limit" in str(excinfo.value)
 
 
-def test_max_bytes_env_override(image_server, monkeypatch):
+def test_max_bytes_config_override(image_server):
     base, _ = image_server
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_BYTES", "16")
+    configure_kernel(KernelConfig(image_fetch_max_bytes=16))
     with pytest.raises(ImageFetchError):
         load_image_from_url(f"{base}/ok", allow_private_addresses=True)
 
@@ -575,8 +594,8 @@ def test_redirect_chain_respects_the_redirect_limit(image_server):
         )
 
 
-def test_local_image_paths_apply_the_pixel_limit(tmp_path, monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_PIXELS", "100")
+def test_local_image_paths_apply_the_pixel_limit(tmp_path):
+    configure_kernel(KernelConfig(image_fetch_max_pixels=100))
     path = tmp_path / "large.png"
     Image.new("L", (100, 100), 0).save(path)
 
@@ -584,3 +603,25 @@ def test_local_image_paths_apply_the_pixel_limit(tmp_path, monkeypatch):
         fetch_image({"image": str(path)})
     with pytest.raises(ImageFetchError, match="pixel limit"):
         fetch_image({"image": f"file://{path}"})
+
+
+def test_remote_media_install_hint_without_requests(tmp_path, monkeypatch):
+    # The fetch worker starts a fresh interpreter and honors PYTHONPATH.
+    (tmp_path / "requests.py").write_text(
+        "raise ModuleNotFoundError('No module named requests', name='requests')"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    local_image = tmp_path / "local.png"
+    local_image.write_bytes(PNG)
+    assert fetch_image({"image": str(local_image)}).size == (8, 8)
+    with pytest.raises(ImageFetchError, match=r"pip install 'gptqmodel\[media\]'") as error:
+        load_image_from_url("https://example.invalid/calibration.png", attempts=3)
+    assert "attempt(s)" not in error.value.reason
+
+
+
+def test_raw_download_worker_without_pillow(image_server, tmp_path, monkeypatch):
+    (tmp_path / "PIL.py").write_text("raise AssertionError('raw download imported Pillow')")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    base, _ = image_server
+    assert image_utils.load_bytes_from_url(f"{base}/ok", allow_private_addresses=True) == PNG

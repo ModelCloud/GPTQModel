@@ -1,0 +1,14 @@
+{
+  "bart": "BartForCausalLM",
+  "bigbird_pegasus": "BigBirdPegasusForCausalLM",
+  "blenderbot": "BlenderbotForCausalLM",
+  "blenderbot-small": "BlenderbotSmallForCausalLM",
+  "marian": "MarianForCausalLM",
+  "mbart": "MBartForCausalLM",
+  "mvp": "MvpForCausalLM",
+  "pegasus": "PegasusForCausalLM",
+  "plbart": "PLBartForCausalLM",
+  "prophetnet": "ProphetNetForCausalLM",
+  "trocr": "TrOCRForCausalLM",
+  "whisper": "WhisperForCausalLM"
+}

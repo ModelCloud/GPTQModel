@@ -31,8 +31,8 @@ def test_mimo_layer_replay_matches_native_forward(tmp_path, first_sliding, mask_
         mask = None
     elif mask_kind == "mapping":
         modeling = import_module(type(model).__module__)
-        mask_kwargs = {"config": model.config, "input_embeds": model.model.embed_tokens(ids), "attention_mask": mask,
-                       "cache_position": torch.arange(16), "past_key_values": None, "position_ids": positions}
+        mask_kwargs = {"config": model.config, "inputs_embeds": model.model.token_embedding(ids), "attention_mask": mask,
+                       "cache": None, "position_ids": positions}
         mask = {"full_attention": modeling.create_causal_mask(**mask_kwargs),
                 "sliding_window_attention": modeling.create_sliding_window_causal_mask(**mask_kwargs)}
     captured = {}
@@ -51,11 +51,12 @@ def test_mimo_layer_replay_matches_native_forward(tmp_path, first_sliding, mask_
 
     handles = [layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)]
     handles.extend(layer.register_forward_hook(capture_output) for layer in layers)
+    example = {"input_ids": ids, "attention_mask": mask, "position_ids": positions}
+    # The capture stage brackets every forward with begin/end, which expose the raw example.
+    instance.begin_input_capture_example(example, torch.device("cpu"))
     with torch.inference_mode():
-        instance.run_input_capture(
-            {"input_ids": ids, "attention_mask": mask, "position_ids": positions},
-            use_cache=False, data_device=torch.device("cpu"),
-        )
+        instance.run_input_capture(example, use_cache=False, data_device=torch.device("cpu"))
+    instance.end_input_capture_example()
     for handle in handles:
         handle.remove()
 

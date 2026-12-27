@@ -1,0 +1,65 @@
+--- a/glm4_moe_lite/configuration_glm4_moe_lite.py
++++ b/glm4_moe_lite/configuration_glm4_moe_lite.py
+@@ -16,15 +16,18 @@
+ 
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from gptqmodel_torch.mla_config import LatentProjectionConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
+ 
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-4.5")
+ @strict
+-class Glm4MoeLiteConfig(ConfigBase):
++class Glm4MoeLiteConfig(GroupedConfigMixin, ModelingConfig):
+     r"""
+     n_group (`int`, *optional*, defaults to 1):
+         Number of groups for routed experts.
+@@ -45,24 +48,26 @@
+     >>> configuration = model.config
+     ```"""
+ 
++    config_groups = {"latent_projection": LatentProjectionConfig}
++    LatentProjectionConfig = LatentProjectionConfig
+     model_type = "glm4_moe_lite"
+     base_model_tp_plan = {
+         "layers.*.self_attn.q_b_proj": "colwise",
+         "layers.*.self_attn.kv_a_proj_with_mqa": "mla_kv_a_proj",
+         "layers.*.self_attn.kv_b_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+     base_model_ep_plan = {
+         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
+         "layers.*.mlp.experts": "ep_dispatch_experts",
+     }
+ 
+@@ -71,6 +76,7 @@
+         "head_dim": "qk_rope_head_dim",
+     }
+ 
++    mlp_bias: bool | None = False
+     vocab_size: int = 154880
+     hidden_size: int = 2048
+     intermediate_size: int = 10240

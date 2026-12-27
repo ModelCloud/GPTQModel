@@ -100,6 +100,22 @@ class ModuleConstructorConfig:
         return kwargs
 
 
+def _normalize_paro_krot(value: Any) -> int:
+    """Return a positive `krot`, the way `ParoConfig.__post_init__` validates it."""
+
+    if isinstance(value, bool):
+        raise ValueError(f"Paro: `krot` must be a positive integer, got {value!r}.")
+    try:
+        krot = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"Paro: `krot` must be a positive integer, got {value!r}.") from None
+    if isinstance(value, float) and value != krot:
+        raise ValueError(f"Paro: `krot` must be a positive integer, got {value!r}.")
+    if krot <= 0:
+        raise ValueError(f"Paro: `krot` must be a positive integer, got {value!r}.")
+    return krot
+
+
 def resolve_module_constructor_config(
     *,
     bits,
@@ -223,8 +239,19 @@ def resolve_module_constructor_config(
             else:
                 raw_format = base_format
             _, _, tmp_bits = _normalize_gguf_config(raw_bits, raw_format)
+        elif format == FORMAT.PARO:
+            # `krot` sizes the Givens rotation buffers: `pairs` is
+            # (krot, in_features) and `theta` is (krot, in_features // 2). The
+            # processor copies the optimizer's buffers into the packed layer,
+            # so a per-module value that never reached the constructor was
+            # silently broadcast across every stage (#5659).
+            if "krot" in overrides:
+                options["krot"] = _normalize_paro_krot(overrides["krot"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
-            for key in ("had_block", "activation_precision", "pre_mode", "pre_alpha", "rotation"):
+            for key in (
+                "had_block", "activation_precision", "pre_mode", "pre_alpha",
+                "rotation", "rounding",
+            ):
                 if key in overrides:
                     options[key] = overrides[key]
 
@@ -260,7 +287,7 @@ def module_constructor_config(
     kind: Optional[str] = None
     quant_type = getattr(module, "QUANT_TYPE", None)
 
-    if quant_type == "awq_paroquant":
+    if quant_type == "awq_paro":
         kind = "paro"
         options = {
             key: getattr(module, key)
@@ -290,6 +317,23 @@ def module_constructor_config(
             "block_size": module.bnb_block_size,
             "compress_statistics": module.bnb_compress_statistics,
         }
+    elif quant_type == "sinq":
+        options = {
+            "codebook": getattr(module, "codebook", "uniform"),
+            "tiling_mode": getattr(module, "tiling_mode", "1d"),
+        }
+    elif quant_type == "cptc":
+        # CPTC's trellis depth, table width, block size and YAQA transform
+        # define the packed shapes; the checkpoint must carry them so a
+        # restore does not silently rebuild the default layout.
+        options = {
+            "trellis_depth": module.spec.trellis_depth,
+            "table_q": module.spec.table_q,
+            "codebook_format": module.codebook_format,
+            "block_size": module.spec.block_size,
+            "yaqa": bool(module.yaqa),
+            "yaqa_seed": int(module.yaqa_seed),
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":
@@ -302,6 +346,8 @@ def module_constructor_config(
                 "activation_precision",
                 "pre_mode",
                 "pre_alpha",
+                "rotation",
+                "rounding",
             )
         }
 

@@ -14,19 +14,26 @@ building real models.
 from __future__ import annotations
 
 import json
+import sysconfig
 import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
-import transformers
 
+from gptqmodel import BACKEND, GPTQModel, _model_global_state
 from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.quantization import RTNConfig
 from gptqmodel.utils import model_dequant
 from gptqmodel.utils import tt_blockfloat_quant as tt_module
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 class _Stop(Exception):
@@ -82,7 +89,7 @@ def test_save_shell_build_enters_model_load_lock(tmp_path, monkeypatch):
     observed = []
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             observed.append(lock.held())
             raise _Stop
 
@@ -90,7 +97,7 @@ def test_save_shell_build_enters_model_load_lock(tmp_path, monkeypatch):
 
     with pytest.raises(_Stop):
         BaseQModel.get_model_with_quantize(
-            owner, qcfg=None, model_id_or_path=str(checkpoint)
+            owner, qcfg=None, src=str(checkpoint)
         )
 
     assert lock.enter_count == 1
@@ -101,29 +108,25 @@ def test_dequant_from_config_enters_model_load_lock(monkeypatch):
     lock = _TrackingLock()
     monkeypatch.setattr(loader_module, "_MODEL_LOAD_LOCK", lock)
     monkeypatch.setattr(
-        "gptqmodel.utils.hf.normalize_hf_config_compat",
-        lambda *_args, **_kwargs: None,
+        "gptqmodel.utils.hf.load_model_config",
+        lambda *_args, **_kwargs: SimpleNamespace(model_type="lock_fixture"),
     )
     observed = []
 
     class _Loader:
         __name__ = "FakeAutoModel"
 
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             observed.append(lock.held())
             return SimpleNamespace()
 
-    class _AutoConfig:
-        @classmethod
-        def from_pretrained(cls, *_args, **_kwargs):
-            return SimpleNamespace()
+    monkeypatch.setattr(
+        "gptqmodel.models.local.local_model_loader",
+        lambda model_type: _Loader() if model_type == "lock_fixture" else None,
+    )
 
     deps = {
-        "AutoConfig": _AutoConfig,
         "init_empty_weights": lambda **_kwargs: nullcontext(),
-        "AutoModelForCausalLM": _Loader(),
-        "AutoModelForSeq2SeqLM": None,
-        "AutoModel": None,
         "apply_quantization_config": lambda *_args, **_kwargs: None,
         "map_module_to_scheme": lambda _model: {},
     }
@@ -157,9 +160,9 @@ def test_tt_blockfloat_from_config_enters_model_load_lock(tmp_path, monkeypatch)
         observed.append(lock.held())
         raise _Stop
 
-    monkeypatch.setattr(
-        transformers.LlamaForCausalLM, "_from_config", classmethod(_fake_from_config)
-    )
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+
+    monkeypatch.setattr(LlamaForCausalLM, "build", classmethod(_fake_from_config))
 
     with pytest.raises(_Stop):
         tt_module.build_blockfloat_model(str(checkpoint), dtype=torch.float32)
@@ -178,7 +181,7 @@ def test_concurrent_from_config_cannot_change_default_dtype(tmp_path):
     builds = []
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             # Mimic transformers' local_torch_dtype: set the process-global
             # default dtype, construct, then restore it.
             builds.append(True)
@@ -195,7 +198,7 @@ def test_concurrent_from_config_cannot_change_default_dtype(tmp_path):
     def _save_side_shell():
         try:
             BaseQModel.get_model_with_quantize(
-                owner, qcfg=None, model_id_or_path=str(checkpoint)
+                owner, qcfg=None, src=str(checkpoint)
             )
         except _Stop:
             pass
@@ -231,3 +234,210 @@ def test_concurrent_from_config_cannot_change_default_dtype(tmp_path):
         f"a load observed a default dtype changed by the save-side from_config: {observed}"
     )
     assert torch.get_default_dtype() == original
+
+
+class _SignallingLock:
+    """Re-entrant lock that records when another thread has to wait for it.
+
+    The compiled-call side asks for ``reader()``; this stand-in grants it the
+    same exclusive lock so a test can still observe the wait. The real
+    ``_ModelGlobalStateLock`` grants shared readers.
+    """
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.waited = threading.Event()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if not self._lock.acquire(blocking=False):
+            self.waited.set()
+            return self._lock.acquire(blocking, timeout)
+        return True
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def reader(self):
+        return self
+
+    def holds_reader(self) -> bool:
+        return False
+
+    def __exit__(self, *_exc):
+        self.release()
+        return False
+
+
+def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
+    """Build a one-layer TorchLinear checkpoint so a real load can run."""
+
+    source = tmp_path / "tiny-dense"
+    checkpoint = tmp_path / "tiny-rtn"
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        tie_word_embeddings=False,
+    )
+    torch.manual_seed(0)
+    LlamaForCausalLM(config).half().eval().save(str(source))
+    # #6386 rejects a tokenizer that cannot encode ordinary text; an
+    # all-special `WordLevel` vocabulary is unusable.
+    write_tiny_tokenizer(source, vocab_size=config.vocab_size)
+
+    qcfg = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
+    model = GPTQModel.load(
+        str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH
+    )
+    model.quantize(backend=BACKEND.GPTQ_TORCH)
+    model.save(str(checkpoint))
+    return checkpoint
+
+
+@pytest.mark.skipif(
+    sysconfig.get_config_var("Py_GIL_DISABLED") != 1,
+    reason="the compile/load default-dtype race is qualified on free-threaded Python",
+)
+def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, monkeypatch):
+    """A first TorchLinear compile must not save/restore dtype across a load (#5127).
+
+    The load thread is held inside transformers' bf16 window while holding
+    ``_MODEL_LOAD_LOCK``. The forward thread then triggers dynamo's lazy first
+    trace, whose ``preserve_global_state`` saves bf16. If that trace is not
+    serialized with the load, it restores bf16 *after* the load restored fp32,
+    leaving the process default dtype wrong. The barriers make the interleaving
+    deterministic instead of relying on the race window.
+    """
+
+    dynamo = pytest.importorskip("torch._dynamo")
+    checkpoint = _write_tiny_rtn_checkpoint(tmp_path)
+    warm = GPTQModel.load(
+        str(checkpoint),
+        device="cpu",
+        dtype=torch.bfloat16,
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    compiled_modules = []
+    for module in warm.model.modules():
+        if not isinstance(module, TorchLinear):
+            continue
+        # Eager backend keeps the trace fast; dynamo still saves/restores the
+        # process-global default dtype around it.
+        module.optimized = False
+        module.optimize(backend="eager")
+        compiled = getattr(module.dequantize_weight, "_compiled", None)
+        if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
+            pytest.skip("torch.compile is unavailable on this interpreter/torch build")
+        compiled_modules.append(module)
+    assert compiled_modules, "the checkpoint has no TorchLinear modules"
+    dynamo.reset()
+
+    original_dtype = torch.float32
+    torch.set_default_dtype(original_dtype)
+
+    lock = _SignallingLock()
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
+
+    load_bf16 = threading.Event()
+    compile_restore = threading.Event()
+    release_load = threading.Event()
+    release_compile = threading.Event()
+    load_done = threading.Event()
+    load_ident = {}
+    forward_ident = {}
+    load_errors = []
+    forward_errors = []
+
+    real_set_default_dtype = torch.set_default_dtype
+
+    def guarded_set_default_dtype(dtype):
+        real_set_default_dtype(dtype)
+        ident = threading.get_ident()
+        if (
+            ident == load_ident.get("id")
+            and dtype == torch.bfloat16
+            and not load_bf16.is_set()
+        ):
+            # Hold the load inside transformers' bf16 window while it owns
+            # the model-load lock.
+            load_bf16.set()
+            release_load.wait(timeout=60)
+        elif (
+            ident == forward_ident.get("id")
+            and dtype == torch.bfloat16
+            and load_bf16.is_set()
+            and not load_done.is_set()
+        ):
+            # Dynamo is about to restore the dtype it captured before tracing.
+            compile_restore.set()
+            release_compile.wait(timeout=60)
+
+    monkeypatch.setattr(torch, "set_default_dtype", guarded_set_default_dtype)
+
+    def _load():
+        load_ident["id"] = threading.get_ident()
+        try:
+            GPTQModel.load(
+                str(checkpoint),
+                device="cpu",
+                dtype=torch.bfloat16,
+                backend=BACKEND.GPTQ_TORCH,
+            )
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            load_errors.append(exc)
+        finally:
+            load_done.set()
+
+    ids = torch.tensor([[1, 2, 3, 4]])
+
+    def _first_forward():
+        forward_ident["id"] = threading.get_ident()
+        try:
+            with torch.inference_mode():
+                warm.model(ids)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            forward_errors.append(exc)
+
+    load_thread = threading.Thread(target=_load, daemon=True)
+    load_thread.start()
+    assert load_bf16.wait(timeout=60), "the load never entered its bf16 window"
+
+    forward_thread = threading.Thread(target=_first_forward, daemon=True)
+    forward_thread.start()
+
+    # Pre-fix the compile reaches its dtype restore while the load is still
+    # blocked; post-fix it waits for the load lock and signals ``waited``.
+    saw_restore = False
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if compile_restore.wait(timeout=0.05):
+            saw_restore = True
+            break
+        if lock.waited.wait(timeout=0.05):
+            break
+
+    release_load.set()
+    load_thread.join(timeout=60)
+    assert not load_thread.is_alive(), "the load thread did not finish"
+    if saw_restore:
+        release_compile.set()
+    forward_thread.join(timeout=60)
+    assert not forward_thread.is_alive(), "the forward thread did not finish"
+
+    assert torch.get_default_dtype() == original_dtype, (
+        "a concurrent first compile restored its bf16 snapshot after the load "
+        f"restored fp32: {torch.get_default_dtype()}"
+    )
+    assert not load_errors, f"concurrent load failed: {load_errors!r}"
+    assert not forward_errors, f"concurrent first forward failed: {forward_errors!r}"

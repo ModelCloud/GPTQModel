@@ -4,13 +4,22 @@
 
 from __future__ import annotations
 
+import math
 import warnings
+from contextlib import nullcontext
 
 import torch
+
+from gptqmodel_torch.mx import nearest_e2m1 as _e2m1_nearest_values
 
 
 FP8_E4M3_MAX = 448.0
 FP4_E2M1_MAX = 6.0
+# The least positive FP32 subnormal, `torch.finfo(torch.float32).smallest_normal
+# * 2**-23`. A positive activation maximum can be small enough that the
+# `amax / (448 * E2M1 maximum)` global-scale quotient rounds to zero even
+# though the E4M3 local scale and E2M1 code can still carry the block (#5652).
+FP32_MIN_SUBNORMAL = 2.0**-149
 NVFP4_E4M3_SEARCH_RADIUS = 8
 NVFP4_RECIPES = {
     "nvidia", "nvidia_headroom", "four_six", "least_squares", "least_squares_headroom", "least_squares_grid"
@@ -53,6 +62,9 @@ class NVFP4ActivationHeadroom:
     The histogram records one maximum per 16-value input block.  It is small
     and fixed size regardless of calibration token count, so collecting the
     scale does not retain activation tensors or weaken the memory guard.
+    Blocks outside the histogram domain keep their exact count, minimum, and
+    maximum, so a percentile that resolves into an edge bin still reports a
+    real tail magnitude instead of that bin's midpoint.
     """
 
     _FP8_NORMAL_DYNAMIC_RANGE = 28672.0
@@ -76,6 +88,12 @@ class NVFP4ActivationHeadroom:
         self.log2_max = float(log2_max)
         self.hist: torch.Tensor | None = None
         self.running_max: torch.Tensor | None = None
+        self.running_min: torch.Tensor | None = None
+        # Exact count/min/max of the blocks outside the histogram domain,
+        # ordered underflow then overflow.
+        self.tail_count: torch.Tensor | None = None
+        self.tail_min: torch.Tensor | None = None
+        self.tail_max: torch.Tensor | None = None
 
     def _bin_index(self, values: torch.Tensor) -> torch.Tensor:
         fraction = (values - self.log2_min) / (self.log2_max - self.log2_min)
@@ -97,37 +115,90 @@ class NVFP4ActivationHeadroom:
         nonzero = block_amax[block_amax > 0]
         if nonzero.numel() == 0:
             return
+        current_min = nonzero.min()
+        self.running_min = current_min if self.running_min is None else torch.minimum(
+            self.running_min.to(current_min.device), current_min
+        )
+        log2_values = torch.log2(nonzero)
+        underflow = log2_values < self.log2_min
+        overflow = log2_values >= self.log2_max
         counts = torch.bincount(
-            self._bin_index(torch.log2(nonzero)), minlength=self.num_bins
+            self._bin_index(log2_values[~(underflow | overflow)]), minlength=self.num_bins
         )
         if self.hist is None:
             self.hist = torch.zeros(
                 self.num_bins, dtype=torch.int64, device=block_amax.device
             )
+            # The edge bins would fold every out-of-domain block into one count
+            # whose midpoint is decades away from the data (#5651).
+            self.tail_count = torch.zeros(2, dtype=torch.int64, device=self.hist.device)
+            self.tail_min = torch.full(
+                (2,), float("inf"), dtype=torch.float32, device=self.hist.device
+            )
+            self.tail_max = torch.zeros(2, dtype=torch.float32, device=self.hist.device)
         self.hist += counts.to(self.hist.device)
+        for region, mask in ((0, underflow), (1, overflow)):
+            values = nonzero[mask].to(self.hist.device)
+            if values.numel():
+                self.tail_count[region] += values.numel()
+                self.tail_min[region] = torch.minimum(self.tail_min[region], values.min())
+                self.tail_max[region] = torch.maximum(self.tail_max[region], values.max())
+
+    def _tail_percentile(self, region: int, fraction: float) -> float:
+        """Interpolate a percentile inside the observed under/overflow range."""
+        lo = float(self.tail_min[region].item())
+        hi = float(self.tail_max[region].item())
+        if lo == hi or fraction <= 0.0:
+            return lo
+        if fraction >= 1.0:
+            return hi
+        return float(2.0 ** (math.log2(lo) + fraction * (math.log2(hi) - math.log2(lo))))
+
+    def _clamp_to_observed(self, value: float) -> float:
+        """A percentile estimate must stay inside the block magnitudes seen."""
+        if self.running_min is not None:
+            value = max(value, float(self.running_min.item()))
+        if self.running_max is not None:
+            value = min(value, float(self.running_max.item()))
+        return value
 
     def _percentile(self, percentile: float,
                     floor_value: float | None = None) -> float | None:
         if self.hist is None:
             return None
         counts = self.hist.clone()
+        under_count = int(self.tail_count[0].item())
+        over_count = int(self.tail_count[1].item())
         if floor_value is not None and floor_value > 0:
             floor = torch.tensor(
                 floor_value, device=counts.device, dtype=torch.float32
             )
             floor_bin = int(self._bin_index(torch.log2(floor)).item())
             counts[:floor_bin] = 0
-        total = counts.sum()
-        if int(total.item()) == 0:
+            if floor_bin > 0:
+                # The floor sits above the histogram's first edge, so every
+                # underflow block is below it.
+                under_count = 0
+        total = int(counts.sum().item()) + under_count + over_count
+        if total == 0:
             return None
-        target = percentile / 100.0 * total.float()
-        index = int(torch.searchsorted(counts.cumsum(0), target).clamp(
+        target = percentile / 100.0 * total
+        if under_count and target <= under_count:
+            return self._tail_percentile(0, target / under_count)
+        target -= under_count
+        cumulative = counts.cumsum(0)
+        in_range_total = int(cumulative[-1].item())
+        if over_count and target > in_range_total:
+            return self._tail_percentile(1, (target - in_range_total) / over_count)
+        index = int(torch.searchsorted(
+            cumulative, torch.tensor(target, dtype=torch.float32, device=counts.device)
+        ).clamp(
             0, self.num_bins - 1
         ).item())
         exponent = self.log2_min + (index + 0.5) / self.num_bins * (
             self.log2_max - self.log2_min
         )
-        return float(2.0 ** exponent)
+        return self._clamp_to_observed(2.0 ** exponent)
 
     @torch.no_grad()
     def compute_amax(self) -> torch.Tensor:
@@ -179,12 +250,26 @@ def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | 
                        recipe: str = "least_squares") -> torch.Tensor:
     """Return an FP32 global scale, optionally rounded on the source tensor grid.
 
-    Retain a positive FP32 scale when source-grid rounding would underflow it
-    to zero, as can happen for small but representable FP16 activations.
+    Retain a positive finite FP32 scale when source-grid rounding would
+    underflow it to zero or overflow it to infinity, as can happen for small
+    or large but representable activations.
+
+    The same underflow can happen before any grid rounding: a positive maximum
+    below `448 * E2M1 maximum * 2**-149` divides to zero in FP32, yet the block
+    is still encodable because the global scale may be a subnormal. Such a
+    quotient is floored at the least positive FP32 subnormal instead of
+    returning a zero scale that every consumer rejects (#5652). A zero maximum
+    keeps the existing `1.0` convention.
     """
     value = torch.as_tensor(amax, dtype=torch.float32)
     if not bool(torch.isfinite(value).all()) or bool((value < 0).any()):
         raise ValueError("NVFP4 activation maximum must be finite and nonnegative.")
+    return _nvfp4_global_scale_from_amax(value, grid_dtype=grid_dtype, recipe=recipe)
+
+
+def _nvfp4_global_scale_from_amax(value: torch.Tensor, *, grid_dtype: torch.dtype | None,
+                                 recipe: str) -> torch.Tensor:
+    """Compute the scale from a nonnegative FP32 activation maximum."""
     local_recipe = nvfp4_kernel_recipe(recipe)
     # NVIDIA's reference uses the complete E2M1 range. The optimized recipes
     # reserve E4M3 headroom for their additional M=4 candidate.
@@ -194,25 +279,21 @@ def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | 
         else 4.0
     )
     scale = torch.where(value > 0, value / (FP8_E4M3_MAX * denominator), torch.ones_like(value))
+    # `2**-140` is exact with global `2**-149`, E4M3 local `128` and E2M1 code
+    # `4`, so an underflowing quotient is a scale-representation limit, not a
+    # block-range limit. Keep the block encodable with the smallest positive
+    # scale instead of emitting zero.
+    scale = torch.where(
+        (value > 0) & (scale == 0),
+        torch.full_like(scale, FP32_MIN_SUBNORMAL),
+        scale,
+    )
     if grid_dtype is not None:
         if grid_dtype not in (torch.float16, torch.bfloat16, torch.float32):
             raise ValueError("NVFP4 global-scale grid must be FP16, BF16, or FP32.")
         rounded = scale.to(grid_dtype).float()
-        scale = torch.where(rounded > 0, rounded, scale)
+        scale = torch.where(torch.isfinite(rounded) & (rounded > 0), rounded, scale)
     return scale
-
-
-def _e2m1_nearest_values(x: torch.Tensor) -> torch.Tensor:
-    """E2M1 rounding to nearest, ties to even, with finite saturation."""
-    magnitude = x.abs().clamp(max=FP4_E2M1_MAX)
-    code = torch.zeros_like(magnitude, dtype=torch.uint8)
-    for boundary, code_value, ties_up in (
-        (0.25, 1, False), (0.75, 2, True), (1.25, 3, False),
-        (1.75, 4, True), (2.5, 5, False), (3.5, 6, True), (5.0, 7, False),
-    ):
-        code = torch.where(magnitude >= boundary if ties_up else magnitude > boundary, code_value, code)
-    values = torch.tensor((0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0), device=x.device)
-    return values[code.long()].copysign(x)
 
 
 def _nvfp4_mse_quantize_blocks(
@@ -228,9 +309,14 @@ def _nvfp4_mse_quantize_blocks(
     """
     recipe = nvfp4_kernel_recipe(recipe)
     block_amax = blocks.abs().amax(dim=-1, keepdim=True)
-    # Compare candidates in units of a per-block power of two.  Scaling by
-    # 2**-e is exact for finite values, so this keeps the ranking identical to
-    # the absolute SSE while preventing FP32 overflow for large activations.
+    # Compare candidates and solve the least-squares scale in units of a
+    # per-block power of two.  Scaling by 2**-e is exact for finite values, so
+    # this keeps both the ranking and the optimal scale identical to the
+    # absolute arithmetic while preventing FP32 overflow for large activations.
+    # The refinement must use the same coordinates as the error: its numerator
+    # grows with the activation magnitude and overflows for activations that are
+    # finite only because the global scale is large, which silently drops the
+    # otherwise representable E4M3 optimum.
     _, block_exponent = torch.frexp(block_amax)
     block_exponent = block_exponent.to(torch.int32)
     best_error = torch.full_like(block_amax, torch.inf)
@@ -238,11 +324,26 @@ def _nvfp4_mse_quantize_blocks(
     best_values = torch.zeros_like(blocks)
     seeds = []
 
+    def normalized(value: torch.Tensor) -> torch.Tensor:
+        # ``ldexp`` scales exactly, which ``2**-e`` cannot for subnormal blocks
+        # (the power itself can overflow), but it launches on the *current*
+        # device and faults when ``blocks`` lives on another GPU (#5263). Enter
+        # the tensors' device so the launch targets the right one.
+        with torch.cuda.device(blocks.device) if blocks.is_cuda else nullcontext():
+            return torch.ldexp(value, -block_exponent)
+
+    def normalized_global_scale() -> torch.Tensor:
+        # A scalar or single-element global scale broadcasts against the block
+        # shape in `evaluate`; materialize that broadcast here so the exact
+        # power-of-two scaling does not resize a 0-dim operand.
+        scale = torch.as_tensor(global_scale, device=blocks.device)
+        return normalized(torch.broadcast_tensors(scale, block_amax)[0])
+
     def evaluate(local: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         scale = local.float() * global_scale
         values = _e2m1_nearest_values(blocks / scale)
-        scaled_blocks = torch.ldexp(blocks, -block_exponent)
-        scaled_scale = torch.ldexp(scale, -block_exponent)
+        scaled_blocks = normalized(blocks)
+        scaled_scale = normalized(scale)
         reconstructed = values * scaled_scale
         # A zero code reconstructs to exactly zero; avoid 0 * inf when the
         # candidate scale itself overflows.
@@ -263,13 +364,24 @@ def _nvfp4_mse_quantize_blocks(
 
     def refine(values: torch.Tensor) -> torch.Tensor:
         denominator = values.square().sum(dim=-1, keepdim=True)
-        optimal = (blocks * values).sum(dim=-1, keepdim=True) / denominator.clamp_min(1.0)
-        inverse = optimal / global_scale
+        # The scalar least-squares optimum ``sum(x * c) / sum(c**2)`` is a
+        # value on the activation scale, so its FP32 numerator overflows for
+        # activations that stay finite only because the global scale absorbs
+        # their magnitude.  Solve in the same per-block power-of-two
+        # coordinates as the error and divide by the equally normalized global
+        # scale: the ratio is unchanged, and the division and the later E4M3
+        # rounding both happen at a safe magnitude.
+        optimal = (normalized(blocks) * values).sum(dim=-1, keepdim=True) / \
+            denominator.clamp_min(1.0)
+        inverse = optimal / normalized_global_scale()
         inverse = torch.where(
             denominator > 0,
             inverse.clamp(min=2.0**-9, max=FP8_E4M3_MAX),
             torch.ones_like(inverse),
         )
+        # ``0 / 0`` can only appear when the normalized global scale underflows
+        # to zero while the block contributes no signal; saturation there keeps
+        # the same E4M3 upper bound the absolute division clamped to.
         return inverse.to(torch.float8_e4m3fn)
 
     maxima = (FP4_E2M1_MAX,) if recipe == "nvidia" else (4.0, FP4_E2M1_MAX)

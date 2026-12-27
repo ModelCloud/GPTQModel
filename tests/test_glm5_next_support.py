@@ -11,28 +11,27 @@ from gptqmodel.models.definitions.glm5_next import (
     GLM5_NEXT_CAPTURE_INPUT_IDS,
     GLM5_NEXT_ROUTED_EXPERT_PATTERN,
     Glm5NextQModel,
-    _prune_glm5_next_replay_frontier,
 )
 
 
 def test_routed_expert_pattern_includes_target_and_checkpoint_mtp_only():
-    import re
+    import pcre
 
-    pattern = re.compile(GLM5_NEXT_ROUTED_EXPERT_PATTERN)
+    pattern = pcre.compile(GLM5_NEXT_ROUTED_EXPERT_PATTERN)
     assert pattern.fullmatch(
-        "model.language_model.layers.3.mlp.experts.0.gate_proj"
+        "model.language_model.layers.3.mlp.experts.0.gate"
     )
     assert pattern.fullmatch(
-        "model.language_model.layers.45.mlp.experts.287.down_proj"
+        "model.language_model.layers.45.mlp.experts.287.down"
     )
     assert not pattern.fullmatch(
-        "model.language_model.layers.2.mlp.experts.0.gate_proj"
+        "model.language_model.layers.2.mlp.experts.0.gate"
     )
     assert not pattern.fullmatch(
-        "model.language_model.layers.46.mlp.experts.0.gate_proj"
+        "model.language_model.layers.46.mlp.experts.0.gate"
     )
     assert not pattern.fullmatch(
-        "model.language_model.layers.3.mlp.shared_experts.gate_proj"
+        "model.language_model.layers.3.mlp.shared_experts.gate"
     )
 
 
@@ -59,24 +58,6 @@ def test_route_recovery_resolves_nested_mtp_as_conventional_replay():
         adapter.zero_route_recovery_block_identity(nn.Identity())
 
 
-def test_replay_frontier_prunes_only_older_exact_layer_directories(tmp_path):
-    old_complete = tmp_path / "layer-000003"
-    old_partial = tmp_path / ".layer-000004.partial"
-    current = tmp_path / "layer-000005"
-    future = tmp_path / "layer-000006"
-    unrelated = tmp_path / "layer-not-a-frontier"
-    for path in (old_complete, old_partial, current, future, unrelated):
-        path.mkdir()
-
-    _prune_glm5_next_replay_frontier(tmp_path, before_layer=5)
-
-    assert not old_complete.exists()
-    assert not old_partial.exists()
-    assert current.is_dir()
-    assert future.is_dir()
-    assert unrelated.is_dir()
-
-
 def test_capture_preserves_original_token_ids_for_mtp_replay():
     adapter = Glm5NextQModel.__new__(Glm5NextQModel)
     input_ids = torch.tensor([[11, 12, 13, 14]])
@@ -94,7 +75,7 @@ def test_capture_preserves_original_token_ids_for_mtp_replay():
 
     assert captured["ordinary"] is True
     assert torch.equal(captured[GLM5_NEXT_CAPTURE_INPUT_IDS], input_ids)
-    assert adapter._glm5_next_capture_input_ids is None
+    assert adapter._layer_type_replay_source is None
 
 
 def test_prepare_replay_exposes_shifted_tokens_only_to_mtp():

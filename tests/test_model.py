@@ -6,10 +6,9 @@
 import os
 import tempfile
 
-from datasets import load_dataset
-from transformers import AutoTokenizer
-
+from gptqmodel import Tokenizer
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache
 
 
@@ -31,7 +30,7 @@ from torch import nn
 from gptqmodel import GPTQModel, QuantizeConfig  # noqa: E402
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.models import loader
-from gptqmodel.models.auto import _hide_unsupported_quantization_config_for_eval, _is_supported_quantization_config
+from gptqmodel.models.auto import _is_supported_quantization_config
 from gptqmodel.models.definitions.phi4 import Phi4MMGPTQ
 
 
@@ -43,15 +42,19 @@ if str(REPO_ROOT) not in sys.path:
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from gptqmodel import CalibrationConfig
+from gptqmodel.quantization.awq.utils.packing_utils import AWQ_ORDER
 from gptqmodel.quantization.dtype import (
     available_float8_dtype_names,
     dequantize_f4_e2m1,
     dequantize_fp8,
 )
 from gptqmodel.utils.model_dequant import dequantize_model
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 try:
@@ -63,8 +66,13 @@ except Exception:
 pytestmark = [pytest.mark.model, pytest.mark.slow, pytest.mark.gpu]
 
 
-def pack_cols(values: torch.Tensor, bits: int = 4) -> torch.Tensor:
-    """Pack per-column low-bit values into int32 words."""
+def pack_cols(values: torch.Tensor, bits: int = 4, order=None) -> torch.Tensor:
+    """Pack per-column low-bit values into int32 words.
+
+    ``order`` permutes the codes inside each packed word. AWQ GEMM stores the
+    ``[0, 2, 4, 6, 1, 3, 5, 7]`` interleave (``AWQ_ORDER``); the natural order
+    is only correct for layouts that do not apply ``reverse_awq_order``.
+    """
 
     if values.dtype != torch.int32:
         values = values.to(torch.int32)
@@ -77,10 +85,11 @@ def pack_cols(values: torch.Tensor, bits: int = 4) -> torch.Tensor:
     packed_cols = cols // pack_factor
     packed = torch.zeros(rows, packed_cols, dtype=torch.int32)
     mask = (1 << bits) - 1
-    for col in range(cols):
-        group = col // pack_factor
-        shift = (col % pack_factor) * bits
-        packed[:, group] |= (values[:, col] & mask) << shift
+    for group in range(packed_cols):
+        base = group * pack_factor
+        for position in range(pack_factor):
+            source = base + (order[position] if order is not None else position)
+            packed[:, group] |= (values[:, source] & mask) << (position * bits)
     return packed
 
 
@@ -253,8 +262,8 @@ def test_dequantize_model_awq(tmp_path):
     scales = torch.rand(rows, cols, dtype=torch.float32) * 0.5 + 0.5
     bias = torch.randn(cols, dtype=torch.float32)
 
-    packed_weight = pack_cols(weight_values)
-    packed_zero = pack_cols(zero_values)
+    packed_weight = pack_cols(weight_values, order=AWQ_ORDER)
+    packed_zero = pack_cols(zero_values, order=AWQ_ORDER)
 
     shard_name = "awq.safetensors"
     save_file(
@@ -434,8 +443,11 @@ class DummyRequirePkgModel:
 
 
 def test_phi4_model_definition_requires_required_packages():
-    assert "backoff>=2.2.1" in Phi4MMGPTQ.require_pkgs
-    assert "optimum>=1.24.0" in Phi4MMGPTQ.require_pkgs
+    # `backoff`/`optimum` were requirements of the removed remote-code path,
+    # not of the package-owned native port (#6365). Requiring them here would
+    # reject a valid install, and the port's optional torchvision/scipy imports
+    # are already reported by LocalModelLoader with the matching extras hint.
+    assert Phi4MMGPTQ.require_pkgs == []
 
 
 def test_check_versions_passes_when_version_matches(monkeypatch):
@@ -477,7 +489,7 @@ class TestModelSave(unittest.TestCase):
     def setUpClass(cls):
         cls.pretrained_model_id = "/monster/data/model/Llama-3.2-1B-Instruct" # "meta-llama/Llama-3.2-1B-Instruct"
 
-        cls.tokenizer = AutoTokenizer.from_pretrained(cls.pretrained_model_id, use_fast=True)
+        cls.tokenizer = Tokenizer.load(src=cls.pretrained_model_id)
 
         traindata = load_dataset(path="/monster/data/model/dataset/nm-calibration", name="LLM", split="train")
         cls.calibration_dataset = traindata.select(range(1))
@@ -496,7 +508,7 @@ class TestModelSave(unittest.TestCase):
             self.pretrained_model_id,
             quantize_config=quantize_config,
         )
-        model.quantize(self.calibration_dataset, batch_size=1)
+        model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
         with tempfile.TemporaryDirectory() as tmp_dir_name:
             model.save(tmp_dir_name)
 
@@ -508,6 +520,8 @@ class TestModelSave(unittest.TestCase):
                 self.assertNotIn('model.rotary_emb.inv_freq', f.keys())
 
     def test_moe(self):
+        if not requires_nvidia_cuda():
+            self.skipTest("AUTO selects a portable kernel instead of Marlin on ROCm")
         quantize_config = QuantizeConfig(
             fallback=None,
         )
@@ -518,7 +532,7 @@ class TestModelSave(unittest.TestCase):
         )
 
         assert len(self.calibration_dataset) == 1
-        model.quantize(self.calibration_dataset, batch_size=1)
+        model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
 
         with tempfile.TemporaryDirectory() as tmp_dir_name:
             model.save(tmp_dir_name)
@@ -529,26 +543,29 @@ class TestModelSave(unittest.TestCase):
             new_model = GPTQModel.load(tmp_dir_name, device="cuda")
             print("new_model", new_model)
 
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].gate_proj, MarlinLinear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].up_proj, MarlinLinear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].down_proj, MarlinLinear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].gate, MarlinLinear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].up, MarlinLinear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].down, MarlinLinear)
 
             # No calibration data was routed to these MoE expert modules.
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].gate_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].up_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].down_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].gate_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].up_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].down_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].gate_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].up_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].down_proj, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].gate, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].up, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].down, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].gate, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].up, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].down, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].gate, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].up, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].down, nn.Linear)
 
 
 
 ############ test_module_looper_callback.py ############
 
 class DummyQModel:
+    dynamic_expert_index = None
+    quant_region_timer = None
+
     def __init__(self):
         self.support_batch_quantize = False
         self.quantize_config = types.SimpleNamespace(device=None, moe_routing_bypass=lambda: None)
@@ -559,7 +576,7 @@ def make_looper(layer_callback=None):
     model = DummyQModel()
     if layer_callback is not None:
         model.layer_callback = layer_callback
-    processors = [types.SimpleNamespace()]
+    processors = [ProcessorDouble()]
     return ModuleLooper(model=model, processors=processors)
 
 
@@ -668,38 +685,6 @@ def test_emit_layer_complete_stops_cleanly_on_stop_main_loop(monkeypatch):
     assert looper._check_loop_stop() is True
 
 
-def test_hide_unsupported_quantization_config_for_eval_temporarily_clears_gguf_bits():
-    quantization_config = {
-        "quant_method": "gguf",
-        "format": "gguf",
-        "bits": "q4_k_m",
-    }
-    model = types.SimpleNamespace(
-        config=types.SimpleNamespace(quantization_config=dict(quantization_config))
-    )
-
-    with _hide_unsupported_quantization_config_for_eval(model):
-        assert model.config.quantization_config is None
-
-    assert model.config.quantization_config == quantization_config
-
-
-def test_hide_unsupported_quantization_config_for_eval_leaves_supported_gptq_alone():
-    quantization_config = {
-        "quant_method": "gptq",
-        "bits": 4,
-        "group_size": 128,
-    }
-    model = types.SimpleNamespace(
-        config=types.SimpleNamespace(quantization_config=dict(quantization_config))
-    )
-
-    with _hide_unsupported_quantization_config_for_eval(model):
-        assert model.config.quantization_config == quantization_config
-
-    assert model.config.quantization_config == quantization_config
-
-
 def test_is_supported_quantization_config_rejects_input_activation_quantization():
     config = types.SimpleNamespace(
         quantization_config={
@@ -725,5 +710,7 @@ def test_is_supported_quantization_config_rejects_kv_cache_quantization():
         }
     )
 
-    with pytest.raises(ValueError, match="activation quantized models"):
+    # KV-cache quantization is not activation quantization; the message has to
+    # say which one the checkpoint asked for.
+    with pytest.raises(ValueError, match="quantize the KV cache"):
         _is_supported_quantization_config(config)

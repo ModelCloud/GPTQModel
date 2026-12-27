@@ -9,7 +9,8 @@ that requirement is checked before any worker or model is started.  A worker
 is run in a fresh process per cell so an OOM or a broken model cannot
 contaminate another cell.  This file deliberately does not import or patch a
 Qwen model definition; it uses the public GPT-QModel load/quantize API and
-the model's native processor.
+the model's native processor. The dense reference cell loads its model and
+processor through Transformers.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Sequence
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -719,8 +721,9 @@ def _run_model_cell(
     if inference_multimodal:
         _validate_runtime_images(images)
     import torch
-    from gptqmodel import GPTQModel
-    from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+
+    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
     cell = str(config["cell"])
     calibration_multimodal = config["calibration_modality"] == "multimodal"
@@ -733,19 +736,17 @@ def _run_model_cell(
         kwargs["revision"] = config["revision"]
     qcfg = None
     if config["method"]:
-        method = METHOD.GPTQ if config["method"] == "gptq" else METHOD.AWQ
-        qcfg = QuantizeConfig(
-            method=method,
-            format=FORMAT.GPTQ if method == METHOD.GPTQ else FORMAT.GEMM,
+        config_cls = GPTQConfig if config["method"] == "gptq" else AWQConfig
+        qcfg = config_cls(
             bits=config["quant"]["bits"],
             group_size=config["quant"]["group_size"],
             sym=config["quant"]["sym"],
             **config["quant"].get("params", {}),
         )
     if qcfg is not None and config["debug"].get("max_quant_layers") is not None:
-        from transformers import AutoConfig
+        from gptqmodel.utils.hf import load_model_config
 
-        native_config = AutoConfig.from_pretrained(
+        native_config = load_model_config(
             config["model_path"],
             revision=config.get("revision"),
             trust_remote_code=bool(config.get("trust_remote_code")),
@@ -817,9 +818,11 @@ def _run_model_cell(
         quantization_start = time.perf_counter()
         try:
             model.quantize(
-                calibration,
-                calibration_concat_size=config["quant"].get("calibration_concat_size"),
-                batch_size=config["quant"].get("batch_size", 1),
+                CalibrationConfig(
+                    dataset=calibration,
+                    concat_size=config["quant"].get("calibration_concat_size"),
+                    batch_size=config["quant"].get("batch_size", 1),
+                ),
             )
         except StopMainLoop as exc:
             raise RuntimeError(

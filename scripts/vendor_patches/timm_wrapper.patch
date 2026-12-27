@@ -1,0 +1,63 @@
+--- a/timm_wrapper/configuration_timm_wrapper.py
++++ b/timm_wrapper/configuration_timm_wrapper.py
+@@ -20,17 +20,16 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase
+-from ...runtime import auto_docstring, is_timm_available, requires_backends
++from ...runtime import auto_docstring
+ 
++from gptqmodel.utils.dependency import require_timm_version
+ 
+-if is_timm_available():
+-    from timm.data import ImageNetInfo, infer_imagenet_subset
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="resnet50")
+ @strict
+-class TimmWrapperConfig(ConfigBase):
++class TimmWrapperConfig(ModelingConfig):
+     r"""
+     architecture (`str`, *optional*, defaults to `"resnet50"`):
+         The timm architecture to load.
+@@ -69,7 +68,9 @@
+ 
+         # if no labels added to config, use imagenet labeller in timm
+         if label_names is None and not is_custom_model:
+-            requires_backends(cls, ["timm"])
++            require_timm_version()
++            from timm.data import ImageNetInfo, infer_imagenet_subset
++
+             imagenet_subset = infer_imagenet_subset(config_dict)
+             if imagenet_subset:
+                 dataset_info = ImageNetInfo(imagenet_subset)
+--- a/timm_wrapper/image_processing_timm_wrapper.py
++++ b/timm_wrapper/image_processing_timm_wrapper.py
+@@ -22,7 +22,8 @@
+ from ...runtime import BaseImageProcessor, BatchFeature
+ from ...runtime import to_pil_image
+ from ...runtime import ImageInput, make_flat_list_of_images
+-from ...runtime import TensorType, logging
++from ...runtime import logging
++from ...runtime import TensorType
+ from ...runtime import is_timm_available, is_torch_available, requires
+ 
+ 
+@@ -127,12 +128,12 @@
+ 
+         return BatchFeature({"pixel_values": images}, tensor_type=return_tensors)
+ 
+-    def save_pretrained(self, *args, **kwargs):
++    def save(self, *args, **kwargs):
+         # disable it to make checkpoint the same as in `timm` library.
+         logger.warning_once(
+-            "The `save_pretrained` method is disabled for TimmWrapperImageProcessor. "
++            "The `save` method is disabled for TimmWrapperImageProcessor. "
+             "The image processor configuration is saved directly in `config.json` when "
+-            "`save_pretrained` is called for saving the model."
++            "`save` is called for saving the model."
+         )
+ 
+ 

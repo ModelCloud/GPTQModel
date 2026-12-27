@@ -1,0 +1,93 @@
+--- a/zamba2/configuration_zamba2.py
++++ b/zamba2/configuration_zamba2.py
+@@ -1,4 +1,5 @@
+ # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
++# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
+ # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+ # Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
+ #
+@@ -17,15 +18,20 @@
+ 
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import remap_legacy_layer_types
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase, remap_legacy_layer_types
++from gptqmodel_torch.ssd_config import Zamba2MixerConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..decoder_geometry import DecoderGeometryOverrides
+ 
+ 
+ @auto_docstring(checkpoint="Zyphra/Zamba2-2.7B")
+ @strict
+-class Zamba2Config(ConfigBase):
++class Zamba2Config(GroupedConfigMixin, DecoderGeometryOverrides, ModelingConfig):
+     r"""
+     mamba_ngroups (`int`, *optional*, defaults to 1):
+         Number of groups for the evolution matrices of mamba 2.
+@@ -49,11 +55,11 @@
+         Rank of the adapter in the shared MLP and shared attention layers.
+     use_mem_rope (`bool`, *optional*, defaults to `False`):
+         If True, includes RoPE in the shared attention layers.
+-    num_logits_to_keep (`int` or `None`, *optional*, defaults to 1):
++    logits_to_keep (`int` or `None`, *optional*, defaults to 1):
+         Number of prompt logits to calculate during generation. If `None`, all logits will be calculated. If an
+-        integer value, only last `num_logits_to_keep` logits will be calculated. Default is 1 because only the
++        integer value, only last `logits_to_keep` logits will be calculated. Default is 1 because only the
+         logits of the last prompt token are needed for generation. For long sequences, the logits for the entire
+-        sequence may use a lot of memory so, setting `num_logits_to_keep=1` will reduce memory footprint
++        sequence may use a lot of memory so, setting `logits_to_keep=1` will reduce memory footprint
+         significantly.
+     use_long_context (`bool`, *optional*, defaults to `False`):
+         Activates the context-extended version of Zamba by modifying RoPE.
+@@ -69,6 +75,9 @@
+     >>> configuration = model.config
+     ```"""
+ 
++    MixerConfig = Zamba2MixerConfig
++    config_groups = {"mixer": MixerConfig}
++
+     model_type = "zamba2"
+     attribute_map = {"layer_types": "layers_block_type", "head_dim": "attention_head_dim"}
+ 
+@@ -79,7 +88,11 @@
+     layers_block_type: list[str] | None = None
+     mamba_d_state: int = 64
+     mamba_d_conv: int = 4
++    geometry_fields = ("hidden_size", "mamba_expand", "mamba_inner_size", "n_mamba_heads")
++
+     mamba_expand: int = 2
++    mamba_inner_size: int | None = None
++    hidden_mamba_act: str = "silu"
+     mamba_ngroups: int = 1
+     time_step_min: float = 0.001
+     time_step_max: float = 0.1
+@@ -103,7 +116,7 @@
+     initializer_range: float = 0.02
+     rms_norm_eps: float = 1e-5
+     use_cache: bool = True
+-    num_logits_to_keep: int = 1
++    logits_to_keep: int = 1
+     pad_token_id: int | None = 0
+     bos_token_id: int | None = 1
+     eos_token_id: int | list[int] | None = 2
+@@ -111,9 +124,14 @@
+     tie_word_embeddings: bool = True
+ 
+     def __post_init__(self, **kwargs):
++        # Released config.json files spell this field the pre-5.23 way; convert it once at parse time.
++        if "num_logits_to_keep" in kwargs:
++            self.logits_to_keep = kwargs.pop("num_logits_to_keep")
+         self.intermediate_size = self.intermediate_size or 4 * self.hidden_size
+         self.attention_hidden_size = 2 * self.hidden_size
+         self.attention_head_dim = 2 * self.hidden_size // self.num_attention_heads
++        if self.mamba_inner_size is None:
++            self.mamba_inner_size = self.mamba_expand * self.hidden_size
+         self.mamba_headdim = int(self.mamba_expand * self.hidden_size) // self.n_mamba_heads
+         if self.use_long_context:
+             self.max_position_embeddings = 16384

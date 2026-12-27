@@ -30,16 +30,18 @@ int allspark_hip_pick_splitk(int M, int N, int N32, int K, int sm_count);
 void allspark_hip_launch(const void* A, const void* Bq, const void* Bs,
                          const void* Bz, void* C, void* ws, int M, int N,
                          int N32, int K, int splitk, int dtype, int out_fp32,
-                         const void* bias, int bias32, void* stream,
+                         const void* bias, int bias32, int group_size,
+                         void* stream,
                          uint32_t* ran);
 
 void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
                                 void* Bq_out, void* Bs_out, void* Bz_out, int K,
-                                int N, int N32, int dtype, void* stream);
+                                int N, int N32, int groups, int dtype,
+                                void* stream);
 
 void allspark_hip_launch_unpack(const void* Bq, const void* Bs, const void* Bz,
                                 void* B, int K, int N, int N32, int dtype,
-                                void* stream);
+                                int group_size, void* stream);
 }
 
 namespace {
@@ -99,7 +101,7 @@ inline void check_dimensions(int64_t k, int64_t n) {
 
 inline int64_t check_packed(const torch::Tensor& bq, const torch::Tensor& bs,
                            const std::optional<torch::Tensor>& bz,
-                           int64_t k, int64_t n) {
+                           int64_t k, int64_t n, int64_t groups) {
   check_dimensions(k, n);
   check_arch(bq);
   TORCH_CHECK(bq.dim() == 2 && bq.numel() % k == 0,
@@ -110,16 +112,28 @@ inline int64_t check_packed(const torch::Tensor& bq, const torch::Tensor& bs,
               "packed weight padding must cover N in complete 128-column tiles");
   check_tensor(bq, bq, at::ScalarType::Byte, n32 * k, "b_qweight");
   dtype_code(bs);
-  check_tensor(bs, bq, bs.scalar_type(), n32, "b_scales");
-  if (bz.has_value()) check_tensor(*bz, bq, bs.scalar_type(), n32, "b_qzeros");
+  check_tensor(bs, bq, bs.scalar_type(), groups * n32, "b_scales");
+  if (bz.has_value()) {
+    check_tensor(*bz, bq, bs.scalar_type(), groups * n32, "b_qzeros");
+  }
   TORCH_CHECK(reinterpret_cast<uintptr_t>(bq.data_ptr()) % 16 == 0,
               "packed weight must be 16-byte aligned");
   return n32;
 }
 
+inline int normalize_group_size(int64_t group_size, int64_t k) {
+  if (group_size == -1) group_size = k;
+  TORCH_CHECK(group_size > 0 && group_size % 16 == 0 && k % group_size == 0,
+              "allspark_hip group_size must be -1 or a positive multiple of 16 "
+              "dividing K");
+  TORCH_CHECK(group_size == k || group_size % 32 == 0,
+              "allspark_hip grouped metadata advances in 16-K tiles; group_size "
+              "must be K or a multiple of 32 dividing K");
+  return static_cast<int>(group_size);
+}
+
 inline void check_activation(const torch::Tensor& a, const torch::Tensor& bs) {
   TORCH_CHECK(a.dim() == 2, "a must be a matrix");
-  TORCH_CHECK(a.size(0) <= 16, "native kernel supports M<=16 only");
   check_tensor(a, bs, bs.scalar_type(), a.numel(), "a");
   TORCH_CHECK(reinterpret_cast<uintptr_t>(a.data_ptr()) % 16 == 0,
               "a must be 16-byte aligned");
@@ -133,11 +147,11 @@ torch::Tensor allspark_w8a16_gemm_dispatch(
     std::optional<torch::Tensor> bias) {
   TORCH_CHECK(a.dim() == 2, "a must be a matrix");
   const int64_t K = a.size(1), M = a.size(0), N = n;
-  TORCH_CHECK(group_size == -1 || group_size == K,
-              "allspark_hip group_size must be -1 or K (one full-K group)");
+  const int gs = normalize_group_size(group_size, K);
+  const int64_t groups = K / gs;
   TORCH_CHECK(n32k16_reorder, "allspark_hip requires reordered weights");
   TORCH_CHECK(has_zp == b_qzeros.has_value(), "has_zp must match b_qzeros presence");
-  const int64_t N32 = check_packed(b_qweight, b_scales, b_qzeros, K, N);
+  const int64_t N32 = check_packed(b_qweight, b_scales, b_qzeros, K, N, groups);
   check_activation(a, b_scales);
   const c10::cuda::CUDAGuard device_guard_ = device_guard(a);
   auto c = torch::empty({M, N}, a.options());
@@ -187,7 +201,7 @@ torch::Tensor allspark_w8a16_gemm_dispatch(
                       c.data_ptr(), ws_ptr, static_cast<int>(M),
                       static_cast<int>(N), static_cast<int>(N32),
                       static_cast<int>(K), splitk, dtype_code(a), 0, bias_ptr,
-                      bias32, current_stream(), nullptr);
+                      bias32, gs, current_stream(), nullptr);
   check_launch();
   return c;
 }
@@ -199,10 +213,13 @@ torch::Tensor allspark_hip_gemm_f32_dispatch(torch::Tensor a,
                                              torch::Tensor b_qweight,
                                              torch::Tensor b_scales, int64_t n,
                                              int64_t sm_count,
-                                             std::optional<torch::Tensor> b_qzeros) {
+                                             std::optional<torch::Tensor> b_qzeros,
+                                             int64_t group_size) {
   TORCH_CHECK(a.dim() == 2, "a must be a matrix");
   const int64_t K = a.size(1), M = a.size(0), N = n;
-  const int64_t N32 = check_packed(b_qweight, b_scales, b_qzeros, K, N);
+  const int gs = normalize_group_size(group_size, K);
+  const int64_t groups = K / gs;
+  const int64_t N32 = check_packed(b_qweight, b_scales, b_qzeros, K, N, groups);
   check_activation(a, b_scales);
   const c10::cuda::CUDAGuard device_guard_ = device_guard(a);
   auto c = torch::empty({M, N}, a.options().dtype(torch::kFloat32));
@@ -229,7 +246,7 @@ torch::Tensor allspark_hip_gemm_f32_dispatch(torch::Tensor a,
                       bz, c.data_ptr(), ws_ptr, static_cast<int>(M),
                       static_cast<int>(N), static_cast<int>(N32),
                       static_cast<int>(K), splitk, dtype_code(a), 1, nullptr, 0,
-                      current_stream(), nullptr);
+                      gs, current_stream(), nullptr);
   check_launch();
   return c;
 }
@@ -239,9 +256,11 @@ void rearrange_kn_weight_as_n32k16_order_dispatch(
     std::optional<torch::Tensor> b_zeros, bool has_zp,
     torch::Tensor b_qweight_reorder, torch::Tensor b_scales_reorder,
     std::optional<torch::Tensor> b_zeros_reorder, int64_t k, int64_t n,
-    int64_t n_32align) {
+    int64_t n_32align, int64_t group_size) {
   check_dimensions(k, n);
   check_arch(b_qweight);
+  const int gs = normalize_group_size(group_size, k);
+  const int64_t groups = k / gs;
   TORCH_CHECK(n_32align >= n && n_32align % 128 == 0 &&
               n_32align <= std::numeric_limits<int>::max() - 128,
               "n_32align must cover N in complete 128-column tiles");
@@ -249,19 +268,21 @@ void rearrange_kn_weight_as_n32k16_order_dispatch(
               "b_qweight must have shape (K, N)");
   check_tensor(b_qweight, b_qweight, at::ScalarType::Byte, k * n, "b_qweight");
   dtype_code(b_scales);
-  check_tensor(b_scales, b_qweight, b_scales.scalar_type(), n, "b_scales");
+  check_tensor(b_scales, b_qweight, b_scales.scalar_type(), groups * n,
+               "b_scales");
   check_tensor(b_qweight_reorder, b_qweight, at::ScalarType::Byte,
                n_32align * k, "b_qweight_reorder");
   check_tensor(b_scales_reorder, b_qweight, b_scales.scalar_type(),
-               n_32align, "b_scales_reorder");
+               groups * n_32align, "b_scales_reorder");
   TORCH_CHECK(has_zp == b_zeros.has_value() && has_zp == b_zeros_reorder.has_value(),
               "has_zp must match input and output zero presence");
   const void* bz = nullptr;
   void* bz_out = nullptr;
   if (has_zp) {
-    check_tensor(*b_zeros, b_qweight, b_scales.scalar_type(), n, "b_zeros");
+    check_tensor(*b_zeros, b_qweight, b_scales.scalar_type(), groups * n,
+                 "b_zeros");
     check_tensor(*b_zeros_reorder, b_qweight, b_scales.scalar_type(),
-                 n_32align, "b_zeros_reorder");
+                 groups * n_32align, "b_zeros_reorder");
     bz = b_zeros->data_ptr();
     bz_out = b_zeros_reorder->data_ptr();
   }
@@ -270,7 +291,7 @@ void rearrange_kn_weight_as_n32k16_order_dispatch(
       b_qweight.data_ptr(), b_scales.data_ptr(), bz,
       b_qweight_reorder.data_ptr(), b_scales_reorder.data_ptr(), bz_out,
       static_cast<int>(k), static_cast<int>(n), static_cast<int>(n_32align),
-      dtype_code(b_scales), current_stream());
+      static_cast<int>(groups), dtype_code(b_scales), current_stream());
   check_launch();
 }
 
@@ -279,8 +300,11 @@ void rearrange_kn_weight_as_n32k16_order_dispatch(
 torch::Tensor allspark_hip_unpack_dispatch(torch::Tensor b_qweight,
                                            torch::Tensor b_scales, int64_t n,
                                            int64_t k,
-                                           std::optional<torch::Tensor> b_qzeros) {
-  check_packed(b_qweight, b_scales, b_qzeros, k, n);
+                                           std::optional<torch::Tensor> b_qzeros,
+                                           int64_t group_size) {
+  const int gs = normalize_group_size(group_size, k);
+  const int64_t groups = k / gs;
+  check_packed(b_qweight, b_scales, b_qzeros, k, n, groups);
   const c10::cuda::CUDAGuard device_guard_ = device_guard(b_qweight);
   const int64_t N32 = b_qweight.numel() / k;
   auto out = torch::empty({k, n}, b_scales.options());
@@ -291,7 +315,7 @@ torch::Tensor allspark_hip_unpack_dispatch(torch::Tensor b_qweight,
   allspark_hip_launch_unpack(b_qweight.data_ptr(), b_scales.data_ptr(), bz,
                              out.data_ptr(), static_cast<int>(k),
                              static_cast<int>(n), static_cast<int>(N32),
-                             dtype_code(b_scales), current_stream());
+                             dtype_code(b_scales), gs, current_stream());
   check_launch();
   return out;
 }
@@ -312,7 +336,7 @@ bool allspark_hip_selftest(torch::Tensor ref) {
 
   allspark_hip_launch(a.data_ptr(), bq.data_ptr(), bs.data_ptr(), nullptr,
                       c.data_ptr(), nullptr, M, N, N, K, 1, 0, 0, nullptr, 0,
-                      current_stream(),
+                      16, current_stream(),
                       reinterpret_cast<uint32_t*>(ran.data_ptr()));
   check_launch();
   auto host = ran.cpu();
@@ -332,13 +356,13 @@ TORCH_LIBRARY(gptqmodel_allspark_hip, m) {
       "rearrange_kn_weight_as_n32k16_order(Tensor b_qweight, Tensor b_scales, "
       "Tensor? b_zeros, bool has_zp, Tensor(a!) b_qweight_reorder, "
       "Tensor(b!) b_scales_reorder, Tensor(c!)? b_zeros_reorder, int k, int n, "
-      "int n_32align) -> ()");
+      "int n_32align, int group_size=-1) -> ()");
   m.def(
       "allspark_hip_unpack(Tensor b_qweight, Tensor b_scales, int n, int k, "
-      "Tensor? b_qzeros) -> Tensor");
+      "Tensor? b_qzeros, int group_size=-1) -> Tensor");
   m.def(
       "allspark_hip_gemm_f32(Tensor a, Tensor b_qweight, Tensor b_scales, int n, "
-      "int sm_count, Tensor? b_qzeros) -> Tensor");
+      "int sm_count, Tensor? b_qzeros, int group_size=-1) -> Tensor");
   m.def("allspark_hip_selftest(Tensor ref) -> bool");
 }
 

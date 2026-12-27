@@ -1,0 +1,10 @@
+{
+  "seed": 817,
+  "temperature": 0.8,
+  "top_k": 5,
+  "max_new_tokens": 3,
+  "use_cache": true,
+  "eos_token_id": 9999,
+  "device": "cpu",
+  "provenance": "GPT-QModel shared generation API at the frozen baseline revision"
+}

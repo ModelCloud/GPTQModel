@@ -5,7 +5,7 @@
 
 import copy
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
 from torch.nn import Module
@@ -13,25 +13,19 @@ from torch.nn import Module
 from ..adapter.adapter import Lora
 from ..eora.eora import eora_compute_lora, eora_process_input
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
-    CalibrationConfig,
     CheckpointSupport,
     ForwardConfig,
     LoopProcessor,
     ProcessorLifecycleConfig,
+    install_moe_padding_zero_hook,
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
 )
-from ..quantization.config import QuantizeConfig
+from ..quantization.config import CalibrationConfig, QuantizeConfig
+from ..quantization.device_order import device_reduction_key
 from ..utils.device import get_device
 from ..utils.logger import setup_logger
 from ..utils.model import move_to
@@ -48,6 +42,9 @@ class EoraProcessor(LoopProcessor):
     owns_quant_log = False
 
     lifecycle = ProcessorLifecycleConfig(
+        # EoRA runs after quantization: its forward consumes the quantized module
+        # in the model tree, not a freshly packed copy of the dense source.
+        forward=ForwardConfig(allow_auto_dtype_cast=False),
         checkpointing=CheckpointSupport.SECONDARY,
     )
 
@@ -112,6 +109,16 @@ class EoraProcessor(LoopProcessor):
         self.calibration_dataset = calibration_dataset
         self.num_batches = len(calibration_dataset)
 
+    def adopt_previous_calibration(self, previous: LoopProcessor) -> None:
+        """Reuses the previous processor's dataset and input cache."""
+
+        self.set_calibration_dataset(previous.calibration_dataset)
+        # If calibration_dataset is None or Empty, the input_cache of the previous processor is used.
+        self.receive_input_cache(previous.inputs_cache)
+
+    def on_named_module_created(self, named_module: NamedModule) -> None:
+        named_module.state["wq"] = self.quantized_weights[named_module.full_name]
+
     def preprocess(self, module: NamedModule, **kwargs):
         """Clones adapter config, applies rank overrides, and initializes accumulators."""
 
@@ -153,8 +160,18 @@ class EoraProcessor(LoopProcessor):
         def tmp(module, input: Tuple[torch.Tensor, ...], output: torch.Tensor):
             """Processes one batch of inputs into an EoRA contribution segment."""
 
+            # The mask wrapper only masks `[B, S, H]` captures. A flattened
+            # `[B*S, H]` full grid (an all-expert MoE bypass or a shared expert
+            # that receives `hidden_states.view(-1, H)`) reached this hook with
+            # its padding, and with any excluded attention sinks, still in it:
+            # both the covariance and the token count were wrong (#5719). Route
+            # it through the same calibration-row filter QQQ, MACaQ and EXL3
+            # use. Natively routed rows keep their count and are handled by
+            # `register_moe_root_capture_hook` instead.
+            rows = self.calibration_rows(input[0])
+
             _, contribution, token_count = self.eora_process_input(
-                input=input,
+                input=(rows,),
                 name=name,
                 sample_size=self.num_batches,
                 # AUTO_NF12 forwards a packed wrapper that has no `weight`
@@ -168,6 +185,27 @@ class EoraProcessor(LoopProcessor):
                 token_count=token_count,
             )
         return tmp
+
+    def register_moe_root_capture_hook(
+        self,
+        moe_block: Module,
+        moe_block_name: str,
+        handles: List[Any],
+    ) -> bool:
+        """Zero calibration padding rows on the MoE block input.
+
+        Routed experts are called on the rows their router selected, so the row
+        count is unrelated to the calibration keep mask and the padding cannot be
+        filtered in their hooks. Zeroing the padded rows of the MoE input makes
+        them reach every expert as an all-zero row, which adds nothing to that
+        expert's ``X^T X`` (#5719).
+
+        EoRA keeps the mask wrapper active for `[B, S, H]` captures, so unlike
+        GPTQ it does not need ``preserve_batch_keep_mask`` to gate this.
+        """
+
+        del moe_block_name
+        return install_moe_padding_zero_hook(self, moe_block, handles)
 
     def _accumulate_eora_contribution(
         self,
@@ -219,13 +257,18 @@ class EoraProcessor(LoopProcessor):
                 f"EoRA statistics for module '{name}' were not collected before processing."
             )
 
+        # Reduce in device-identity order, never capture arrival order:
+        # floating-point sums are non-associative and worker arrival varies.
+        ordered_devices = sorted(segments, key=device_reduction_key)
+
         if target_device is None:
-            first_total = next(iter(segments.values()))["total"]
+            first_total = segments[ordered_devices[0]]["total"]
             target_device = torch.device(first_total.device)
 
         total = None
         token_count = 0
-        for record in segments.values():
+        for device in ordered_devices:
+            record = segments[device]
             contribution = record["total"]
             if contribution.device != target_device:
                 contribution = contribution.to(device=target_device, dtype=torch.float32)
@@ -328,9 +371,6 @@ class EoraProcessor(LoopProcessor):
         # lowrank_dict[f'{layer_name}.lora_B.weight'] = B.cpu().to(dtype=torch.float16)
 
         duration = time.time() - start
-        with self.lock:
-            self.durations.append(duration)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
 
         stats_0 = memory_stats_for_device(DEVICE_0)
         peak_active_0 = stats_0.get("active_bytes.all.peak", 0) / 1024 ** 2
@@ -343,25 +383,12 @@ class EoraProcessor(LoopProcessor):
         else:
             max_memory = f"{peak_active_0:.2f}MB"
 
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: max_memory,
-        }
-
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.log.append(stat)
-
-        # log.info(stat)
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            duration=duration,
+            extra={PROCESS_USED_MEMORY: max_memory},
+            include_loss=False,
+        )
 
         eora = Lora(
                 rank=module.adapter_cfg.rank,
@@ -387,7 +414,9 @@ class EoraProcessor(LoopProcessor):
         del self._segment_accumulators
         del self._module_target_devices
 
-        # hack: store loras into model until `save()` is called
+        # Store the generated adapters on the model for its lifetime: every
+        # `save()` exports this same adapter, and the writer no longer deletes
+        # the only copy after the first export (#5354).
         model.lora_results = self.results()
 
         super().finalize(model=model, **kwargs)

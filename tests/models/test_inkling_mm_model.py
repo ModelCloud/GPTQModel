@@ -6,17 +6,21 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 from model_test import ModelTest
 from safetensors.torch import save_file
 from torch import nn
-from transformers import AutoModelForMultimodalLM, InklingConfig
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.inkling import InklingMMQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.models.ports.native.inkling.configuration_inkling import InklingConfig
+from gptqmodel.weight_loader import plan
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/Inkling-0.6B-A0.6B-BF16")
@@ -67,7 +71,7 @@ def _tiny_config() -> InklingConfig:
 
 def _tiny_model():
     torch.manual_seed(0)
-    model = AutoModelForMultimodalLM.from_config(_tiny_config(), dtype=torch.float32)
+    model = InklingMMQModel.loader.build(_tiny_config(), dtype=torch.float32)
     # The optimized grouped-mm backend is CUDA-only; use the model's native
     # eager expert loop for the CPU equivalence assertion.
     model.config.text_config._experts_implementation = "eager"
@@ -85,7 +89,7 @@ def test_inkling_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="inkling_mm_model")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/inkling") is InklingMMQModel
 
@@ -97,21 +101,25 @@ def test_inkling_module_tree_covers_attention_dense_and_routed_experts():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    assert InklingMMQModel.loader is AutoModelForMultimodalLM
+    assert isinstance(InklingMMQModel.loader, LocalModelLoader)
+    assert (
+        InklingMMQModel.loader.model_class
+        == "gptqmodel.models.ports.native.auto.NativeForMultimodalLM"
+    )
     assert InklingMMQModel.layer_modules_strict is False
     assert InklingMMQModel.extract_layers_node() == ["model.language_model.layers"]
     assert InklingMMQModel.pre_lm_head_norm_module == "model.language_model.norm"
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
     assert "self_attn.r_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.0.down_proj" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.0.down" in flat_modules
     assert not any("shared_experts" in name for name in flat_modules)
 
 
@@ -135,6 +143,7 @@ def test_inkling_calibration_uses_native_multimodal_chat_template():
         "reasoning_effort": "medium",
         "return_dict": True,
         "return_tensors": "pt",
+        "padding": True,
     }
 
 
@@ -156,11 +165,13 @@ def test_inkling_multimodal_capture_materializes_preforward_modules_on_quant_dev
 
     core_model = model.model
     assert [module for module, _device in wrapper.materialize_calls] == [
-        core_model.language_model.embed_tokens,
-        core_model.language_model.embed_norm,
+        core_model.language_model.token_embedding,
         core_model.vision_tower,
         core_model.audio_tower,
     ]
+    # Inkling's RMS norm is a child of the embedding, so materializing
+    # ``token_embedding`` must cover it as well.
+    assert hasattr(core_model.language_model.token_embedding, "embed_norm")
     assert all(device == torch.device("cuda:0") for _module, device in wrapper.materialize_calls)
 
 
@@ -171,7 +182,7 @@ def test_inkling_defuser_expands_packed_routed_experts_without_changing_forward(
     shared_experts = model.model.language_model.layers[1].mlp.shared_experts
 
     assert hasattr(packed_experts, "gate_up_proj")
-    assert isinstance(shared_experts.gate_proj, nn.Parameter)
+    assert isinstance(shared_experts.gate, nn.Parameter)
     with torch.inference_mode():
         expected = model(input_ids=input_ids, use_cache=False).logits
 
@@ -179,10 +190,10 @@ def test_inkling_defuser_expands_packed_routed_experts_without_changing_forward(
 
     experts = model.model.language_model.layers[1].mlp.experts
     assert not hasattr(experts, "gate_up_proj")
-    assert isinstance(experts[0].gate_proj, nn.Linear)
-    assert isinstance(experts[0].up_proj, nn.Linear)
-    assert isinstance(experts[0].down_proj, nn.Linear)
-    assert isinstance(shared_experts.gate_proj, nn.Parameter)
+    assert isinstance(experts[0].gate, nn.Linear)
+    assert isinstance(experts[0].up, nn.Linear)
+    assert isinstance(experts[0].down, nn.Linear)
+    assert isinstance(shared_experts.gate, nn.Parameter)
     with torch.inference_mode():
         actual = model(input_ids=input_ids, use_cache=False).logits
 
@@ -252,23 +263,23 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
         },
         tmp_path / "model.safetensors",
     )
-    turtle = LazyTurtle(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(tmp_path)),
         config=model.config,
         module_tree=InklingMMQModel.module_tree,
         hf_conversion_map_reversed=InklingMMQModel.resolve_hf_conversion_map_reversed(target_model=model),
         target_model=model,
     )
 
-    dense_source = turtle._resolve_checkpoint_tensor_source(
+    dense_source = turtle.translator._resolve_checkpoint_tensor_source(
         "model.language_model.layers.0.mlp.gate_proj",
         "weight",
     )
-    routed_source = turtle._resolve_checkpoint_tensor_source(
+    routed_source = turtle.translator._resolve_checkpoint_tensor_source(
         "model.language_model.layers.1.mlp.experts.1.up_proj",
         "weight",
     )
-    shared_source = turtle._resolve_checkpoint_tensor_source(
+    shared_source = turtle.translator._resolve_checkpoint_tensor_source(
         "model.language_model.layers.1.mlp.shared_experts",
         "gate_proj",
     )
@@ -284,21 +295,21 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
     assert getattr(routed_source[3], "interleave_dim", None) == 1
     assert getattr(shared_source[3], "interleave_dim", None) == 1
 
-    dense_gate = turtle._transform_checkpoint_tensor(
+    dense_gate = plan.transform_checkpoint_tensor(
         dense_w13,
         expert_index=dense_source[1],
         split_index=dense_source[2],
         split_dim=dense_source[3],
         expected_shape=(12, 16),
     )
-    routed_up = turtle._transform_checkpoint_tensor(
+    routed_up = plan.transform_checkpoint_tensor(
         routed_w13,
         expert_index=routed_source[1],
         split_index=routed_source[2],
         split_dim=routed_source[3],
         expected_shape=(6, 16),
     )
-    shared_gate = turtle._transform_checkpoint_tensor(
+    shared_gate = plan.transform_checkpoint_tensor(
         shared_w13,
         expert_index=shared_source[1],
         split_index=shared_source[2],
@@ -319,11 +330,11 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
     modules = dict(model.named_modules())
     materialization_cases = (
         (
-            modules["model.language_model.layers.0.mlp.gate_proj"],
+            modules["model.language_model.layers.0.mlp.gate"],
             expected_dense_gate,
         ),
         (
-            modules["model.language_model.layers.1.mlp.experts.1.up_proj"],
+            modules["model.language_model.layers.1.mlp.experts.1.up"],
             expected_routed_up,
         ),
     )
@@ -337,13 +348,13 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
         assert torch.equal(target_module.weight, expected_weight)
 
     shared_experts = modules["model.language_model.layers.1.mlp.shared_experts"]
-    shared_experts.gate_proj = nn.Parameter(torch.empty_like(shared_experts.gate_proj, device="meta"))
+    shared_experts.gate = nn.Parameter(torch.empty_like(shared_experts.gate, device="meta"))
     turtle.materialize_direct_meta_tensors(
         target_model=model,
         target_submodule=shared_experts,
         device=torch.device("cpu"),
     )
-    assert torch.equal(shared_experts.gate_proj, expected_shared_gate)
+    assert torch.equal(shared_experts.gate, expected_shared_gate)
 
 
 class TestInklingMMModel(ModelTest):
@@ -361,6 +372,10 @@ class TestInklingMMModel(ModelTest):
     }
     EVAL_TASKS_FAST = ModelTest.derive_fast_eval_tasks(EVAL_TASKS_SLOW)
 
+    @pytest.mark.skipif(
+        not (MODEL_PATH / "config.json").is_file(),
+        reason=f"Inkling checkpoint is not available at {MODEL_PATH}",
+    )
     def test_inkling_mm_model(self):
         self.quantize_and_evaluate()
 

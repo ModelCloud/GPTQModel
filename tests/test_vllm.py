@@ -16,9 +16,13 @@ import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    CalibrationConfig,
+    GPTQModel,
+    QuantizeConfig,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 from tests.eval import evaluate, get_eval_task_metrics, import_evalution  # noqa: E402
@@ -37,7 +41,7 @@ class TestLoadVLLM(ModelTest):
         if ((importlib.util.find_spec("flashinfer") is None and importlib.util.find_spec("flashinfer-python") is None) or
                 importlib.util.find_spec("vllm") is None):
             raise unittest.SkipTest(
-                "flashinfer and vllm are required by this test. install via `pip install gptqmodel['vllm']`"
+                "flashinfer and vllm are required by this test. install via `pip install gptqmodel vllm flashinfer`"
             )
 
         try:
@@ -108,7 +112,7 @@ class TestLoadVLLM(ModelTest):
             self.release_vllm_model()
 
     def test_dynamic(self):
-        tokenizer = AutoTokenizer.from_pretrained(self.NATIVE_MODEL_ID, use_fast=True)
+        tokenizer = Tokenizer.load(src=self.NATIVE_MODEL_ID)
         if not tokenizer.pad_token_id:
             tokenizer.pad_token_id = tokenizer.eos_token_id
 
@@ -134,17 +138,17 @@ class TestLoadVLLM(ModelTest):
             self.NATIVE_MODEL_ID,
             quantize_config=quantize_config,
         )
-        model.quantize(calibration_dataset, batch_size=4)
+        model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=4))
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            tokenizer.save_pretrained(tmp_dir)
+            tokenizer.save(dst=tmp_dir)
             model.save(tmp_dir)
 
             del model
 
             inspect_model = GPTQModel.load(tmp_dir)
             for name, submodule in inspect_model.named_modules():
-                if name == 'model.model.layers.0.self_attn.q_proj' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
+                if name == 'model.model.layers.0.self_attn.q' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
                     raise ValueError("first layer should be native module")
             del inspect_model
 

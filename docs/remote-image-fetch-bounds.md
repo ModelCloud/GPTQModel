@@ -64,7 +64,7 @@ References in the before column are to `gptqmodel/utils/image.py` at
 - A child handles one attempt and retains no connection pool for the next.
   Startup costs apply to each attempt and count against `total_timeout`.
 - The child executes this installed Python file with `runpy.run_path`; it
-  imports requests and Pillow, not the GPT-QModel model registry. User-site
+  imports requests to fetch bytes. The parent uses Pillow for image decoding. User-site
   and `PYTHONPATH` dependency discovery are preserved without placing the
   utility directory (which contains `inspect.py`) on the import path. The
   worker does not reuse the model interpreter or initialize accelerator state.

@@ -1,0 +1,441 @@
+# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+# coding=utf-8
+# Copyright 2024 The Dream team, HKUNLP Group and The HuggingFace Inc. team. All rights reserved.
+#
+# This code is based on Qwen's implementations in this library.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Tokenization classes for Dream."""
+
+import json
+import os
+import unicodedata
+from typing import Optional, Tuple
+
+import pcre
+from tokenicer.bytelevel import decode_mixed_bytelevel_tokens
+from tokenicer.local_asset import bind_bytelevel_bpe as _bind_native_bytelevel_bpe
+
+from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
+
+from ..runtime import AddedToken, PythonBackend, TokenizersBackend, logging
+
+
+logger = logging.get_logger(__name__)
+
+VOCAB_FILES_NAMES = {
+    "vocab_file": "vocab.json",
+    "merges_file": "merges.txt",
+}
+
+
+MAX_MODEL_INPUT_SIZES = {"dream/dream-tokenizer": 32768}
+
+PRETOKENIZE_REGEX = r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+
+
+_DREAM_BYTE_ENCODER = bytes_to_unicode().copy()
+
+
+class _LegacyBPEMapping:
+    """Keep legacy mappings writable and invalidate the native snapshot when exposed."""
+
+    def __set_name__(self, owner, name):
+        self.storage = "_" + name
+
+    def __get__(self, tokenizer, owner):
+        if tokenizer is None:
+            return self
+        tokenizer._native_bpe = None
+        return getattr(tokenizer, self.storage)
+
+    def __set__(self, tokenizer, value):
+        tokenizer._native_bpe = None
+        setattr(tokenizer, self.storage, value)
+
+
+class DreamBPETokenizer(PythonBackend):
+    """
+    Construct a Dream byte-level BPE tokenizer.
+
+    Same with GPT2Tokenizer, this tokenizer has been trained to treat spaces like parts of the tokens so a word will
+    be encoded differently whether it is at the beginning of the sentence (without space) or not:
+
+    ```python
+    >>> from transformers import AutoTokenizer
+
+    >>> tokenizer = AutoTokenizer.from_pretrained("Dream-org/Dream-v0-Base-7B", trust_remote_code=True)
+    >>> tokenizer("Hello world")["input_ids"]
+    [9707, 1879]
+
+    >>> tokenizer(" Hello world")["input_ids"]
+    [21927, 1879]
+    ```
+    This is expected.
+
+    You should not use GPT2Tokenizer instead, because of the different pretokenization rules.
+
+    This tokenizer inherits from [`PythonBackend`] which contains most of the main methods. Users should refer to
+    this superclass for more information regarding those methods.
+
+    Args:
+        vocab_file (`str`):
+            Path to the vocabulary file.
+        merges_file (`str`):
+            Path to the merges file.
+        errors (`str`, *optional*, defaults to `"replace"`):
+            Paradigm to follow when decoding bytes to UTF-8. See
+            [bytes.decode](https://docs.python.org/3/library/stdtypes.html#bytes.decode) for more information.
+        unk_token (`str`, *optional*, defaults to `"<|endoftext|>"`):
+            The unknown token. A token that is not in the vocabulary cannot be converted to an ID and is set to be this
+            token instead.
+        bos_token (`str`, *optional*):
+            The beginning of sequence token. Not applicable for this tokenizer.
+        eos_token (`str`, *optional*, defaults to `"<|endoftext|>"`):
+            The end of sequence token.
+        pad_token (`str`, *optional*, defaults to `"<|endoftext|>"`):
+            The token used for padding, for example when batching sequences of different lengths.
+        clean_up_tokenization_spaces (`bool`, *optional*, defaults to `False`):
+            Whether or not the model should cleanup the spaces that were added when splitting the input text during the
+            tokenization process. Not applicable to this tokenizer, since tokenization does not add spaces.
+        split_special_tokens (`bool`, *optional*, defaults to `False`):
+            Whether or not the special tokens should be split during the tokenization process. The default behavior is
+            to not split special tokens. This means that if `<|endoftext|>` is the `eos_token`, then `tokenizer.tokenize("<|endoftext|>") =
+            ['<|endoftext|>`]. Otherwise, if `split_special_tokens=True`, then `tokenizer.tokenize("<|endoftext|>")` will be give `['<',
+            '|', 'endo', 'ft', 'ext', '|', '>']`. This argument is only supported for `slow` tokenizers for the moment.
+    """
+
+    vocab_files_names = VOCAB_FILES_NAMES
+    model_input_names = ["input_ids", "attention_mask"]
+    encoder = _LegacyBPEMapping()
+    decoder = _LegacyBPEMapping()
+    byte_encoder = _LegacyBPEMapping()
+    byte_decoder = _LegacyBPEMapping()
+    bpe_ranks = _LegacyBPEMapping()
+    cache = _LegacyBPEMapping()
+
+    def __init__(
+        self,
+        vocab_file,
+        merges_file,
+        errors="replace",
+        unk_token="<|endoftext|>",
+        bos_token=None,
+        eos_token="<|endoftext|>",
+        pad_token="<|endoftext|>",
+        clean_up_tokenization_spaces=False,
+        split_special_tokens=False,
+        **kwargs,
+    ):
+        # Dream vocab does not contain control tokens; added tokens need to be special
+        bos_token = (
+            AddedToken(bos_token, lstrip=False, rstrip=False, special=True, normalized=False)
+            if isinstance(bos_token, str)
+            else bos_token
+        )
+        eos_token = (
+            AddedToken(eos_token, lstrip=False, rstrip=False, special=True, normalized=False)
+            if isinstance(eos_token, str)
+            else eos_token
+        )
+        unk_token = (
+            AddedToken(unk_token, lstrip=False, rstrip=False, special=True, normalized=False)
+            if isinstance(unk_token, str)
+            else unk_token
+        )
+        pad_token = (
+            AddedToken(pad_token, lstrip=False, rstrip=False, special=True, normalized=False)
+            if isinstance(pad_token, str)
+            else pad_token
+        )
+
+        with open(vocab_file, encoding="utf-8") as vocab_handle:
+            self._encoder = json.load(vocab_handle)
+        self._decoder = {v: k for k, v in self._encoder.items()}
+        self.errors = errors  # how to handle errors in decoding
+        self._byte_encoder = bytes_to_unicode()
+        self._byte_decoder = {v: k for k, v in self._byte_encoder.items()}
+        bpe_merges = []
+        with open(merges_file, encoding="utf-8") as merges_handle:
+            for i, line in enumerate(merges_handle):
+                line = line.strip()
+                if (i == 0 and line.startswith("#version:")) or not line:
+                    continue
+                bpe_merges.append(tuple(line.split()))
+        self._bpe_ranks = dict(zip(bpe_merges, range(len(bpe_merges))))
+        # NOTE: the cache can grow without bound and will get really large for long running processes
+        # (esp. for texts of language that do not use space between word, e.g. Chinese); technically
+        # not a memory leak but appears as one.
+        # GPT2Tokenizer has the same problem, so let's be consistent.
+        self._cache = {}
+        self._native_bpe = None
+
+        self.pat = pcre.compile(PRETOKENIZE_REGEX)
+
+        if kwargs.get("add_prefix_space", False):
+            logger.warning_once(
+                f"{self.__class__.__name} does not support `add_prefix_space`, setting it to True has no effect."
+            )
+
+        super().__init__(
+            errors=errors,
+            bos_token=bos_token,
+            eos_token=eos_token,
+            pad_token=pad_token,
+            unk_token=unk_token,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            split_special_tokens=split_special_tokens,
+            **kwargs,
+        )
+        if (
+            type(self) is DreamBPETokenizer
+            and self._byte_encoder == _DREAM_BYTE_ENCODER
+            and len(self._encoder) == len(self._decoder)
+        ):
+            self._native_bpe = _bind_native_bytelevel_bpe(self._encoder, self._bpe_ranks, self._byte_decoder)
+
+    @property
+    def vocab_size(self) -> int:
+        return len(self._encoder)
+
+    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.get_vocab
+    def get_vocab(self):
+        return dict(self._encoder, **self.added_tokens_encoder)
+
+    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.bpe
+    def bpe(self, token):
+        if token in self._cache:
+            return self._cache[token]
+        word = tuple(token)
+        pairs = get_pairs(word)
+
+        if not pairs:
+            return token
+
+        while True:
+            bigram = min(pairs, key=lambda pair: self._bpe_ranks.get(pair, float("inf")))
+            if bigram not in self._bpe_ranks:
+                break
+            first, second = bigram
+            new_word = []
+            i = 0
+            while i < len(word):
+                try:
+                    j = word.index(first, i)
+                except ValueError:
+                    new_word.extend(word[i:])
+                    break
+                else:
+                    new_word.extend(word[i:j])
+                    i = j
+
+                if word[i] == first and i < len(word) - 1 and word[i + 1] == second:
+                    new_word.append(first + second)
+                    i += 2
+                else:
+                    new_word.append(word[i])
+                    i += 1
+            new_word = tuple(new_word)
+            word = new_word
+            if len(word) == 1:
+                break
+            else:
+                pairs = get_pairs(word)
+        word = " ".join(word)
+        self._cache[token] = word
+        return word
+
+    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer._tokenize
+    def _tokenize(self, text):
+        """Tokenize a string."""
+        spans = pcre.findall(self.pat, text)
+        native_bpe = self._native_bpe
+        if native_bpe is not None and "bpe" not in self.__dict__ and self._byte_encoder == _DREAM_BYTE_ENCODER:
+            try:
+                return [
+                    self._decoder[token_id]
+                    for span in spans
+                    for token_id in native_bpe.encode_single_piece(span.encode("utf-8"))
+                ]
+            except KeyError:
+                # A span with missing bytes keeps the legacy unknown handling.
+                pass
+        bpe_tokens = []
+        for token in spans:
+            token = "".join(
+                self._byte_encoder[b] for b in token.encode("utf-8")
+            )  # Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)
+            bpe_tokens.extend(bpe_token for bpe_token in self.bpe(token).split(" "))
+        return bpe_tokens
+
+    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer._convert_token_to_id
+    def _convert_token_to_id(self, token):
+        """Converts a token (str) in an id using the vocab."""
+        return self._encoder.get(token, self._encoder.get(self.unk_token))
+
+    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer._convert_id_to_token
+    def _convert_id_to_token(self, index):
+        """Converts an index (integer) in a token (str) using the vocab."""
+        return self._decoder.get(index)
+
+    # Adapted from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.convert_tokens_to_string
+    def convert_tokens_to_string(self, tokens):
+        """Converts a sequence of tokens (string) in a single string.
+
+        Model tokens are ByteLevel pieces: they are reversed through the byte
+        alphabet as one stream so a multi-token UTF-8 sequence still decodes.
+        Runtime-added tokens are literal spellings, not byte pieces, and passing
+        them through the byte alphabet raises ``KeyError`` on spaces or
+        non-ByteLevel characters. Emit each literal verbatim in place, flushing
+        the pending byte stream first.
+        """
+        return decode_mixed_bytelevel_tokens(
+            tokens,
+            byte_decoder=self._byte_decoder,
+            added_tokens=self.added_tokens_encoder,
+            errors=self.errors,
+        )
+
+    def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
+        native_bpe = self._native_bpe
+        if (
+            native_bpe is not None
+            and type(self.errors) is str
+            and self.errors == "replace"
+            and type(token_ids) in (list, tuple)
+            and type(skip_special_tokens) is bool
+            and not (kwargs.keys() - {"spaces_between_special_tokens"})
+            and kwargs.get("spaces_between_special_tokens", False) is False
+            and not self.__dict__.keys() & {"convert_ids_to_tokens", "_convert_id_to_token", "convert_tokens_to_string"}
+        ):
+            skipped = set(self.all_special_ids) if skip_special_tokens else ()
+            ids = []
+            for token_id in token_ids:
+                if type(token_id) is not int:
+                    break
+                if token_id in skipped:
+                    continue
+                if token_id in self._added_tokens_decoder or token_id not in self._decoder:
+                    break
+                ids.append(token_id)
+            else:
+                try:
+                    text = native_bpe.decode_str(ids)
+                except KeyError:
+                    pass
+                else:
+                    cleanup = (
+                        self.clean_up_tokenization_spaces
+                        if clean_up_tokenization_spaces is None
+                        else clean_up_tokenization_spaces
+                    )
+                    return self.clean_up_tokenization(text) if cleanup else text
+        return super()._decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
+
+    def decode(
+        self,
+        token_ids,
+        skip_special_tokens: bool = False,
+        clean_up_tokenization_spaces: Optional[bool] = False,
+        spaces_between_special_tokens: bool = False,
+        **kwargs,
+    ) -> str:
+        # `spaces_between_special_tokens` defaults to True for _decode in slow tokenizers
+        # and cannot be configured elsewhere, but it should default to False for DreamTokenizer
+        return super().decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            spaces_between_special_tokens=spaces_between_special_tokens,
+            **kwargs,
+        )
+
+    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.save_vocabulary
+    def save_vocabulary(self, dst: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
+            return ()
+        vocab_file = os.path.join(
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
+        )
+        merge_file = os.path.join(
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["merges_file"]
+        )
+
+        with open(vocab_file, "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._encoder, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+        index = 0
+        with open(merge_file, "w", encoding="utf-8") as writer:
+            writer.write("#version: 0.2\n")
+            for bpe_tokens, token_index in sorted(self._bpe_ranks.items(), key=lambda kv: kv[1]):
+                if index != token_index:
+                    logger.warning(
+                        f"Saving vocabulary to {merge_file}: BPE merge indices are not consecutive."
+                        " Please check that the tokenizer is not corrupted!"
+                    )
+                    index = token_index
+                writer.write(" ".join(bpe_tokens) + "\n")
+                index += 1
+
+        return vocab_file, merge_file
+
+    def prepare_for_tokenization(self, text, **kwargs):
+        text = unicodedata.normalize("NFC", text)
+        return (text, kwargs)
+
+
+class DreamTokenizer:
+    """Select the package-owned Dream tokenizer without executing checkpoint code.
+
+    Released Dream-v0 checkpoints ship the slow BPE tokenizer as
+    ``vocab.json`` + ``merges.txt`` and declare ``DreamTokenizer`` through
+    ``tokenizer_config.json``'s ``auto_map``. Converted checkpoints may carry a
+    serialized ``tokenizer.json`` instead; keep that fast backend so token ids
+    do not change.
+    """
+
+    @classmethod
+    def load(cls, src, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        if _has_serialized_tokenizer(src, kwargs):
+            from gptqmodel_torch.tokenization import Tokenicer
+            from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
+            tokenizer = Tokenicer.load_provider(TokenizersBackend, src, **kwargs)
+            return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
+        return DreamBPETokenizer.load(src, **kwargs)
+
+
+_DOWNLOAD_KEYS = {"cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder", "_commit_hash"}
+
+
+def _has_serialized_tokenizer(src, kwargs):
+    path = os.fspath(src)
+    if os.path.isdir(path):
+        return os.path.isfile(os.path.join(path, "tokenizer.json"))
+    from ....utils.hub import cached_file
+
+    download_kwargs = {key: value for key, value in kwargs.items() if key in _DOWNLOAD_KEYS}
+    return cached_file(
+        path,
+        "tokenizer.json",
+        _raise_exceptions_for_missing_entries=False,
+        **download_kwargs,
+    ) is not None

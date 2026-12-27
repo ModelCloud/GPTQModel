@@ -5,9 +5,15 @@
 
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 
 
 class MiniCpm3QModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
     fusable = FusableConfig("minicpm3").merge(LlamaFusableConfig(), profiles=("gate_up",))
 
     pre_lm_head_norm_module = "model.norm"
@@ -18,8 +24,11 @@ class MiniCpm3QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_a_proj:0", "kv_a_proj_with_mqa:0", "q_b_proj:1:in=q_a", "kv_b_proj:1:in=kv_a", "o_proj:2"),
+            "self_attn": (
+                "q:0", "q_a_proj:0", "kv_a_proj_with_mqa:0",
+                "q_b_proj:1:in=q_a", "kv_b_proj:1:in=kv_a", "out:2",
+            ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]

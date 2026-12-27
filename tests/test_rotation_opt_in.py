@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import torch.nn.functional as F
 
 from gptqmodel.models.base import (
     ROTATION_SUPPORTED_MODEL_TYPES,
@@ -21,7 +20,7 @@ from gptqmodel.models.definitions.olmo2 import Olmo2QModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.quantization.rotation.hadamard_utils import matmul_hadU_cuda
+from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization.rotation.rotation import fuse_layer_norms, rotate_model
 
 
@@ -33,21 +32,11 @@ def _fake_definition(cls, model_type):
     return instance
 
 
-def _hook_online_hadamard(linear):
-    """Mirror the loader's online Hadamard on a rotated `down_proj`."""
-
-    def forward(x):
-        x = matmul_hadU_cuda(x, linear.had_K, linear.K)
-        return F.linear(x, linear.weight, linear.bias)
-
-    linear.forward = forward
-
-
-def _neutral_rotation_error(hf_cls, config, qmodel_cls):
+def _neutral_rotation_error(model_cls, config, qmodel_cls):
     """Fuse norms, rotate, and return (relative logit error, argmax agreement)."""
 
     torch.manual_seed(42)
-    model = hf_cls(config).double().eval()
+    model = model_cls(config).double().eval()
     with torch.no_grad():
         # Gemma-style norms initialise their gain to zero; give every norm a
         # non-trivial gain so the fold is actually exercised.
@@ -67,6 +56,8 @@ def _neutral_rotation_error(hf_cls, config, qmodel_cls):
             lm_head_name="lm_head",
             plan=plan,
         )
+        input_embeddings = model.get_input_embeddings()
+        embedding_name = next(name for name, module in model.named_modules() if module is input_embeddings)
         rotate_model(
             model,
             "hadamard",
@@ -74,10 +65,12 @@ def _neutral_rotation_error(hf_cls, config, qmodel_cls):
             lm_head_name="lm_head",
             layers_node="model.layers",
             plan=plan,
-            embedding_name="model.embed_tokens",
+            embedding_name=embedding_name,
         )
+        down_name, = plan.child_roles("mlp", "down")
         for layer in model.model.layers:
-            _hook_online_hadamard(layer.mlp.down_proj)
+            down = layer.get_submodule(f"mlp.{down_name}")
+            layer.set_submodule(f"mlp.{down_name}", HookedLinear.from_linear(down))
         actual = model(tokens).logits
 
     relative = (actual - expected).norm().item() / expected.norm().item()
@@ -88,12 +81,8 @@ def _neutral_rotation_error(hf_cls, config, qmodel_cls):
 def test_rotation_is_neutral_for_every_opted_in_definition():
     """The test that would have caught Gemma2: neutral rotation must be ~exact."""
 
-    from transformers import (
-        LlamaConfig,
-        LlamaForCausalLM,
-        Qwen2Config,
-        Qwen2ForCausalLM,
-    )
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2Config, Qwen2ForCausalLM
 
     cases = (
         (
@@ -126,9 +115,9 @@ def test_rotation_is_neutral_for_every_opted_in_definition():
         ),
     )
 
-    for name, hf_cls, config, qmodel_cls in cases:
+    for name, model_cls, config, qmodel_cls in cases:
         assert rotation_supported(_fake_definition(qmodel_cls, name)), name
-        relative, agreement = _neutral_rotation_error(hf_cls, config, qmodel_cls)
+        relative, agreement = _neutral_rotation_error(model_cls, config, qmodel_cls)
         print(f"{name}: relative logits error = {relative:.3e}, argmax agreement = {agreement:.3f}")
         assert relative < 1e-3, f"{name}: relative logits error = {relative:.3e}"
         assert agreement == 1.0, f"{name}: argmax agreement = {agreement:.3f}"

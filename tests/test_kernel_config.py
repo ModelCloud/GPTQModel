@@ -46,9 +46,9 @@ def test_defaults_are_the_retired_environment_defaults():
         "bitsandbytes_cpu_int8_dense": True,
         "bitsandbytes_triton": False,
         "disable_bitblas": False,
+        "bitblas_enable_tuning": None,
         "gsq_disable_cuda_relaxation": False,
         "gsq_disable_hip_relaxation": False,
-        "rocm_llc": True,
         "cpu_workers": None,
         "cuda_workers": None,
         "max_packers": None,
@@ -68,8 +68,8 @@ def test_defaults_are_the_retired_environment_defaults():
         ("npu_cholesky_block_size", 0),
         ("floatx_cpu_simd_level", -1),
         ("swordfish_dense_m", -1),
-        ("paroquant_rotate_cta_m", 5),
-        ("paroquant_rotate_row_pad", 1),
+        ("paro_rotate_cta_m", 5),
+        ("paro_rotate_row_pad", 1),
         ("awq_triton_schedule", "fused"),
         ("cpu_workers", 0),
         ("rocm_quant_blas", 7),
@@ -78,6 +78,18 @@ def test_defaults_are_the_retired_environment_defaults():
 def test_invalid_values_are_rejected(field, value):
     with pytest.raises((TypeError, ValueError)):
         KernelConfig(**{field: value})
+
+
+def test_behavior_selection_fields_are_typed_config():
+    assert KernelConfig().exl3_exact_decode is False
+    assert KernelConfig().fitq_cpu_isa is None
+    assert KernelConfig(exl3_exact_decode=True).exl3_exact_decode is True
+    for value in (0, 1, 2):
+        assert KernelConfig(fitq_cpu_isa=value).fitq_cpu_isa == value
+    with pytest.raises(TypeError):
+        KernelConfig(exl3_exact_decode=1)
+    with pytest.raises(ValueError):
+        KernelConfig(fitq_cpu_isa=3)
 
 
 def test_policy_is_process_wide_and_replaceable():
@@ -110,7 +122,7 @@ def test_rocm_quant_blas_keeps_an_explicit_empty_opt_out():
 
     assert KernelConfig().rocm_quant_blas is None
     assert KernelConfig(rocm_quant_blas="").rocm_quant_blas == ""
-    assert KernelConfig(rocm_quant_blas="  HIPBLASLT ").rocm_quant_blas == "HIPBLASLT"
+    assert KernelConfig(rocm_quant_blas="  HIPBLASLT ").rocm_quant_blas == "hipblaslt"
 
 
 def test_kernel_field_is_runtime_only():
@@ -118,7 +130,7 @@ def test_kernel_field_is_runtime_only():
 
     from gptqmodel.quantization.config import QuantizeConfig
 
-    config = QuantizeConfig(bits=4, group_size=128, kernel=KernelConfig(rocm_llc=False))
+    config = QuantizeConfig(bits=4, group_size=128, kernel=KernelConfig(disable_bitblas=True))
     payload = config.to_dict()
     assert "kernel" not in payload
     assert "kernel" not in payload.get("meta", {})
@@ -128,7 +140,6 @@ def test_loader_exposes_the_kernel_argument():
     from gptqmodel.models.auto import GPTQModel
 
     assert "kernel" in inspect.signature(GPTQModel.load).parameters
-    assert "kernel" in inspect.signature(GPTQModel.from_quantized).parameters
 
     # ``ModelLoader(cls)`` decorates the model class in place, so the module
     # global is a factory rather than a class. The loader entry point must
@@ -140,7 +151,7 @@ def test_loader_exposes_the_kernel_argument():
     assert "configure_kernel(kernel)" in source
 
 
-def test_paroquant_triton_linear_reads_the_policy():
+def test_paro_triton_linear_reads_the_policy():
     """Every kernel that reads the policy must import the accessor.
 
     A missing import compiles fine and only raises when the class is built, so
@@ -148,10 +159,11 @@ def test_paroquant_triton_linear_reads_the_policy():
     the module and assert the symbol resolves before any device work.
     """
 
-    from gptqmodel.nn_modules.qlinear import paroquant_triton
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.qlinear import paro_triton
 
-    assert paroquant_triton.resolve_kernel_config is resolve_kernel_config
+    assert paro_triton.resolve_kernel_config is resolve_kernel_config
 
     # The constructor path that reads the policy must resolve its name.
-    source = inspect.getsource(paroquant_triton.ParoQuantTritonLinear.__init__)
+    source = inspect.getsource(paro_triton.ParoTritonLinear.__init__)
     assert "resolve_kernel_config(" in source

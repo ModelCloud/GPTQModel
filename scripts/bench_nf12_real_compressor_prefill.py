@@ -19,9 +19,9 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from safetensors import safe_open
+from gptqmodel.weight_loader import safe_open
 
-import gptqmodel_nf12 as nf12
+import gptqmodel_nfx.nf12 as nf12
 
 
 SHARD = Path("/fast/model/DeepSeek-V4.1-Flash-1017/model-00023-of-00048.safetensors")

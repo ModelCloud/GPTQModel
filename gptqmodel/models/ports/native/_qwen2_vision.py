@@ -1,0 +1,194 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Packed spatiotemporal patch encoders for Qwen2-VL and Qwen2.5-VL."""
+
+import torch
+from torch import nn
+from ..runtime import is_flash_attention_requested
+from ..runtime import get_vision_attention_seqlens, get_vision_position_ids, get_vision_window_index
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
+
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    capture_outputs,
+    merge_with_config_defaults,
+)
+from .configuration_vision_geometry import axial_rope_parameters
+from .qwen2.modeling_qwen2 import Qwen2ModelBase, Qwen2RMSNorm, eager_attention_forward, rotate_half
+
+
+class PatchEmbedding(SpatiotemporalPatchEmbedding):
+    def __init__(self, config, width, bias=False):
+        super().__init__(config.in_channels, width, config.temporal_patch_size, config.patch_size, bias=bias)
+
+
+class AxialRotaryEmbedding(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.rope_type = "axial"
+        inverse, _ = self.compute_axial_rope_parameters(config)
+        self.register_buffer("inv_freq", inverse, persistent=False)
+        self.register_buffer("original_inv_freq", inverse.clone(), persistent=False)
+
+    compute_axial_rope_parameters = staticmethod(axial_rope_parameters)
+
+    def forward(self, x, position_ids):
+        phase = (position_ids.float().unsqueeze(-1) * self.inv_freq.float()).flatten(1)
+        phase = torch.cat((phase, phase), dim=-1)
+        return phase.cos(), phase.sin()
+
+
+def apply_rotary_pos_emb_vision(q, k, cos, sin):
+    cos, sin = cos.float().unsqueeze(-2), sin.float().unsqueeze(-2)
+
+    def rotate(x):
+        return (x.float() * cos + rotate_half(x.float()) * sin).to(x.dtype)
+
+    return rotate(q), rotate(k)
+
+
+class VisionAttention(nn.Module):
+    def __init__(self, config, width):
+        super().__init__()
+        self.config = config
+        self.num_heads = config.attention_heads
+        self.num_key_value_groups = 1
+        self.is_causal = False
+        self.scaling = (width // self.num_heads) ** -0.5
+        self.fused_qkv = nn.Linear(width, width * 3)
+        self.proj = nn.Linear(width, width)
+
+    def project(self, hidden_states):
+        return self.fused_qkv(hidden_states).reshape(hidden_states.size(0), 3, self.num_heads, -1).unbind(1)
+
+    def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
+        n = hidden_states.shape[0]
+        q, k, v = self.project(hidden_states)
+        q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
+        options = dict(scaling=self.scaling, is_causal=False, **kwargs)
+        if is_flash_attention_requested(self.config):
+            values, _ = attention(
+                self,
+                q,
+                k,
+                v,
+                None,
+                cu_seq_lens_q=cu_seqlens,
+                cu_seq_lens_k=cu_seqlens,
+                max_length_q=max_seqlen,
+                max_length_k=max_seqlen,
+                **options,
+            )
+        else:
+            lengths = cu_seqlens.diff().tolist()
+            groups = zip(*(x.split(lengths, dim=2) for x in (q, k, v)))
+            values = torch.cat([attention(self, *group, None, **options)[0] for group in groups], dim=1)
+        return self.proj(values.reshape(n, -1))
+
+
+class VisionMLP(nn.Module):
+    def __init__(self, config, width, gated):
+        super().__init__()
+        self.gated = gated
+        if gated:
+            self.gate = nn.Linear(width, config.intermediate_size)
+            self.up = nn.Linear(width, config.intermediate_size)
+            self.down = nn.Linear(config.intermediate_size, width)
+        else:
+            self.up = nn.Linear(width, int(config.mlp_ratio * width))
+            self.down = nn.Linear(self.up.out_features, width)
+        self.act_fn = ACT2FN[config.hidden_act]
+
+    def forward(self, x):
+        if self.gated:
+            return self.down(self.act_fn(self.gate(x)) * self.up(x))
+        return self.down(self.act_fn(self.up(x)))
+
+
+class VisionBlock(GradientCheckpointingLayer):
+    def __init__(self, config, width, gated):
+        super().__init__()
+        norm = Qwen2RMSNorm if gated else nn.LayerNorm
+        self.input_layernorm = norm(width, eps=1e-6)
+        self.post_attention_layernorm = norm(width, eps=1e-6)
+        self.self_attn = VisionAttention(config, width)
+        self.mlp = VisionMLP(config, width, gated)
+
+    def forward(self, hidden_states, **kwargs):
+        hidden_states = hidden_states + self.self_attn(self.input_layernorm(hidden_states), **kwargs)
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+
+
+class SpatialMerger(nn.Module):
+    def __init__(self, config, width, gated):
+        super().__init__()
+        norm = Qwen2RMSNorm if gated else nn.LayerNorm
+        self.ln_q = norm(width, eps=1e-6)
+        merged = width * config.spatial_merge_size**2
+        output = config.out_hidden_size if gated else config.hidden_size
+        self.mlp = nn.Sequential(nn.Linear(merged, merged), nn.GELU(), nn.Linear(merged, output))
+
+    def forward(self, x):
+        return self.mlp(self.ln_q(x).reshape(-1, self.mlp[0].in_features))
+
+
+class PackedVisionModel(Qwen2ModelBase):
+    input_modalities = ("image", "video")
+    windowed = True
+    _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttention}
+    _no_split_modules = ["VisionBlock"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        width = config.hidden_size if self.windowed else config.embed_dim
+        self.spatial_merge_size = config.spatial_merge_size
+        self.patch_embed = PatchEmbedding(config, width)
+        self.rotary_emb = AxialRotaryEmbedding(config)
+        self.blocks = nn.ModuleList(VisionBlock(config, width, self.windowed) for _ in range(config.layers_hidden))
+        self.merger = SpatialMerger(config, width, self.windowed)
+        self.post_init()
+
+    def get_dtype(self):
+        return self.patch_embed.proj.weight.dtype
+
+    def get_device(self):
+        return self.patch_embed.proj.weight.device
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, hidden_states, grid_thw, **kwargs):
+        x = self.patch_embed(hidden_states)
+        positions = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
+        rotary = self.rotary_emb(x, positions)
+        lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        if self.windowed:
+            order, windows = get_vision_window_index(
+                grid_thw, self.spatial_merge_size, self.config.attention_window.pixels, self.config.patch_size, kwargs=kwargs
+            )
+            group = self.spatial_merge_size**2
+
+            def permute(tensor):
+                return tensor.reshape(-1, group, tensor.size(-1))[order].flatten(0, 1)
+
+            x = permute(x)
+            rotary = tuple(permute(part) for part in rotary)
+        for index, block in enumerate(self.blocks):
+            window = self.windowed and index not in self.config.attention_window.full_attention_layers
+            x = block(
+                x,
+                cu_seqlens=windows if window else lengths,
+                position_embeddings=rotary,
+                max_seqlen=windows.diff().max().item() if window else maximum,
+                **kwargs,
+            )
+        pooled = self.merger(x)
+        if self.windowed:
+            pooled = pooled[order.argsort()]
+        return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=pooled)

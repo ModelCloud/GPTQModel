@@ -1,0 +1,15 @@
+Step-5 Preview port for GPT-QModel
+==================================
+
+The Python modules in this directory are an independent clean-room implementation
+written by ModelCloud.ai under the Apache License 2.0 from the public Step-5 Preview
+specification and sanitized fixtures, not from the original source code.
+
+Step-5 Preview architecture and reference behavior are by StepFun AI (copyright 2026
+StepFun AI) under the StepFun Model License 1.0; the vision encoder exception is
+Apache-2.0 (copyright 2025 The StepFun and HuggingFace Inc. team). Reference behavior
+was informed by vLLM revision e4671562b8563fcb4f9a114a6b7d813376f6e303 and SGLang
+revision 3d6d75b35641bebc3ccf8557c4d18d76477da12b, both Apache-2.0.
+
+Model weights are not part of this repository and remain under the terms their
+publisher distributes them with.

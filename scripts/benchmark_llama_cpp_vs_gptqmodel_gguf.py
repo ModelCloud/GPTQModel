@@ -15,12 +15,12 @@ from typing import Callable
 import torch
 from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
-from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, GGUFConfig, GPTQModel
+from gptqmodel_torch.tokenization._framework import TokenizerBase, load_tokenizer
+
 
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True,max_split_size_mb:256")
 
 
 DEFAULT_MODEL = "/monster/data/model/Llama-3.2-1B-Instruct"
@@ -137,7 +137,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
     output_dir.mkdir(parents=True, exist_ok=True)
     offload_dir.mkdir(parents=True, exist_ok=True)
 
-    tokenizer = AutoTokenizer.from_pretrained(str(source_model), use_fast=True)
+    tokenizer = load_tokenizer(str(source_model), use_fast=True)
     qconfig = GGUFConfig(
         bits=4,
         format="q_k_m",
@@ -146,25 +146,24 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         offload_to_disk_path=str(offload_dir),
     )
 
-    model = GPTQModel.from_pretrained(
-        model_id_or_path=str(source_model),
+    model = GPTQModel.load(
+        src=str(source_model),
         quantize_config=qconfig,
         trust_remote_code=False,
     )
     model.quantize(
-        calibration=None,
         tokenizer=tokenizer,
         backend=BACKEND.GGUF_TORCH,
     )
     model.save(str(output_dir))
-    tokenizer.save_pretrained(str(output_dir))
+    tokenizer.save(str(output_dir))
 
     del model
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
 
-def _build_prompt(tokenizer: AutoTokenizer, target_tokens: int) -> tuple[str, int]:
+def _build_prompt(tokenizer: TokenizerBase, target_tokens: int) -> tuple[str, int]:
     sentence = (
         "Summarize the scientific, historical, and economic significance of the Atlantic Ocean "
         "for intercontinental trade, climate, and biodiversity. "
@@ -179,29 +178,29 @@ def _build_prompt(tokenizer: AutoTokenizer, target_tokens: int) -> tuple[str, in
 
 def _load_gptqmodel(model_dir: Path, *, device: str):
     dtype = torch.float16 if device == "cuda" else torch.float32
-    model = GPTQModel.from_quantized(
-        model_id_or_path=str(model_dir),
+    model = GPTQModel.load(
+        src=str(model_dir),
         backend=BACKEND.GGUF_TORCH,
         device="cuda:0" if device == "cuda" else "cpu",
         dtype=dtype,
         trust_remote_code=False,
     )
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir), use_fast=True)
+    tokenizer = load_tokenizer(str(model_dir), use_fast=True)
     return model, tokenizer
 
 
 def _load_llama_cpp(model_path: Path, *, device: str, n_ctx: int, n_batch: int, threads: int) -> Llama:
-    kwargs = dict(
-        model_path=str(model_path),
-        n_ctx=n_ctx,
-        n_batch=n_batch,
-        n_ubatch=n_batch,
-        n_threads=threads,
-        n_threads_batch=threads,
-        verbose=False,
-        no_perf=True,
-        use_mmap=True,
-    )
+    kwargs = {
+        "model_path": str(model_path),
+        "n_ctx": n_ctx,
+        "n_batch": n_batch,
+        "n_ubatch": n_batch,
+        "n_threads": threads,
+        "n_threads_batch": threads,
+        "verbose": False,
+        "no_perf": True,
+        "use_mmap": True,
+    }
     if device == "cuda":
         kwargs.update(
             {
@@ -348,7 +347,7 @@ def main() -> None:
             _prepare_llama_cpp_monolithic(source_model, llama_f16_path, llama_q4_path, args.threads)
             _prepare_gptqmodel_quantized(source_model, gptq_dir, offload_dir)
 
-        tokenizer = AutoTokenizer.from_pretrained(str(source_model), use_fast=True)
+        tokenizer = load_tokenizer(str(source_model), use_fast=True)
         prompt, hf_token_count = _build_prompt(tokenizer, args.prompt_tokens)
         n_ctx = hf_token_count + args.decode_tokens + 64
         n_batch = max(hf_token_count + 8, 512)

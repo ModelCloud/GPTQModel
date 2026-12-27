@@ -5,15 +5,13 @@
 """``TritonV2Linear`` must reuse the fused GEMV/small-M GEMM dispatch.
 
 The pre-#3982 forward always called ``QuantLinearFunction``, which dequantizes
-the full K x N weight before the matmul.  The reroute goes through
-``TorchLinear._forward_eager`` when its gates allow, so decode and small-batch
+the full K x N weight before the matmul.  The reroute uses the shared fused selection, so decode and small-batch
 forward take ``gptq_gemv`` / ``gptq_gemm`` like ``BACKEND.TORCH`` already does.
 """
 
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.utils import arch
 
@@ -100,21 +98,22 @@ def _dense_weight_candidates(module):
 def test_tritonv2_forward_uses_fused_eager_path(monkeypatch):
     module = _make_tritonv2(2048, 1024, torch.float16)
     calls = []
-    original = TorchLinear._forward_eager
+    original = module._can_use_rocm_fused
 
-    def spy(self, x, out_shape):
-        calls.append((tuple(x.shape), tuple(out_shape)))
-        return original(self, x, out_shape)
+    def spy(x, *, for_gemm=False):
+        eligible = original(x, for_gemm=for_gemm)
+        calls.append((for_gemm, eligible))
+        return eligible
 
-    monkeypatch.setattr(TorchLinear, "_forward_eager", spy)
+    monkeypatch.setattr(module, "_can_use_rocm_fused", spy)
 
-    for m in (1, 8, 64):
+    for rows in (1, 8, 64):
         calls.clear()
-        x = torch.randn(m, 2048, device="cuda", dtype=torch.float16)
+        x = torch.randn(rows, 2048, device="cuda", dtype=torch.float16)
         with torch.inference_mode():
             out = module(x)
-        assert calls, f"M={m} bypassed the fused eager path"
-        assert out.shape == (m, 1024)
+        assert calls == [(rows != 1, True)]
+        assert out.shape == (rows, 1024)
         assert out.dtype == torch.float16
 
 
@@ -157,3 +156,21 @@ def test_tritonv2_m1_still_uses_gemv():
     x8 = torch.randn(8, 4096, device="cuda", dtype=torch.float16)
     assert module._can_use_rocm_gemv(x1) is True
     assert module._can_use_rocm_gemm(x8) is True
+
+
+@requires_ada
+@pytest.mark.cuda
+def test_empty_tritonv2_batch_avoids_dense_decode():
+    module = _make_tritonv2(4096, 11008, torch.float16)
+    x = torch.empty((2, 0, 4096), device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        torch.cuda.synchronize()
+        baseline = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        output = module(x)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
+    assert output.shape == (2, 0, 11008)
+    assert output.dtype == x.dtype
+    assert output.device == x.device
+    assert peak < 2**20, f"decoding an empty batch allocated {peak} bytes"

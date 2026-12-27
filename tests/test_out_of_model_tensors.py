@@ -15,8 +15,10 @@ from safetensors.torch import save_file
 from transformers import AutoConfig, LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.models.auto import check_and_get_model_definition
+from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.writer import ModelWriter, _merge_selected_tensors_into_state_dict
 from gptqmodel.quantization.config import FORMAT, METHOD
+from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.utils.model import TensorSource
 
 
@@ -61,7 +63,7 @@ class _DummyQuantizeConfig:
     def to_dict(self):
         return {"meta": dict(self._meta)}
 
-    def save_pretrained(self, save_dir):
+    def save(self, save_dir):
         with open(os.path.join(save_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
             json.dump({"meta": dict(self._meta)}, handle)
 
@@ -82,13 +84,13 @@ class _DummyConfig:
         clone.__dict__ = copy.deepcopy(self.__dict__, memo)
         return clone
 
-    def save_pretrained(self, save_dir):
+    def save(self, save_dir):
         with open(os.path.join(save_dir, "config.json"), "w", encoding="utf-8") as handle:
             json.dump(self.__dict__, handle)
 
 
 class _DummyGenerationConfig(_DummyConfig):
-    def save_pretrained(self, save_dir):
+    def save(self, save_dir):
         with open(os.path.join(save_dir, "generation_config.json"), "w", encoding="utf-8") as handle:
             json.dump(self.__dict__, handle)
 
@@ -361,7 +363,7 @@ class _DummyModel:
     def modules(self):
         return iter(())
 
-    def save_pretrained(self, save_dir, state_dict=None, is_main_process=True):
+    def save(self, save_dir, state_dict=None, is_main_process=True):
         with open(os.path.join(save_dir, "config.json"), "w", encoding="utf-8") as handle:
             json.dump({"dummy": True}, handle)
         with open(os.path.join(save_dir, "generation_config.json"), "w", encoding="utf-8") as handle:
@@ -374,7 +376,7 @@ def _tensor_source(name: str, tensor: torch.Tensor) -> TensorSource:
 
 def _build_writer_with_out_of_model_file(model_local_path, out_of_model_tensor_files=None):
     class _Base:
-        pass
+        lm_head = "lm_head"
 
     _Base.out_of_model_tensors = out_of_model_tensor_files or []
 
@@ -389,7 +391,7 @@ def _build_writer_with_out_of_model_file(model_local_path, out_of_model_tensor_f
     instance.trust_remote_code = False
     instance.tokenizer = None
     instance.processor = None
-    instance.turtle_model = SimpleNamespace()
+    instance.checkpoint_source = SimpleNamespace()
     instance.model = _DummyModel()
     return instance
 
@@ -423,13 +425,13 @@ def _build_writer_from_real_model_config(model_local_path, expected_out_of_model
 
     if getattr(model_definition, "require_load_processor", False):
         assert monkeypatch is not None
-        monkeypatch.setattr(
-            "gptqmodel.models.base.AutoProcessor.from_pretrained",
-            lambda *args, **kwargs: None,
-        )
+        monkeypatch.setattr(LocalModelLoader, "load_processor", lambda self, *args, **kwargs: None)
 
-    config = AutoConfig.from_pretrained(model_local_path, trust_remote_code=False)
-    model = model_definition.loader.from_config(config, trust_remote_code=False)
+    if isinstance(model_definition.loader, LocalModelLoader):
+        config = model_definition.loader.load_config(model_local_path)
+    else:
+        config = AutoConfig.from_pretrained(model_local_path, trust_remote_code=False)
+    model = model_definition.loader.build(config, trust_remote_code=False)
 
     instance = model_definition(
         model=model,
@@ -440,7 +442,7 @@ def _build_writer_from_real_model_config(model_local_path, expected_out_of_model
         load_quantized_model=False,
         trust_remote_code=False,
         model_local_path=model_local_path,
-        turtle_model=SimpleNamespace(),
+        checkpoint_source=SimpleNamespace(),
     )
     return instance
 
@@ -491,8 +493,7 @@ def _patch_streaming(monkeypatch, shard_count=1):
 
 def _patch_basic_env(monkeypatch, state_dict_tensor):
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
-    monkeypatch.setattr("gptqmodel.models.writer.alias_all_from_turtle_if_meta", lambda *args, **kwargs: None)
-    monkeypatch.setattr("gptqmodel.models.writer.sanitize_model_config", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("gptqmodel.models.writer.materialize_all_meta_from_source", lambda *args, **kwargs: None)
     monkeypatch.setattr("gptqmodel.models.writer.sanitize_generation_config_file", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         "gptqmodel.models.writer.get_state_dict_for_save",
@@ -543,7 +544,7 @@ def test_merge_prefixed_tensors(tmp_path, monkeypatch):
     _patch_streaming(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir))
+    writer._save_quantized(save_dir=str(save_dir))
 
     assert not (save_dir / "mtp.safetensors").exists()
 
@@ -591,7 +592,7 @@ def test_merge_suffix_and_exact_tensors(tmp_path, monkeypatch):
     _patch_streaming(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir))
+    writer._save_quantized(save_dir=str(save_dir))
 
     with safe_open(save_dir / "model.safetensors", framework="pt", device="cpu") as handle:
         keys = set(handle.keys())
@@ -634,7 +635,7 @@ def test_merge_prefixed_tensors_with_multiple_shards(tmp_path, monkeypatch):
     _patch_streaming(monkeypatch, shard_count=2)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir))
+    writer._save_quantized(save_dir=str(save_dir))
 
     assert (save_dir / "model-00001-of-00002.safetensors").exists()
     assert (save_dir / "model-00002-of-00002.safetensors").exists()
@@ -763,11 +764,11 @@ def test_save_quantized_preserves_checkpoint_when_declared_tensor_is_unavailable
             num_key_value_heads=1,
         )
     )
-    writer.turtle_model = None
+    writer.checkpoint_source = None
 
     # The first save shards the model and cleans up obsolete shard names on
     # every later save through the real Hugging Face save_pretrained() call.
-    writer.save_quantized(str(save_dir), max_shard_size=512)
+    writer._save_quantized(str(save_dir), max_shard_size=512)
     original_shards = sorted(path.name for path in save_dir.glob("model-*.safetensors"))
     assert len(original_shards) > 1
 
@@ -781,16 +782,16 @@ def test_save_quantized_preserves_checkpoint_when_declared_tensor_is_unavailable
         save_file({"model.weight": torch.ones(4)}, str(source_dir / "aux.safetensors"))
 
     with pytest.raises(ValueError, match=r"mtp\.a"):
-        writer.save_quantized(str(save_dir), max_shard_size=512)
+        writer._save_quantized(str(save_dir), max_shard_size=512)
 
     assert {path.name: path.read_bytes() for path in save_dir.iterdir()} == original_files
     new_save_dir = tmp_path / "new-save"
     with pytest.raises(ValueError, match=r"mtp\.a"):
-        writer.save_quantized(str(new_save_dir), max_shard_size=512)
+        writer._save_quantized(str(new_save_dir), max_shard_size=512)
     assert not new_save_dir.exists()
 
     save_file({"mtp.a": torch.ones(4)}, str(source_dir / "aux.safetensors"))
-    writer.save_quantized(str(save_dir), max_shard_size=512)
+    writer._save_quantized(str(save_dir), max_shard_size=512)
     index = json.loads((save_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
     with safe_open(save_dir / index["weight_map"]["mtp.a"], framework="pt", device="cpu") as handle:
         torch.testing.assert_close(handle.get_tensor("mtp.a"), torch.ones(4))
@@ -814,12 +815,12 @@ def test_save_quantized_retains_auxiliary_tensors_when_overwriting_source(tmp_pa
             num_key_value_heads=1,
         )
     )
-    writer.turtle_model = None
-    writer.save_quantized(str(save_dir), max_shard_size=512)
+    writer.checkpoint_source = None
+    writer._save_quantized(str(save_dir), max_shard_size=512)
     assert len(list(save_dir.glob("model-*.safetensors"))) > 1
 
     writer.model_local_path = str(save_dir)
-    writer.save_quantized(str(save_dir), max_shard_size=512)
+    writer._save_quantized(str(save_dir), max_shard_size=512)
 
     expected_tensors = {**writer.model.state_dict(), "mtp.a": auxiliary_tensor}
     index = json.loads((save_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
@@ -846,7 +847,7 @@ def test_copy_existing_file(tmp_path, monkeypatch):
     _patch_streaming(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir))
+    writer._save_quantized(save_dir=str(save_dir))
 
     with safe_open(save_dir / "mtp.safetensors", framework="pt", device="cpu") as handle:
         mtp_keys = set(handle.keys())
@@ -855,6 +856,50 @@ def test_copy_existing_file(tmp_path, monkeypatch):
     with safe_open(save_dir / "model.safetensors", framework="pt", device="cpu") as handle:
         mtp_keys = set(handle.keys())
     assert mtp_keys == {"model.weight"}
+
+
+def test_copy_file_rejects_symlink_escaping_checkpoint(tmp_path, monkeypatch):
+    original_dir = tmp_path / "original"
+    original_dir.mkdir()
+    outside_file = tmp_path / "outside.safetensors"
+    save_file({"outside.weight": torch.ones(1)}, str(outside_file))
+    os.symlink(outside_file, original_dir / "mtp.safetensors")
+
+    writer = _build_writer_with_out_of_model_file(
+        str(original_dir), out_of_model_tensor_files=[{"files": ["mtp.safetensors"]}]
+    )
+    _patch_basic_env(monkeypatch, {"model.weight": _tensor_source("model.weight", torch.zeros(1))})
+    _patch_streaming(monkeypatch)
+
+    save_dir = tmp_path / "save"
+    with pytest.raises(CheckpointPathError, match="resolves outside the checkpoint tree"):
+        writer._save_quantized(save_dir=str(save_dir))
+
+    assert not (save_dir / "mtp.safetensors").exists()
+
+
+def test_copy_file_follows_hf_cache_snapshot_symlink(tmp_path, monkeypatch):
+    repo_dir = tmp_path / "hub" / "models--org--repo"
+    blob = repo_dir / "blobs" / "0123abcd"
+    snapshot = repo_dir / "snapshots" / "rev"
+    blob.parent.mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    save_file({"mtp.linear.weight": torch.full((2,), 3.0)}, str(blob))
+    os.symlink(os.path.join("..", "..", "blobs", "0123abcd"), snapshot / "mtp.safetensors")
+
+    writer = _build_writer_with_out_of_model_file(
+        str(snapshot), out_of_model_tensor_files=[{"files": ["mtp.safetensors"]}]
+    )
+    _patch_basic_env(monkeypatch, {"model.weight": _tensor_source("model.weight", torch.zeros(1))})
+    _patch_streaming(monkeypatch)
+
+    save_dir = tmp_path / "save"
+    writer._save_quantized(save_dir=str(save_dir))
+
+    copied = save_dir / "mtp.safetensors"
+    assert copied.is_file() and not copied.is_symlink()
+    with safe_open(copied, framework="pt", device="cpu") as handle:
+        torch.testing.assert_close(handle.get_tensor("mtp.linear.weight"), torch.full((2,), 3.0))
 
 
 def test_copy_existing_file_with_glm4_moe(tmp_path, monkeypatch):
@@ -872,7 +917,7 @@ def test_copy_existing_file_with_glm4_moe(tmp_path, monkeypatch):
     _patch_streaming(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir))
+    writer._save_quantized(save_dir=str(save_dir))
 
     with safe_open(save_dir / "mtp.safetensors", framework="pt", device="cpu") as handle:
         mtp_keys = set(handle.keys())
@@ -923,7 +968,7 @@ def _test_copy_existing_file(tmp_path, monkeypatch, model_type):
     _patch_streaming(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir))
+    writer._save_quantized(save_dir=str(save_dir))
 
     assert not (save_dir / "mtp.safetensors").exists()
 

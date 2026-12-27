@@ -16,11 +16,16 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel, get_best_device  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+    get_best_device,
+)
 from gptqmodel.quantization import FORMAT, METHOD  # noqa: E402
 from gptqmodel.utils.importer import get_kernel_for_backend  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
@@ -55,12 +60,14 @@ class TestSave(unittest.TestCase):
         ]
     )
     def test_save(self, backend: BACKEND):
+        if backend == BACKEND.TRITON and not requires_nvidia_cuda():
+            self.skipTest("TritonV2Linear is CUDA-only")
         if backend != BACKEND.AUTO:
             self._require_backend(backend)
 
         prompt = "I am in Paris and"
         device = get_best_device(backend)
-        tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+        tokenizer = Tokenizer.load(src=MODEL_ID)
 
         # origin model produce correct output
         origin_model = GPTQModel.load(MODEL_ID, backend=backend, device=device)

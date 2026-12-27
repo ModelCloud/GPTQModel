@@ -3,22 +3,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
-from transformers import AutoModelForCausalLM, AutoProcessor, ProcessorMixin
-
-from ...utils.calibration import batched_conversations
 from ...utils.image import load_image_from_url
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
+from ..local import LocalModelLoader
+from ..moe_lifecycle import GateUpDownMoELifecycleHooks
+from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class InternS1QModel(BaseQModel):
-    require_pkgs = ["sentencepiece>=0.2.0"]
 
-    loader = AutoModelForCausalLM
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.interns1.configuration_interns1.InternS1Config",
+        model_class="gptqmodel.models.ports.interns1.modeling_interns1.InternS1ForConditionalGeneration",
+        processor_class="gptqmodel.models.ports.interns1.processing_interns1.InternS1Processor",
+        tokenizer_class="gptqmodel.models.ports.interns1.tokenization_interns1.InternS1Tokenizer",
+    )
+
+    dynamic_expert_index = "num_experts"
+    # Mixed dense/routed layers resolve only their declared MLP branch.
+    layer_modules_strict = False
+    moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
+    # The routed `mlp:moe:?` root exists only in the effective tree; AWQ must
+    # resolve it there to capture the shared router/expert input.
+    _MODULE_TREE_RUNTIME_METHODS = BaseQModel._MODULE_TREE_RUNTIME_METHODS | {"awq_input_feature_aggregation"}
 
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -32,64 +42,55 @@ class InternS1QModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0",
+                "q:0",
                 "k_norm:!",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "k:0",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     require_load_processor = True
-    require_trust_remote_code = True
 
-    def pre_quantize_generate_hook_start(self):
-        language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.multi_modal_projector, self.quantize_config.device)
+    calibration_device_modules = (
+        "model.language_model.token_embedding",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
 
-    def pre_quantize_generate_hook_end(self):
-        language_model = self.model.model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.multi_modal_projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
+    @classmethod
+    def get_num_experts(cls, model_config):
+        return getattr(model_config.get_text_config(), "num_experts", 0)
 
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
-        self.model.model.multi_modal_projector = move_to(self.model.model.multi_modal_projector, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path, trust_remote_code=self.trust_remote_code)
+    @classmethod
+    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantize_config, detector)
+        config = getattr(model, "config", None)
+        text = getattr(config, "text_config", None)
+        blocks = tree[-1]
+        if getattr(text, "model_type", None) == "qwen3_moe" and "mlp:moe:?" not in blocks:
+            sparse_layers = [
+                index for index in range(text.num_hidden_layers)
+                if index not in text.mlp_only_layers and (index + 1) % text.decoder_sparse_step == 0
+            ]
+            if not sparse_layers:
+                return tree
+            moe = {
+                "router": ("router:!",),
+                "experts": {"#": ("gate:0", "up:0", "down:1")},
+            }
+            if len(sparse_layers) < text.num_hidden_layers:
+                for projection, order in (("gate", 0), ("up", 0), ("down", 1)):
+                    moe[projection] = (f"{projection}:{order}",)
+            blocks["mlp:moe:?"] = moe
+            blocks.pop("mlp", None)
+        return tree
 
     @classmethod
     def prepare_inputs_for_conversations(
@@ -104,6 +105,7 @@ class InternS1QModel(BaseQModel):
             conversations,
             tokenize=True,
             add_generation_prompt=True,
+            padding=True,
             return_dict=True,
             return_tensors="pt",
         )
@@ -124,19 +126,16 @@ class InternS1QModel(BaseQModel):
 
         return sample
 
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(calibration_dataset, batch_size, process_func=self.preprocess_dataset):
-            batched_samples = []
-            for sample in batch:
-                batched_samples.append(self.replace_image_with_pil(sample))
+    def _prepare_calibration_batch(self, processor, batch):
+        batched_samples = [self.replace_image_with_pil(sample) for sample in batch]
+        return self.prepare_inputs_for_conversations(processor, batched_samples)
 
-            calib_data.append(
-                self.prepare_inputs_for_conversations(
-                    processor,
-                    batched_samples,
-                )
-            )
-        del processor
-        return calib_data
+    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
+        return prepare_vlm_calibration_dataset(
+            self,
+            calibration_dataset,
+            batch_size=batch_size,
+            options=kwargs,
+            prepare_batch=self._prepare_calibration_batch,
+            preprocess_func=self.preprocess_dataset,
+        )

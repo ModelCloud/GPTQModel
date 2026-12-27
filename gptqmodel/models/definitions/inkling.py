@@ -6,24 +6,29 @@
 from typing import Any, Dict
 
 import torch
-from transformers import AutoModelForMultimodalLM, AutoProcessor, ProcessorMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
-from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
+
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class InklingMMQModel(BaseQModel):
     fusable = FusableConfig("inkling_mm_model").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    loader = AutoModelForMultimodalLM
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForMultimodalLM",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"reasoning_effort": "medium", "padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
@@ -36,7 +41,7 @@ class InklingMMQModel(BaseQModel):
 
     # GQA output shapes differ across the attention projections. AWQ should
     # optimize the output projection against its actual attention input.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     module_tree = [
         "model",
@@ -46,13 +51,13 @@ class InklingMMQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
+                "q:0",
+                "k:0",
+                "v:0",
                 "r_proj:0",
                 "q_norm:!",
                 "k_norm:!",
-                "o_proj:1",
+                "out:1",
                 "k_sconv.conv1d:!:nosrc",
                 "v_sconv.conv1d:!:nosrc",
                 "rel_logits_proj:!:nosrc",
@@ -60,10 +65,10 @@ class InklingMMQModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
             "mlp:moe:!": {
                 # Inkling's first decoder blocks use a dense MLP.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "gate": ("gate:!",),
+                "": ("gate:0", "up:0", "down:1"),
+                "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 "shared_experts": ("shared_experts:!:nosrc",),
             },
@@ -72,71 +77,11 @@ class InklingMMQModel(BaseQModel):
         },
     ]
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embed_norm, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(core_model.audio_tower, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.audio_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.embed_norm = move_to(language_model.embed_norm, device=CPU)
-        core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
-        core_model.audio_tower = move_to(core_model.audio_tower, device=CPU)
-
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path, trust_remote_code=False)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            reasoning_effort="medium",
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        del kwargs
-        processor = self.load_processor()
-        calibration_data = []
-        for batch in batched_conversations(calibration_dataset, batch_size):
-            calibration_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return calibration_data
+    calibration_device_modules = (
+        "model.language_model.token_embedding",
+        "model.vision_tower",
+        "model.audio_tower",
+    )
 
     def move_input_capture_example(
         self,

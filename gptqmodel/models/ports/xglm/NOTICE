@@ -1,0 +1,3 @@
+Independent implementation of XGLM, developed by Meta AI.
+Architecture paper: https://arxiv.org/abs/2112.10668
+Checkpoint and configuration: https://huggingface.co/facebook/xglm-564M

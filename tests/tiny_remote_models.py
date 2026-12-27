@@ -13,18 +13,15 @@ when a path is unavailable.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import torch
-from tokenizers import Tokenizer, models, pre_tokenizers, trainers
-from transformers import AutoConfig, PreTrainedTokenizerFast
-from transformers.dynamic_module_utils import get_class_from_dynamic_module
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-from gptqmodel.utils.hf import (
-    _normalize_legacy_tied_weights_keys,
-    _patch_transformers_remote_code_compat,
-)
+from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.remote_code import get_class_from_dynamic_module
 
 
 # Old remote model files import optional runtime kernels at module import time.
@@ -53,20 +50,37 @@ _fixture_module("einops", rearrange=lambda *args, **kwargs: None)
 '''
 
 
-def build_wordlevel_tokenizer(vocab_size: int = 128) -> PreTrainedTokenizerFast:
-    tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer.add_special_tokens(["<s>", "</s>", "<unk>", "<pad>"])
-    trainer = trainers.WordLevelTrainer(
-        special_tokens=["<s>", "</s>", "<unk>", "<pad>"],
-        vocab_size=vocab_size,
+# Lowercase frequency order so a small ``vocab_size`` still covers the letters
+# an ordinary prose probe needs. Keep in sync with ``tiny_tokenizer._LETTERS``.
+_ALPHABET = "etaoinshrdlucmfwypvbgkjqxz" + "etaoinshrdlucmfwypvbgkjqxz".upper() + "0123456789.,!? "
+
+
+def build_wordlevel_tokenizer(vocab_size: int = 128) -> TokenizersBackend:
+    """A reload-safe tiny tokenizer for the fixture checkpoints below.
+
+    The name predates #6386. Transformers 5 rebuilds a *saved* ``WordLevel``
+    model as a ``BPE`` without an unknown token, so the reloaded tokenizer
+    encodes ordinary prose to nothing and ``load_hf_tokenizer`` rejects the
+    checkpoint. A byte-level BPE survives the round trip. The special tokens
+    and their ids (``<s>``=0, ``</s>``=1, ``<unk>``=2, ``<pad>``=3) are
+    unchanged, and every id stays below ``vocab_size``.
+    """
+
+    special_tokens = ["<s>", "</s>", "<unk>", "<pad>"]
+    alphabet = list(_ALPHABET[: max(1, vocab_size - len(special_tokens))])
+    backend = Tokenizer(models.BPE(unk_token="<unk>"))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.train_from_iterator(
+        ["".join(alphabet) * 2],
+        trainer=trainers.BpeTrainer(
+            vocab_size=vocab_size,
+            special_tokens=special_tokens,
+            initial_alphabet=alphabet,
+        ),
     )
-    tokenizer.train_from_iterator(
-        ["the quick brown fox", "lorem ipsum dolor", "hello world"],
-        trainer=trainer,
-    )
-    return PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
+    return TokenizersBackend(
+        tokenizer_object=backend,
         pad_token="<pad>",
         bos_token="<s>",
         eos_token="</s>",
@@ -80,6 +94,32 @@ def _copy_remote_code(source: Path, target: Path) -> None:
         (target / path.name).write_text(_REMOTE_IMPORT_PRELUDE + text, encoding="utf-8")
 
 
+def _build_tiny_ported_model(
+    source: Path,
+    target: Path,
+    overrides: Mapping[str, Any],
+    *,
+    dtype: torch.dtype,
+) -> Optional[Path]:
+    from gptqmodel.models.local import _local_class, local_model_loader_for_config
+
+    payload = json.loads((source / "config.json").read_text(encoding="utf-8"))
+    loader = local_model_loader_for_config(payload)
+    if loader is None:
+        return None
+
+    payload.update(overrides)
+    payload.pop("auto_map", None)
+    payload.pop("torch_dtype", None)
+    payload["dtype"] = str(dtype).removeprefix("torch.")
+    config = _local_class(loader.config_class).from_dict(payload)
+    config._attn_implementation = "eager"
+    model = loader.build(config).to(dtype=dtype).eval()
+    model.save(target)
+    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save(target)
+    return target
+
+
 def build_tiny_remote_model(
     source: str | Path,
     target: str | Path,
@@ -89,13 +129,24 @@ def build_tiny_remote_model(
     architecture: Optional[str] = None,
     dtype: torch.dtype = torch.float32,
 ) -> Path:
-    """Materialize a tiny checkpoint of a remote-code family under ``target``."""
+    """Materialize a tiny checkpoint of a remote-code family under ``target``.
 
-    _patch_transformers_remote_code_compat()
+    Families with a package-owned port are built from that port and saved
+    without checkpoint Python: GPT-QModel no longer patches Transformers so
+    Transformers-4-era remote code can run.
+    """
+
     source = Path(source)
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
+
+    ported = _build_tiny_ported_model(source, target, overrides, dtype=dtype)
+    if ported is not None:
+        return ported
+
     _copy_remote_code(source, target)
+
+    from transformers import AutoConfig
 
     config = AutoConfig.from_pretrained(
         source, trust_remote_code=True, local_files_only=True
@@ -119,12 +170,8 @@ def build_tiny_remote_model(
 
     model = model_cls(config)
     model = model.to(dtype=dtype).eval()
-    # Older remote classes declare `_tied_weights_keys` as a list, which
-    # transformers 5's `save_pretrained` rejects. Normalize the fixture copy;
-    # the loader-side fix is tracked separately.
-    _normalize_legacy_tied_weights_keys(model)
-    model.save_pretrained(target)
-    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save_pretrained(target)
+    model.save(target)
+    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save(target)
     return target
 
 
@@ -139,13 +186,14 @@ def build_tiny_qwen2_vl(source: str | Path, target: str | Path) -> Path:
 
     import shutil
 
-    from transformers import AutoConfig, Qwen2VLForConditionalGeneration
+    from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig
+    from gptqmodel.models.ports.native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration
 
     source = Path(source)
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
 
-    config = AutoConfig.from_pretrained(source)
+    config = Qwen2VLConfig.load(source)
     text = config.text_config
     text.hidden_size = 128
     text.intermediate_size = 256
@@ -173,8 +221,8 @@ def build_tiny_qwen2_vl(source: str | Path, target: str | Path) -> Path:
     vision.num_heads = 4
     config._attn_implementation = "eager"
 
-    Qwen2VLForConditionalGeneration(config).eval().save_pretrained(target)
-    build_wordlevel_tokenizer(128).save_pretrained(target)
+    Qwen2VLForConditionalGeneration(config).eval().save(target)
+    build_wordlevel_tokenizer(128).save(target)
     for name in ("preprocessor_config.json", "chat_template.json"):
         fixture = source / name
         if fixture.is_file():

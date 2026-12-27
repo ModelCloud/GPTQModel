@@ -20,6 +20,8 @@ import pytest
 import torch
 
 from gptqmodel.utils.allspark_hip import (
+    ALLSPARK_HIP_FALLBACK_MIN_N,
+    ALLSPARK_HIP_MAX_M,
     allspark_hip_gemm,
     allspark_hip_gemm_f32,
     allspark_hip_repack,
@@ -233,9 +235,9 @@ def test_gemm_non_aligned_n(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_gemm_prefill_fallback(dtype):
-    """M > 16 goes through unpack + matmul; it must still be exact and must not
-    leave a dense weight behind."""
-    n, k, m = 256, 256, 32
+    """Large-M wide-N prefill goes through unpack + matmul; it must still be
+    exact and must not leave a dense weight behind."""
+    n, k, m = ALLSPARK_HIP_FALLBACK_MIN_N + 16, 32, ALLSPARK_HIP_MAX_M + 1
     codes, scales, a = _make_case(n, k, m, dtype, seed=11)
     packed, packed_scales, _ = allspark_hip_repack(codes, scales, n, k)
     before = torch.cuda.memory_allocated()
@@ -248,8 +250,11 @@ def test_gemm_prefill_fallback(dtype):
     independent_weights = _dequant_to_dtype(codes, scales, dtype)
     same_dtype_matmul = a @ independent_weights
     raw32 = a.float() @ independent_weights.float()
-    _assert_visible_midpoint_neighbors(out, raw32, ref64, f"prefill N={n} K={k} M={m}",
-                                      matmul_reference=same_dtype_matmul)
+    # The fallback is torch.matmul on the unpacked weight: it must match an
+    # independently unpacked same-dtype matmul exactly, while the fp32 oracle
+    # stays within the arithmetic gate.
+    torch.testing.assert_close(out, same_dtype_matmul, rtol=0, atol=0)
+    torch.testing.assert_close(raw32.double(), ref64, rtol=RTOL, atol=ATOL)
     vis_err = (out.to(torch.float64) - ref64).abs()
     ulp = _ulp_of(dtype, ref64)
     assert (vis_err > ulp + ATOL).sum().item() == 0, (
@@ -481,8 +486,9 @@ def test_repeated_calls_release_dense_and_splitk_scratch(dtype, m):
         assert torch.cuda.memory_allocated() - baseline == out.numel() * out.element_size()
         del out
         assert torch.cuda.memory_allocated() == baseline
+    uses_fallback = m > ALLSPARK_HIP_MAX_M and n > ALLSPARK_HIP_FALLBACK_MIN_N
     print(f"storage dtype={dtype} M={m}: packed={p.numel() + s.numel()*s.element_size()} "
-          f"retained_dense=0 transient_dense={k*n*2 if m > 16 else 0}")
+          f"retained_dense=0 transient_dense={k*n*2 if uses_fallback else 0}")
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
@@ -517,19 +523,21 @@ def test_device_guards_and_operand_device_mismatch(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_nondefault_stream_repack_gemm_and_fallback(dtype):
-    codes, scales, a = _make_case(144, 528, 17, dtype, seed=79)
+    n, k, m = ALLSPARK_HIP_FALLBACK_MIN_N + 16, 64, ALLSPARK_HIP_MAX_M + 1
+    codes, scales, a = _make_case(n, k, m, dtype, seed=79)
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        p, s, _ = allspark_hip_repack(codes, scales, 144, 528)
-        out = allspark_hip_gemm(a[:16], p, s, 144)
-        raw = allspark_hip_gemm_f32(a[:16], p, s, 144)
-        prefill = allspark_hip_gemm(a, p, s, 144)
+        p, s, _ = allspark_hip_repack(codes, scales, n, k)
+        out = allspark_hip_gemm(a[:16], p, s, n)
+        raw = allspark_hip_gemm_f32(a[:16], p, s, n)
+        prefill = allspark_hip_gemm(a, p, s, n)
     stream.synchronize()
     ref = _oracle(codes, scales, a, dtype)
     torch.testing.assert_close(out, ref[:16].to(dtype), rtol=RTOL, atol=ATOL)
     torch.testing.assert_close(raw.double(), ref[:16], rtol=RTOL, atol=ATOL)
-    torch.testing.assert_close(prefill, ref.to(dtype), rtol=RTOL, atol=ATOL)
+    vis = (prefill.to(torch.float64) - ref).abs()
+    assert (vis <= _ulp_of(dtype, ref) + ATOL).all()
 
 
 def test_prewarm_rejects_unsupported_arch_without_build(monkeypatch):
@@ -602,7 +610,7 @@ def test_bias_added_before_output_rounding(dtype, bias_dtype):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_bias_matches_fp64_oracle_with_splitk_and_fallback(dtype):
     """Ordinary biases must match the oracle through both execution paths."""
-    for m in (1, 4, 16, 32):
+    for m in (1, 4, 16, 32, 256):
         n, k = 256, 4096
         codes, scales, a = _make_case(n, k, m, dtype, seed=900 + m)
         packed, packed_scales, _ = allspark_hip_repack(codes, scales, n, k)
@@ -611,7 +619,18 @@ def test_bias_matches_fp64_oracle_with_splitk_and_fallback(dtype):
         out = allspark_hip_gemm(a, packed, packed_scales, n, bias=bias)
         ref = _oracle(codes, scales, a, dtype) + bias.to(torch.float64)[None, :]
         assert out.dtype == dtype
-        torch.testing.assert_close(out, ref.to(dtype), rtol=RTOL, atol=ATOL)
+        vis = (out.to(torch.float64) - ref).abs()
+        assert (vis <= _ulp_of(dtype, ref) + ATOL).all()
+    # Fallback path: large M and wide N.
+    n, k, m = ALLSPARK_HIP_FALLBACK_MIN_N + 16, 32, ALLSPARK_HIP_MAX_M + 1
+    codes, scales, a = _make_case(n, k, m, dtype, seed=999)
+    packed, packed_scales, _ = allspark_hip_repack(codes, scales, n, k)
+    bias = (torch.randn(n, device="cuda", dtype=torch.float32) * 3).to(dtype)
+    out = allspark_hip_gemm(a, packed, packed_scales, n, bias=bias)
+    ref = _oracle(codes, scales, a, dtype) + bias.to(torch.float64)[None, :]
+    assert out.dtype == dtype
+    vis = (out.to(torch.float64) - ref).abs()
+    assert (vis <= _ulp_of(dtype, ref) + ATOL).all()
 
 
 def test_bias_rejected_for_wrong_shape_and_device():
@@ -638,7 +657,7 @@ def test_bias_rejected_for_wrong_shape_and_device():
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_bias_does_not_expand_persistent_storage(dtype):
     """The bias is applied in the epilogue; no dense or wide weight is retained."""
-    n, k, m = 256, 256, 4
+    n, k, m = ALLSPARK_HIP_FALLBACK_MIN_N + 16, 32, 4
     codes, scales, a = _make_case(n, k, m, dtype, seed=902)
     packed, packed_scales, _ = allspark_hip_repack(codes, scales, n, k)
     bias = torch.randn(n, device="cuda", dtype=torch.float32)
@@ -651,12 +670,14 @@ def test_bias_does_not_expand_persistent_storage(dtype):
         assert out.dtype == dtype
         torch.cuda.synchronize()
         assert _tensor_bytes(module) == baseline
-    # The prefill fallback (M > 16) builds only per-call temporaries for the
-    # dense weight and the wide product.
+    # The prefill fallback (large M and wide N) builds only per-call
+    # temporaries for the dense weight and the wide product.
     torch.cuda.synchronize()
     gc.collect()
     before = torch.cuda.memory_allocated()
-    prefill = allspark_hip_gemm(a.repeat(8, 1), packed, packed_scales, n, bias=bias)
+    prefill = allspark_hip_gemm(
+        a.repeat(ALLSPARK_HIP_MAX_M + 1, 1), packed, packed_scales, n, bias=bias
+    )
     torch.cuda.synchronize()
     assert prefill.dtype == dtype and torch.isfinite(prefill).all()
     del prefill

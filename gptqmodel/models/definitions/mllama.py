@@ -6,34 +6,26 @@
 from types import SimpleNamespace
 
 import torch
-from transformers import (
-    AutoModelForCausalLM,
-    AutoModelForPreTraining,
-    MllamaForCausalLM,
-    MllamaTextConfig,
-)
 
-from ...utils.model import get_module, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import get_module, get_module_name, move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
-
-
-# Transformers 5.22 ships `MllamaForCausalLM` for the text-only model but does
-# not register `MllamaTextConfig` with `AutoModelForCausalLM`, so
-# `AutoModelForCausalLM.from_config(MllamaTextConfig)` raises "Unrecognized
-# configuration class" and `mllama_text_model` checkpoints cannot load.
-AutoModelForCausalLM.register(MllamaTextConfig, MllamaForCausalLM, exist_ok=True)
+from ..local import LocalModelLoader
 
 
 # TODO FIXME: we currently do not support quantizing cross attention layer (pixel_values)
 class MLlamaQModel(BaseQModel):
-    # AutoModelForPreTraining return a correct MLlamaForConditionalGeneration for mllama.
+    # NativeForPreTraining resolves the vendored MllamaForConditionalGeneration for mllama.
     fusable = FusableConfig("mllama").merge(LlamaFusableConfig())
 
-    loader = AutoModelForPreTraining
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+    )
     _cross_attention_decoder_layer = "MllamaCrossAttentionDecoderLayer"
+
+    require_load_processor = True
 
     pre_lm_head_norm_module = "model.language_model.norm"
     # Current Transformers shells use `model.language_model.*`, while the
@@ -69,9 +61,9 @@ class MLlamaQModel(BaseQModel):
             "#",
             {
                 "input_layernorm": ("input_layernorm:!",),
-                "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+                "self_attn": ("q:0", "k:0", "v:0", "out:1"),
                 "post_attention_layernorm": ("post_attention_layernorm:!",),
-                "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "mlp": ("gate:0", "up:0", "down:1"),
             },
         ],
         [
@@ -81,9 +73,9 @@ class MLlamaQModel(BaseQModel):
             "#",
             {
                 "input_layernorm": ("input_layernorm:!",),
-                "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+                "self_attn": ("q:0", "k:0", "v:0", "out:1"),
                 "post_attention_layernorm": ("post_attention_layernorm:!",),
-                "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "mlp": ("gate:0", "up:0", "down:1"),
             },
         ],
     ]
@@ -145,42 +137,14 @@ class MLlamaQModel(BaseQModel):
     def _core_language_model(self):
         return self._resolve_language_model(self.model)
 
-    def _materialize_language_module(self, language_model, attr_name: str):
-        module = getattr(language_model, attr_name, None)
-        if module is None:
-            return
-
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
-            setattr(language_model, attr_name, move_to(module, device=self.quantize_config.device))
-            return
-
-        setattr(
-            language_model,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
+    def calibration_device_module_paths(self):
+        language_model = self._core_language_model()
+        prefix = get_module_name(self.model, language_model)
+        return tuple(
+            f"{prefix}.{name}"
+            for name in ("token_embedding", "rotary_emb")
+            if getattr(language_model, name, None) is not None
         )
-
-    def pre_quantize_generate_hook_start(self):
-        language_model = self._core_language_model()
-        self._materialize_language_module(language_model, "embed_tokens")
-        self._materialize_language_module(language_model, "rotary_emb")
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self._core_language_model()
-
-        for attr_name in ("embed_tokens", "rotary_emb"):
-            module = getattr(language_model, attr_name, None)
-            if module is None:
-                continue
-
-            if self.quantize_config.offload_to_disk:
-                offload_to_disk(
-                    model=language_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            else:
-                setattr(language_model, attr_name, move_to(module, device=CPU))
 
     @staticmethod
     def _prepare_first_layer_attention_mask(
@@ -203,7 +167,7 @@ class MLlamaQModel(BaseQModel):
         # Mllama's text model builds the 4-D causal mask itself; the capture
         # path must do the same or the raw `[B, S]` long padding mask reaches
         # the decoder layer and batch_size > 1 calibration fails.
-        from transformers.masking_utils import create_causal_mask
+        from gptqmodel.models.ports.runtime import create_causal_mask
 
         attention_mask = move_to(attention_mask, device=inputs_embeds.device)
         if torch.is_tensor(position_ids):
@@ -226,16 +190,16 @@ class MLlamaQModel(BaseQModel):
         position_ids = example.get("position_ids")
         past_key_values = example.get("past_key_values")
 
-        embedding_weight = getattr(language_model.embed_tokens, "weight", None)
+        embedding_weight = getattr(language_model.token_embedding, "weight", None)
         if torch.is_tensor(embedding_weight) and input_ids.device != embedding_weight.device:
             input_ids = input_ids.to(device=embedding_weight.device)
 
         # Input capture only needs the tensors entering the first decoder layer.
         # Calling it directly avoids the multimodal wrapper's mask construction
         # path, which can inspect meta tensors during lazy quantization.
-        inputs_embeds = language_model.embed_tokens(input_ids)
+        inputs_embeds = language_model.token_embedding(input_ids)
         if getattr(inputs_embeds, "is_meta", False):
-            raise RuntimeError("Mllama input capture produced meta inputs_embeds after materializing embed_tokens.")
+            raise RuntimeError("Mllama input capture produced meta inputs_embeds after materializing token_embedding.")
 
         if position_ids is None:
             past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
@@ -266,7 +230,14 @@ class MLlamaQModel(BaseQModel):
 class MLlamaTextQModel(MLlamaQModel):
     fusable = FusableConfig("mllama_text_model").merge(MLlamaQModel.fusable)
 
-    loader = AutoModelForCausalLM
+    # Transformers' causal-LM table has no `mllama_text_model` entry; bind the
+    # vendored text-only head directly.
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig",
+        model_class="gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaForCausalLM",
+    )
+
+    require_load_processor = False
 
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
@@ -277,9 +248,9 @@ class MLlamaTextQModel(MLlamaQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

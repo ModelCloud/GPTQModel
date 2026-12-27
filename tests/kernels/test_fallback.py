@@ -39,7 +39,6 @@ def _load_down_proj(dtype: torch.dtype, device: torch.device) -> torch.nn.Module
     model = AutoModelForCausalLM.from_pretrained(
         MODEL_DIR,
         dtype=dtype,
-        device_map="cpu",
         low_cpu_mem_usage=True,
     )
     model.eval()

@@ -28,7 +28,7 @@ The pipeline is:
 
 No. GPT-QModel accumulates the Hessian online while it streams the calibration
 dataset through the model, exactly like GPTQ. You only need to pass a
-calibration dataset to `model.quantize(...)`; no offline Hessian files are
+calibration dataset to `model.quantize(CalibrationConfig(dataset=...))`; no offline Hessian files are
 required. Quantization without calibration is not supported for VPTQ and
 raises a `ValueError`.
 
@@ -47,8 +47,8 @@ non-finite), so a never-invoked module is never silently zeroed.
 ## Example: Llama 3.2 1B Instruct
 
 ```py
-from datasets import load_dataset
-from gptqmodel import BACKEND, GPTQModel
+from datashoal.hf_compat import load_dataset
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import VPTQConfig
 
 model_id = "meta-llama/Llama-3.2-1B-Instruct"
@@ -57,6 +57,7 @@ quant_path = "Llama-3.2-1B-Instruct-VPTQ"
 calibration_dataset = load_dataset(
     "allenai/c4",
     data_files="en/c4-train.00001-of-01024.json.gz",
+    local_only=False,
     split="train",
 ).select(range(1024))["text"]
 
@@ -66,9 +67,9 @@ qcfg = VPTQConfig(
     num_res_centroids=[-1, 16], # 16-entry residual codebook
 )
 
-model = GPTQModel.load(model_id, qcfg)
-model.quantize(calibration_dataset, batch_size=1, backend=BACKEND.VPTQ_TORCH)
-model.save(quant_path)
+model = GPTQModel.load(src=model_id, quantize_config=qcfg)
+model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=1), backend=BACKEND.VPTQ_TORCH)
+model.save(dst=quant_path)
 ```
 
 The default configuration stores 12 main bits plus 4 residual bits per
@@ -150,6 +151,14 @@ quantizer; it does not toggle the process-global
 concurrent quantization worker's kernels and can raise for an op that has no
 deterministic implementation.
 
+One Lloyd iteration reduces two quantities over the same assignment: the
+weighted vector sums and the per-centroid weight totals. Both share a single
+`_SegmentPlan` — the stable `argsort`, bucket lengths and non-empty mask — that
+is built once per iteration and applied to each source array. Rebuilding that
+plan for the second reduction only repeated the sort and `bincount`; sharing it
+leaves the reduction order, the FP64 accumulation and the resulting codebook
+bits unchanged.
+
 Cross-device results are **not** bit-identical. `kmeans_seed` seeds the initial
 `randperm`, and CUDA and ROCm draw that permutation from different device RNG
 streams, so their initial centroids differ. Both streams are uniform, so
@@ -159,6 +168,26 @@ different held-out perplexity. A checkpoint produced on one device still runs
 on the other. Compare runs on one device when checking a change; a
 cross-platform comparison needs the same starting checkpoint, not the same
 seed.
+
+## Packed index writer
+
+`pack_vptq_indices()` serializes each group's `(residual << index_bits) | index`
+values into a little-endian 32-bit word stream. The writer accumulates word
+fragments instead of expanding every index into one int64 lane per bit: an
+element of `total_bits` bits touches at most two words, so two `scatter_add_`
+passes per element replace the per-bit expansion. Element fields never overlap,
+so the additions are equivalent to OR-ing, and the words stay bitwise identical
+to the per-bit writer (pinned by the pure-Python oracle in `tests/test_vptq.py`).
+
+The per-bit expansion allocated `2 * 8 * total_bits` bytes per index (about
+256 B at the default 12+4 bits) in two full-size temporaries, and
+`submodule_finalize()` runs the packers for gate/up/down concurrently on the CPU
+worker pool. A Llama-3.1-8B `down_proj` index set therefore crossed 5 GiB host
+`RssAnon`. The writer now processes bounded column blocks
+(`_PACK_BLOCK_ELEMENTS`), so its peak host memory no longer grows with the
+layer width: the same 7.34M-index set peaks at ~90 MiB instead of ~1.9 GiB and
+packs about four times faster. `test_vptq_pack_streams_words_without_per_bit_expansion`
+bounds the peak RSS so the expansion cannot return unnoticed (issue #5034).
 
 ## Group layout resolution
 
@@ -241,17 +270,219 @@ qcfg = VPTQConfig(
 normalizes per-channel ranges before vector quantization; both are optional
 and trade extra quantization time for accuracy.
 
+## Nearest-centroid assignment
+
+Both the codebook fit (`_weighted_kmeans`) and the sequential column pass
+(`_quantize_column`) ask the same question: which codebook entry is the squared
+nearest to a weight sub-vector? `gptqmodel/quantization/vptq.py::_chunked_assign`
+owns that answer, and it must return the entry with the smallest true
+`||x - c||^2`, not the smallest value of an algebraically equal expression
+computed in low precision.
+
+### Old flow: expanded distance only
+
+```mermaid
+flowchart TD
+    A["row block x"] --> B["addmm: ||c||^2 - 2 x.c in float32"]
+    B --> C["min -> index"]
+    C --> D["residual = score + ||x||^2"]
+    D --> E["k-means inertia / GPTQ column error"]
+```
+
+The expanded form keeps a large codebook affordable, but `||c||^2` and `x.c` are
+each of the order of the weight magnitude while their difference is the distance
+between two candidates. When a row sits close to a codebook entry the FFMA
+result rounds to the same value for the exact entry and for a neighbour one
+stored ULP away, so `min` resolves the tie by index instead of by distance. The
+same cancellation let the reported residual fall below zero, and the loss that
+consumed it disagreed with the index that was stored.
+
+### New flow: centred screen plus direct re-decision
+
+```mermaid
+flowchart TD
+    A["_chunked_assign(data, centroids)"] --> B{"rows * centroids * dim <= work bound"}
+    B -- yes --> C["_exact_assign: float64 (x - c)^2, tiled"]
+    C --> R["return index, direct distance"]
+    B -- no --> S{"Prepared operands for this fixed codebook?"}
+    S -- no --> D["_screen_setup: shift by codebook mean"]
+    S -- yes --> E
+    D --> E["float32 screen + AM-GM rounding bound"]
+    E --> F{"runner-up - best <= bound?"}
+    F -- no --> G["keep screened index"]
+    F -- yes --> H["_exact_assign on flagged rows only"]
+    G --> I["_direct_residual at stored index"]
+    H --> I
+    I --> R
+```
+
+* The screen subtracts the codebook mean from both operands, so
+  `||x' - c'||^2 - ||x'||^2 = ||c'||^2 - 2 x'.c'` is of the order of the
+  codebook spread rather than the weight magnitude, and the argmin is unchanged.
+* The screen accumulates in float32 (float64 for float64 callers) and computes a
+  per-row rounding bound from the operand norms. A row whose winner does not
+  clear the runner-up by that bound is re-decided from direct float64
+  differences against the whole codebook. Far-outlier entries inflate the bound,
+  so they route to the direct pass instead of hiding a close neighbour.
+  Explicit score and column-feedback output datatypes keep these reductions
+  in their working precision under ambient autocast.
+* The residual always comes from a direct difference at the stored index, so it
+  cannot be negative and it agrees with the codebook entry the checkpoint
+  records.
+* Both passes tile rows and candidate ranges by `chunk_bytes`; a tall input or a
+  wide codebook cannot materialize `rows x centroids x vector_len` at once.
+* Ties resolve to the lowest codebook index in both paths.
+
+| Situation | Before | After |
+| --- | --- | --- |
+| Row equals codebook entry `c1`; `c0` differs by one FP16 ULP, `vector_len=16` | stores `0`, residual `0`, column SSE `9.5e-7` | stores `1`, residual `0`, column SSE `0` |
+| Two vectors one ULP apart, two centres, `kmeans_iters=10` | both rows to centre `0`, inertia `4.77e-7` | one row per centre, inertia `0` |
+| Exact tie at the midpoint of two entries | lowest index (unchanged) | lowest index (unchanged) |
+| Far outliers plus a one-ULP neighbour | neighbour can win | exact entry wins |
+
+The screen decides the common case without a host read. The work bound chooses
+the direct pass for the small per-column assignments of the sequential pass,
+where a single scalar read per chunk would drain the device pipeline; large
+codebook fits stay on the screen and pay one read per chunk.
+
+The sequential pass reuses the centered operands and bounds for the current
+group's fixed primary and residual codebooks. It releases the operands when
+the group changes or the pass ends. Codebook fitting prepares fresh operands
+for each assignment because Lloyd updates can change the centers.
+
+| Sequential pass | Before | After |
+| --- | --- | --- |
+| Large codebook lookup | Prepare centered operands on every column | Prepare once per fixed codebook and data dtype in the current group |
+| Small assignment and ambiguous rows | Evaluate direct distances | Evaluate direct distances with the same precision and tie handling |
+
+### Row-normalized hard assignment
+
+With `enable_norm=True` and `norm_dim=1`, each component of a vector
+represents a different output row. `VPTQ.quantize_weight` puts the target in
+the coordinates of the stored row scales and offsets. `_quantize_column`
+uses the row scales to measure main and residual assignments in the original
+weight space, and `_weighted_kmeans` uses the same component scales for both
+assignment and the centroid update while fitting the main and residual
+codebooks. `_exact_assign` multiplies each component error by its row scale
+before squaring and reducing. Padded output rows contribute zero to the
+distance. Previously the assignment and codebook fit treated unequal rows as
+equally scaled and could select a different packed index or learn a codebook
+for the wrong objective.
+
+```mermaid
+flowchart LR
+    A["VPTQ.quantize_weight resolves stored row affine"] --> B["_vptq_pass groups row scales by vector width"]
+    B --> C["_quantize_column prepares main or residual vector"]
+    C --> D["_exact_assign scores scaled component errors"]
+    D --> E["Emit nearest stored code index"]
+```
+
 ## Inference and checkpoint compatibility
 
-Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. Use
-`GPTQModel.load(quant_path, backend=BACKEND.VPTQ_CUDA)` for CUDA inference;
-`BACKEND.VPTQ_TORCH` remains available as the reference implementation.
-For matching activation and codebook dtypes, the fused CUDA kernel is used
-through four activation rows across vector lengths and outlier configurations.
-Larger batches reconstruct the dense weight once with the CUDA dequantization
-op, then use Torch/cuBLAS GEMM. Dtype mismatches use the same dequantization plus
-GEMM path. FP16, BF16, and FP32 are supported when stored in the checkpoint.
-Torch inference also runs on CPU and other Torch devices.
+Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. `BACKEND.AUTO`, the
+default for `GPTQModel.load`, HF/optimum loading, and the evaluation harnesses,
+selects `BACKEND.VPTQ_CUDA` on an NVIDIA host where the extension builds;
+`BACKEND.VPTQ_TORCH` is the reference implementation and the fallback.
+For matching activation and codebook dtypes, CUDA chooses between packed GEMV
+and dequantization followed by GEMM. The default cutoff is four rows. On Ada
+(SM 8.9), these measured FP16 shapes without outliers have separate cutoffs:
+
+| Input width | Output width | Code vector length | Maximum packed rows |
+| --- | --- | --- | --- |
+| 4096 | 1024 | 4 | 8 |
+| 4096 | 1025 to 2304 | 4 | 6 |
+| 4096 | 2305 to 4096 | 4 | 5 |
+| 4096 | 1024 to 1280 | other than 4 | 2 |
+| 4096 | 1281 to 4096 | other than 4 | 1 |
+
+Consumer Blackwell (SM 12.0) retains its earlier measured cutoffs: eight rows
+for vec4 with 1024 to 4096 outputs, three rows for vec8 at 4096 outputs, and
+the four-row default otherwise. The vec4 CUDA kernel decodes one code for four
+output components, while the generic CUDA kernel repeats that reconstruction
+for each component. Other geometries use the four-row cutoff. Beyond the
+selected cutoff, the native dequantizer materializes the weight for one GEMM
+and releases it after use.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B["_vptq_cuda_fused_max_rows"]
+    B --> C{"Measured FP16 GPU and geometry?"}
+    C -->|SM 8.9 vec4| D["Limit 5, 6, or 8 by output width"]
+    C -->|SM 8.9 other vector| E["Limit 1 or 2 by output width"]
+    C -->|SM 12.0 vec4| F["Limit 8"]
+    C -->|SM 12.0 wide vec8| G["Limit 3"]
+    C -->|Other| H["Limit 4"]
+    D --> I{"Rows fit and dtype and bias gates pass?"}
+    E --> I
+    F --> I
+    G --> I
+    H --> I
+    I -->|Yes| J["vptq_cuda_linear"]
+    I -->|No| K["_dequantize_cuda then GEMM"]
+```
+
+Selection is by declared `SUPPORTS_FORMATS` rank, then the kernel's
+`validate_once` probe. `VPTQCudaLinear` declares `FORMAT.VPTQ: 110` against the
+portable kernel's `100`, so AUTO orders the native kernel first. `validate_once`
+then has the final say: it rejects ROCm (CUDA-only sources), a host without a
+CUDA device, and a host where the VPTQ JIT extension cannot build. Any of those
+leaves AUTO on `VPTQLinear`, and `BACKEND.VPTQ_TORCH` always stays explicitly
+selectable.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| AUTO rank for `FORMAT.VPTQ` | [`vptq_cuda.py:33`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_cuda.py#L33) and [`vptq_torch.py:49`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_torch.py#L49) both declared `100`, so the selector's stable sort kept registry order and `VPTQ_TORCH` won. | `VPTQCudaLinear` declares `110`; the tie is gone and the native kernel is tried first. |
+| Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
+| Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script and `VPTQCudaLinear.forward` pass canonical FP32 bias directly to the native kernel. |
+
+The dense path chooses its rounding target with
+`codebook_rounding_dtype(activation, codebook)`. A BF16 activation over an
+FP16 codebook dequantizes the FP32 reconstruction directly to BF16. When an
+FP16 target or activation cannot hold the codebook bound, dense GEMM uses an
+FP32 weight tensor. Each coefficient follows codebook rounding, with finite
+FP16 overflows kept in FP32 as in packed GEMV. The wide epilogue adds the
+stored bias before rounding the result to the activation dtype.
+
+The native dequantizer accepts an explicit `out_dtype` for direct rounding.
+Omitting it returns the codebook dtype by default. With
+`preserve_half_range=True` and no explicit target, it returns the FP32
+representation used by the wide GEMM path.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Fused CUDA decode selected"}
+    B -->|yes| C["Packed reduction; keep exceptional finite FP16 sums wide"]
+    B -->|no| D["rounding_dtype = codebook_rounding_dtype(activation, codebook)"]
+    D --> E{"FP16 target or activation, and codebook bound exceeds FP16 range?"}
+    E -->|yes| F["Keep codebook rounding and finite FP16 overflows in an FP32 weight"]
+    E -->|no| G["Dequantize directly to rounding_dtype then GEMM"]
+    C --> H["Round only the completed output to the activation dtype"]
+    F --> I["Wide GEMM and bias epilogue"]
+    I --> H
+    G --> H
+```
+
+The prefill range verdict follows the live checkpoint payload. Its FP32
+reconstruction exists only for the duration of the operation.
+
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load(backend=BACKEND.AUTO or unset)"] --> B["select_quant_linear()<br/>METHOD.VPTQ / FORMAT.VPTQ"]
+    B --> C["Rank AUTO candidates by SUPPORTS_FORMATS<br/>VPTQCudaLinear 110, VPTQLinear 100"]
+    C --> D["VPTQCudaLinear.cached_validate_once()"]
+    D --> E{"IS_ROCM?"}
+    E -->|Yes| T["VPTQLinear<br/>portable Torch kernel"]
+    E -->|No| F{"torch.cuda.is_available()?"}
+    F -->|No| T
+    F -->|Yes| G{"vptq_cuda_runtime_available()<br/>JIT extension loaded?"}
+    G -->|No| T
+    G -->|Yes| H["VPTQCudaLinear<br/>fused native kernel"]
+    T --> I["Forward on CPU / HIP / no toolchain"]
+    H --> J["Fused GEMV up to 4 rows,<br/>native dequantize + GEMM above"]
+    classDef fallback fill:#ffe0e0,stroke:#b91c1c,color:#111;
+    class T fallback;
+```
 
 To compare `VPTQ_CUDA` directly with `VPTQ_TORCH` on a CUDA host, run
 `python scripts/benchmark_vptq_cuda.py /path/to/checkpoint --dtype float16`.
@@ -277,6 +508,102 @@ including Torch index unpacking, codebook lookup, and `F.linear`; the CUDA path
 calls the native module forward. Run both FP16 and BF16 when comparing the
 target GPU.
 
+### Portable Torch forward tiling
+
+`VPTQLinear` accepts FP16, BF16, and FP32 activations and returns the same
+dtype. Its input and output widths can be padded internally. The packed
+checkpoint layout stays the same for main codes, residual codes, outliers,
+permutation, normalization, and bias.
+
+| Operation | Before | With output-row tiling |
+| --- | --- | --- |
+| Decode up to 16 tokens | Reconstruct the full weight before the reduction. | Use a single reduction when the layer fits one tile. Otherwise decode and reduce consecutive output-row tiles where the tiled path is enabled. |
+| Prefill with more than 16 tokens | Reconstruct the full weight before one GEMM. | Use one decode and GEMM to preserve the large-matrix reduction geometry. |
+| Dense export | Decode all rows on request. | Decode all rows by default. An explicit index range returns only that segment, including an empty result for an empty range. |
+
+```mermaid
+flowchart TD
+    A["VPTQLinear.forward"] --> B{"Empty linear output?"}
+    B -->|Yes| C["empty_linear_output"]
+    B -->|No| D["_codebook_range_fits_dtype selects rounding or FP64"]
+    D --> E{"Tiling eligible, at most 16 tokens and multiple tiles?"}
+    E -->|No| F["dequantize and reduce one weight"]
+    E -->|Yes| G["dequantize one packed index range"]
+    G --> H["Reduce with the same output-row bias slice"]
+    H --> I{"More ranges?"}
+    I -->|Yes| G
+    I -->|No| J["Concatenate output columns"]
+    F --> K["Apply the adapter once, if present"]
+    J --> K
+```
+
+Plain NVIDIA CUDA projections keep the group-major lookup and one GEMM.
+This covers codebooks without residual addition, normalization, outliers, or
+column permutation.
+
+One main code index row describes `vector_len` output rows. Tile boundaries
+follow that alignment. The final tile drops row padding and an outlier
+codebook with a different vector width contributes only the matching rows.
+The scheduler targets a 96 MiB decode tile budget using padded input width
+and estimated scratch per element, with one vector row as the minimum tile.
+The estimate covers tile selection. Backend GEMM workspace, compiler
+temporaries, and output storage can make the measured forward peak larger.
+Packed codebooks and indices remain the only weight representation retained
+by the inference module.
+
+### Apple Silicon MLX/Metal
+
+`MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook
+the checkpoint carries: the main centroids, the residual codebook, the
+outlier codebook and its indices, the optional per-channel norm, and the
+input permutation. Up to 48 tokens use a fused Metal GEMV: a SIMD group
+shares an output row, each lane unpacks a strided slice of the 32-bit index
+stream and reads only the codebook lane that row needs, and the group reduces
+the partial sums. The dense weight is never materialized. Wider batches
+rebuild it from the same buffers and use MLX's matrix multiply.
+
+The decoded weight is bit-exact against `VPTQLinear.dequantize` for every
+combination of residual, outlier, norm and permutation state. On an M5 Ultra
+with a synthetic `K=N=4096` 2-bit layer (vector length 8, 4096 centroids,
+group 128, median of 30):
+
+| Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
+| 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 16 | 6.46 ms | **0.31 ms** | **20.7x** | 1.2e-06 |
+| 48 | 6.65 ms | **0.60 ms** | **11.1x** | 1.2e-06 |
+| 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
+
+Torch MPS is not usable as a baseline: the VPTQ range check in
+`_refresh_codebook_range_fits` calls `double()`, which MPS does not support.
+The fused path accumulates in FP32 rather than on the matrix units, so the
+token error drops from `4.1e-4` to `1.2e-6` for every batch inside the window
+(up to 48 tokens). With residual,
+outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
+0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
+
+### Dense CUDA prefill validation and bias
+
+The dense prefill path previously used a synchronous value check on every
+native dequantization and then checked whether it could narrow the bias.
+The prepared layer now applies the same stream-local value validation policy
+as packed decode. Direct and unprepared inputs still use the existing
+validation. The prefill reduction receives the stored bias at its original
+precision without a representability probe.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward dense prefill"] --> B["_dequantize_cuda"]
+    B --> C{"Prepared inputs match the native key?"}
+    C -->|Yes| D["Run native value validation on stream"]
+    C -->|No| E["Use existing direct-input validation"]
+    D --> F["Reconstruct weight for this operation"]
+    E --> F
+    F --> G["Wide reduction and canonical bias"]
+    G --> H["Round to activation dtype"]
+```
+
 ### Bias epilogue precision
 
 Both backends store one bias per output feature. The buffer is FP32 so an FP32
@@ -284,13 +611,25 @@ checkpoint bias keeps its range; through `VPTQLinear.forward`,
 `VPTQCudaLinear.forward`, and the shared `linear_fp32_reduce` helper, a bias
 wider than the activation is added after a wide reduction and the result is
 rounded once to the activation dtype. A narrower bias is widened losslessly
-inside the epilogue. The native fused kernel only accepts a bias whose dtype
-matches its low-precision output, so it is skipped when the stored bias has a
-value that FP16/BF16 cannot represent. An FP32 buffer whose values are all
-representable is narrowed losslessly for the kernel: it adds the bias after its
-own FP32 (FP64 for BF16) accumulation, so only the storage dtype changes. See
+inside the epilogue. The fused CUDA kernel reads the stored FP32 bias or an
+activation-typed bias and adds it after the packed reduction, before rounding
+the output. Previously, the host checked whether all FP32 bias values would
+survive narrowing, and capture and nonrepresentable values took the dense
+path. The packed path now reads the same FP32 storage in eager execution and
+graph replay. See
 [low-precision bias epilogues](low-precision-bias-epilogue.md) for the full
 flow, including FP4 and FP8.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Packed geometry and bias dtype eligible?"}
+    B -->|Yes| C["vptq_cuda_linear"]
+    C --> D["Packed reduction then add stored bias"]
+    B -->|No| E["_dequantize_cuda"]
+    E --> F["Dense wide reduction then add stored bias"]
+    D --> G["Round to activation dtype"]
+    F --> G
+```
 
 VPTQ checkpoints are not understood by Transformers, vLLM, or SGLang, and the
 checkpoint/resume feature is not available for VPTQ quantizations.
@@ -316,3 +655,75 @@ needed. To use multiple GPUs, launch one configuration per visible device with
 `--configs vptq2`, `--configs vptq4`, and so on, then collect each
 `results.json` into the PR table. Do not commit generated checkpoints or result
 files.
+
+## Portable inference when codebook sums exceed the rounding range
+
+The portable Torch wrapper previously reconstructed every checkpoint in FP32
+and then rounded the result to the codebook rounding dtype. If adding the main
+and residual centroids overflowed that intermediate, normalization or small
+activations could not recover the representable answer. A finite FP16 codebook
+sum such as `32768 + 32768 = 65536` could also become `inf` after that rounding
+even though an FP32 activation can represent it, and a finite FP32
+reconstruction can overflow when it is downcast to BF16 before the dot product.
+
+The wrapper caches one conservative magnitude bound derived from the packed
+codebooks and affine normalization data. It accounts for FP32 rounding at
+each decode stage, including the centroid sum before normalization. A forward
+compares the bound with the overflow thresholds for the codebook rounding
+dtype and the activation dtype. This preserves ordinary FP32 reconstruction
+and historical codebook rounding when the bound fits.
+
+When the bound reaches an overflow threshold, the portable path reconstructs
+and multiplies in FP64 and adds bias before rounding to the input dtype.
+Accelerators where FP64 is unavailable or optional use CPU for this fallback.
+The packed operands move before reconstruction, and the result returns to the
+activation device. The reconstructed weight is released after the forward.
+
+```mermaid
+flowchart LR
+    A[Packed centroids and normalization] --> B{Fits FP32 arithmetic and rounding chain}
+    B -->|Fits| C[Ordinary FP32 reconstruction]
+    B -->|Exceeds range| D[FP64 reconstruction and linear reduction]
+    C --> E[Result in input dtype]
+    D --> E
+```
+
+## Packed index decoding
+
+Main and residual indices occupy a single little-endian bitstream. The
+default 12-bit main and 4-bit residual pair fits twice in each 32-bit word.
+The unpacker now splits aligned words directly and trims unused tail lanes.
+Widths that cross word boundaries still read a two-word window. Both paths
+mask the same fields and keep the expanded indices local to the decode.
+
+```mermaid
+flowchart LR
+    A[Packed index words] --> B{Index width divides 32}
+    B -->|Yes| C[Split lanes from each word]
+    B -->|No| D[Extract from two-word windows]
+    C --> E[Mask main and residual fields]
+    D --> E
+```
+
+### CUDA decode validation
+
+VPTQ CUDA validates packed codebook bounds, optional outlier indices and
+inverse permutations. Previously even prepared modules read the packed
+validation flag and permutation bounds synchronously from the GPU on each
+eager decode call.
+
+```mermaid
+flowchart TD
+    A["vptq_cuda_linear"] --> B["Validate shape, layout, dtype and device"]
+    B --> C{"Graph capture or prepared module operands"}
+    C -->|yes| D["Check packed and optional vector bounds on the GPU stream"]
+    C -->|no| E["Check values and report any bounds error before returning to the caller"]
+    D --> F["Launch the packed reduction after validation"]
+    E --> F
+```
+
+A prepared module records operand identity and version after post-load
+validation. Replacements and version changes keep the synchronous path
+until the module is prepared again. The ordinary raw operator keeps
+synchronous validation by default. The stream-ordered checks report invalid
+values before packed reduction and need no temporary status tensor.

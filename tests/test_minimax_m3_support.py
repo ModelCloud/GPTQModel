@@ -12,18 +12,16 @@ from transformers import AutoConfig, AutoModelForImageTextToText
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.minimax_m3_vl import MiniMaxM3VLGPTQ
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
 
 MODEL_PATH = Path("/monster/data/model/MiniMax-M3")
 
 
-def test_minimax_m3_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="minimax_m3_vl")
+def test_minimax_m3_model_type_selects_definition(tmp_path):
+    CONFIG_MAPPING["minimax_m3_vl"]().save(tmp_path)
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
-
-    assert auto.check_and_get_model_definition("/tmp/minimax-m3") is MiniMaxM3VLGPTQ
+    assert auto.check_and_get_model_definition(str(tmp_path)) is MiniMaxM3VLGPTQ
 
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="MiniMax-M3 model not found")
@@ -42,21 +40,23 @@ def test_minimax_m3_module_tree_covers_dense_sparse_and_indexer_paths():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert MiniMaxM3VLGPTQ.layer_modules_strict is False
-    assert MiniMaxM3VLGPTQ.require_load_processor is False
+    assert MiniMaxM3VLGPTQ.require_load_processor is True
     assert MiniMaxM3VLGPTQ.pre_lm_head_norm_module == "model.language_model.norm"
     assert MiniMaxM3VLGPTQ.rotary_embedding == "model.language_model.rotary_emb"
 
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.indexer.q_proj" in flat_modules
-    assert "self_attn.indexer.k_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.indexer.q" in flat_modules
+    assert "self_attn.indexer.k" in flat_modules
+    assert "self_attn.out" in flat_modules
     assert "mlp.gate_up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "mlp.down" in flat_modules
     assert "mlp.shared_experts.gate_up_proj" in flat_modules
-    assert "mlp.shared_experts.down_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.0.down_proj" in flat_modules
+    assert "mlp.shared_experts.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.0.down" in flat_modules
     assert not any("block_sparse_moe" in name for name in flat_modules)
 
 
@@ -65,7 +65,7 @@ def test_minimax_m3_multimodal_base_modules_include_non_language_children():
         def __init__(self):
             super().__init__()
             self.layers = nn.ModuleList([nn.Identity()])
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.norm = nn.LayerNorm(4)
             self.rotary_emb = nn.Identity()
 
@@ -87,15 +87,15 @@ def test_minimax_m3_multimodal_base_modules_include_non_language_children():
     assert MiniMaxM3VLGPTQ.extract_layers_node() == ["model.language_model.layers"]
     assert "model.vision_tower" in base_modules
     assert "model.multi_modal_projector" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.norm" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
 
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="MiniMax-M3 model not found")
 def test_minimax_m3_defuser_splits_native_packed_experts():
-    from defuser import convert_model
-    from defuser.model_registry import MODEL_CONFIG
+    from gptqmodel_torch.defusing import convert_model
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
     config = _tiny_minimax_m3_config()
     model = AutoModelForImageTextToText.from_config(config, trust_remote_code=False)
@@ -110,9 +110,9 @@ def test_minimax_m3_defuser_splits_native_packed_experts():
     experts = model.model.language_model.layers[3].mlp.experts
     expert0 = getattr(experts, "0")
     assert not hasattr(experts, "gate_up_proj")
-    assert hasattr(expert0, "gate_proj")
-    assert hasattr(expert0, "up_proj")
-    assert hasattr(expert0, "down_proj")
+    assert hasattr(expert0, "gate")
+    assert hasattr(expert0, "up")
+    assert hasattr(expert0, "down")
 
 
 def _tiny_minimax_m3_config():

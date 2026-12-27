@@ -8,37 +8,45 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from eager_ssm_kernels import eager_torch_ssm_kernels
 from test_awq_scaling_groups import _foldable_groups, _tiny_config
 from torch import nn
-from transformers import AutoConfig, AutoModelForCausalLM
-from transformers.models.cohere_compass.configuration_cohere_compass import CohereCompassTextConfig
-from transformers.models.cohere_compass.modeling_cohere_compass import CohereCompassDecoderLayer
-from transformers.models.gemma3n.modeling_gemma3n import Gemma3nTextDecoderLayer
-from transformers.models.inkling.modeling_inkling import InklingTextModel
+from transformers import AutoConfig
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.cohere_compass.configuration_cohere_compass import (
+    CohereCompassTextConfig,
+)
+from gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass import CohereCompassDecoderLayer
+from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nTextConfig
+from gptqmodel.models.ports.native.gemma3n.modeling_gemma3n import Gemma3nTextDecoderLayer
+from gptqmodel.quantization.awq.fold_rules import FALLBACK, RAISE, check_layer, check_replay
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
-class _InklingTextFixture(nn.Module):
-    """Native text backbone under its real multimodal checkpoint prefix."""
+def _runtime(plan, name):
+    """Resolve a published Hugging Face leaf through the loader rename table."""
 
-    def __init__(self, text_config):
-        super().__init__()
-        self.config = AutoConfig.for_model("inkling_mm_model", text_config=text_config)
-        self.model = nn.Module()
-        self.model.language_model = InklingTextModel(text_config)
-
-    def forward(self, ids, use_cache=False):
-        return self.model.language_model(ids, use_cache=use_cache)
+    candidates = [canonicalize_checkpoint_key(name)]
+    parts = name.split(".")
+    leaf = parts[-1]
+    if leaf.endswith("_proj"):
+        candidates.append(".".join(parts[:-1] + [leaf[:-5]]))
+    if leaf in {"fc_in", "fc_out"}:
+        candidates.append(".".join(parts[:-1] + [{"fc_in": "up", "fc_out": "down"}[leaf]]))
+    for candidate in candidates:
+        if plan.find(candidate) is not None:
+            return candidate
+    return name
 
 
 def _text_output(model, ids):
-    output = model(ids, use_cache=False)
+    with eager_torch_ssm_kernels():
+        output = model(ids, use_cache=False)
     return output.logits if hasattr(output, "logits") else output.last_hidden_state
 
 
@@ -69,7 +77,27 @@ def case(request):
             setattr(config, name, value)
         config._attn_implementation = "eager"
         definition = MODEL_MAP[family]
-        model = (_InklingTextFixture(config) if family == "inkling_mm_model" else AutoModelForCausalLM.from_config(config, trust_remote_code=False)).eval()
+        # Build the vendored runtime the definition describes. The stock
+        # Transformers classes still use released leaf names (`q_proj`,
+        # `gate_proj`), which the canonical tree cannot fold or compensate.
+        if family == "inkling_mm_model":
+            from gptqmodel.models.ports.native.inkling.configuration_inkling import InklingConfig
+
+            text_config = dict(config.to_dict())
+            text_config["model_type"] = "inkling_text"
+            vendored = InklingConfig.from_dict({
+                "model_type": "inkling_mm_model",
+                "text_config": text_config,
+                "vision_config": {"patch_size": 4, "temporal_patch_size": 2, "n_layers": 1},
+                "audio_config": {"n_mel_bins": 4, "mel_vocab_size": 8},
+            })
+        else:
+            from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+
+            vendored = CONFIG_MAPPING[family].from_dict(config.to_dict())
+        vendored._attn_implementation = config._attn_implementation
+        model = definition.loader.build(vendored)
+        model = model.eval()
         _convert_model_with_defuser(definition, model, cleanup_original=False)
         wrapper = definition.__new__(definition)
         nn.Module.__init__(wrapper)
@@ -115,34 +143,35 @@ def test_real_model_weight_owners_are_declared(case):
     for layer in case.layers:
         for name in layer.state_dict():
             owner = name.rsplit(".", 1)[0]
-            spec = case.plan.find(owner)
+            runtime = _runtime(case.plan, owner)
+            spec = case.plan.find(runtime)
             assert spec is not None, (case.family, name)
             if spec.quantize:
-                assert owner in declared or spec.template in declared, (case.family, name)
+                assert runtime in declared or spec.template in declared, (case.family, name)
             else:
                 assert set(spec.flags) & {"!", "?"}, (case.family, name)
 
 
 @pytest.mark.parametrize("family,paths", [
-    ("moss", ["ln_1", "attn.out_proj", "mlp.fc_in"]),
+    ("moss", ["self_attn.out_proj", "mlp.fc_in"]),
     ("gemma3n", ["input_layernorm", "self_attn.v_proj", "post_feedforward_layernorm", "per_layer_input_gate"]),
     ("gemma3n_text", ["input_layernorm", "self_attn.v_proj", "post_feedforward_layernorm", "per_layer_input_gate"]),
     ("axk2", ["self_attn.indexer.weights_proj", "self_attn.q_a_proj", "self_attn.kv_b_proj"]),
     ("falcon_mamba", ["mixer.in_proj", "mixer.x_proj"]),
     ("longcat_flash", ["self_attn.0.o_proj", "mlps.0.down_proj"]),
     ("glm_moe_dsa", ["input_layernorm", "self_attn.indexer.wk", "self_attn.kv_b_proj"]),
-    ("qwen", ["mlp.w2"]),
+    ("qwen", ["mlp.up"]),
     ("inkling_mm_model", ["post_attention_layernorm"]),
 ])
 def test_nonlinear_and_residual_boundaries_are_not_fold_sources(family, paths):
     plan = ModulePlan.from_tree(MODEL_MAP[family].module_tree)
     for path in paths:
-        assert "nosrc" in plan.find(path).flags
+        assert "nosrc" in plan.find(_runtime(plan, path)).flags
 
 
 @pytest.mark.parametrize("family,expected", [
-    ("internlm2", [["attention.wqkv"], ["attention.wo"]]),
-    ("minicpm", [["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], ["self_attn.o_proj"], ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"]]),
+    ("internlm2", [["self_attn.fused_qkv"], ["self_attn.out"]]),
+    ("minicpm", [["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.out"], ["mlp.gate", "mlp.up"], ["mlp.down"]]),
 ])
 def test_parallel_projections_are_not_declared_as_sequential(family, expected):
     blocks = MODEL_MAP[family].simple_layer_modules(None, None)
@@ -156,7 +185,7 @@ def test_every_inferred_fold_preserves_full_text_outputs(case):
     for layer in case.layers:
         reference, features = _capture(case.model, layer, ids)
         nodes = case.wrapper.awq_get_modules_for_scaling(layer, features, {})
-        AWQProcessor._validate_scale_group_conflicts(layer, nodes)
+        assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
         if case.family == "axk2":
             sources = {get_op_name(layer, node["prev_op"]) for node in _foldable_groups(layer, nodes)}
             assert not sources & {
@@ -186,6 +215,45 @@ def _assert_fold_preservation(layer, nodes, reference, forward):
     return checked
 
 
+@pytest.mark.parametrize("latent", [None, 8])
+def test_nemotron_h_puzzle_expert_folds_preserve_decoder_output(latent):
+    from tests.test_nemotron_h_puzzle_local_port import TOKENS, tiny_config, varied_model
+
+    definition = MODEL_MAP["nemotron_h_puzzle"]
+    model = varied_model(tiny_config(
+        moe_latent_size=latent,
+        block_configs=[{"block_type": "moe", "moe_intermediate_size": 12, "num_experts_per_tok": 2}],
+    ))
+    layer = model.model.layers[0]
+    wrapper = definition.__new__(definition)
+    nn.Module.__init__(wrapper)
+    wrapper.model = model
+    tree = definition._resolve_effective_module_tree(model, None)
+    wrapper.effective_module_tree = wrapper.module_tree = tree
+    plan = ModulePlan.from_tree(tree)
+
+    routed = {f"mixer.experts.{i}.up" for i in range(len(layer.mixer.experts))}
+    shared = "mixer.shared_experts.up"
+    for path in routed | {shared}:
+        spec = plan.find(path)
+        assert spec.quantize and "nosrc" in spec.flags, path
+
+    reference, features = _capture(model, layer, TOKENS)
+    # AWQ does not capture projection inputs for absent latent projections.
+    for name, module in layer.named_modules():
+        if isinstance(module, nn.Identity):
+            features.pop(name, None)
+    nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
+    groups = _foldable_groups(layer, nodes)
+    expected_targets = (routed if latent is None else {"mixer.fc1_latent_proj"}) | {shared}
+    assert [
+        (get_op_name(layer, node["prev_op"]), {get_op_name(layer, target) for target in node["layers"]})
+        for node in groups
+    ] == [("norm", expected_targets)]
+    assert _assert_fold_preservation(layer, nodes, reference, lambda: _text_output(model, TOKENS)) == 1
+
+
 @pytest.mark.parametrize("family,kv_heads", [("cohere_compass", 4), ("cohere_compass", 2), ("gemma3n_text", 2)])
 def test_native_branched_decoders(family, kv_heads):
     with torch.random.fork_rng(devices=[]):
@@ -197,7 +265,9 @@ def test_native_branched_decoders(family, kv_heads):
         config._attn_implementation = "eager"
         positions = (torch.ones(1, 8, 8), torch.zeros(1, 8, 8))
         if family == "gemma3n_text":
+            config = Gemma3nTextConfig.from_dict(config.to_dict())
             config.num_kv_shared_layers = 0
+            config._attn_implementation = "eager"
             layer = Gemma3nTextDecoderLayer(config, 0).eval()
             hidden = torch.randn(config.altup_num_inputs, 1, 8, 32)
             per_layer = torch.randn(1, 8, config.hidden_size_per_layer_input)
@@ -219,16 +289,16 @@ def test_native_branched_decoders(family, kv_heads):
         wrapper.__dict__["module_tree"] = definition.module_tree
         plan = ModulePlan.from_tree(definition.module_tree)
         for name in layer.state_dict():
-            assert plan.find(name.rsplit(".", 1)[0]) is not None, name
+            assert plan.find(_runtime(plan, name.rsplit(".", 1)[0])) is not None, name
         reference, features = _capture_forward(layer, forward)
         nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
-        AWQProcessor._validate_scale_group_conflicts(layer, nodes)
+        assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
         assert _assert_fold_preservation(layer, nodes, reference, forward)
         if family == "cohere_compass":
             node = next(node for node in nodes if node["prev_op"] is layer.input_layernorm)
-            assert layer.mlp.gate_proj in node["layers"]
-            with pytest.raises(_AWQScaleGroupError, match="replay boundary"):
-                AWQProcessor._validate_scale_group(layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"))
+            assert layer.mlp.gate in node["layers"]
+            verdict, _ = check_replay(layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"))
+            assert verdict.kind == FALLBACK and "replay boundary" in verdict.reason
 
 
 def test_cross_branch_groups_reject_incomplete_replay(case):
@@ -238,8 +308,8 @@ def test_cross_branch_groups_reject_incomplete_replay(case):
     _, features = _capture(case.model, layer, torch.ones((1, 8), dtype=torch.long))
     nodes = case.wrapper.awq_get_modules_for_scaling(layer, features, {})
     node = next(node for node in nodes if node["prev_op"] is layer.post_attention_layernorm)
-    assert layer.shared_mlp.input_linear in node["layers"]
-    with pytest.raises(_AWQScaleGroupError, match="shared_mlp.input_linear"):
-        AWQProcessor._validate_scale_group(
-            layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"),
-        )
+    assert layer.shared_experts.input_linear in node["layers"]
+    verdict, _ = check_replay(
+        layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"),
+    )
+    assert verdict.kind == FALLBACK and "shared_experts.input_linear" in verdict.reason

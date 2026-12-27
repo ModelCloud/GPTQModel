@@ -12,15 +12,17 @@ from torch import nn
 from transformers import AutoConfig
 
 from gptqmodel.models import auto
+from gptqmodel.models.base import outer_replay_key
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.definitions.lfm3_omni import LFM3OmniQModel
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
+from gptqmodel.models.module_plan import ModulePlan
 
 
 MODEL_PATHS = {
-    "lfm3": Path("/monster/data/models/LFM3-1.7B"),
-    "lfm3_vl": Path("/monster/data/models/LFM3-VL-2B"),
-    "lfm3_omni": Path("/monster/data/models/LFM3-Omni-2B"),
+    "lfm3": Path("/monster/data/model/LFM3-1.7B"),
+    "lfm3_vl": Path("/monster/data/model/LFM3-VL-2B"),
+    "lfm3_omni": Path("/monster/data/model/LFM3-Omni-2B"),
 }
 
 
@@ -36,7 +38,7 @@ def test_lfm3_model_type_selects_definition(monkeypatch, model_type, definition)
     fake_config = SimpleNamespace(model_type=model_type)
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition(f"/tmp/{model_type}") is definition
 
@@ -66,20 +68,38 @@ def test_lfm3_module_tree_covers_conv_attention_and_mlp_paths(definition):
     flat_modules = _flat_layer_modules(definition)
 
     assert definition.layer_modules_strict is False
-    assert definition.require_trust_remote_code is True
+    assert not definition.require_trust_remote_code
     assert definition.rotary_embedding.endswith("rotary_emb")
     # `:!` marks a module that keeps its source dtype, so it is not quantized.
     assert flat_modules == {
         "conv.in_proj",
         "conv.out_proj",
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "feed_forward.w1",
-        "feed_forward.w2",
-        "feed_forward.w3",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     }
+
+
+@pytest.mark.parametrize(("definition", "gate_name"), [
+    (LFM3QModel, "g_proj"), (LFM3VLQModel, "g_proj"), (LFM3OmniQModel, "gate"),
+])
+def test_lfm3_declares_live_sigmoid_gate_and_depthwise_conv(definition, gate_name):
+    """AWQ needs the live gate and depthwise kernel declared in source dtype."""
+
+    plan = ModulePlan.from_tree(definition.module_tree)
+
+    gate = plan.find(f"self_attn.{gate_name}")
+    assert gate is not None, definition.__name__
+    assert gate.quantize is False, definition.__name__
+    assert "nosrc" in gate.flags, definition.__name__
+
+    depthwise = plan.find("conv.conv")
+    assert depthwise is not None, definition.__name__
+    assert depthwise.quantize is False, definition.__name__
 
 
 def test_lfm3_text_layers_node_and_norms():
@@ -103,7 +123,7 @@ class _LanguageModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.layers = nn.ModuleList([nn.Identity()])
-        self.embed_tokens = nn.Embedding(4, 4)
+        self.token_embedding = nn.Embedding(4, 4)
         self.rotary_emb = nn.Identity()
         self.embedding_norm = nn.LayerNorm(4)
 
@@ -143,7 +163,7 @@ def test_lfm3_vl_base_modules_include_vision_children():
 
     assert "model.vision_tower" in base_modules
     assert "model.multi_modal_projector" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
     assert "model.language_model.embedding_norm" in base_modules
 
@@ -153,7 +173,7 @@ def test_lfm3_omni_base_modules_include_audio_and_vision_children():
 
     for name in LFM3OmniQModel._NON_TEXT_MODULES:
         assert f"model.{name}" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.embedding_norm" in base_modules
 
 
@@ -209,8 +229,8 @@ def test_lfm3_replay_kwargs_rebuild_mask_and_rotary_per_layer_type(model_type):
     position_ids = torch.arange(4).unsqueeze(0)
     raw_mask = torch.tensor([[1, 1, 1, 0]], dtype=torch.long)
     inputs = {
-        "__gptqmodel_lfm3_attention_mask": raw_mask,
-        "__gptqmodel_lfm3_position_ids": position_ids,
+        outer_replay_key("attention_mask"): raw_mask,
+        outer_replay_key("position_ids"): position_ids,
     }
 
     conv_index = text_config.layer_types.index("conv")

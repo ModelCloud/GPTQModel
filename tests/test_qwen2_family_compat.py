@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import threading
 import types
 import warnings
 
 import pytest
 import torch
 from PIL import Image
-from tokenicer import Tokenicer
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -16,8 +16,9 @@ from torch import nn
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
-from gptqmodel.utils import structure as structure_module
 from gptqmodel.utils.hf import load_hf_tokenizer, load_tokenizer
+from gptqmodel.weight_loader import translate as translate_module
+from gptqmodel_torch.tokenization import Tokenicer
 
 
 def test_qwen2_vl_image_only_process_vision_info_returns_image_list():
@@ -49,22 +50,33 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
         if model_type == "qwen2_vl"
         else None
     )
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
+    # The definition now pins an explicit save/load map (#6360); clear it so
+    # this test still exercises the transformers conversion-mapping fallback.
+    monkeypatch.setattr(base_qwen2_vl.BaseQwen2VLGPTQ, "HF_CONVERSION_MAP_REVERSED", None)
 
     target_model = types.SimpleNamespace(config=types.SimpleNamespace(model_type="qwen2_vl"))
     resolved = base_qwen2_vl.BaseQwen2VLGPTQ.resolve_hf_conversion_map_reversed(target_model=target_model)
 
-    assert base_qwen2_vl.BaseQwen2VLGPTQ.support_offload_to_disk is True
     assert [(entry.source_patterns[0], entry.target_patterns[0]) for entry in resolved] == [
         ("model.language_model", r"(?<!_)model(?!\.(language_model|visual))"),
     ]
 
 
+def _module(**children):
+    """An nn.Module tree: the declared side-module paths resolve through registered children."""
+    module = nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
+
+
 def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
-    instance.model = types.SimpleNamespace(
-        language_model=types.SimpleNamespace(
-            embed_tokens=nn.Embedding(4, 4),
+    nn.Module.__init__(instance)
+    instance.model = _module(
+        language_model=_module(
+            token_embedding=nn.Embedding(4, 4),
             rotary_emb=nn.Identity(),
         ),
         visual=nn.Identity(),
@@ -74,11 +86,13 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
-    assert instance.model.language_model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.language_model.token_embedding.weight.device.type == "cpu"
 
 
 def test_qwen2_vl_layout_resolution_supports_nested_wrapper():
@@ -106,9 +120,10 @@ def test_qwen2_vl_layout_resolution_supports_nested_wrapper():
 
 def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
-    instance.model = types.SimpleNamespace(
-        language_model=types.SimpleNamespace(
-            embed_tokens=nn.Embedding(4, 4, device="meta"),
+    nn.Module.__init__(instance)
+    instance.model = _module(
+        language_model=_module(
+            token_embedding=nn.Embedding(4, 4, device="meta"),
             rotary_emb=nn.Linear(4, 4, device="meta"),
         ),
         visual=nn.Linear(4, 4, device="meta"),
@@ -121,7 +136,7 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
 
     materialized = {}
 
-    def fake_materialize(module, device):
+    def fake_materialize(module, device, module_path=None):
         replacement = nn.Linear(4, 4) if isinstance(module, nn.Linear) else nn.Embedding(4, 4)
         materialized[id(module)] = (replacement, device)
         return replacement
@@ -131,7 +146,7 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
     instance.pre_quantize_generate_hook_start()
 
     assert instance.model.visual.weight.device == torch.device("cpu")
-    assert instance.model.language_model.embed_tokens.weight.device == torch.device("cpu")
+    assert instance.model.language_model.token_embedding.weight.device == torch.device("cpu")
     assert instance.model.language_model.rotary_emb.weight.device == torch.device("cpu")
     assert len(materialized) == 3
 
@@ -302,55 +317,6 @@ def test_qwen2_5_omni_forward_delegates_to_thinker():
     assert result == (("hello",), {"temperature": 0.1}, sentinel)
 
 
-def test_qwen2_5_omni_talker_patch_accepts_next_sequence_length_kwarg():
-    class _BaseTalker:
-        def prepare_inputs_for_generation(
-            self,
-            input_ids,
-            next_sequence_length=None,
-            past_key_values=None,
-            attention_mask=None,
-            inputs_embeds=None,
-            cache_position=None,
-            is_first_iteration=False,
-            **kwargs,
-        ):
-            return {
-                "input_ids": input_ids,
-                "received_next_sequence_length": next_sequence_length,
-                "past_key_values": past_key_values,
-                "attention_mask": attention_mask,
-                "inputs_embeds": inputs_embeds,
-                "cache_position": cache_position,
-                "is_first_iteration": is_first_iteration,
-                **kwargs,
-            }
-
-    class _Talker(_BaseTalker):
-        pass
-
-    base_qwen2_5_omni._patch_qwen2_5_omni_talker_prepare_inputs_for_generation(_Talker)
-
-    model_inputs = _Talker().prepare_inputs_for_generation(
-        input_ids=torch.tensor([[1, 2]]),
-        input_text_ids=torch.tensor([[3, 4]]),
-        past_key_values="pkv",
-        attention_mask=torch.tensor([[1, 1]]),
-        inputs_embeds=torch.randn(1, 2, 4),
-        thinker_reply_part=torch.randn(1, 2, 4),
-        cache_position=torch.tensor([0, 1]),
-        use_cache=True,
-        next_sequence_length=1,
-        is_first_iteration=True,
-    )
-
-    assert model_inputs["received_next_sequence_length"] == 1
-    assert torch.equal(model_inputs["input_ids"], torch.tensor([[1, 2]]))
-    assert torch.equal(model_inputs["input_text_ids"], torch.tensor([[3, 4]]))
-    assert model_inputs["position_ids"] is None
-    assert model_inputs["is_first_iteration"] is True
-
-
 def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
     loaded_speakers = []
     materialized = []
@@ -364,7 +330,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
         def __init__(self):
             super().__init__()
             self.model = types.SimpleNamespace(
-                embed_tokens=nn.Embedding(4, 4),
+                token_embedding=nn.Embedding(4, 4),
                 rotary_emb=nn.Identity(),
                 layers=[
                     types.SimpleNamespace(
@@ -393,7 +359,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
 
     assert loaded_speakers == ["/tmp/qwen2_5_omni/spk_dict.pt"]
     assert len(materialized) == 6
-    assert instance.model.thinker.model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.thinker.model.token_embedding.weight.device.type == "cpu"
 
 
 def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_configs():
@@ -439,7 +405,12 @@ def test_load_tokenizer_deprecated_shim_forwards_to_tokenicer():
     assert wrapped.model_config is text_config
 
 
-def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch):
+@pytest.mark.parametrize("bypass", [False, True])
+def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, bypass):
+    if bypass:
+        monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
+    else:
+        monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     native_tokenizer = object()
     model_config = object()
     calls = []
@@ -463,7 +434,7 @@ def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch):
             "/tmp/model",
             {
                 "model_config": model_config,
-                "trust_remote_code": True,
+                "trust_remote_code": bypass,
                 "revision": "test-revision",
             },
         )

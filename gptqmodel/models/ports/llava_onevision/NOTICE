@@ -1,0 +1,8 @@
+LLaVA-OneVision
+Independent implementation reusing GPT-QModel's LLaVA-NeXT tile processing,
+SigLIP vision tower, and Qwen2 language decoder.
+
+Published checkpoint and processor
+https://huggingface.co/llava-hf/llava-onevision-qwen2-0.5b-ov-hf/tree/74dd0bf867a4cda7950c17663794267c60cf4b40
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/llava_onevision

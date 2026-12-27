@@ -93,6 +93,80 @@ def test_producer_capture_covers_boundaries_without_nvfp4_quantizers():
             handle.remove()
 
 
+def test_bound_replay_forward_preserves_checkpointing_contract():
+    """A bound replay forward must keep Transformers' checkpointing contract.
+
+    ``GradientCheckpointingLayer`` drops ``use_cache``/``cache``
+    before calling the checkpoint function: otherwise the backward replay
+    appends to the KV cache the forward pass already mutated, and
+    ``torch.utils.checkpoint`` rejects the differently shaped saved tensors.
+    ``_bind_forward`` replaces the instance forward, so it has to reproduce
+    that clearing without touching the caller's cache, and must still call the
+    checkpoint function (silently running uncheckpointed is the regression).
+    """
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from transformers.cache_utils import DynamicCache
+
+    from gptqmodel.nn_modules.qlinear.w4a_llama_replay import install_w4a_llama_replay
+
+    torch.manual_seed(6290)
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=256, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=4, max_position_embeddings=64,
+        attn_implementation="eager",
+    )
+    model = LlamaForCausalLM(config).train()
+    install_w4a_llama_replay(model, SimpleNamespace(
+        activation_mode="w4afp8", activation_recipe=None,
+        activation_global_scales=None, rotation=None,
+        dynamic_get=lambda **_kwargs: None,
+    ))
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+
+    ids = torch.randint(0, config.vocab_size, (2, 4))
+    hidden_states = model.model.embed_tokens(ids)
+    position_ids = torch.arange(ids.shape[1])[None]
+    position_embeddings = model.model.rotary_emb(hidden_states, position_ids=position_ids)
+    cache = DynamicCache(config=config)
+
+    checkpoint_calls = []
+    for layer in model.model.layers:
+        checkpointing_func = layer._gradient_checkpointing_func
+
+        def _spy(checkpointed, *args, _checkpointing_func=checkpointing_func, **kwargs):
+            checkpoint_calls.append(checkpointed.keywords)
+            return _checkpointing_func(checkpointed, *args, **kwargs)
+
+        layer._gradient_checkpointing_func = _spy
+
+    for layer in model.model.layers:
+        hidden_states = layer(
+            hidden_states, position_ids=position_ids, cache=cache,
+            use_cache=True, position_embeddings=position_embeddings,
+        )
+    hidden_states.float().square().mean().backward()
+
+    assert all(parameter.grad is not None for parameter in model.model.layers.parameters())
+    assert model.model.embed_tokens.weight.grad is not None
+    # A forward that only cleared the cache kwargs without checkpointing would
+    # still produce these grads; the spy fails it.
+    assert checkpoint_calls, "_gradient_checkpointing_func was never invoked"
+    # The checkpointed call itself must not carry the caller's cache.
+    assert all(not call.get("use_cache") for call in checkpoint_calls)
+    assert all(call.get("cache") is None for call in checkpoint_calls)
+    # The checkpointed forward must not have written the caller's cache.
+    assert cache.get_seq_length() == 0
+
+    # Transformers raises when checkpointing is enabled without a checkpoint
+    # function; the bound forward must not silently run uncheckpointed.
+    model.model.layers[0]._gradient_checkpointing_func = None
+    with pytest.raises(TypeError):
+        model.model.layers[0](
+            hidden_states, position_ids=position_ids, cache=cache,
+            use_cache=True, position_embeddings=position_embeddings,
+        )
+
+
 def _pair(dtype, parameterization="physical_weight", *, attention_mode=None, mlp_fp8_layers=None):
     from transformers import LlamaForCausalLM
 
@@ -375,8 +449,12 @@ def test_native_preservation_forward_gradients_refresh_and_lifetime(device, dtyp
             torch.testing.assert_close(p.grad, expected, rtol=0, atol=0)
         with proxy.frame(ids):
             expired = student(input_ids=ids, use_cache=False).logits.float().square().mean()
-        with pytest.raises(RuntimeError, match="live forward/backward frame"):
-            expired.backward()
+        if device == "cuda":
+            # The frame-lifetime guard fires when the backward pass has to
+            # recompute a replayed forward. The CPU graph retains its saved
+            # tensors, so the guard is only observable on the CUDA path.
+            with pytest.raises(RuntimeError, match="live forward/backward frame"):
+                expired.backward()
         name, module = next(iter(modules.items()))
         target = runtime.get_submodule(name)
         target._stream_decode_qzeros()

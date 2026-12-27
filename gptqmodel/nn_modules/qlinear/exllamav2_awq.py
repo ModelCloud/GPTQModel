@@ -19,9 +19,12 @@ from ...utils.exllamav2 import (
     exllamav2_awq_runtime_available,
     exllamav2_awq_runtime_error,
     exllamav2_free_q_matrix,
+    next_multiple,
 )
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
 
 
@@ -51,10 +54,34 @@ class AwqExllamaV2Linear(AWQuantLinear):
 
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
+    # ``ext_awq.cpp`` has a native quantized GEMM only for FP16 activations.
+    # BF16/FP32 inputs take the extension's dense fallback, which rebuilds the
+    # full FP16 weight and an FP32 copy on every forward (the same fallback
+    # #4213 measured for the GPTQ sibling). AUTO must therefore rank ExLlamaV2
+    # below kernels with a native path for those dtypes. Explicit backend
+    # selection still reaches this kernel.
+    AUTO_NON_FP16_PRIORITY = 1
+
     REQUIRES_FORMAT_V2 = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "awq_exllamav2"
+    POST_INIT_SCRATCH_SPACE = True
+
+    @classmethod
+    def auto_select_priority(cls, fmt, dtype=None):
+        priority = super().auto_select_priority(fmt, dtype)
+        if dtype is not None and dtype != torch.float16:
+            # Never raise the declared rank; only demote the dense fallback.
+            return min(priority, cls.AUTO_NON_FP16_PRIORITY)
+        return priority
+
+    # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
+    # ``torch.cuda.graph`` capture both run with matching output; the q-handle
+    # cache is filled before capture, so ``forward`` only dispatches. Dynamo
+    # stops at EAGER on ``tensor.is_inference()``.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
 
     def __init__(
             self,
@@ -158,7 +185,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 raise RuntimeError(
                     "ExLlamaV2 AWQ repacks and shuffles `qweight` into its native runtime "
                     "layout; the original checkpoint tensors cannot be reconstructed. Use "
-                    "`GPTQModel.save()`/`save_quantized()` for a loadable checkpoint, or "
+                    "`model.save()` for a loadable checkpoint, or "
                     "reload the original checkpoint."
                 )
         super()._save_to_state_dict(destination, prefix, keep_vars)
@@ -255,9 +282,9 @@ class AwqExllamaV2Linear(AWQuantLinear):
         # LoRA runs after the visible output cast and must receive the
         # caller's activation dtype, so adapter weights stay in that dtype.
         adapter_x = x
-        # Keep FP16 activations on the quantized kernel and request an FP32
-        # output when a bias must be applied before the single visible cast.
-        wide_bias = self.bias is not None and x.dtype == torch.float16
+        # A biased projection needs the wide result from either the native
+        # FP16 path or the BF16 reconstruction and matmul path.
+        wide_bias = self.bias is not None
         out = torch.empty(
             (x.shape[0], self.out_features),
             dtype=torch.float32 if wide_bias else x.dtype,
@@ -269,7 +296,11 @@ class AwqExllamaV2Linear(AWQuantLinear):
 
             handle, temporaries = exllamav2_clone_q_matrix(self, awq=True, compact=True)
         try:
-            exllamav2_awq_gemm_half_q_half(x, handle, out, False)
+            if wide_bias and x.dtype != torch.float16:
+                with fp32_epilogue_context(x.device.type):
+                    exllamav2_awq_gemm_half_q_half(x, handle, out, False)
+            else:
+                exllamav2_awq_gemm_half_q_half(x, handle, out, False)
         finally:
             if temporaries is not None:
                 from ...utils.exllamav2 import exllamav2_free_q_matrix
@@ -277,7 +308,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 exllamav2_free_q_matrix(handle, awq=True)
 
         if self.bias is not None:
-            out = out + self.bias.to(device=out.device, dtype=torch.float32)
+            out = out + fp32_bias_operand(self.bias, out.device)
         if out.dtype != input_dtype:
             out = out.to(dtype=input_dtype)
 
@@ -308,8 +339,4 @@ class AwqExllamaV2Linear(AWQuantLinear):
         return self.temp_dq_size() + self.temp_fwd_size(max_input_len, max_batch_size)
 
 
-def next_multiple(x, multiple):
-    return ((x + multiple - 1) // multiple) * multiple
-
-
-__all__ = ["AwqExllamaV2Linear"]
+__all__ = ["AwqExllamaV2Linear", "next_multiple"]

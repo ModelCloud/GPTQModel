@@ -1,0 +1,137 @@
+--- a/gemma3n/configuration_gemma3n.py
++++ b/gemma3n/configuration_gemma3n.py
+@@ -18,18 +18,20 @@
+ from typing import Any
+ 
+ from huggingface_hub.dataclasses import strict
+-
+-from ...runtime import ConfigBase
+-from ...runtime import auto_docstring, is_timm_available, requires_backends
+-
+-
+-if is_timm_available():
+-    from timm.data import ImageNetInfo, infer_imagenet_subset
++from ...runtime import auto_docstring
++
++from gptqmodel.utils.dependency import require_timm_version
++from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
++from gptqmodel_torch.gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
++from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ 
+ 
+ @auto_docstring(checkpoint="google/gemma-3n-E4B")
+ @strict
+-class Gemma3nTextConfig(ConfigBase):
++class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
+     r"""
+     vocab_size_per_layer_input (`int`, *optional*, defaults to 262144):
+         Vocabulary size of the per-layer text embeddings that augment the standard embeddings.
+@@ -69,21 +71,24 @@
+     ```
+     """
+ 
++    PleConfig = GemmaPleConfig
++    AltUpConfig = AltUpConfig
++    config_groups = {"ple": GemmaPleConfig, "altup": AltUpConfig}
+     model_type = "gemma3n_text"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
+         "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
+         "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
+         "layers.*.self_attn.v_norm": "replicated_with_grad_allreduce",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -229,7 +234,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-3n-E4B")
+ @strict
+-class Gemma3nAudioConfig(ConfigBase):
++class Gemma3nAudioConfig(GroupedConfigMixin, ModelingConfig):
+     r"""
+     vocab_offset (`int`, *optional*, defaults to 262272):
+         Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
+@@ -298,6 +303,9 @@
+     ```
+     """
+ 
++    ConformerAttentionConfig = ConformerAttentionConfig
++    SubsamplingConvConfig = SubsamplingConvConfig
++    config_groups = {"conformer_attention": ConformerAttentionConfig, "subsampling_conv": SubsamplingConvConfig}
+     model_type = "gemma3n_audio"
+ 
+     vocab_size: int = 128
+@@ -329,7 +337,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-3n-E4B")
+ @strict
+-class Gemma3nVisionConfig(ConfigBase):
++class Gemma3nVisionConfig(ModelingConfig):
+     r"""
+     architecture (`str`, *optional*, defaults to `"resnet50"`):
+         The timm architecture to load.
+@@ -378,7 +386,9 @@
+ 
+         # if no labels added to config, use imagenet labeller in timm
+         if label_names is None and not is_custom_model:
+-            requires_backends(cls, ["timm"])
++            require_timm_version()
++            from timm.data import ImageNetInfo, infer_imagenet_subset
++
+             imagenet_subset = infer_imagenet_subset(config_dict)
+             if imagenet_subset:
+                 dataset_info = ImageNetInfo(imagenet_subset)
+@@ -422,7 +432,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-3n-E4B")
+ @strict
+-class Gemma3nConfig(ConfigBase):
++class Gemma3nConfig(ModelingConfig):
+     r"""
+     audio_soft_tokens_per_image (`int`, *optional*, defaults to 188):
+         The number of soft tokens per audio clip.
+--- a/gemma3n/feature_extraction_gemma3n.py
++++ b/gemma3n/feature_extraction_gemma3n.py
+@@ -21,7 +21,8 @@
+ 
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
+-from ...runtime import PaddingStrategy, TensorType, logging
++from ...runtime import logging
++from ...runtime import PaddingStrategy, TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+--- a/gemma3n/processing_gemma3n.py
++++ b/gemma3n/processing_gemma3n.py
+@@ -19,7 +19,9 @@
+ 
+ from ...runtime import BatchFeature
+ from ...runtime import ImageInput, make_nested_list_of_images
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr

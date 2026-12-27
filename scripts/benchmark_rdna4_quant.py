@@ -4,7 +4,7 @@
 
 """Stage-by-stage quantization benchmark for RDNA4 (gfx1200/gfx1201/gfx1250).
 
-Measures, per quantization method (GPTQ / AWQ / QQQ / ParoQuant):
+Measures, per quantization method (GPTQ / AWQ / QQQ / Paro):
 
 * load time        - ``GPTQModel.load`` with the quantization config attached
 * calibration time - tokenizer encode of the built-in calibration text
@@ -45,7 +45,7 @@ import torch
 
 
 DEFAULT_MODEL = "/monster/data/model/Llama-3.2-1B-Instruct"
-METHOD_CHOICES = ("gptq", "awq", "qqq", "paroquant")
+METHOD_CHOICES = ("gptq", "awq", "qqq", "paro")
 
 # Deterministic calibration text: this benchmark measures wall time and VRAM,
 # not quantization quality, so a network/dataset dependency would only add
@@ -159,24 +159,12 @@ def _blas_report() -> dict[str, Any]:
 
 
 def _quant_config(method: str, bits: int, group_size: int):
-    """Build the method-specific quantize config through the public factory."""
-    from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+    from gptqmodel import AWQConfig, GPTQConfig, ParoConfig, QQQConfig
 
-    method_format = {
-        "gptq": (METHOD.GPTQ, FORMAT.GPTQ),
-        "awq": (METHOD.AWQ, FORMAT.GEMM),
-        "qqq": (METHOD.QQQ, FORMAT.QQQ),
-        "paroquant": (METHOD.PARO, FORMAT.PAROQUANT),
-    }[method]
-    kwargs: dict[str, Any] = {
-        "method": method_format[0],
-        "format": method_format[1],
-        "bits": bits,
-        "group_size": group_size,
-    }
-    if method == "paroquant":
-        kwargs["krot"] = 8
-    return QuantizeConfig(**kwargs)
+    if method == "paro":
+        return ParoConfig(bits=bits, group_size=group_size, krot=8)
+    config_cls = {"gptq": GPTQConfig, "awq": AWQConfig, "qqq": QQQConfig}[method]
+    return config_cls(bits=bits, group_size=group_size)
 
 
 def _load_calibration(tokenizer, rows: int, seq_len: int) -> list[list[int]]:
@@ -188,6 +176,8 @@ def _load_calibration(tokenizer, rows: int, seq_len: int) -> list[list[int]]:
 
 
 def _plan(args: argparse.Namespace, reason: str) -> dict[str, Any]:
+    from gptqmodel.utils import rocm
+
     device = torch.device(args.device)
     return {
         "script": "benchmark_rdna4_quant.py",
@@ -251,6 +241,10 @@ def _sync(device: torch.device) -> None:
 
 def _timed(device: torch.device, fn) -> tuple[float, Any]:
     _sync(device)
+    # Peak VRAM is cumulative until reset, so a stage would otherwise inherit
+    # the high-water mark of every earlier stage.  Reset at the start of each
+    # timed stage so ``record`` attributes only that stage's peak.
+    torch.cuda.reset_peak_memory_stats(device)
     started = time.perf_counter()
     result = fn()
     _sync(device)
@@ -258,10 +252,9 @@ def _timed(device: torch.device, fn) -> tuple[float, Any]:
 
 
 def run(args: argparse.Namespace) -> int:
-    from transformers import AutoTokenizer
-
-    from gptqmodel import GPTQModel
+    from gptqmodel import CalibrationConfig, GPTQModel
     from gptqmodel.utils.backend import BACKEND
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
     device = torch.device(args.device)
     torch.cuda.set_device(device)
@@ -283,7 +276,7 @@ def run(args: argparse.Namespace) -> int:
         )
         print(json.dumps(rows[-1], sort_keys=True), flush=True)
 
-    seconds, tokenizer = _timed(device, lambda: AutoTokenizer.from_pretrained(args.model))
+    seconds, tokenizer = _timed(device, lambda: load_tokenizer(args.model))
     record("tokenizer_load", seconds)
 
     seconds, calibration = _timed(
@@ -318,7 +311,7 @@ def run(args: argparse.Namespace) -> int:
     )
     record("model_load", seconds)
 
-    seconds, _ = _timed(device, lambda: model.quantize(calibration, batch_size=1, backend=BACKEND.AUTO))
+    seconds, _ = _timed(device, lambda: model.quantize(CalibrationConfig(dataset=calibration, batch_size=1), backend=BACKEND.AUTO))
     record("quantize", seconds)
     blas_during = _blas_report()
 

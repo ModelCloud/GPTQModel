@@ -4,6 +4,8 @@
 
 from types import SimpleNamespace
 
+from transformers import AfmoeConfig
+
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.afmoe import AfMoeQModel
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -13,15 +15,9 @@ def _config():
     return SimpleNamespace(num_experts=2, num_local_experts=2, num_shared_experts=1)
 
 
-def test_afmoe_model_type_selects_definition(monkeypatch):
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(
-        auto.AutoConfig,
-        "from_pretrained",
-        lambda *args, **kwargs: SimpleNamespace(model_type="afmoe"),
-    )
-
-    assert auto.check_and_get_model_definition("/tmp/afmoe") is AfMoeQModel
+def test_afmoe_model_type_selects_definition(tmp_path):
+    AfmoeConfig().save_pretrained(tmp_path)
+    assert auto.check_and_get_model_definition(str(tmp_path)) is AfMoeQModel
     assert auto.MODEL_MAP["afmoe"] is AfMoeQModel
 
 
@@ -33,27 +29,27 @@ def test_afmoe_simple_layer_modules_cover_attention_and_mlp():
     flat_modules = {name for block in layer_modules for name in block}
 
     expected = {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "self_attn.gate_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "self_attn.gate",
         # Dense layer 0 MLP.
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
         # Shared experts plus routed expert projections expanded from the module
         # tree (they resolve only after the loader's Defuser splits the packed
         # expert tensors into per-expert Linears).
-        "mlp.shared_experts.gate_proj",
-        "mlp.shared_experts.up_proj",
-        "mlp.shared_experts.down_proj",
+        "mlp.shared_experts.gate",
+        "mlp.shared_experts.up",
+        "mlp.shared_experts.down",
     }
     for expert in (0, 1):
         expected |= {
-            f"mlp.experts.{expert}.gate_proj",
-            f"mlp.experts.{expert}.up_proj",
-            f"mlp.experts.{expert}.down_proj",
+            f"mlp.experts.{expert}.gate",
+            f"mlp.experts.{expert}.up",
+            f"mlp.experts.{expert}.down",
         }
 
     assert expected <= flat_modules
@@ -70,7 +66,3 @@ def test_afmoe_simple_layer_modules_cover_attention_and_mlp():
     assert AfMoeQModel.layer_modules_strict is False
     hooks = AfMoeQModel.moe_lifecycle_hooks
     assert isinstance(hooks, GateUpDownMoELifecycleHooks)
-    # Container names now come from the model definition's tree, not a static
-    # candidate list. AFMoE declares the routed and shared expert containers.
-    assert hooks.expert_block_names == ()
-    assert hooks.shared_expert_block_names == ()

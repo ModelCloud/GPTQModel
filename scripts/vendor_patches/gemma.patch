@@ -1,0 +1,51 @@
+--- a/gemma/configuration_gemma.py
++++ b/gemma/configuration_gemma.py
+@@ -17,10 +17,12 @@
+ 
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
++from ...runtime import logging
+ 
+-from ...runtime import ConfigBase
++from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
++
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring, logging
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -28,7 +30,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-7b")
+ @strict
+-class GemmaConfig(ConfigBase):
++class GemmaConfig(TokenClassificationConfig):
+     r"""
+     use_bidirectional_attention (`bool`, *optional*):
+         If True, the model will attend to all text tokens instead of using a causal mask.
+@@ -45,16 +47,16 @@
+ 
+     model_type = "gemma"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }

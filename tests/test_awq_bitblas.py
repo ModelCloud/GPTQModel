@@ -6,9 +6,11 @@ import gptqmodel.nn_modules.qlinear.bitblas as bitblas_module
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.bitblas_awq import AWQBitBlasKernel
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import get_kernel_for_backend, select_quant_linear
+from gptqmodel.utils.packing import hf_pack_layer
 
 
 def _compress_ints(lowprecision_weight: torch.Tensor, bits: int) -> torch.Tensor:
@@ -182,3 +184,77 @@ def test_quantize_config_allows_awq_bitblas():
 
     assert cfg.quant_method == METHOD.AWQ
     assert cfg.format == FORMAT.BITBLAS
+
+
+@pytest.fixture
+def bitblas_pack_module(monkeypatch):
+    def compress(self, codes, device):
+        return _compress_ints(codes, self.bits).to(device)
+
+    monkeypatch.setattr(AWQBitBlasKernel, "_transform_bitblas_weight", compress)
+    monkeypatch.setattr(AWQBitBlasKernel, "_compress_bitblas_zeros", compress)
+    # Exercise the real packer and buffer installation without constructing
+    # a GPU operator. Only the backend's compression boundary is replaced.
+    module = AWQBitBlasKernel.__new__(AWQBitBlasKernel)
+    torch.nn.Module.__init__(module)
+    module.bits = 4
+    module.group_size = 32
+    module.in_features = 32
+    module.out_features = 32
+    module.bias = None
+    module.register_buffer("scales", torch.ones((32, 1), dtype=torch.float16))
+    return module
+
+
+@pytest.mark.cpu
+def test_awq_bitblas_pack_uses_the_stored_scale_grid(bitblas_pack_module):
+    module = bitblas_pack_module
+    linear = torch.nn.Linear(32, 32, bias=False, dtype=torch.float32)
+    linear.weight.detach().fill_(0.5001)
+    scales = torch.full((32, 1), 1.0004, dtype=torch.float32)
+    zeros = torch.full((32, 1), 8, dtype=torch.int32)
+
+    hf_pack_layer(module, linear, scales, zeros)
+    assert torch.equal(module.scales, torch.ones((32, 1), dtype=torch.float16))
+    assert torch.equal(
+        module.qweight, _compress_ints(torch.full((32, 32), 9, dtype=torch.int8), 4)
+    )
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("scale", [2.0**-26, 2.0**125], ids=["underflow", "overflow"])
+def test_awq_bitblas_pack_rejects_unrepresentable_scales(bitblas_pack_module, scale):
+    module = bitblas_pack_module
+    linear = torch.nn.Linear(32, 32, bias=False, dtype=torch.bfloat16)
+    linear.weight.detach().zero_()
+    zeros = torch.full((32, 1), 8, dtype=torch.int32)
+    hf_pack_layer(module, linear, torch.ones((32, 1), dtype=torch.bfloat16), zeros)
+    before = {name: value.clone() for name, value in module.state_dict().items()}
+
+    with pytest.raises(ValueError, match="cannot be stored in torch.float16"):
+        hf_pack_layer(module, linear, torch.full((32, 1), scale, dtype=torch.bfloat16), zeros)
+
+    for name, value in module.state_dict().items():
+        assert torch.equal(value, before[name])
+
+
+@pytest.mark.cpu
+def test_awq_bitblas_repack_rejects_unrepresentable_checkpoint_scale(bitblas_pack_module):
+    linear = torch.nn.Linear(32, 32, bias=False, dtype=torch.bfloat16)
+    linear.weight.detach().zero_()
+    zeros = torch.full((32, 1), 8, dtype=torch.int32)
+    source = AwqTorchLinear(
+        bits=4, group_size=32, sym=False, desc_act=False, in_features=32,
+        out_features=32, bias=False, dtype=torch.bfloat16, register_buffers=True,
+    )
+    module = bitblas_pack_module
+    hf_pack_layer(source, linear, torch.ones((32, 1), dtype=torch.bfloat16), zeros)
+    module.repack_from_awq(source)
+    before = {name: value.clone() for name, value in module.state_dict().items()}
+
+    hf_pack_layer(source, linear, torch.full((32, 1), 2.0**125, dtype=torch.bfloat16), zeros)
+    with pytest.raises(ValueError, match="cannot be stored in torch.float16"):
+        module.repack_from_awq(source)
+
+    for name, value in module.state_dict().items():
+        assert torch.equal(value, before[name])

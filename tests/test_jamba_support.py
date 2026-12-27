@@ -10,10 +10,14 @@ mask rebuild, and a tiny end-to-end GPTQ quantize/save/reload smoke run.
 """
 
 import copy
+import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
+from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -21,38 +25,31 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import JambaConfig, JambaForCausalLM, PreTrainedTokenizerFast
 from transformers.masking_utils import create_causal_mask
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.jamba import JambaQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
+@pytest.fixture(autouse=True)
+def _pin_eager_torch_ssm_kernels():
+    """Run this module's CPU forwards on the Torch SSM/DeltaNet reference.
+
+    ``transformers`` binds ``causal_conv1d``/``mamba_ssm``/``fla`` at import time
+    when the distribution is installed, and those implementations are CUDA-only.
+    The invariants here feed CPU tensors, so pin the reference kept on
+    ``__wrapped__`` (upstream precedent #5537) instead of failing on the device.
+    """
+
+    with eager_torch_ssm_kernels():
+        yield
+
 class _JambaReplayProbe(JambaQModel):
     """Minimal instance stand-in: the replay hook only needs `model.config`."""
 
     def __init__(self, model):
         object.__setattr__(self, "model", model)
-
-
-def _use_torch_reference_kernels(monkeypatch):
-    """Keep this CPU test independent of the CUDA-only mamba-ssm / causal-conv1d packages.
-
-    When either package is installed, `JambaMambaMixer` binds its CUDA kernels at import
-    time and would raise on CPU tensors; force the torch reference implementations.
-    """
-
-    import transformers.models.jamba.modeling_jamba as modeling_jamba
-
-    for name in (
-        "causal_conv1d_fn",
-        "causal_conv1d_update",
-        "mamba_selective_scan",
-        "mamba_selective_state_update",
-    ):
-        fallback = getattr(getattr(modeling_jamba, name), "__wrapped__", None)
-        if fallback is not None:
-            monkeypatch.setattr(modeling_jamba, name, fallback)
 
 
 _CALIBRATION_TEXTS = [
@@ -127,15 +124,13 @@ def _build_calibration_dataset(tokenizer: PreTrainedTokenizerFast, pad_tail: int
     return dataset
 
 
-def test_jamba_registry_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="jamba")
+def test_jamba_registry_selects_definition(tmp_path):
+    from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto, "patch_remote_code_before_config_load", lambda path: None)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    CONFIG_MAPPING["jamba"]().save(tmp_path)
 
     assert auto.MODEL_MAP["jamba"] is JambaQModel
-    assert auto.check_and_get_model_definition("/tmp/jamba", trust_remote_code=False) is JambaQModel
+    assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=False) is JambaQModel
 
 
 def test_jamba_definition_contract_and_module_tree():
@@ -150,41 +145,47 @@ def test_jamba_definition_contract_and_module_tree():
     full = JambaQModel.full_layer_modules(_tiny_jamba_config())
 
     assert simple == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["mamba.in_proj"],
+        ["mamba.x_proj"],
         ["mamba.out_proj"],
         [
-            "feed_forward.experts.0.gate_proj",
-            "feed_forward.experts.1.gate_proj",
-            "feed_forward.experts.0.up_proj",
-            "feed_forward.experts.1.up_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.1.gate",
+            "mlp.experts.0.up",
+            "mlp.experts.1.up",
         ],
-        ["feed_forward.experts.0.down_proj", "feed_forward.experts.1.down_proj"],
-        ["feed_forward.gate_proj", "feed_forward.up_proj"],
-        ["feed_forward.down_proj"],
+        ["mlp.experts.0.down", "mlp.experts.1.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_names = {name for block in full for name in block}
     assert "input_layernorm:!" in full_names
     assert "pre_ff_layernorm:!" in full_names
-    assert "feed_forward.router:!" in full_names
-    assert "feed_forward.experts.0.gate_proj" in full_names
-    assert "feed_forward.experts.0.down_proj" in full_names
-    # The mixer consumes `dt_proj.weight` and `x_proj` output directly, so the
-    # definition intentionally leaves them dense.
-    assert not any("dt_proj" in name or "x_proj" in name for name in full_names)
+    assert "mlp.router:!" in full_names
+    assert "mlp.experts.0.gate" in full_names
+    assert "mlp.experts.0.down" in full_names
+    # ``x_proj`` was declared as a quantizable mixer projection (#4245); the
+    # mixer still consumes ``conv1d``/``dt_proj`` directly, so those stay dense.
+    assert "mamba.x_proj" in full_names
+    assert "mamba.conv1d:!" in full_names
+    assert "mamba.dt_proj:!" in full_names
 
 
-def test_jamba_moe_hooks_replay_every_routed_expert(monkeypatch):
+def test_jamba_moe_hooks_replay_every_routed_expert():
     """The declared MoE hooks must forward every routed expert during calibration."""
 
-    _use_torch_reference_kernels(monkeypatch)
-
-    from defuser import convert_model
+    from gptqmodel.models.ports.native.jamba.modeling_jamba import (
+        JambaForCausalLM as NativeJambaForCausalLM,
+    )
+    from gptqmodel_torch.defusing import convert_model
 
     config = _tiny_jamba_config()
-    model = JambaForCausalLM(config).eval()
+    # The definition tree describes the vendored runtime (`mlp`); the stock
+    # Transformers class still names its FFN `feed_forward`.
+    model = NativeJambaForCausalLM(config).eval()
     layer = model.model.layers[1]
     convert_model(model, cleanup_original=False)
 
@@ -195,9 +196,9 @@ def test_jamba_moe_hooks_replay_every_routed_expert(monkeypatch):
     assert hooks.get_experts_module_name(moe_block) == "experts"
 
     names = [
-        f"feed_forward.experts.{index}.{projection}"
+        f"mlp.experts.{index}.{projection}"
         for index in range(config.num_experts)
-        for projection in ("gate_proj", "up_proj", "down_proj")
+        for projection in ("gate", "up", "down")
     ]
     subset = {name: layer.get_submodule(name) for name in names}
 
@@ -302,8 +303,11 @@ def test_jamba_replay_mask_is_causal_not_bidirectional():
     assert not torch.allclose(causal_output, bidirectional_output)
 
 
-def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path, monkeypatch):
-    _use_torch_reference_kernels(monkeypatch)
+def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path):
+    # GPTQModel.load() validates the definition's `mamba-ssm` requirement and
+    # raises PackageNotFoundError when its metadata is absent. Only this smoke
+    # run loads a model; the CPU contract tests above do not need the package.
+    pytest.importorskip("mamba_ssm")
 
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
@@ -320,10 +324,12 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path, monkeypatch):
         backend=BACKEND.TORCH,
     )
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
     model.save(quantized_dir)
 
@@ -333,26 +339,27 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path, monkeypatch):
     for name in (
         "model.layers.0.mamba.in_proj",
         "model.layers.0.mamba.out_proj",
-        "model.layers.0.feed_forward.gate_proj",
-        "model.layers.0.feed_forward.down_proj",
-        "model.layers.1.self_attn.q_proj",
-        "model.layers.1.self_attn.k_proj",
-        "model.layers.1.self_attn.v_proj",
-        "model.layers.1.self_attn.o_proj",
+        "model.layers.0.mlp.gate",
+        "model.layers.0.mlp.down",
+        "model.layers.1.self_attn.q",
+        "model.layers.1.self_attn.k",
+        "model.layers.1.self_attn.v",
+        "model.layers.1.self_attn.out",
     ):
         assert isinstance(modules[name], TorchLinear), name
 
     for expert_index in range(_tiny_jamba_config().num_experts):
-        for projection in ("gate_proj", "up_proj", "down_proj"):
-            name = f"model.layers.1.feed_forward.experts.{expert_index}.{projection}"
+        for projection in ("gate", "up", "down"):
+            name = f"model.layers.1.mlp.experts.{expert_index}.{projection}"
             assert isinstance(modules[name], TorchLinear), name
 
     # The top-k router is checkpoint-owned but intentionally stays unquantized.
-    assert not isinstance(modules["model.layers.1.feed_forward.router"], TorchLinear)
+    assert not isinstance(modules["model.layers.1.mlp.router"], TorchLinear)
 
-    # Mamba mixer modules that consume dense weights stay dense.
+    # ``x_proj`` is a declared quantizable mixer projection (#4245); the mixer
+    # still consumes ``conv1d``/``dt_proj`` as dense weights, so those stay dense.
+    assert isinstance(modules["model.layers.0.mamba.x_proj"], TorchLinear)
     assert isinstance(modules["model.layers.0.mamba.dt_proj"], torch.nn.Linear)
-    assert isinstance(modules["model.layers.0.mamba.x_proj"], torch.nn.Linear)
     assert isinstance(modules["model.layers.0.mamba.conv1d"], torch.nn.Conv1d)
 
     input_ids = tokenizer("tiny jamba calibration sample one", return_tensors="pt")["input_ids"]
@@ -368,3 +375,70 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path, monkeypatch):
     cached = quantized.generate(input_ids=input_ids, max_new_tokens=6, do_sample=False, use_cache=True)
     uncached = quantized.generate(input_ids=input_ids, max_new_tokens=6, do_sample=False, use_cache=False)
     assert torch.equal(cached, uncached)
+
+
+def test_recurrent_geometry_preserves_ffn_width_and_rank_checkpoint(tmp_path):
+    from gptqmodel.models.ports.native.jamba.configuration_jamba import JambaConfig as LocalConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+    from gptqmodel_torch.hybrid_config import jamba_config
+
+    source = {
+        "model_type": "jamba", "hidden_size": 48, "num_attention_heads": 4,
+        "intermediate_size": 192, "mamba_expand": 3, "mamba_dt_rank": "auto",
+    }
+    cfg = LocalConfig(**source)
+    assert cfg.mixer.time_step_rank == 3 and cfg.intermediate_size == 192
+    cfg.mamba_expand = 4
+    cfg.mamba_d_state = 12
+    cfg.save(tmp_path)
+    restored = LocalConfig.load(tmp_path, mixer={"conv_kernel": 7})
+    assert restored.mixer.expand == 4 and restored.mixer.state_size == 12 and restored.mixer.conv_kernel == 7
+    assert restored.to_dict()["mamba_d_conv"] == 7 and "mixer" not in restored.to_dict()
+    runtime = model_dimensions(source)
+    assert checkpoint_dimensions(runtime, source=source) == source
+    settings = jamba_config(runtime)
+    assert settings["intermediate_size"] == 192
+    assert settings["mamba_settings"]["intermediate_size"] == 144
+    assert "n_mamba_heads" not in cfg.mixer.to_checkpoint()
+
+
+@pytest.mark.parametrize(("family", "model_name"), [("jamba", "JambaForCausalLM"), ("zamba", "ZambaForCausalLM")])
+def test_shared_mamba_scan_uses_associative_cuda_prefill(family, model_name):
+    from transformers.cache_utils import LinearAttentionCacheLayerMixin
+
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA")
+    root = f"gptqmodel.models.ports.native.{family}"
+    fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / f"{family}.json"
+    spec = json.loads(fixture.read_text())
+    config_class = getattr(importlib.import_module(f"{root}.{spec['config_module']}"), spec["config_class"])
+    model_class = getattr(importlib.import_module(f"{root}.modeling_{family}"), model_name)
+    sequential, parallel = (
+        model_class(config_class.from_dict({**spec["config"], "use_associative_scan": enabled})).cuda().eval()
+        for enabled in (False, True)
+    )
+    parallel.load_state_dict(sequential.state_dict(), strict=True)
+    ids = torch.randint(3, 96, (2, 230), device="cuda", generator=torch.Generator(device="cuda").manual_seed(9))
+
+    def prefill(model):
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            out = model(ids[:, :101], use_cache=True)
+        contractions = sum(event.count for event in profile.key_averages() if event.key == "aten::bmm")
+        return out, contractions
+
+    with torch.inference_mode():
+        expected, old_contractions = prefill(sequential)
+        before, new_contractions = prefill(parallel)
+        torch.testing.assert_close(before.logits, expected.logits, atol=2e-6, rtol=1e-5)
+        assert old_contractions - new_contractions >= 101
+        for start, stop in ((101, 229), (229, 230)):
+            run = {"use_cache": True}
+            expected = sequential(ids[:, start:stop], cache=expected.cache, **run)
+            actual = parallel(ids[:, start:stop], cache=before.cache, **run)
+            torch.testing.assert_close(actual.logits, expected.logits, atol=2e-6, rtol=1e-5)
+            for layer_index, layer in enumerate(actual.cache.layers):
+                if isinstance(layer, LinearAttentionCacheLayerMixin):
+                    torch.testing.assert_close(
+                        actual.cache.get_recurrent_state(layer_index), expected.cache.get_recurrent_state(layer_index),
+                        atol=2e-6, rtol=1e-5,
+                    )

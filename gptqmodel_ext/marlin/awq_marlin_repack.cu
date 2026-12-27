@@ -40,7 +40,9 @@ __global__ void awq_marlin_repack_kernel(
 
   constexpr int stage_n_threads = tile_n_ints / 4;
   constexpr int stage_k_threads = tile_k_size;
-  constexpr int stage_size = stage_k_threads * stage_n_threads;
+  constexpr int stage_elems = stage_k_threads * stage_n_threads;
+  constexpr int stage_row_stride = stage_n_threads;
+  constexpr int stage_size = stage_k_threads * stage_row_stride;
 
   auto fetch_to_shared = [&](int pipe, int k_tile_id, int n_tile_id) {
     if (n_tile_id >= n_tiles) {
@@ -53,13 +55,16 @@ __global__ void awq_marlin_repack_kernel(
 
     int4* sh_ptr = sh + stage_size * pipe;
 
-    if (threadIdx.x < stage_size) {
+    if (threadIdx.x < stage_elems) {
       auto k_id = threadIdx.x / stage_n_threads;
       auto n_id = threadIdx.x % stage_n_threads;
 
       int first_k = k_tile_id * tile_k_size;
+      // 8-bit rows hold four 16-byte vectors; XOR the vector index with the
+      // row so the four rows read by a repack phase land on distinct banks.
+      const int chunk = num_bits == 8 ? (n_id ^ ((k_id >> 1) & 3)) : n_id;
 
-      cp_async4(&sh_ptr[k_id * stage_n_threads + n_id],
+      cp_async4(&sh_ptr[k_id * stage_row_stride + chunk],
                 reinterpret_cast<int4 const*>(
                     &(b_q_weight_ptr[(first_k + k_id) * (size_n / pack_factor) +
                                      first_n_packed + (n_id * 4)])));
@@ -89,7 +94,7 @@ __global__ void awq_marlin_repack_kernel(
     int cur_n_packed = cur_n / pack_factor;
     int cur_n_pos = cur_n % pack_factor;
 
-    constexpr int sh_stride = tile_n_ints;
+    constexpr int sh_stride = stage_row_stride * 4;
     constexpr uint32_t mask = (1 << num_bits) - 1;
 
     int4* sh_stage_ptr = sh + stage_size * pipe;
@@ -104,14 +109,27 @@ __global__ void awq_marlin_repack_kernel(
       cur_n_pos_unpacked = undo_pack[cur_n_pos];
     }
 
+    // 8-bit rows are XOR-swizzled by row so the four row loads land on
+    // distinct banks; 4-bit rows keep their original layout.
+    auto swizzled_col = [&](int col, int row) {
+      if constexpr (num_bits == 8) {
+        const int chunk = (col >> 2) ^ ((row >> 1) & 3);
+        return (chunk << 2) | (col & 3);
+      } else {
+        return col;
+      }
+    };
+
     uint32_t vals[8];
 #pragma unroll
     for (int i = 0; i < 4; i++) {
       int cur_elem = tc_row + tc_offsets[i];
 
-      int packed_src_0 = sh_stage_int_ptr[cur_n_packed + sh_stride * cur_elem];
-      int packed_src_1 = sh_stage_int_ptr[cur_n_packed + (8 / pack_factor) +
-                                          sh_stride * cur_elem];
+      int packed_src_0 =
+          sh_stage_int_ptr[swizzled_col(cur_n_packed, cur_elem) + sh_stride * cur_elem];
+      int packed_src_1 =
+          sh_stage_int_ptr[swizzled_col(cur_n_packed + (8 / pack_factor), cur_elem) +
+                           sh_stride * cur_elem];
 
       vals[i] = (packed_src_0 >> (cur_n_pos_unpacked * num_bits)) & mask;
       vals[4 + i] = (packed_src_1 >> (cur_n_pos_unpacked * num_bits)) & mask;

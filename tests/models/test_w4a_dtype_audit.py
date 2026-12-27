@@ -55,11 +55,10 @@ def test_audit_policy_inherits_unmodified_stream_defaults(mode, name):
 @pytest.mark.parametrize("attention,promoted", [("w4afp8", ()), ("w4a_nvfp4", (0,)),
                                               ("w4afp8", (0,)), ("w4afp8", (0, 1)), (None, ())])
 def test_audit_handles_actual_mixed_carriers(fingerprint_checkpoint, monkeypatch, attention, promoted):
-    from transformers import AutoTokenizer
-
     from gptqmodel import GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_llama_stream import install_w4a_llama_stream
     from gptqmodel.quantization import QuantizeConfig
+    from gptqmodel.utils import hf as hf_utils
     from tests.models import w4a_dtype_audit
     from tests.models.test_w4a_producer_calibration import _tiny_packed_nvfp4
 
@@ -90,7 +89,7 @@ def test_audit_handles_actual_mixed_carriers(fingerprint_checkpoint, monkeypatch
             return {"input_ids": torch.arange(3, 9)[None]}
 
     monkeypatch.setattr(GPTQModel, "load", lambda *_args, **_kwargs: Wrapper())
-    monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *_args, **_kwargs: Tokenizer())
+    monkeypatch.setattr(hf_utils, "load_hf_tokenizer", lambda *_args, **_kwargs: Tokenizer())
     monkeypatch.setattr(w4a_dtype_audit, "require_w4a_test_headroom", lambda **_kwargs: None)
     report = w4a_dtype_audit.audit(fingerprint_checkpoint, "w4a_nvfp4")
     fp4_modules = (0 if attention == "w4afp8" else 8) + 3 * (2 - len(promoted))

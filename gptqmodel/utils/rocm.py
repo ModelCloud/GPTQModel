@@ -4,11 +4,11 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 import os
-import re
 import threading
 import time
 from contextlib import contextmanager
 
+import pcre
 import torch
 
 from .arch import arch_class
@@ -23,8 +23,8 @@ IS_ROCM = torch.version.hip is not None
 MIN_ROCM_VERSION = (10, 1)
 MIN_ROCM_VERSION_STR = "10.1"
 
-_TORCH_ROCM_TAG_RE = re.compile(r"\+rocm(\d+(?:\.\d+)*)", re.IGNORECASE)
-_ROCM_VERSION_RE = re.compile(r"(\d+(?:\.\d+)*)")
+_TORCH_ROCM_TAG_RE = pcre.compile(r"\+rocm(\d+(?:\.\d+)*)", pcre.IGNORECASE)
+_ROCM_VERSION_RE = pcre.compile(r"(\d+(?:\.\d+)*)")
 
 log = setup_logger()
 
@@ -115,7 +115,7 @@ def warn_unsupported_rocm(logger=None) -> bool:
 # hipBLASLt loads one Tensile library per (dtype, layout) pair on first use. On
 # gfx950 (MI350X) each of those loads spends ~0.8-1.2 s finalizing a code object
 # that carries thousands of kernel entries, and a single calibration pass
-# touches four combinations, so most of a cold GPTQ/QQQ/ParoQuant quantize is
+# touches four combinations, so most of a cold GPTQ/QQQ/Paro quantize is
 # library loading rather than math. rocBLAS covers the same work with roughly
 # 0.15 s of loading and the same steady-state throughput.
 QUANT_BLAS_BACKEND_DEFAULT = "rocblas"
@@ -214,7 +214,7 @@ def quantize_tuning(device=None) -> dict:
         path but not reproducible across processes, so it logs a warning once.
 
     ``amp``
-        Whether the ParoQuant stage optimizer may use AMP.  ROCm keeps AMP off
+        Whether the Paro stage optimizer may use AMP.  ROCm keeps AMP off
         (measured slower and no more accurate on gfx950; RDNA4 was not measured
         separately, so it inherits the same conservative choice).  Non-ROCm
         keeps the historical CUDA default of enabling it.
@@ -233,23 +233,17 @@ def quantize_tuning(device=None) -> dict:
 def _rocm_quantize_tuning(device=None) -> dict:
     """ROCm quantize tuning without re-checking ``IS_ROCM`` (callers assert it)."""
 
-    requested = _requested_quant_blas_backend()
-    # Disabled tokens (``""``/``0``/``off``/``default``) must survive resolution so
-    # ``quant_blas_backend`` can treat them as "keep torch's backend". Only an
-    # unrecognised *name* falls back to the rocBLAS default.
-    if requested in QUANT_BLAS_BACKEND_DISABLED:
-        blas_backend = requested
-    elif requested in _QUANT_BLAS_BACKEND_CHOICES:
-        blas_backend = requested
-    else:
-        blas_backend = QUANT_BLAS_BACKEND_DEFAULT
+    # Disabled tokens (``""``/``0``/``off``/``default``) survive resolution so
+    # ``quant_blas_backend`` can treat them as "keep torch's backend".
+    # ``KernelConfig`` rejects every other unknown spelling at construction.
+    blas_backend = _requested_quant_blas_backend()
     cls = arch_class(device)
     prewarm_ops = _RDNA4_PREWARM_GROUPS if cls == "rdna4" else None
     return {"blas_backend": blas_backend, "amp": False, "prewarm_ops": prewarm_ops}
 
 
 def rocm_amp_disabled(device=None, *, is_rocm: bool | None = None) -> bool:
-    """True when AMP must stay off for the ParoQuant stage optimizer.
+    """True when AMP must stay off for the Paro stage optimizer.
 
     Every ROCm target currently disables AMP: the autocast overhead was
     measured slower (and no more accurate) than the plain path on MI355X

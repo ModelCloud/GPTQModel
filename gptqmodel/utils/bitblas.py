@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 import os
+from typing import Optional
 
 import torch
 
@@ -12,6 +13,7 @@ from ..nn_modules.qlinear.bitblas_awq import AWQBitBlasKernel
 from ..quantization import FORMAT, METHOD, QuantizeConfig
 from ..quantization.config import resolve_quant_format
 from ..utils.logger import setup_logger
+from .kernel import resolve_kernel_config
 from .model import load_checkpoint_in_model_then_tie_weights
 from .safe import threadpool_limits
 from .torch import torch_empty_cache
@@ -26,11 +28,13 @@ def _select_bitblas_kernel_class(qcfg: QuantizeConfig):
     return BitBLASLinear
 
 
-def _should_enable_bitblas_tuning(repack: bool) -> bool:
+def _should_enable_bitblas_tuning(
+    repack: bool, qcfg: Optional[QuantizeConfig] = None
+) -> bool:
     """Keep GPTQ repacks responsive unless tuning is explicitly requested."""
-    raw = os.getenv("BITBLAS_ENABLE_TUNING")
-    if raw is not None:
-        return raw.strip().lower() not in {"0", "false", "no", "off"}
+    configured = resolve_kernel_config(qcfg).bitblas_enable_tuning
+    if configured is not None:
+        return configured
     return not repack
 
 
@@ -40,7 +44,7 @@ def prepare_model_for_bitblas_load(
         quant_linear_class,
         dtype,
         model_save_name,
-        device_map,
+        placement,
         sym: bool,
         desc_act: bool,
         load_checkpoint_in_model: bool,
@@ -54,7 +58,7 @@ def prepare_model_for_bitblas_load(
             model,
             dtype=dtype,
             checkpoint=model_save_name,
-            device_map=device_map,
+            placement=placement,
         )
     else:
         # Loading the GPTQ checkpoint to do the conversion.
@@ -66,7 +70,7 @@ def prepare_model_for_bitblas_load(
                 model,
                 dtype=dtype,
                 checkpoint=model_save_name,
-                device_map=device_map,
+                placement=placement,
             )
         # Convert model to bitblas, repacking weights into BitBLAS format.
         model = convert_to_bitblas(model, quant_linear_class, qcfg, sym, desc_act, repack=True, dtype=dtype)
@@ -98,7 +102,7 @@ def convert_to_bitblas(
 
     bitblas_quantlinear = _select_bitblas_kernel_class(qcfg)
 
-    enable_tuning = _should_enable_bitblas_tuning(repack)
+    enable_tuning = _should_enable_bitblas_tuning(repack, qcfg)
 
     with threadpool_limits(limits=1):
         os.environ["NUMEXPR_MAX_THREADS"] = "1"

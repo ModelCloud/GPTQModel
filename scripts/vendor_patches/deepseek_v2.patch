@@ -1,0 +1,76 @@
+--- a/deepseek_v2/configuration_deepseek_v2.py
++++ b/deepseek_v2/configuration_deepseek_v2.py
+@@ -15,15 +15,20 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from gptqmodel_torch.expert_selection import V2ExpertSelectionConfig
++from gptqmodel_torch.mla_config import LatentProjectionConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..mlp_schedule import DensePrefixMLPConfig
+ 
+ 
+ @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V2-Lite")
+ @strict
+-class DeepseekV2Config(ConfigBase):
++class DeepseekV2Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
+     r"""
+     first_k_dense_replace (`int`, *optional*, defaults to 0):
+         Number of dense layers in the shallow layers before switching to MoE layers.
+@@ -44,27 +49,31 @@
+     ```
+     """
+ 
++    LatentProjectionConfig = LatentProjectionConfig
++    config_groups = {"latent_projection": LatentProjectionConfig, "expert_selection": V2ExpertSelectionConfig}
++    ExpertSelectionConfig = V2ExpertSelectionConfig
+     model_type = "deepseek_v2"
+ 
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
++        "layers.*.self_attn.q": "colwise",
+         "layers.*.self_attn.q_b_proj": "colwise",
+         "layers.*.self_attn.kv_a_proj_with_mqa": "mla_kv_a_proj",
+         "layers.*.self_attn.kv_b_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.shared_experts.gate_proj": "colwise",
+-        "layers.*.mlp.shared_experts.up_proj": "colwise",
+-        "layers.*.mlp.shared_experts.down_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.shared_experts.gate": "colwise",
++        "layers.*.mlp.shared_experts.up": "colwise",
++        "layers.*.mlp.shared_experts.down": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+ 
++    mlp_layer_types: list[str] | None = None
+     vocab_size: int = 102400
+     hidden_size: int = 4096
+     intermediate_size: int = 11008
+@@ -88,7 +97,7 @@
+     head_dim: int | None = None
+     base_model_ep_plan = {
+         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
+         "layers.*.mlp.experts": "ep_dispatch_experts",
+     }
+     attribute_map = {

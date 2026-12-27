@@ -1,0 +1,181 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Command A+ decoder with dense prefix layers and routed feed-forward experts."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from ...runtime import initialization as init
+from ...runtime import use_experts_implementation
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+
+from ...runtime import (
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    OutputRecorder,
+)
+from ..cohere2.modeling_cohere2 import (
+    Cohere2Attention,
+    Cohere2DecoderLayer,
+    Cohere2ForCausalLM,
+    Cohere2LayerNorm,
+    Cohere2Model,
+    Cohere2ModelBase,
+    Cohere2RotaryEmbedding,
+)
+from ..dense_mlp import ActivatedGatedMLP
+from .configuration_cohere2_moe import Cohere2MoeConfig
+
+
+class Cohere2MoeLayerNorm(Cohere2LayerNorm):
+    pass
+
+
+class Cohere2MoeRMSNorm(LlamaRMSNorm):
+    pass
+
+
+def _norm(config):
+    if config.rms_norm_eps is not None:
+        return Cohere2MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
+    return Cohere2MoeLayerNorm(config.hidden_size, config.layer_norm_eps)
+
+
+class Cohere2MoeMLP(ActivatedGatedMLP):
+    def __init__(self, config, intermediate_size=None):
+        width = intermediate_size or config.intermediate_size
+        super().__init__(config.hidden_size, width, config.hidden_act, bias=False)
+
+
+@use_experts_implementation
+class Cohere2MoeExperts(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.hidden_dim = config.hidden_size
+        self.intermediate_dim = config.intermediate_size
+        self.num_experts = config.experts
+        self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.act_fn = ACT2FN[config.hidden_act]
+
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
+    def forward(self, hidden_states, top_k_index, top_k_weights):
+        mixed = torch.zeros_like(hidden_states)
+        for index in range(self.num_experts):
+            slot, token = torch.where(top_k_index.T == index)
+            if token.numel():
+                gate, up = F.linear(hidden_states[token], self.gate_up_proj[index]).chunk(2, dim=-1)
+                selected = F.linear(self.act_fn(gate) * up, self.down[index])
+                mixed.index_add_(0, token, (selected * top_k_weights[token, slot, None]).to(mixed.dtype))
+        return mixed
+
+
+class Cohere2MoeTopKRouter(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(config.experts, config.hidden_size))
+        self.top_k = config.experts_per_token
+        self.num_experts = config.experts
+        self.expert_selection_fn = config.expert_selection_fn
+        self.norm_topk_prob = config.norm_topk_prob
+
+    def forward(self, hidden_states):
+        logits = F.linear(hidden_states, self.weight)
+        if self.expert_selection_fn == "softmax":
+            scores, ids = logits.topk(self.top_k, dim=-1)
+            weights = scores.softmax(dim=-1, dtype=torch.float32)
+        elif self.expert_selection_fn == "sigmoid":
+            weights, ids = logits.float().sigmoid().topk(self.top_k, dim=-1)
+            if self.norm_topk_prob:
+                weights = weights / weights.sum(-1, keepdim=True)
+        else:
+            raise ValueError(f"Unknown expert selection function {self.expert_selection_fn!r}")
+        return logits, weights.to(hidden_states.dtype), ids
+
+
+class Cohere2MoeSparseMoeBlock(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.num_shared_experts = config.shared_experts
+        self.shared_expert_combination_strategy = config.shared_expert_combination_strategy
+        self.router = Cohere2MoeTopKRouter(config)
+        self.experts = Cohere2MoeExperts(config)
+        if self.num_shared_experts:
+            self.shared_experts = Cohere2MoeMLP(config, self.num_shared_experts * config.intermediate_size)
+
+    def forward(self, hidden_states):
+        flat = hidden_states.reshape(-1, hidden_states.size(-1))
+        _, weights, ids = self.router(flat)
+        output = self.experts(flat, ids, weights)
+        if self.num_shared_experts:
+            output = output + self.shared_experts(flat)
+            if self.shared_expert_combination_strategy == "average":
+                output = output * 0.5
+        return output.reshape_as(hidden_states)
+
+
+class Cohere2MoeAttention(Cohere2Attention):
+    def __init__(self, config, layer_idx=None):
+        super().__init__(config, layer_idx)
+        self.force_rope = config.mlp_layer_types[layer_idx] == "dense"
+
+
+class Cohere2MoeRotaryEmbedding(Cohere2RotaryEmbedding):
+    pass
+
+
+class Cohere2MoeDecoderLayer(Cohere2DecoderLayer):
+    def __init__(self, config, layer_idx):
+        GradientCheckpointingLayer.__init__(self)
+        self.hidden_size = config.hidden_size
+        self.self_attn = Cohere2MoeAttention(config, layer_idx)
+        if config.mlp_layer_types[layer_idx] == "dense":
+            self.mlp = Cohere2MoeMLP(config, config.prefix_dense_intermediate_size)
+        else:
+            self.mlp = Cohere2MoeSparseMoeBlock(config)
+        self.input_layernorm = _norm(config)
+
+
+class Cohere2MoeModelBase(Cohere2ModelBase):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        # Dense Cohere classes can cache a negative answer before this family loads.
+        return True
+
+    config_class = Cohere2MoeConfig
+    _no_split_modules = ["Cohere2MoeDecoderLayer"]
+    _can_record_outputs = {
+        "hidden_states": Cohere2MoeDecoderLayer,
+        "attentions": Cohere2MoeAttention,
+        "router_logits": OutputRecorder(Cohere2MoeTopKRouter, index=0),
+    }
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, (Cohere2MoeExperts, Cohere2MoeTopKRouter)):
+            for param in module.parameters(recurse=False):
+                init.normal_(param, std=self.config.initializer_range)
+
+
+class Cohere2MoeModel(Cohere2Model, Cohere2MoeModelBase):
+    config_class = Cohere2MoeConfig
+    decoder_class = Cohere2MoeDecoderLayer
+    rotary_class = Cohere2MoeRotaryEmbedding
+    output_class = MoeModelOutputWithPast
+    make_norm = staticmethod(_norm)
+
+
+class Cohere2MoeForCausalLM(Cohere2ForCausalLM, Cohere2MoeModelBase):
+    config_class = Cohere2MoeConfig
+    decoder_model_class = Cohere2MoeModel
+    lm_output_class = MoeCausalLMOutputWithPast
+
+
+__all__ = ["Cohere2MoeForCausalLM", "Cohere2MoeModel", "Cohere2MoeModelBase"]

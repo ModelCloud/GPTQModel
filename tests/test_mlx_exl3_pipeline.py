@@ -5,7 +5,6 @@
 
 import gc
 import sys
-import threading
 
 import numpy as np
 import pytest
@@ -33,7 +32,6 @@ if sys.platform != "darwin":
 
 mx = pytest.importorskip("mlx.core")
 
-from gptqmodel.looper import exllamav3_processor as processor_module  # noqa: E402
 from gptqmodel.looper.exllamav3_processor import EXL3Processor  # noqa: E402
 from gptqmodel.looper.named_module import NamedModule  # noqa: E402
 from gptqmodel.quantization.config import EXL3Config  # noqa: E402
@@ -64,20 +62,8 @@ def _pipeline_oracle(
     codebook,
     force_output_scales=None,
 ):
-    if sample_count and not np.any(hessian):
-        fallback = True
-        transformed_hessian = None
-        factor = None
-        diagonal = np.zeros(hessian.shape[0], dtype=np.float32)
-    else:
-        fallback, transformed_hessian, factor, diagonal_tensor = (
-            _torch_finalize_hessian_oracle(
-                hessian,
-                input_signs[:, 0],
-                sample_count=sample_count,
-            )
-        )
-        diagonal = diagonal_tensor.numpy()
+    diagonal = np.diag(hessian) / max(1, sample_count)
+    fallback = not sample_count or bool(diagonal.mean() < 1e-20)
     apply_output_scales, regularized, input_scales, output_scales = (
         _torch_regularize_transforms_oracle(
             weight,
@@ -88,6 +74,13 @@ def _pipeline_oracle(
             fallback=fallback,
         )
     )
+    if not fallback:
+        signed = input_scales[:, 0].astype(np.float64)
+        signed /= np.sqrt(np.mean(signed**2))
+        effective = hessian * np.outer(abs(signed), abs(signed))
+        fallback, _, factor, _ = _torch_finalize_hessian_oracle(
+            effective, np.sign(signed), sample_count=sample_count, dtype=torch.float64
+        )
     global_scale, _ = _torch_global_scale_search_oracle(
         _torch_gss_sample_oracle(regularized),
         bits=bits,
@@ -107,26 +100,23 @@ def _pipeline_oracle(
             bits=bits,
             codebook=codebook,
         )
-        error = torch.from_numpy(regularized - quantized)
-        source = torch.from_numpy(regularized)
-        proxy_error = float(
-            (torch.sum(error * error) / torch.sum(source * source).clamp_min(1e-8)).item()
-        )
     else:
         quantized, encoded = _torch_ldlq_oracle(
             regularized,
-            factor.numpy(),
+            factor.float().numpy(),
             bits=bits,
             codebook=codebook,
         )
-        error = torch.from_numpy(regularized - quantized)
-        source = torch.from_numpy(regularized)
-        numerator = torch.sum(error * (transformed_hessian @ error))
-        denominator = torch.sum(source * (transformed_hessian @ source))
-        proxy_error = float((numerator / denominator.clamp_min(1e-8)).item())
-
     reconstructed = _torch_hadamard_oracle(quantized, 0) * input_scales
     reconstructed = _torch_hadamard_oracle(reconstructed, 1) * output_scales
+    source = weight.astype(np.float64)
+    delta = source - reconstructed
+    if fallback:
+        numerator, denominator = np.square(delta).sum(), np.square(source).sum()
+    else:
+        numerator = (delta * (hessian.astype(np.float64) @ delta)).sum()
+        denominator = (source * (hessian.astype(np.float64) @ source)).sum()
+    proxy_error = numerator / denominator if denominator else 0.0
     trellis = _torch_pack_trellis_oracle(encoded, bits).numpy()
     return (
         reconstructed,
@@ -318,6 +308,30 @@ def test_exl3_processor_bridge_preserves_mps_values():
         torch.testing.assert_close(actual[2][key].cpu(), expected[2][key], rtol=0, atol=0)
 
 
+@pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="MPS is unavailable"
+)
+def test_exl3_mps_outputs_stay_on_metal(monkeypatch):
+    from gptqmodel_torch.linalg import _bridge
+
+    def fail(*args, **kwargs):
+        raise AssertionError("MPS EXL3 outputs must not be copied through the host")
+
+    monkeypatch.setattr(_bridge, "array_to_torch", fail)
+    weight, hessian, _, _ = _inputs(11317)
+    reconstructed, _, _ = exl3_quantize_weight_mlx_to_torch(
+        torch.from_numpy(weight).to("mps"),
+        torch.from_numpy(hessian).to("mps"),
+        sample_count=8,
+        bits=4,
+        codebook="mcg",
+        force_output_scales=None,
+        sigma_reg=0.025,
+        seed=787,
+    )
+    assert reconstructed.device.type == "mps"
+
+
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16), ids=("fp16", "bf16"))
 @pytest.mark.parametrize("name,out_features,in_features", QWEN38_27B_PROJECTIONS)
 def test_exl3_pipeline_qwen38_projection_oracle(
@@ -368,7 +382,17 @@ def test_exl3_pipeline_qwen38_projection_oracle(
         err_msg=f"{name} {dtype} reconstructed weight",
     )
     assert _normalized_drift(actual_weight, expected[0]) <= 1e-6
-    assert float(actual[1].item()) == expected[1] == 0.0
+    # A zero Hessian selects EXL3's fallback quantizer, whose proxy error is
+    # the normalized reconstruction error, not zero: compare it to the oracle.
+    assert expected[5] is True
+    assert bool(actual[5]) is True
+    np.testing.assert_allclose(
+        float(actual[1].item()),
+        expected[1],
+        rtol=1e-5,
+        atol=0.0,
+        err_msg=f"{name} {dtype} proxy error",
+    )
 
     del source_tensor, source, hessian, input_signs, output_signs
     del expected, actual, actual_weight
@@ -399,77 +423,16 @@ def test_exl3_pipeline_rejects_invalid_inputs():
         )
 
 
-def test_exl3_processor_routes_cpu_quantization_through_mlx(monkeypatch):
-    linear = torch.nn.Linear(128, 128, bias=False)
-    named = NamedModule(linear, "proj", "layers.0.proj", 0)
+def test_exl3_processor_rejects_cpu_quantization():
+    """EXL3 quantization is CUDA/HIP-only in the shipped processor contract.
 
-    class Capture:
-        nsamples = 8
-        H = torch.eye(128, dtype=torch.float32)
-        freed = False
-
-        def finalize_hessian(self, target_device=None):
-            self.H = self.H.to(target_device)
-            return self.H
-
-        def clone_module(self, copy=True, device=None):
-            return linear.weight.detach().to(device=device, copy=copy).float()
-
-        def free(self):
-            self.freed = True
-
-    capture = Capture()
-    config = EXL3Config(bits=4, codebook="mcg")
+    #3601 removed the CPU/Metal MLX branch from `EXL3Processor.process` (and
+    `models/base.py` already rejects EXL3 quantization without CUDA), so a CPU
+    target always raises. The MLX EXL3 quantization pipeline is still covered
+    directly by the oracle tests in this module.
+    """
     processor = object.__new__(EXL3Processor)
-    processor.tasks = {named.name: {"capture": capture, "qcfg": config}}
-    processor.qcfg = config
-    processor.lm_head_name = "lm_head"
-    processor.avg_losses = []
-    processor.durations = []
-    processor.module_names = []
-    processor.log = []
-    processor._stats_lock = threading.Lock()
-    processor.draw_progress = lambda *args, **kwargs: None
-    processor.module_feature_summary = lambda module: ""
-    processor.module_dtype_size_summary = lambda module: ""
-    processor.formatted_fwd_time = lambda: "0.000"
-    processor.device_memory_report = lambda: ""
-    processor.log_new_row = lambda stat: None
-
-    calls = []
-
-    def fake_quantize(weight, hessian, **kwargs):
-        calls.append((weight.clone(), hessian.clone(), kwargs))
-        tensors = {
-            "trellis": torch.zeros((8, 8, 64), dtype=torch.int16),
-            "suh": torch.ones(128, dtype=torch.float16),
-            "svh": torch.ones(128, dtype=torch.float16),
-            "mcg": torch.tensor(-878_191_635, dtype=torch.int32),
-        }
-        return weight + 0.25, 0.125, tensors
-
-    monkeypatch.setattr(
-        processor_module, "exl3_mlx_quantization_available", lambda: True
-    )
-    monkeypatch.setattr(
-        processor_module, "exl3_quantize_weight_mlx_to_torch", fake_quantize
-    )
-    processor.process(named, device=torch.device("cpu"))
-
-    assert len(calls) == 1
-    assert calls[0][0].shape == (128, 128)
-    assert calls[0][2]["bits"] == 4
-    assert calls[0][2]["codebook"] == "mcg"
-    assert capture.freed
-    assert {"trellis", "suh", "svh", "mcg"} <= named.state.keys()
-    torch.testing.assert_close(
-        named.weight,
-        calls[0][0].T.to(named.weight.dtype) + 0.25,
-    )
-
-
-def test_exl3_processor_rejects_cpu_without_mlx(monkeypatch):
-    processor = object.__new__(EXL3Processor)
+    processor.qcfg = EXL3Config(bits=4)
     processor.tasks = {
         "proj": {
             "capture": object(),
@@ -482,9 +445,6 @@ def test_exl3_processor_rejects_cpu_without_mlx(monkeypatch):
         "proj",
         "layers.0.proj",
         0,
-    )
-    monkeypatch.setattr(
-        processor_module, "exl3_mlx_quantization_available", lambda: False
     )
     with pytest.raises(ValueError, match="requires CUDA/HIP"):
         processor.process(module, device=torch.device("cpu"))

@@ -1,0 +1,7 @@
+NVIDIA Nemotron Parse
+Independent implementation using GPT-QModel's RADIO and BART components.
+Published configuration, image processing metadata and safetensors headers
+https://huggingface.co/nvidia/NVIDIA-Nemotron-Parse-v1.2/tree/f53b3cd1f7f2568d8d1669c45b1a16e004343ff9
+https://huggingface.co/nvidia/NVIDIA-Nemotron-Parse-2.0/tree/4e021c03edc92e715d5d788921a927d0cbb4b4d1
+Architecture description and black-box reference
+https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/docs/source/en/model_doc/nemotron_parse.md

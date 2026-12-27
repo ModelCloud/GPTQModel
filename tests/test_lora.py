@@ -25,6 +25,7 @@ from parameterized import parameterized  # noqa: E402
 
 from gptqmodel import BACKEND, GPTQModel  # noqa: E402
 from gptqmodel.adapter.adapter import Lora  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 class Test(ModelTest):
@@ -53,11 +54,13 @@ class Test(ModelTest):
         # # (BACKEND.BITBLAS, <-- not tested yet
     ])
     def test_load(self, backend: BACKEND):
+        if backend == BACKEND.MARLIN and not requires_nvidia_cuda():
+            self.skipTest("Marlin has no ROCm kernel")
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             adapter=self.adapter,
             backend=backend,
-            device_map="auto",
+            placement="accel",
         )
 
         # print(model)
@@ -73,6 +76,8 @@ class Test(ModelTest):
         BACKEND.MARLIN,
     ])
     def test_download(self, backend: BACKEND):
+        if backend == BACKEND.MARLIN and not requires_nvidia_cuda():
+            self.skipTest("Marlin has no ROCm kernel")
         adapter = Lora(path="sliuau/llama3.2-1b-4bit-group128-eora-rank128-arc", rank=128)
 
         model = GPTQModel.load(
@@ -82,7 +87,7 @@ class Test(ModelTest):
             adapter_revision="afb7b878f927bac8e8e517e9c2d4e1bfe7c45844",
             adapter_sha256="2d55a486c4044f260926bbb83d8a7720d33e5a16506474c32fb81943a9095bde",
             backend=backend,
-            device_map="auto",
+            placement="accel",
         )
 
         result = self.generate_stable_with_limit(
@@ -98,6 +103,8 @@ class Test(ModelTest):
             raise AssertionError(" `paris` not found in `result`")
 
     def test_evalution_from_path(self):
+        if not requires_nvidia_cuda():
+            self.skipTest("this checkpoint loads the CUDA-only Marlin kernel on ROCm")
         adapter = Lora(path=self.lora_path, rank=128)
         task_results = self.evaluate_model(self.NATIVE_MODEL_ID, extra_args={"adapter": adapter.to_dict()}) # "backend":"exllama_v2",
         self.check_results(task_results)

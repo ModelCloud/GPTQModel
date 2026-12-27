@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import model_test as model_test_module
+import pytest
 import torch
 from model_test import ModelTest
 
@@ -127,10 +128,20 @@ def test_load_dataset_falls_back_when_datasets_import_failed(monkeypatch):
 
     monkeypatch.setattr(model_test_module, "hf_load_dataset", None)
     monkeypatch.setattr(model_test_module, "DATASETS_IMPORT_ERROR", SyntaxError("source code string cannot contain null bytes"))
-    monkeypatch.setattr(ModelTest, "_load_calibration_parquet", staticmethod(lambda **_kwargs: fallback_dataset))
+    requested_rows = []
+
+    def _load_calibration_parquet(rows=0):
+        # Mirror the real loader's contract: it slices to ``rows`` itself. A
+        # host with the local parquet takes that early path for ``rows > 0``
+        # before consulting ``datasets`` at all.
+        requested_rows.append(rows)
+        return fallback_dataset.select(range(min(rows, len(fallback_dataset)))) if rows > 0 else fallback_dataset
+
+    monkeypatch.setattr(ModelTest, "_load_calibration_parquet", staticmethod(_load_calibration_parquet))
 
     dataset = ModelTest.load_dataset(rows=1)
 
+    assert requested_rows == [1]
     assert list(dataset) == [{"text": "a"}]
 
 
@@ -460,7 +471,7 @@ def test_quant_model_for_prequantized_vl_forwards_trust_remote_code_to_processor
         processor_calls.append((args, kwargs))
         return processor
 
-    monkeypatch.setattr(model_test_module.AutoProcessor, "from_pretrained", _load_processor)
+    monkeypatch.setattr(model_test_module.NativeProcessor, "load", _load_processor)
 
     loaded_model, loaded_tokenizer, loaded_processor = helper.quantModel(
         "/tmp/prequantized-vl",
@@ -487,7 +498,7 @@ def test_perform_post_quant_validation_retries_without_forced_cuda_map_after_oom
 
     def _fake_load_quant_model(*args, **kwargs):
         load_calls.append(kwargs.copy())
-        if kwargs.get("device_map") == {"": "cuda:0"}:
+        if kwargs.get("placement") == "cuda:0":
             raise torch.OutOfMemoryError("simulated OOM")
         return _LoadedModel()
 
@@ -501,8 +512,221 @@ def test_perform_post_quant_validation_retries_without_forced_cuda_map_after_oom
     reuse_candidates, eval_records = helper.perform_post_quant_validation("/tmp/model", trust_remote_code=False)
 
     assert load_calls == [
-        {"trust_remote_code": False, "backend": BACKEND.AUTO, "device_map": {"": "cuda:0"}},
+        {"trust_remote_code": False, "backend": BACKEND.AUTO, "placement": "cuda:0"},
         {"trust_remote_code": False, "backend": BACKEND.AUTO},
     ]
     assert reuse_candidates == {}
     assert eval_records == {BACKEND.AUTO: {"ok": 1.0}}
+
+
+def test_resolve_attn_implementation_prefers_flash_attention_2_when_available(monkeypatch):
+    monkeypatch.setattr(model_test_module, "is_flash_attn_2_available", lambda: True)
+
+    assert model_test_module.resolve_attn_implementation() == "paged|flash_attention_2"
+    assert model_test_module.resolve_attn_implementation("flash_attention_2") == "flash_attention_2"
+
+
+def test_resolve_attn_implementation_falls_back_to_sdpa_when_flash_attn_missing(monkeypatch):
+    monkeypatch.setattr(model_test_module, "is_flash_attn_2_available", lambda: False)
+
+    assert model_test_module.resolve_attn_implementation() == "paged|sdpa"
+    assert model_test_module.resolve_attn_implementation("flash_attention_2") == "sdpa"
+    assert model_test_module.resolve_attn_implementation("eager") == "eager"
+
+
+def _awq_post_quant_backends(monkeypatch, *, cuda_available: bool, hip_version):
+    """Return the backends AWQ post-quant validation reloads with on a host."""
+
+    class _LoadedModel:
+        def __init__(self):
+            self.tokenizer = object()
+
+    class _Harness(ModelTest):
+        METHOD = model_test_module.METHOD.AWQ
+        FORMAT = model_test_module.FORMAT.GEMM
+        LOAD_BACKEND = BACKEND.MARLIN
+        GROUP_SIZE = 128
+        SYM = False
+        EVAL_SINGLE_GPU = False
+
+    helper = _Harness(methodName="runTest")
+    loaded_backends = []
+
+    def _fake_load_quant_model(*args, **kwargs):
+        loaded_backends.append(kwargs["backend"])
+        return _LoadedModel()
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(torch.version, "hip", hip_version, raising=False)
+    monkeypatch.setattr(helper, "loadQuantModel", _fake_load_quant_model)
+    monkeypatch.setattr(helper, "run_eval_tasks", lambda model, backend, trust_remote_code=False: {"ok": 1.0})
+    monkeypatch.setattr(helper, "render_inference_summary", lambda records: None)
+    monkeypatch.setattr(helper, "render_eval_summary", lambda records: None)
+    monkeypatch.setattr(model_test_module, "torch_empty_cache", lambda: None)
+
+    helper.perform_post_quant_validation("/tmp/model", trust_remote_code=False)
+    return loaded_backends
+
+
+def test_awq_post_quant_validation_on_rocm_uses_portable_gemm(monkeypatch):
+    # `BACKEND.GEMM` is the native CUDA AWQ extension; on ROCm it raises
+    # "AwqGEMMLinear requires the native CUDA AWQ extension" before any eval.
+    backends = _awq_post_quant_backends(monkeypatch, cuda_available=True, hip_version="7.16.26385")
+
+    assert BACKEND.GEMM not in backends
+    assert BACKEND.MARLIN not in backends
+    assert backends == [BACKEND.TORCH_AWQ, BACKEND.AWQ_GEMM_TRITON]
+
+
+def test_awq_post_quant_validation_on_cpu_uses_torch_reader(monkeypatch):
+    backends = _awq_post_quant_backends(monkeypatch, cuda_available=False, hip_version=None)
+
+    assert backends == [BACKEND.TORCH_AWQ]
+
+
+def test_awq_post_quant_validation_on_nvidia_keeps_native_backends(monkeypatch):
+    backends = _awq_post_quant_backends(monkeypatch, cuda_available=True, hip_version=None)
+
+    assert backends == [BACKEND.MARLIN, BACKEND.GEMM]
+
+
+def _write_sparse_checkpoint(tmp_path, size_bytes):
+    checkpoint = tmp_path / "model.safetensors"
+    with open(checkpoint, "wb") as handle:
+        handle.truncate(size_bytes)
+    return tmp_path
+
+
+def _patch_cuda_topology(monkeypatch, *, device_count=2, free_bytes=40 * 1024**3):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: device_count)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _index=0: (free_bytes, 48 * 1024**3))
+
+
+def _capture_quant_model_load(monkeypatch, model_dir, *, single_gpu, **load_options):
+    _patch_cuda_topology(monkeypatch)
+
+    captured = {}
+
+    class _StopLoad(Exception):
+        pass
+
+    def fake_load(*args, **kwargs):
+        captured.update(kwargs)
+        raise _StopLoad()
+
+    class _Harness(ModelTest):
+        USE_FLASH_ATTN = False
+        EVAL_SINGLE_GPU = single_gpu
+
+    helper = _Harness(methodName="runTest")
+    monkeypatch.setattr(model_test_module, "_checkpoint_is_prequantized", lambda *args, **kwargs: False)
+    monkeypatch.setattr(model_test_module.GPTQModel, "load", staticmethod(fake_load))
+
+    with pytest.raises(_StopLoad):
+        helper.quantModel(str(model_dir), trust_remote_code=False, dtype="bfloat16", **load_options)
+    return captured
+
+
+def test_quant_model_pins_single_gpu_when_checkpoint_fits(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 2 * 1024**3)
+    # Quantization artifacts in nested directories are not part of the loaded
+    # checkpoint and must not inflate its memory estimate.
+    nested = tmp_path / "quant"
+    nested.mkdir()
+    with open(nested / "model.safetensors", "wb") as handle:
+        handle.truncate(100 * 1024**3)
+
+    captured = _capture_quant_model_load(monkeypatch, model_dir, single_gpu=True)
+
+    assert captured["placement"] == "cuda:0"
+    device_filter = captured["quantize_config"].compute_device_filter
+    assert device_filter is not None
+    assert device_filter([torch.device("cuda:0"), torch.device("cuda:1")]) == [torch.device("cuda:0")]
+
+
+def test_quant_model_keeps_multi_gpu_when_checkpoint_does_not_fit(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 100 * 1024**3)
+    captured = _capture_quant_model_load(monkeypatch, model_dir, single_gpu=True)
+
+    assert captured["placement"] == "accel"
+    assert captured["quantize_config"].compute_device_filter is None
+
+
+def test_quant_model_keeps_multi_gpu_when_single_gpu_disabled(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+    captured = _capture_quant_model_load(monkeypatch, model_dir, single_gpu=False)
+
+    assert captured["placement"] == "accel"
+    assert captured["quantize_config"].compute_device_filter is None
+
+
+@pytest.mark.parametrize("option", ["placement", "device"])
+def test_quant_model_preserves_explicit_placement(monkeypatch, option):
+    captured = _capture_quant_model_load(
+        monkeypatch, "unused-model", single_gpu=True, **{option: "cuda:1"}
+    )
+
+    assert captured[option] == "cuda:1"
+    assert captured["quantize_config"].compute_device_filter is None
+    if option == "device":
+        assert "placement" not in captured
+
+
+def _run_eval_model_args(monkeypatch, model_dir, *, single_gpu, **model_args):
+    captured = {}
+
+    class _Harness(ModelTest):
+        EVAL_TASKS = ("arc_challenge",)
+        LOAD_BACKEND = BACKEND.AUTO
+        QUANT_BACKEND = BACKEND.AUTO
+
+    harness = _Harness(methodName="runTest")
+    harness.EVAL_SINGLE_GPU = single_gpu
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _index=0: (40 * 1024**3, 48 * 1024**3))
+
+    def fake_evaluate(**kwargs):
+        captured.update(kwargs)
+        return {"tests": [{"name": "arc_challenge", "metrics": {"accuracy,loglikelihood": 1.0}}]}
+
+    monkeypatch.setattr(model_test_module, "evaluate", fake_evaluate)
+    monkeypatch.setattr(harness, "_cleanup_quantized_model", lambda model, enabled=False: None)
+    monkeypatch.setattr(harness, "_normalize_task_list", lambda: ["arc_challenge"])
+    monkeypatch.setattr(harness, "_current_load_backend", lambda: SimpleNamespace(name="AUTO"))
+
+    harness.evaluate_model(str(model_dir), extra_args={"device": "cuda", **model_args})
+    return captured["model_args"]
+
+
+def test_eval_model_args_pin_cuda_when_single_gpu_eval_fits(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True)
+
+    assert model_args["device"] == "cuda:0"
+
+
+def test_eval_model_args_keep_cuda_sharding_when_disabled(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=False)
+
+    assert model_args["device"] == "cuda"
+
+
+def test_eval_model_args_keep_cuda_sharding_when_checkpoint_does_not_fit(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 100 * 1024**3)
+
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True)
+
+    assert model_args["device"] == "cuda"
+
+
+def test_eval_model_args_preserve_explicit_device_map(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True, device_map="auto")
+
+    assert model_args["device"] == "cuda"
+    assert model_args["device_map"] == "auto"

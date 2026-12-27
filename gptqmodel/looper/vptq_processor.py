@@ -6,46 +6,33 @@ import copy
 from typing import Callable, Dict, Optional, Tuple
 
 import torch
-import transformers
 from torch.nn import Module
 
+from gptqmodel_torch.conv1d import Conv1D
+
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
-    CalibrationConfig,
     CalibrationTypes,
     ForwardConfig,
-    LoopProcessor,
     ProcessorLifecycleConfig,
     bind_resolved_module_config,
-    get_resolved_module_config,
 )
 from ..looper.named_module import NamedModule
+from ..looper.shared_input import SharedInputCaptureProcessor
 from ..models import BaseQModel
-from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
-)
 from ..nn_modules.qlinear.vptq_torch import VPTQLinear
-from ..quantization.config import FORMAT, METHOD, QuantizeConfig, resolve_quant_format
+from ..quantization.config import FORMAT, METHOD, CalibrationConfig, QuantizeConfig
 from ..quantization.vptq import VPTQ
 from ..utils.backend import BACKEND
 from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, move_to
+from ..utils.model import move_to
 from ..utils.torch import CPU
 
 
 log = setup_logger()
 
 
-class VPTQProcessor(LoopProcessor):
+class VPTQProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with the VPTQ workflow.
 
     The calibration forward passes feed the same Hessian accumulator used by
@@ -68,12 +55,20 @@ class VPTQProcessor(LoopProcessor):
     ):
         """Initializes VPTQ processing and optional weight-delta tracking."""
 
+        if calibration is not None and calibration.has_attention_sink_exclusion:
+            # Dropping the sink rows from the VPTQ Hessian made wikitext-2 PPL
+            # 4.5-4.7x worse on Llama-3.2-1B and Llama-3.2-1B-Instruct, so
+            # refuse instead of producing a much worse checkpoint.
+            raise ValueError(
+                "VPTQ does not support `SinkTokenPolicy.exclude`; leave it False."
+            )
         super().__init__(
             tokenizer=tokenizer,
             qcfg=qcfg,
             calibration=calibration,
             forward=forward,
         )
+        self._init_shared_input_capture()
 
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
@@ -117,11 +112,18 @@ class VPTQProcessor(LoopProcessor):
     def pre_process_fwd_hook(self, name: str) -> Callable[[Module, Tuple[torch.Tensor, ...], torch.Tensor], None]:
         """Returns the forward hook that feeds captured batches into the VPTQ task."""
 
+        if self.shared_input_leader(name) is not None:
+            def skip(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
+                """Follower of a shared-input group: the leader collects this Hessian."""
+
+                del inp, out
+            return skip
+
         def tmp(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
             """Records one activation batch for the module Hessian."""
 
             q = self.tasks[name]
-            q.add_batch(inp[0].data, out.data)
+            q.add_batch(self.calibration_rows(inp[0].data), out.data)
         return tmp
 
     @staticmethod
@@ -149,8 +151,8 @@ class VPTQProcessor(LoopProcessor):
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
         """Restore the quantized weight to the live module's native layout."""
 
-        if isinstance(module.module, transformers.Conv1D):
-            # VPTQ stores `(out_features, in_features)`; `transformers.Conv1D`
+        if isinstance(module.module, Conv1D):
+            # VPTQ stores `(out_features, in_features)`; `Conv1D`
             # keeps the transposed `(in_features, out_features)` layout.
             return weight.t()
         return weight
@@ -192,38 +194,16 @@ class VPTQProcessor(LoopProcessor):
         # so a direct host copy is cheaper than a pinned staging round trip.
         result = self._result_to_cpu(result)
 
-        loss_display = f"{avg_loss:.10f}" if isinstance(avg_loss, (int, float)) else "unknown"
-
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: loss_display,
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{self.qcfg.percdamp:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-        }
-
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
         with self.lock:
-            self.durations.append(duration)
-            if isinstance(avg_loss, (int, float)):
-                self.avg_losses.append(avg_loss)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
-            self.log.append(stat)
-
             module.state["vptq_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
                 # EoRA rematerializes the dense module before consuming this.
                 module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
 
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module, loss=avg_loss, nsamples=nsamples, damp=f"{self.qcfg.percdamp:.5f}", duration=duration
+        )
 
         # single largest deallocation of vram happens here
         module.weight.data = replay_wq
@@ -247,33 +227,19 @@ class VPTQProcessor(LoopProcessor):
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            create_quant_module(
-                name=module.full_name,
-                linear_cls=VPTQLinear,
-                bits=self.qcfg.runtime_bits,
-                desc_act=self.qcfg.desc_act,
-                dynamic=self.qcfg.dynamic,
-                group_size=self.qcfg.group_size,
-                module=model.model,
-                submodule=module,
-                sym=self.qcfg.sym,
-                device=self.qcfg.device,
-                lm_head_name=model.lm_head,
-                pack_dtype=self.qcfg.pack_dtype,
-                format=resolve_quant_format(self.qcfg.format, self.qcfg.method),
-                backend=BACKEND.VPTQ_TORCH,
-                register_buffers=False,
-                init_kwargs=self.qcfg.quant_linear_init_kwargs(),
-                dtype=module.module_dtype,
-                resolved_module_config=get_resolved_module_config(module),
+        qmodule = self.build_quant_module(
+            module,
+            model,
+            VPTQLinear,
+            backend=BACKEND.VPTQ_TORCH,
+            init_kwargs=self.qcfg.quant_linear_init_kwargs(),
+            dtype=module.module_dtype,
+        )
+        if qmodule is None:
+            raise RuntimeError(
+                f"VPTQProcessor: module `{module.full_name}` resolved to an excluded "
+                "quant config but still reached packing."
             )
-
-        qmodule = model.model.get_submodule(module.full_name)
         with log_time_block(
             "module.pack",
             logger=log,
@@ -281,11 +247,7 @@ class VPTQProcessor(LoopProcessor):
         ):
             qmodule.pack(linear=layers[module.full_name], vptq_result=result)
 
-        # TODO: store module quant results in module, not global processor result
-        with self.lock:
-            self.result_pop(module.full_name)
-
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model as VPTQ-quantized and runs shared finalization logic."""
@@ -296,12 +258,7 @@ class VPTQProcessor(LoopProcessor):
 
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures VPTQ received calibration data before the quantization loop starts."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("VPTQProcessor's calibration_dataset must be provided.")
-        return True
+    calibration_dataset_owner = "VPTQProcessor"
 
     @classmethod
     def name(cls) -> str:

@@ -13,36 +13,26 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import torch
 from torch.nn import Module
 
+from ..looper.checkpoint_modules import is_packed_module
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
-    CalibrationConfig,
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
-    LoopProcessor,
     ProcessorLifecycleConfig,
+    active_padding_mask,
     bind_resolved_module_config,
-    get_resolved_module_config,
+    install_moe_padding_zero_hook,
+    snapshot_eora_reconstructed_weight,
 )
 from ..looper.named_module import NamedModule
+from ..looper.shared_input import SharedInputCaptureProcessor
 from ..models import BaseQModel
 from ..models._const import CPU
-from ..models.shared_input import SharedInputPlan
-from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
-    PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
-)
+from ..models.module_plan import _model_module_plan
+from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import FOEM, GPTAQ, GPTQ
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -51,41 +41,35 @@ from ..quantization.activation_floatx import (
     nvfp4_global_scale,
     nvfp4_uses_headroom,
 )
+from ..quantization.admmq import (
+    admmq_diagnostics_alert,
+    summarize_admmq_diagnostics,
+)
 from ..quantization.config import (
     METHOD,
-    FOEMConfig,
-    GPTAQConfig,
+    CalibrationConfig,
     HessianConfig,
     QuantizeConfig,
     ResolvedModuleConfig,
+    _normalize_foem,
+    _normalize_g2ptq,
+    _normalize_gptaq,
+    _normalize_jointq,
     apply_scalar_module_overrides,
     normalize_gsq_config,
-    resolve_quant_format,
 )
 from ..quantization.gptq import SharedHessianFactorCache
+from ..utils.attn_mask import align_single_head_capture
 from ..utils.device import get_device
 from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, pack_module
+from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 from ..utils.torch import HAS_NPU
 
 
 log = setup_logger()
 lock = threading.Lock()
-
-
-def snapshot_eora_reconstructed_weight(weight: torch.Tensor) -> torch.Tensor:
-    """Keep EoRA's reconstructed weight independent from module rematerialization.
-
-    Sequential processors can reload the dense checkpoint into the module's
-    parameter storage before EoRA runs. A plain tensor alias would then stop
-    containing GPTQ's reconstruction and make the base packer derive different
-    logical codes. The CPU copy also avoids retaining a second full weight on
-    the quantization device.
-    """
-
-    return weight.detach().to(device=CPU, copy=True)
 
 
 def enable_w4afp8_replay(linear: torch.nn.Module) -> None:
@@ -168,28 +152,42 @@ def clone_gptq_config_for_module(
                 raise ValueError("QuantizeConfig: dynamic `hessian` must be a HessianConfig or dict.")
         gptaq_override = resolved_cfg.get("gptaq", None)
         foem_override = resolved_cfg.get("foem", None)
+        g2ptq_override = resolved_cfg.get("g2ptq", None)
         qcfg_clone.gsq = normalize_gsq_config(resolved_cfg.get("gsq", qcfg_clone.gsq))
         if gptaq_override is not None:
-            if isinstance(gptaq_override, dict):
-                qcfg_clone.gptaq = GPTAQConfig(**gptaq_override)
-            elif isinstance(gptaq_override, GPTAQConfig):
-                qcfg_clone.gptaq = gptaq_override
-            else:
-                raise ValueError("QuantizeConfig: dynamic `gptaq` must be a GPTAQConfig or dict.")
+            qcfg_clone.gptaq = _normalize_gptaq(gptaq_override)
         if foem_override is not None:
-            if isinstance(foem_override, dict):
-                qcfg_clone.foem = FOEMConfig(**foem_override)
-            elif isinstance(foem_override, FOEMConfig):
-                qcfg_clone.foem = foem_override
-            else:
-                raise ValueError("QuantizeConfig: dynamic `foem` must be a FOEMConfig or dict.")
+            qcfg_clone.foem = _normalize_foem(foem_override)
+        if g2ptq_override is not None:
+            qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
+            if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
+                raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
+        qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
 
+        qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
+        qcfg_clone.validate_jointq()
 
     return qcfg_clone
 
-class GPTQProcessor(LoopProcessor):
-    """Captures activations and quantizes modules with GPTQ or GPTAQ/FOEM."""
+def _capture_payload(value: Any) -> Any:
+    """Detach one captured tensor for a quantizer; pass ``None`` through.
+
+    The capture hook hands ``add_batch`` the module input and, only for a task
+    that asks for it, the forward output. ``None`` means "this task does not
+    read an output" and must reach ``add_batch`` unchanged (#5724).
+    """
+
+    return value.data if torch.is_tensor(value) else value
+
+
+class GPTQProcessor(SharedInputCaptureProcessor):
+    """Captures activations and quantizes modules with GPTQ, GPTAQ, FOEM or ADMM-Q."""
+
+    reuses_native_capture = True
+    offloads_finalized_modules = True
+    preprocess_receives_loop_fallback = True
+    supports_attention_sink_weight = True
 
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
@@ -220,25 +218,29 @@ class GPTQProcessor(LoopProcessor):
 
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
+        self.admmq_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
         # padded calibration rows. GPTQ then consumes the original [B, S, H]
         # activations and applies the current batch mask itself.
         self.preserve_batch_keep_mask = True
 
-        # Shared-input Hessian dedup state. The plan is derived once per
-        # effective model tree; `_shared_input_leaders` is `{follower: leader}` for the subset
-        # pass currently being captured and is cleared once followers adopt.
-        self._shared_input_plan: Optional[SharedInputPlan] = None
-        self._shared_input_plan_owner: Optional[Any] = None
-        self._shared_input_plan_lock = threading.Lock()
-        self._shared_input_leaders: Dict[str, str] = {}
-        self._shared_input_capture_generation = 0
-        self.shared_input_dedup_count = 0
-        self.shared_input_dedup_telemetry: Dict[str, Any] = {}
+        self._init_shared_input_capture()
         self._activation_amax: Dict[str, torch.Tensor] = {}
         self._activation_headroom: Dict[str, NVFP4ActivationHeadroom] = {}
         self._activation_global_scales: Dict[str, float] = {}
         self._activation_headroom_probe = False
+        self._moe_affinity = None
+        moequant = getattr(qcfg, "moequant", None)
+        if moequant is not None and moequant.agq:
+            from ..utils.moe_affinity import MoEAffinityCapture
+
+            self._moe_affinity = MoEAffinityCapture()
+            if calibration.has_attention_sink_weight:
+                raise ValueError(
+                    "Weighted SinkTokenPolicy cannot be combined with MoEQuant AGQ, "
+                    "which sets its own calibration row weights."
+                )
+        self._routed_sink_weight_warned = False
 
     @staticmethod
     def _activation_key(name: str, module: torch.nn.Module | None = None) -> str:
@@ -285,7 +287,11 @@ class GPTQProcessor(LoopProcessor):
         recipe = self._target_recipe(name, module)
         if recipe is None or not torch.is_tensor(inp):
             return
-        keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
+        # Activation ranges must cover every token inference will see, the
+        # BOS sinks included, so only padding is removed here.
+        keep_mask = active_padding_mask(self)
+        if not isinstance(module, torch.nn.Conv2d):
+            inp = align_single_head_capture(inp, keep_mask)
         if (
             torch.is_tensor(keep_mask) and inp.ndim >= 3 and keep_mask.ndim == 2
             and keep_mask.shape == inp.shape[:2]
@@ -359,7 +365,7 @@ class GPTQProcessor(LoopProcessor):
         raise NotImplementedError("GPTQProcessor's calibration_dataset cannot be modified")
 
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
-        """Builds the per-module GPTQ/GPTAQ/FOEM task after applying dynamic overrides."""
+        """Builds the per-module GPTQ/GPTAQ/FOEM/ADMM-Q task after applying dynamic overrides."""
 
         resolved_cfg = self.qcfg.resolve_module_config(module.full_name)
         qcfg_clone = clone_gptq_config_for_module(
@@ -371,6 +377,16 @@ class GPTQProcessor(LoopProcessor):
         if qcfg_clone is None:
             return
         bind_resolved_module_config(module, resolved_cfg)
+        moe_affinity = getattr(self, "_moe_affinity", None)
+        if moe_affinity is not None and module.state.get("is_routed_expert"):
+            container = module.state.get("moe_container")
+            expert_index = module.state.get("moe_expert_index")
+            if container is None or expert_index is None:
+                raise RuntimeError(
+                    f"MoEQuant AGQ: routed expert `{module.name}` has no resolved "
+                    "container or expert index."
+                )
+            moe_affinity.register_expert(module.name, container, expert_index)
 
         # store last used qcfg_dynamic
         self.qcfg_dynamic = qcfg_clone
@@ -379,17 +395,87 @@ class GPTQProcessor(LoopProcessor):
 
         if qcfg_clone.gptaq is not None:
             tmp = GPTAQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.g2ptq is not None:
+            tmp = G2PTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.foem is not None:
             tmp = FOEM(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.ADMMQ:
+            tmp = ADMMQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.jointq is not None:
+            tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         else:
             tmp = GPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
             tmp.fallback = qcfg_clone.fallback
-            tmp.expected_nsamples = getattr(self, "total_calibration_tokens", None)
+        if self.calibration.has_attention_sink_weight and type(tmp) is not GPTQ:
+            raise ValueError(
+                "Weighted SinkTokenPolicy applies to plain GPTQ only; "
+                f"`{module.full_name}` resolves to {type(tmp).__name__}."
+            )
+
+        # Percentage fallback thresholds resolve against the calibration token
+        # count for every selector. GPTAQ and FOEM inherited the GPTQ default
+        # ``None`` here, so ``"50%"`` was resolved against a base of one and a
+        # sparsely routed expert never fell back (#5755).
+        tmp.expected_nsamples = getattr(self, "total_calibration_tokens", None)
 
         tmp.quantizer.configure(
             perchannel=True,
         )
         self.tasks[module.name] = tmp
+
+    def install_moe_affinity_hooks(self, layer_module, subset, handles, *, model) -> None:
+        """Capture routes and observe the input projections of experts in this subset."""
+
+        moe_affinity = getattr(self, "_moe_affinity", None)
+        if moe_affinity is None:
+            return
+        module_plan = _model_module_plan(model)
+        installed_containers = set()
+        installed_experts = set()
+        for named_module in subset.values():
+            state = named_module.state
+            if not state.get("is_routed_expert"):
+                continue
+            container_name = state["moe_container"]
+            expert_index = state["moe_expert_index"]
+            expert_path = f"{container_name}.{expert_index}"
+            if expert_path in installed_experts:
+                continue
+            installed_experts.add(expert_path)
+
+            container = layer_module.get_submodule(container_name)
+            if container_name not in installed_containers:
+                installed_containers.add(container_name)
+                handles.append(
+                    container.register_forward_pre_hook(
+                        moe_affinity.make_pre_hook(container_name), with_kwargs=True
+                    )
+                )
+                handles.append(
+                    container.register_forward_hook(
+                        moe_affinity.make_post_hook(container_name), with_kwargs=True, always_call=True
+                    )
+                )
+
+            if module_plan is None:
+                raise RuntimeError("MoEQuant AGQ: routed experts require a module plan.")
+            expert = container.get_submodule(str(expert_index))
+            observed = False
+            for child_name, child in expert.named_children():
+                roles = module_plan.roles(f"{expert_path}.{child_name}")
+                if "gate" in roles or "up" in roles:
+                    # A down-only subset still executes the input projections.
+                    handles.append(
+                        child.register_forward_pre_hook(
+                            moe_affinity.make_expert_input_hook(container_name, expert_index),
+                            with_kwargs=True,
+                        )
+                    )
+                    observed = True
+            if not observed:
+                raise RuntimeError(
+                    f"MoEQuant AGQ: expert `{expert_path}` has no declared input projection."
+                )
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Reports whether preprocessing omitted this module from GPTQ work."""
@@ -401,159 +487,73 @@ class GPTQProcessor(LoopProcessor):
         else:
             return False
 
-    def _resolve_shared_input_plan(self, model) -> Optional[SharedInputPlan]:
-        """Derive the explicit `:in=<tag>` plan once per model instance."""
-
-        # The effective module tree is instance-specific (method overrides and
-        # auto-detection must not share a plan solely by model class).  Keep a
-        # strong reference and compare by identity; using ``id`` alone would
-        # permit false hits after object collection and id reuse.
-        owner = model
-        with self._shared_input_plan_lock:
-            if self._shared_input_plan_owner is owner:
-                return self._shared_input_plan
-
-            plan: Optional[SharedInputPlan] = None
-            shared_input_plan = getattr(model, "shared_input_plan", None)
-            if callable(shared_input_plan):
-                inner = getattr(model, "model", None)
-                plan = shared_input_plan(
-                    model_config=getattr(inner, "config", None),
-                    quantize_config=getattr(model, "quantize_config", None),
-                )
-
-            self._shared_input_plan = plan
-            self._shared_input_plan_owner = owner
-            return plan
-
     @staticmethod
-    def _hessian_accumulation_settings(task: GPTQ) -> Tuple[str, Optional[int], Optional[int]]:
+    def _hessian_accumulation_settings(task: GPTQ) -> Tuple[Any, ...]:
         """Settings that alter the numerical result of Hessian accumulation; members must match to share `H`."""
         hessian = task.qcfg.hessian
-        return (str(hessian.staging_dtype), hessian.chunk_size, hessian.chunk_bytes)
+        return (
+            str(hessian.staging_dtype),
+            hessian.chunk_size,
+            hessian.chunk_bytes,
+            # The sink-row cap rescales rows before `X^T X` (issue #4742).
+            # Compare the *effective* cap, not the configured one: `desc_act`
+            # and `act_group_aware` decide whether the cap applies at all, so
+            # equal configured caps can still accumulate different Hessians
+            # (#5855).
+            task.sink_row_cap_median_multiple(),
+        )
 
-    def begin_shared_input_capture(
-        self,
-        model,
-        subset_names: List[str],
-        is_lm_head_module: bool = False,
-    ) -> Dict[str, str]:
-        """Elects one Hessian capture leader per explicit shared-input group present in this subset.
+    def _shared_input_task_signature(self, task: Any) -> Optional[Tuple[Any, ...]]:
+        """Numerical capture contract; ``None`` excludes the task from sharing.
 
-        Only plain `GPTQ` tasks participate (GPTAQ/FOEM also consume outputs). Groups that
-        are split across subsets dedup only among the members captured in this pass.
+        GPTQ and ADMM-Q accumulate the same Hessian. GPTAQ and FOEM each
+        require their own signature and the same native-delta mode within
+        the group because ``dXXT`` must be adopted together with ``H``. JointQ
+        gets its own signature because it keeps the finalized Hessian across
+        its warm start and refinement, and it adopts ``H`` only. Every
+        signature includes the effective sink-row cap because it rescales
+        the activations before both ``H`` and ``dXXT`` (#5855).
         """
 
-        with self.lock:
-            self._shared_input_leaders = {}
-            tasks = dict(self.tasks)
-        # A cache belongs to one capture cohort.  Never let a later layer or
-        # subset accidentally reuse artifacts from a prior cohort.
+        if type(task) in (GPTQ, ADMMQ):
+            return ("gptq", task.columns, *self._hessian_accumulation_settings(task))
+        if type(task) is GPTAQ:
+            return ("gptaq", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
+        if type(task) is FOEM:
+            return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
+        if type(task) is JointQ:
+            # JointQ accumulates the same ``X^T X`` as GPTQ, but it keeps the
+            # finalized Hessian across its warm start and refinement. Give it
+            # its own cohort so a shared capture never spans the two kinds.
+            return ("jointq", task.columns, *self._hessian_accumulation_settings(task))
+        return None
+
+    def _shared_input_task_enabled(self, task: Any) -> bool:
+        return bool(task.qcfg.hessian.dedup_shared_inputs)
+
+    def _shared_input_begin_cohort(self, tasks: Dict[str, Any], subset_names: List[str]) -> None:
+        # A factor cache belongs to one capture cohort.  Never let a later
+        # layer or subset reuse artifacts from a prior cohort.
         for name in subset_names:
             task = tasks.get(name)
             if type(task) is GPTQ:
                 task.clear_shared_hessian_cache()
 
-        if is_lm_head_module or not self.qcfg.hessian.dedup_shared_inputs:
-            return {}
-
-        plan = self._resolve_shared_input_plan(model)
-        if plan is None or not plan.shared_groups:
-            return {}
-
-        leaders: Dict[str, str] = {}
-        with self.lock:
-            self._shared_input_capture_generation += 1
-        for group in plan.shared_groups:
-            if not group.explicit:
-                continue
-            members = [
-                name for name in subset_names
-                if name in group.modules
-                and type(tasks.get(name)) is GPTQ
-                and tasks[name].qcfg.hessian.dedup_shared_inputs
-            ]
-            if len(members) < 2:
-                continue
-            leader = members[0]
-            columns = tasks[leader].columns
-            leader_settings = self._hessian_accumulation_settings(tasks[leader])
-            for follower in members[1:]:
-                if tasks[follower].columns != columns:
-                    log.warn(
-                        f"Quantization: shared-input group `{group.key}` mixes input widths "
-                        f"({leader}={columns}, {follower}={tasks[follower].columns}); not sharing Hessian."
-                    )
-                    continue
-                follower_settings = self._hessian_accumulation_settings(tasks[follower])
-                if follower_settings != leader_settings:
-                    log.warn(
-                        f"Quantization: shared-input group `{group.key}` mixes Hessian accumulation settings "
-                        f"({leader}={leader_settings}, {follower}={follower_settings}); not sharing Hessian."
-                    )
-                    continue
-                leaders[follower] = leader
-
-        with self.lock:
-            self._shared_input_leaders = leaders
-        return dict(leaders)
-
-    def end_shared_input_capture(self, subset_names: List[str]) -> Dict[str, Any]:
-        """Copies finalized Hessians and returns lifecycle telemetry for this capture pass."""
-
-        with self.lock:
-            leaders = self._shared_input_leaders
-            self._shared_input_leaders = {}
-            tasks = dict(self.tasks)
-
-        adopted = 0
-        caches: Dict[str, SharedHessianFactorCache] = {}
-        for follower, leader in leaders.items():
-            follower_task = tasks.get(follower)
-            leader_task = tasks.get(leader)
-            if follower_task is None or leader_task is None:
-                continue
-            follower_task.adopt_hessian_from(leader_task)
-            # Publish the factor cache only after the follower owns its Hessian copy.
-            cache = caches.get(leader)
+    def _shared_input_task_adopt(self, follower: Any, leader: Any) -> None:
+        follower.adopt_hessian_from(leader)
+        if type(leader) is GPTQ and type(follower) is GPTQ:
+            # Publish the factor cache only after the follower owns its Hessian
+            # copy. The leader's cache was cleared when this cohort began, so
+            # its first follower creates the cache and the rest join it.
+            cache = leader._shared_hessian_cache
             if cache is None:
                 cache = SharedHessianFactorCache(
                     self._shared_input_capture_generation,
-                    leader,
-                    leader=leader,
+                    leader.name,
+                    leader=leader.name,
                 )
-                caches[leader] = cache
-                leader_task.attach_shared_hessian_cache(cache)
-            follower_task.attach_shared_hessian_cache(cache)
-            adopted += 1
-
-        with self.lock:
-            self.shared_input_dedup_count += adopted
-            telemetry = {
-                "enabled": bool(self.qcfg.hessian.dedup_shared_inputs),
-                "expected_followers": len(leaders),
-                "adopted_followers": adopted,
-                "cumulative_adopted_followers": self.shared_input_dedup_count,
-                "leader_count": len(set(leaders.values())),
-                "follower_to_leader": dict(leaders),
-                "subset_module_count": len(subset_names),
-                "status": "verified" if adopted == len(leaders) else "mismatch",
-            }
-            self.shared_input_dedup_telemetry = telemetry
-        return dict(telemetry)
-
-    def shared_input_leader(self, name: str) -> Optional[str]:
-        """Returns the module whose Hessian `name` will adopt in the current pass, if any."""
-
-        leaders = getattr(self, "_shared_input_leaders", None)
-        if not leaders:
-            return None
-
-        lock = getattr(self, "lock", None)
-        if lock is None:
-            return leaders.get(name)
-        with lock:
-            return leaders.get(name)
+                leader.attach_shared_hessian_cache(cache)
+            follower.attach_shared_hessian_cache(cache)
 
     def pre_process_fwd_hook(self, name: str) -> Callable[[Module, Tuple[torch.Tensor, ...], torch.Tensor], None]:
         """Returns the forward hook that feeds captured batches into the GPTQ task."""
@@ -572,14 +572,45 @@ class GPTQProcessor(LoopProcessor):
             """Records one activation batch for GPTQ Hessian/statistics accumulation."""
 
             g = self.tasks[name]  # noqa: F821
+            # GPTQ, GPTAQ and FOEM accumulate only `X^T X` from the module
+            # input; none of them reads the forward output, so slicing,
+            # gathering and copying `out` once per sample was work thrown away:
+            # a `kept_tokens x out_features` copy per sample per hooked module,
+            # plus a `nonzero` sync for every boolean index on CUDA (#5724).
+            # A task that needs the output opts in with `needs_module_output`.
+            needs_out = bool(getattr(g, "needs_module_output", False))
+            if not needs_out:
+                out = None
             batch_idx = self.current_batch_index()
             inp_tensor = inp[0]
+            mask_tls = getattr(self, "_mask_tls", None)
+            keep_mask = getattr(mask_tls, "value", None)
+            moe_affinity = getattr(self, "_moe_affinity", None)
+            if moe_affinity is not None and moe_affinity.has_expert(name):
+                # The padding flag can be false even when the calibration
+                # mask excludes real attention-sink tokens.
+                if (
+                    getattr(mask_tls, "padding_value", None) is keep_mask
+                    and getattr(mask_tls, "mask_has_padding", None) is False
+                ):
+                    keep_mask = None
+                rows, row_weights = moe_affinity.calibration_rows(name, inp_tensor, keep_mask)
+                g.add_batch(rows.data, None, batch_index=batch_idx, row_weights=row_weights)
+                return
             if capture_nvfp4:
                 self._record_activation_amax(name, inp_tensor, module)
                 if self._activation_headroom_probe:
                     del inp, out
                     return
-            keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
+            # MLA attention feeds `kv_b_proj` a single-head 4-D latent, whose
+            # `shape[:2]` never matches the `[B, S]` mask; drop the unit head
+            # axis so the padding/sink branches below apply to it too (#5389).
+            # A 4-D Conv2d capture keeps its layout: its channel axis is not a
+            # head axis and the unfold branch below owns it.
+            if not isinstance(getattr(g, "module", None), torch.nn.Conv2d):
+                inp_tensor = align_single_head_capture(inp_tensor, keep_mask)
+                if torch.is_tensor(out):
+                    out = align_single_head_capture(out, keep_mask)
 
             if (
                 isinstance(getattr(g, "module", None), torch.nn.Embedding)
@@ -595,7 +626,9 @@ class GPTQProcessor(LoopProcessor):
                     selected_out = out[keep_on_input].contiguous()
                 else:
                     selected_out = out
-                g.add_batch(selected_ids.data, selected_out.data, batch_index=batch_idx)  # noqa: F821
+                g.add_batch(
+                    selected_ids.data, _capture_payload(selected_out), batch_index=batch_idx
+                )  # noqa: F821
             elif (
                 torch.is_tensor(inp_tensor)
                 and torch.is_tensor(keep_mask)
@@ -604,6 +637,11 @@ class GPTQProcessor(LoopProcessor):
                 and keep_mask.shape[:2] == inp_tensor.shape[:2]
             ):
                 out_tensor = out if torch.is_tensor(out) else None
+                sink_weights = (
+                    self._sink_row_weights(batch_idx, keep_mask.shape, inp_tensor.device)
+                    if inp_tensor.dim() == 3
+                    else None
+                )
                 # Keep per-sample boundaries here so batched calibration
                 # accumulates GPTQ stats with the same semantics as batch_size=1.
                 mask_tls = getattr(self, "_mask_tls", None)
@@ -626,7 +664,9 @@ class GPTQProcessor(LoopProcessor):
                         ].contiguous()
                     else:
                         sample_out = out
-                    g.add_batch(sample_inp.data, sample_out.data, batch_index=batch_idx)  # noqa: F821
+                    # Without sink weights the call stays exactly the unweighted one.
+                    weighted = {} if sink_weights is None else {"row_weights": sink_weights[sample_index][input_keep]}
+                    g.add_batch(sample_inp.data, _capture_payload(sample_out), batch_index=batch_idx, **weighted)  # noqa: F821
             elif (
                 torch.is_tensor(inp_tensor)
                 and torch.is_tensor(keep_mask)
@@ -656,6 +696,7 @@ class GPTQProcessor(LoopProcessor):
                 if sample_has_tokens is None:
                     sample_has_tokens = keep_mask.any(dim=1).tolist()
                 seq_len = int(keep_mask.shape[1])
+                sink_weights = self._sink_row_weights(batch_idx, keep_mask.shape, inp_tensor.device)
                 for sample_index, has_tokens in enumerate(sample_has_tokens):
                     if not has_tokens:
                         continue
@@ -666,10 +707,12 @@ class GPTQProcessor(LoopProcessor):
                         sample_out = out_rows[start:start + seq_len][sample_keep].contiguous()
                     else:
                         sample_out = out
+                    weighted = {} if sink_weights is None else {"row_weights": sink_weights[sample_index][sample_keep]}
                     g.add_batch(
                         sample_inp.data,
-                        sample_out.data if torch.is_tensor(sample_out) else sample_out,
+                        _capture_payload(sample_out),
                         batch_index=batch_idx,
+                        **weighted,
                     )  # noqa: F821
             elif (
                 torch.is_tensor(inp_tensor)
@@ -686,6 +729,7 @@ class GPTQProcessor(LoopProcessor):
                 # padding-only expert never reaches GPTQ with a zero Hessian
                 # (which would let ``_neutralize_dead_columns`` zero its whole
                 # weight), and so `nsamples` counts only real calibration rows.
+                self._warn_routed_sink_weight(name)
                 mask_tls = getattr(self, "_mask_tls", None)
                 padding_present = getattr(mask_tls, "mask_has_padding", None)
                 if padding_present is None:
@@ -703,15 +747,55 @@ class GPTQProcessor(LoopProcessor):
                         kept_out = out
                     g.add_batch(
                         kept_inp.data,
-                        kept_out.data if torch.is_tensor(kept_out) else kept_out,
+                        _capture_payload(kept_out),
                         batch_index=batch_idx,
                     )  # noqa: F821
                 else:
-                    g.add_batch(inp_tensor.data, out.data, batch_index=batch_idx)  # noqa: F821
+                    g.add_batch(
+                        inp_tensor.data,
+                        _capture_payload(out),
+                        batch_index=batch_idx,
+                    )  # noqa: F821
             else:
-                g.add_batch(inp_tensor.data, out.data, batch_index=batch_idx)  # noqa: F821
+                g.add_batch(
+                    inp_tensor.data,
+                    _capture_payload(out),
+                    batch_index=batch_idx,
+                )  # noqa: F821
             del inp, out
         return tmp
+
+    def _sink_row_weights(self, batch_index, grid_shape, device) -> Optional[torch.Tensor]:
+        """Return this batch's ``[B, S]`` attention-sink row weights on ``device``, or ``None``.
+
+        ``None`` when ``CalibrationConfig.has_attention_sink_weight`` is off, the batch has no
+        BOS token, or the keep-mask grid does not match the calibration rows
+        (for example a VLM whose forward expands image placeholders); such
+        batches keep weight 1, as ``SinkTokenPolicy(exclude=False)`` keeps
+        their rows. The weights are indexed with the same row mask as the
+        captured rows.
+        """
+
+        weights = self.calibration_row_weights(batch_index)
+        if weights is None or tuple(weights.shape) != tuple(grid_shape):
+            return None
+        return weights.to(device=device)
+
+    def _warn_routed_sink_weight(self, name: str) -> None:
+        """Warn once that natively routed expert rows keep weight 1."""
+
+        calibration = getattr(self, "calibration", None)
+        if (
+            calibration is None
+            or not calibration.has_attention_sink_weight
+            or getattr(self, "_routed_sink_weight_warned", False)
+        ):
+            return
+        self._routed_sink_weight_warned = True
+        log.warn(
+            "Calibration: Weighted SinkTokenPolicy does not reach natively routed experts such as "
+            f"`{name}`: their rows are not token positions, so they keep weight 1."
+        )
 
     def register_moe_root_capture_hook(self, moe_block: Module, moe_block_name: str, handles: List[Any]) -> bool:
         """Zero calibration padding rows on the MoE block input.
@@ -723,33 +807,10 @@ class GPTQProcessor(LoopProcessor):
         every expert Hessian while leaving real rows untouched.
         """
 
+        del moe_block_name
         if not getattr(self, "preserve_batch_keep_mask", False):
             return False
-
-        def zero_masked_rows(_module, args, kwargs):
-            keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
-            if not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
-                return None
-
-            hidden_states = kwargs.get("hidden_states") if kwargs else None
-            from_kwargs = hidden_states is not None
-            if hidden_states is None:
-                if not args or not torch.is_tensor(args[0]):
-                    return None
-                hidden_states = args[0]
-            if hidden_states.dim() != 3 or tuple(hidden_states.shape[:2]) != tuple(keep_mask.shape):
-                return None
-
-            row_mask = keep_mask.to(device=hidden_states.device, dtype=hidden_states.dtype).unsqueeze(-1)
-            masked = hidden_states * row_mask
-            if from_kwargs:
-                kwargs = dict(kwargs)
-                kwargs["hidden_states"] = masked
-                return args, kwargs
-            return (masked,) + tuple(args[1:]), kwargs
-
-        handles.append(moe_block.register_forward_pre_hook(zero_masked_rows, with_kwargs=True))
-        return True
+        return install_moe_padding_zero_hook(self, moe_block, handles)
 
     def _w_wq_diff(self, module: NamedModule, wq: torch.Tensor) -> torch.Tensor:
         """Build the FP32 ``w - wq`` EoRA consumes.
@@ -834,11 +895,25 @@ class GPTQProcessor(LoopProcessor):
                     f"does not match target device {expected_device}."
                 )
 
-            g_h = getattr(g, "H", None)
-            if g_h is not None:
-                assert torch.device(g_h.device) == expected_device, (
-                    f"GPTQ Hessian tensor for '{module.full_name}' lives on {g_h.device}, expected {expected_device}."
+            # Read the Hessian's device through the task instead of binding it
+            # to a local: GPTAQ/FOEM hand their `[C, C]` accumulator to the
+            # quantizer and rebind it to a permuted copy, so a local reference
+            # kept the original unpermuted fp32 Hessian alive across
+            # `g.quantize()` and its peak (#5026).
+            if getattr(g, "H", None) is not None:
+                cpu_retry = (
+                    expected_device.type == "cuda" and g.H.device.type == "cpu"
+                    and getattr(g, "hessian_on_cpu_after_oom", False)
                 )
+                assert torch.device(g.H.device) == expected_device or cpu_retry, (
+                    f"GPTQ Hessian tensor for '{module.full_name}' lives on {g.H.device}, expected {expected_device}."
+                )
+                # No local may be bound here. GPTAQ/FOEM release the task
+                # Hessian themselves and then rebind `H` to the permutation,
+                # so a surviving reference keeps the original unpermuted
+                # [C, C] fp32 copy alive across the whole quantize -- including
+                # the peak, where `H`, `dXXT` and the inverse are all live
+                # (#5026). 784 MiB for an 8B down_proj.
 
             if expected_device.type == "cuda" and torch.cuda.is_available():
                 current_cuda_device = torch.device("cuda", torch.cuda.current_device())
@@ -853,10 +928,52 @@ class GPTQProcessor(LoopProcessor):
                     f"while processing '{module.full_name}'."
                 )
 
-        wq, q_scales, q_zeros, q_g_idx, duration, avg_loss, damp_percent, nsamples = g.quantize()
+        try:
+            wq, q_scales, q_zeros, q_g_idx, duration, avg_loss, damp_percent, nsamples = g.quantize()
+        except BaseException:
+            # `free()` below is the success-path teardown. A failing quantize
+            # must still drop the `[C, C]` accumulator, or the task pins it
+            # until the processor is torn down. Only the Hessian state is
+            # released: the module and quantizer are left intact for the
+            # failed-run cleanup (#5026).
+            release = getattr(g, "release_hessian_state", None)
+            if release is not None:
+                try:
+                    release()
+                except Exception:  # pragma: no cover - teardown must not mask
+                    log.warning(
+                        "GPTQProcessor: releasing the Hessian for '%s' failed after a "
+                        "quantize error; the original exception is re-raised.",
+                        module.full_name,
+                    )
+            release_handoff = getattr(g, "release_replay_pack", None)
+            if release_handoff is not None:
+                release_handoff()
+            raise
+
+        # The block pass publishes its replay tensor and the exact packing
+        # source together. Consume that handoff once, after the last
+        # calibration forward and before writing any module state: a missing
+        # handoff is not a lossless replay, it means the solver bypassed the
+        # finalization boundary (#5960), so the refusal must leave the module
+        # untouched. Only a distinct exact source is offloaded; a lossless
+        # pass packs the installed replay copy.
+        handoff = g.take_replay_pack()
+
         gsq_diagnostics = getattr(g, "gsq_diagnostics", None)
         if gsq_diagnostics is not None:
             module.state["gsq_diagnostics"] = gsq_diagnostics
+        jointq_diagnostics = getattr(g, "jointq_diagnostics", None)
+        if jointq_diagnostics:
+            module.state["jointq_diagnostics"] = jointq_diagnostics
+        admmq_diagnostics = getattr(g, "admmq_diagnostics", None)
+        if admmq_diagnostics is not None:
+            entry = dict(admmq_diagnostics)
+            entry["module"] = module.full_name
+            entry["layer_index"] = module.layer_index
+            module.state["admmq_diagnostics"] = entry
+            with self.lock:
+                self.admmq_diagnostics[module.full_name] = entry
 
         workspace_summary = getattr(g, "_borrow_workspace_last_summary", None)
         workspace_totals = getattr(g, "_borrow_workspace_totals", None)
@@ -870,11 +987,10 @@ class GPTQProcessor(LoopProcessor):
         )
         del q_scales, q_zeros, q_g_idx
 
-        with self.lock:
-            self.durations.append(duration)
-            if isinstance(avg_loss, (int, float)):
-                self.avg_losses.append(avg_loss)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
+        if not handoff.pack_source_is_replay:
+            module.stream_state_payload_to_cpu({"pack_wq": handoff.pack_source})
+        del handoff
+
         ## Assign the quantized weight to the weight
         #gptq[name].layer.weight.data = q_full_weight.to(device=gptq[name].device)
 
@@ -898,52 +1014,29 @@ class GPTQProcessor(LoopProcessor):
 
 
 
-        if isinstance(avg_loss, str):
-            loss_display = avg_loss
-        else:
-            loss_display = f"{avg_loss:.10f}" if isinstance(avg_loss, (int, float)) else "unknown"
-
-        stat = {
-            PROCESS_LOG_NAME:  self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: loss_display,
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{damp_percent:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-        }
-
+        extra = {PROCESS_USED_MEMORY: self.device_memory_report()}
         if workspace_summary:
             requests = int(workspace_summary.get("requests", 0) or 0)
             if requests:
                 hit_rate = float(workspace_summary.get("hit_rate", 0.0) or 0.0)
                 chunk_rows = workspace_summary.get("chunk_rows")
-                stat["workspace_cache_requests"] = str(requests)
-                stat["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
-                stat["workspace_stage_dtype"] = workspace_summary.get("staging_dtype", "")
+                extra["workspace_cache_requests"] = str(requests)
+                extra["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
+                extra["workspace_stage_dtype"] = workspace_summary.get("staging_dtype", "")
                 if chunk_rows is not None:
-                    stat["workspace_chunk_rows"] = str(chunk_rows)
+                    extra["workspace_chunk_rows"] = str(chunk_rows)
         if workspace_totals:
             total_requests = int(workspace_totals.get("requests", 0) or 0)
             if total_requests:
                 cumulative_hit_rate = (
                     float(workspace_totals.get("materialized_hits", 0) or 0.0) / total_requests
                 )
-                stat["workspace_total_requests"] = str(total_requests)
-                stat["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
+                extra["workspace_total_requests"] = str(total_requests)
+                extra["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
 
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.log.append(stat)
-
-        # Log the new row
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module, loss=avg_loss, nsamples=nsamples, damp=f"{damp_percent:.5f}", duration=duration, extra=extra
+        )
 
         g.log_workspace_stats(context="gptq_process")
 
@@ -1003,6 +1096,52 @@ class GPTQProcessor(LoopProcessor):
                 module.module, scale, recipe or self.qcfg.activation_recipe or "least_squares"
             )
 
+    @property
+    def checkpoint_subset_boundaries(self) -> bool:
+        """Plain GPTQ leaves its whole result in the weight and ``module.state``.
+
+        EoRA diffs, W4A activation replay and GSQ/ADMM-Q diagnostics keep
+        state elsewhere, so those runs stay on layer boundaries.
+        """
+        return (
+            self.qcfg.method == METHOD.GPTQ
+            and self.qcfg.activation_mode is None
+            and getattr(self.qcfg, "gsq", None) is None
+            and not self.calculate_w_wq_diff
+        )
+
+    def module_result_statistic(self, module: NamedModule) -> Optional[torch.Tensor]:
+        """The normalized Hessian ``process()`` will solve against."""
+        task = self.tasks.get(module.name)
+        if not self.checkpoint_subset_boundaries or type(task) is not GPTQ:
+            return None
+        return task.snapshot_hessian(target_device=CPU)
+
+    def module_result_state_dict(self, module: NamedModule) -> Optional[Dict[str, Any]]:
+        if not self.checkpoint_subset_boundaries:
+            return None
+        module.stream_sync()
+        state = {
+            key: module.state[key]
+            for key in ("q_scales", "q_zeros", "q_g_idx", "pack_wq")
+            if key in module.state
+        }
+        state["weight"] = module.module.weight.data
+        state["stat"] = self.module_stat_row(module)
+        return state
+
+    def load_module_result_state_dict(self, module: NamedModule, state: Dict[str, Any]) -> None:
+        with self.lock:
+            task = self.tasks.get(module.name)
+            if task is not None:
+                task.free()
+        weight = module.module.weight
+        weight.data = state["weight"].to(device=weight.device)
+        for key in ("q_scales", "q_zeros", "q_g_idx", "pack_wq"):
+            if key in state:
+                module.state[key] = state[key]
+        self.restore_stat_row(state["stat"])
+
     # submodule_finalized is called in reverse after all next sequential processes are called
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         """Creates the quantized module and packs the saved GPTQ tensors into it."""
@@ -1041,36 +1180,22 @@ class GPTQProcessor(LoopProcessor):
         assert q_g_idx.device == CPU
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        # Exact FP32 reconstruction kept by the quantizer when the replay copy
+        # cannot round-trip the packing codes (#5721).
+        pack_wq = module.state.pop("pack_wq", None)
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         parent_key = getattr(module, "full_name", getattr(module, "name", None))
 
-        # replace module with quantized module
         timer = getattr(model, "quant_region_timer", None)
 
+        # Build and pack the kernel off-model and publish it only once packing
+        # has returned. Installing the empty kernel first left a projection
+        # without `qweight`/`qzeros`/`scales` in the tree when a Ctrl-C or an
+        # exception landed in `pack_module`, and every later forward then
+        # raised `AttributeError` (issue #5089).
         create_start = time.perf_counter() if timer is not None else None
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            with parent_module_lock(parent_key):
-                create_quant_module(
-                    name=module.full_name,
-                    linear_cls=model.qlinear_kernel,
-                    bits=self.qcfg.runtime_bits,
-                    desc_act=self.qcfg.desc_act,
-                    dynamic=self.qcfg.dynamic,
-                    group_size=self.qcfg.group_size,
-                    module=model.model,
-                    submodule=module,
-                    sym=self.qcfg.sym,
-                    device=self.qcfg.device,
-                    lm_head_name=model.lm_head,
-                    pack_dtype=self.qcfg.pack_dtype,
-                    format=resolve_quant_format(self.qcfg.format, self.qcfg.method),
-                    register_buffers=False,
-                    resolved_module_config=get_resolved_module_config(module),
-                )
+        with parent_module_lock(parent_key):
+            qmodule = self.build_quant_module(module, model, model.qlinear_kernel)
         if timer is not None and create_start is not None:
             timer.record(
                 "submodule_finalize_create",
@@ -1078,8 +1203,11 @@ class GPTQProcessor(LoopProcessor):
                 source=module_label,
             )
 
+        if qmodule is None:
+            # The resolved config excluded this module from quantization.
+            return
+
         # pack module
-        qmodule = model.model.get_submodule(module.full_name)
         if self.qcfg.activation_mode == "w4a_nvfp4":
             qmodule.activation_global_scale.fill_(module.state.pop("activation_global_scale"))
         qModules = (
@@ -1094,18 +1222,31 @@ class GPTQProcessor(LoopProcessor):
             module_name=module_label,
         ):
             with parent_module_lock(parent_key):
-                packer_label = pack_module(
-                    name=module.full_name,
-                    qModules=qModules,
-                    q_scales=q_scales,
-                    q_zeros=q_zeros,
-                    q_g_idx=q_g_idx,
-                    layers=layers,
-                    quant_linear_cls=model.qlinear_kernel,
-                    lock=self.lock,
-                    quantize_config=self.qcfg,
-                    device=module.state.get("quant_device"),
-                )
+                packed_layer = layers[module.full_name]
+                replay_weight = packed_layer.weight.data
+                if pack_wq is not None:
+                    # Pack from the exact reconstruction, not the narrowed
+                    # replay copy, so the stored codes match the quantizer's.
+                    packed_layer.weight.data = pack_wq
+                try:
+                    packer_label = pack_module(
+                        name=module.full_name,
+                        qModules=qModules,
+                        q_scales=q_scales,
+                        q_zeros=q_zeros,
+                        q_g_idx=q_g_idx,
+                        layers=layers,
+                        quant_linear_cls=model.qlinear_kernel,
+                        lock=self.lock,
+                        quantize_config=self.qcfg,
+                        device=module.state.get("quant_device"),
+                    )
+                finally:
+                    # The exact source is only a packing input. Drop it even
+                    # when packing fails so a dense FP32 buffer never survives
+                    # the handoff (#5960).
+                    if pack_wq is not None:
+                        packed_layer.weight.data = replay_weight
         if timer is not None and pack_start is not None:
             timer.record(
                 "submodule_finalize_pack",
@@ -1113,11 +1254,8 @@ class GPTQProcessor(LoopProcessor):
                 source=f"{module_label} [{packer_label or 'module.pack_original'}]",
             )
 
-        # TODO: store module quant results in module, not global processor result
-        self.result_pop(module.full_name)
-
         del q_scales, q_zeros, q_g_idx
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model as GPTQ-quantized and runs shared finalization logic."""
@@ -1125,19 +1263,61 @@ class GPTQProcessor(LoopProcessor):
         # print("finalize")
         # print_module_tree(model.model)
 
+        self._publish_admmq_diagnostics(model)
+
         # set quantized state
         model.quantized = True
-        model.quantize_config.method = METHOD.GPTQ
+        # Every module can be excluded. Such a run has nothing to save.
+        model._quantized_no_module = not any(is_packed_module(child) for child in model.model.modules())
+        # GPTAQ and FOEM are GPTQ options, so their artifacts are plain
+        # GPTQ checkpoints. ADMM-Q is its own method whose tensors still
+        # use the GPTQ packing contract; keeping the method lets the
+        # checkpoint restore the solver settings it recorded in `meta`.
+        # OSTQuant is also its own method that exports the GPTQ layout; keep
+        # it so the checkpoint records the fused transformation provenance.
+        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TWLA):
+            model.quantize_config.method = METHOD.GPTQ
 
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures GPTQ received calibration data before the quantization loop starts."""
+    def _publish_admmq_diagnostics(self, model: BaseQModel) -> None:
+        """Publish per-module ADMM-Q telemetry on the model.
 
-        if self.calibration_dataset is None:
-            raise ValueError("GPTQProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+        The solver keeps diagnostics on each task, which disappears when the
+        layer is packed. Aggregating here preserves the run's early-stop,
+        max-iteration, RTN-fallback and refinement history for the caller. The
+        payload is runtime-only: it is never written to the checkpoint config.
+        One info line reports the float64 factorization cost, and one warning
+        is logged only when a layer was skipped, fell back to RTN, or produced
+        a non-finite condition number.
+        """
+
+        with self.lock:
+            entries = dict(self.admmq_diagnostics)
+        if not entries:
+            return
+
+        summary = summarize_admmq_diagnostics(entries)
+        model.admmq_diagnostics = {"layers": entries, "summary": summary}
+
+        eigh = summary["eigh_seconds"]
+        if eigh["max"] is not None:
+            log.info(
+                "ADMM-Q: float64 eigh %.2fs summed across layers (median %.3fs, max %.3fs).",
+                summary["eigh_seconds_total"],
+                eigh["median"],
+                eigh["max"],
+            )
+
+        alert = admmq_diagnostics_alert(summary)
+        if alert is not None:
+            log.warn(
+                "ADMM-Q diagnostics: %s; per-module records are on "
+                "model.admmq_diagnostics",
+                alert,
+            )
+
+    calibration_dataset_owner = "GPTQProcessor"
 
     def name(self) -> str:
         """Returns `gptaq` when GPTAQ overrides are active, otherwise `gptq`."""
@@ -1148,8 +1328,13 @@ class GPTQProcessor(LoopProcessor):
             return "gptaq"
         if qcfg.foem is not None:
             return "foem"
-        else:
-            return "gptq"
+        if qcfg.method == METHOD.ADMMQ:
+            return "admmq"
+        if qcfg.method == METHOD.OSTQUANT:
+            return "ostquant"
+        if qcfg.jointq is not None:
+            return "jointq"
+        return "gptq"
 
     def _release_host_buffers(self, *tensors: torch.Tensor) -> None:
         """Retain the old cleanup hook for streaming tests and external callers.

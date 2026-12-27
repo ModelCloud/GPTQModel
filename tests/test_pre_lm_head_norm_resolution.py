@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import init_empty_weights
 from torch import nn
 from transformers import (
     AutoConfig,
@@ -37,6 +36,7 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.definitions.qwen3_vl import Qwen3_VL_MoeQModel, Qwen3_VLQModel
 from gptqmodel.models.definitions.voxtral import VoxtralGPTQ
+from gptqmodel.weight_loader import init_empty_weights
 
 
 def _bare(cls, model=None):
@@ -189,7 +189,7 @@ def test_qwen3_vl_base_candidates_cover_wrapped_and_direct_layouts():
 def _meta_model(loader, model_id):
     config = AutoConfig.from_pretrained(model_id, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):
-        model = loader.from_config(config, trust_remote_code=False)
+        model = loader.build(config, trust_remote_code=False)
     return config, model
 
 

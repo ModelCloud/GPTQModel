@@ -6,24 +6,28 @@ import torch
 from ...utils.model import nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class JambaQModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
     shared_input_verified_model_types = frozenset({"jamba"})
 
-    # `feed_forward` is the MoE root on sparse layers, so the fusion planner
+    # `mlp` is the MoE root on sparse layers, so the fusion planner
     # must not treat it as a dense gate/up parent. Only attention is admitted.
     fusable = FusableConfig("jamba").merge(LlamaFusableConfig(), profiles=("qkv",))
-
-    require_pkgs = ["mamba-ssm"]
 
     # Routed expert cardinality for the sparse decoder layers. Jamba keeps the
     # field on the top-level config and reuses `num_experts` for the dense
     # (non-MoE) layers, so the placeholder always expands to the same count.
     dynamic_expert_index = "num_experts"
 
-    # MoE lifecycle hooks for the gate_proj/up_proj/down_proj expert layout
+    # MoE lifecycle hooks for the gate/up/down expert layout
     # produced by Defuser's Jamba conversion.
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
@@ -39,7 +43,7 @@ class JambaQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             # `x_proj` consumes the convolved `in_proj` output and `out_proj`
             # consumes the SSM output built from `x_proj`. Declaring `x_proj`
             # keeps it inside the quantization plan instead of silently
@@ -48,18 +52,18 @@ class JambaQModel(BaseQModel):
             # the quantizable projection plan.
             "mamba": ("in_proj:0", "x_proj:1", "out_proj:2", "conv1d:!", "dt_proj:!"),
             "pre_ff_layernorm": ("pre_ff_layernorm:!",),
-            # Expert layers route through `feed_forward.experts`, while dense
-            # layers keep the projections directly on `feed_forward`. The
+            # Expert layers route through `mlp.experts`, while dense
+            # layers keep the projections directly on `mlp`. The
             # `""` entry declares the dense fallback; `layer_modules_strict`
             # stays False because a layer only owns one of the two shapes.
-            "feed_forward:moe": {
+            "mlp:moe": {
                 # The top-k router keeps its checkpoint dtype; it is declared
                 # so its weight is owned by the plan rather than undeclared.
                 "router:!": (),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         },
     ]
@@ -68,7 +72,7 @@ class JambaQModel(BaseQModel):
     def attention_layer_replay_mask(cls, config, hidden_states, attention_mask, position_ids):
         """Rebuild the full-attention causal mask `JambaModel.forward` passes to attention layers."""
 
-        from transformers.masking_utils import create_causal_mask
+        from gptqmodel.models.ports.runtime import create_causal_mask
 
         return create_causal_mask(
             config=config,

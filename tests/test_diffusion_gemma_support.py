@@ -1,10 +1,10 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
-from accelerate import init_empty_weights
 from safetensors import safe_open
 from torch import nn
-from transformers import AutoConfig, AutoModelForMultimodalLM, DiffusionGemmaConfig
+from transformers import AutoModelForMultimodalLM, DiffusionGemmaConfig
 from transformers.models.diffusion_gemma.generation_diffusion_gemma import (
     DiffusionGemmaGenerationConfig,
     EntropyBoundSamplerConfig,
@@ -21,7 +21,8 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils.hf import autofix_hf_model_config
 from gptqmodel.utils.model import MODALITY
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader import init_empty_weights
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = "/monster/data/model/diffusiongemma-26B-A4B-it"
@@ -72,11 +73,62 @@ def _tiny_model():
     return AutoModelForMultimodalLM.from_config(_tiny_config(), dtype=torch.float32).eval()
 
 
-def test_diffusion_gemma_local_checkpoint_selects_definition():
-    config = AutoConfig.from_pretrained(MODEL_PATH)
+@pytest.fixture
+def diffusion_gemma_checkpoint(tmp_path):
+    _tiny_model().save_pretrained(tmp_path)
+    return tmp_path
+
+
+def test_diffusion_gemma_local_checkpoint_selects_definition(diffusion_gemma_checkpoint):
+    checkpoint = str(diffusion_gemma_checkpoint)
+    config = auto.load_model_config(checkpoint)
 
     assert config.model_type == "diffusion_gemma"
-    assert auto.check_and_get_model_definition(MODEL_PATH) is DiffusionGemmaQModel
+    assert auto.check_and_get_model_definition(checkpoint) is DiffusionGemmaQModel
+
+
+def test_diffusion_gemma_self_conditioning_width_preserves_release_and_legacy_layout(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.models.ports.native.diffusion_gemma.modeling_diffusion_gemma import DiffusionGemmaSelfConditioning
+
+    config = _tiny_config()
+    config.text_config.hidden_size = 2816
+    config.text_config.intermediate_size = 2112
+    with torch.device("meta"):
+        self_conditioning = DiffusionGemmaSelfConditioning(config)
+    assert self_conditioning.gate.weight.shape == (2112, 2816)
+    assert self_conditioning.up.weight.shape == (2112, 2816)
+    assert self_conditioning.down.weight.shape == (2816, 2112)
+
+    for width in (24, 16):
+        directory = tmp_path / str(width)
+        config = _tiny_config()
+        config.save_pretrained(directory)
+        save_file({"model.decoder.self_conditioning.gate.weight": torch.zeros(width, 16)}, directory / "model.safetensors")
+        loaded = auto.load_model_config(directory)
+        assert loaded.self_conditioning_intermediate_size == width
+        assert DiffusionGemmaSelfConditioning(loaded).down.weight.shape == (16, width)
+
+
+def test_self_conditioning_width_is_normalized_before_model_construction(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import (
+        DiffusionGemmaConfig as NativeConfig,
+    )
+
+    config = _tiny_config()
+    assert NativeConfig.from_dict(config.to_dict()).self_conditioning_intermediate_size == 24
+
+    config.save_pretrained(tmp_path)
+    save_file({"model.decoder.self_conditioning.gate.weight": torch.zeros(3)}, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="gate matrix"):
+        NativeConfig.load(tmp_path)
+    loaded = NativeConfig.load(tmp_path, self_conditioning_intermediate_size=12)
+    assert loaded.self_conditioning_intermediate_size == 12
+    loaded.save(tmp_path)
+    assert NativeConfig.load(tmp_path).self_conditioning_intermediate_size == 12
 
 
 def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():
@@ -87,20 +139,21 @@ def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    assert DiffusionGemmaQModel.loader is AutoModelForMultimodalLM
-    assert DiffusionGemmaQModel.turtle_materialize_tie_weights is False
+    assert DiffusionGemmaQModel.loader.model_class == "gptqmodel.models.ports.native.auto.NativeForMultimodalLM"
+    assert DiffusionGemmaQModel.checkpoint_source_tie_weights is False
     assert DiffusionGemmaQModel.modality == [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     assert DiffusionGemmaQModel.extract_layers_node() == ["model.encoder.language_model.layers"]
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
-    assert "experts.0.gate_proj" in flat_modules
-    assert "experts.1.up_proj" in flat_modules
-    assert "experts.0.down_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
+    for projection in ("gate", "up", "down"):
+        assert f"experts.0.{projection}" in flat_modules
+    for projection in ("gate", "up", "down"):
+        assert f"experts.1.{projection}" in flat_modules
 
 
 def test_diffusion_gemma_excludes_decoder_from_capture_base_modules():
@@ -131,7 +184,7 @@ def test_diffusion_gemma_pre_quantizes_capture_modules_and_patches_masks():
         embed_vision=original_modules[1],
         language_model=language_model,
     )
-    language_model.embed_tokens = original_modules[2]
+    language_model.token_embedding = original_modules[2]
     language_model.rotary_emb = original_modules[3]
 
     wrapper = object.__new__(DiffusionGemmaQModel)
@@ -149,7 +202,7 @@ def test_diffusion_gemma_pre_quantizes_capture_modules_and_patches_masks():
     assert seen == original_modules
     assert encoder.vision_tower not in original_modules
     assert encoder.embed_vision not in original_modules
-    assert language_model.embed_tokens not in original_modules
+    assert language_model.token_embedding not in original_modules
     assert language_model.rotary_emb not in original_modules
 
     mask_mapping = {"full_attention": torch.ones(1, 1, 2, 2, dtype=torch.bool)}
@@ -176,13 +229,14 @@ def test_diffusion_gemma_capture_inputs_match_vision_dtype():
     assert moved["image_position_ids"].device == torch.device("cpu")
 
 
-def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_decoder():
-    # The shell captures encoder layers, but the released checkpoint owns the
+def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_decoder(diffusion_gemma_checkpoint):
+    # The shell captures encoder layers, but the unquantized checkpoint owns the
     # tied text tensors under decoder.layers. Verify both the namespace remap
-    # and the packed-expert split that LazyTurtle performs on demand.
-    config = AutoConfig.from_pretrained(MODEL_PATH, local_files_only=True)
+    # and the packed-expert split that CheckpointSource performs on demand.
+    checkpoint = str(diffusion_gemma_checkpoint)
+    config = DiffusionGemmaQModel.loader.load_config(checkpoint)
     with init_empty_weights(include_buffers=True):
-        shell = AutoModelForMultimodalLM.from_config(config)
+        shell = DiffusionGemmaQModel.loader.build(config)
     _convert_model_with_defuser(DiffusionGemmaQModel, shell, cleanup_original=False)
     DiffusionGemmaQModel.after_defuser_conversion(shell)
 
@@ -195,24 +249,24 @@ def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_deco
     assert not any("layers" in target for target in shell.all_tied_weights_keys)
     assert tied_weights == {
         "encoder.language_model.norm.weight": "decoder.norm.weight",
-        "encoder.language_model.embed_tokens.weight": "decoder.embed_tokens.weight",
+        "encoder.language_model.token_embedding.weight": "decoder.token_embedding.weight",
     }
 
-    turtle = LazyTurtle.maybe_create(
-        model_local_path=MODEL_PATH,
+    turtle = CheckpointSource.from_checkpoint(
+        model_local_path=checkpoint,
         config=config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=DiffusionGemmaQModel.module_tree,
         hf_conversion_map_reversed=DiffusionGemmaQModel.resolve_hf_conversion_map_reversed(shell),
         target_model=shell,
     )
 
     assert turtle is not None
-    assert turtle._resolve_checkpoint_tensor_name(
+    assert turtle.translator._resolve_checkpoint_tensor_name(
         "model.encoder.language_model.layers.0.self_attn.q_proj",
         "weight",
     ) == "model.decoder.layers.0.self_attn.q_proj.weight"
-    assert turtle._resolve_fused_checkpoint_tensor_source(
+    assert turtle.translator._resolve_fused_checkpoint_tensor_source(
         "model.encoder.language_model.layers.0",
         "experts.0.gate_proj.weight",
     ) == ("model.decoder.layers.0.experts.gate_up_proj", 0, 0, 1)
@@ -243,9 +297,9 @@ def test_diffusion_gemma_generic_defusion_preserves_forward():
 
     assert _convert_model_with_defuser(DiffusionGemmaQModel, model, cleanup_original=False) is True
     assert not hasattr(packed_experts, "gate_up_proj")
-    assert isinstance(packed_experts[0].gate_proj, nn.Linear)
-    assert isinstance(packed_experts[0].up_proj, nn.Linear)
-    assert isinstance(packed_experts[0].down_proj, nn.Linear)
+    assert isinstance(packed_experts[0].gate, nn.Linear)
+    assert isinstance(packed_experts[0].up, nn.Linear)
+    assert isinstance(packed_experts[0].down, nn.Linear)
 
     with torch.inference_mode():
         actual = model(input_ids=input_ids, decoder_input_ids=decoder_input_ids).logits
@@ -308,6 +362,8 @@ def test_diffusion_gemma_post_quantize_syncs_encoder_layer():
     wrapper = object.__new__(DiffusionGemmaQModel)
     nn.Module.__init__(wrapper)
     wrapper.model = model
+    # The base ``post_quantize`` reads ``quantize_config.activation_mode``.
+    wrapper.quantize_config = SimpleNamespace(activation_mode=None)
     encoder_layer = model.model.encoder.language_model.layers[0]
     quantized = TorchLinear(
         bits=4,
@@ -345,7 +401,7 @@ def test_diffusion_gemma_quantized_ties_save_only_encoder_state(tmp_path):
     original_state_dict = model.model.state_dict
 
     def reject_full_state_dict(*args, **kwargs):
-        raise AssertionError("tied-weight refresh must not materialize the full LazyTurtle model")
+        raise AssertionError("tied-weight refresh must not materialize the full CheckpointSource model")
 
     model.model.state_dict = reject_full_state_dict
     try:
@@ -465,3 +521,20 @@ def test_diffusion_gemma_specialized_generation_config_is_preserved():
     assert isinstance(model.generation_config.sampler_config, EntropyBoundSamplerConfig)
     assert model.generation_config.sampler_config.entropy_bound == 0.1
     assert not hasattr(model.generation_config, "do_sample")
+
+
+def test_diffusion_gemma_tied_checkpoint_loads_shared_layer_weights(diffusion_gemma_checkpoint):
+    oracle = AutoModelForMultimodalLM.from_pretrained(diffusion_gemma_checkpoint, dtype=torch.float32).eval()
+    port = DiffusionGemmaQModel.loader.load(str(diffusion_gemma_checkpoint), dtype=torch.float32).eval()
+    encoder, decoder = port.model.encoder.language_model, port.model.decoder
+    for native, expected in zip(decoder.layers, oracle.model.decoder.layers, strict=True):
+        torch.testing.assert_close(native.self_attn.q.weight, expected.self_attn.q_proj.weight, atol=0, rtol=0)
+    for enc_layer, dec_layer in zip(encoder.layers, decoder.layers, strict=True):
+        assert enc_layer.self_attn.q.weight is dec_layer.self_attn.q.weight
+        assert enc_layer.mlp.gate.weight is dec_layer.mlp.gate.weight
+    assert encoder.token_embedding.weight is decoder.token_embedding.weight
+    assert port.lm_head.weight is decoder.token_embedding.weight
+
+    with torch.inference_mode():
+        kwargs = {"input_ids": torch.tensor([[4, 12, 28]]), "decoder_input_ids": torch.tensor([[7, 8, 9, 10]])}
+        torch.testing.assert_close(port(**kwargs).logits, oracle(**kwargs).logits, atol=1e-6, rtol=1e-5)

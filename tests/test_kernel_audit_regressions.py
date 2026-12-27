@@ -18,11 +18,20 @@ from gptqmodel.nn_modules.qlinear import (
     gemm_awq,
     machete,
 )
+from gptqmodel.nn_modules.qlinear._fused_train_state import _materialize_snapshot_entry
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, pack_intweight
 from gptqmodel.nn_modules.qlinear.gguf_cpp import GGUFCudaKernel, _GGMLBridge
 from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.utils.cpp import load_pack_block_extension
+from gptqmodel.utils.cpu_features import avx512_bf16_error, has_avx512_bf16
 from gptqmodel.utils.marlin_scratch import MarlinScratchContext
+from tests.accelerator_gates import requires_nvidia_cuda
+
+
+# The AVX512 layers transform through the compiled AVX512-BF16 kernel, which
+# refuses to run on a host without the instruction set.
+requires_avx512_bf16 = pytest.mark.skipif(not has_avx512_bf16(), reason=avx512_bf16_error())
 
 
 @pytest.mark.parametrize(
@@ -107,11 +116,11 @@ def test_fused_cpu_layer_restores_checkpoint_state_before_training(
     assert layer._fused_train_state is not None
     layer.__dict__.pop("_suspend_fused_train_restore")
 
-    layer.to(dtype=torch.bfloat16)
-    # A low-precision move re-finalizes from the checkpoint snapshot because the
-    # affine offsets are scale-dtype coupled.
-    assert tuple(layer.qweight.shape) == original_shape
-    assert layer.scales.dtype == torch.bfloat16
+    # Weight dtypes are frozen after the first forward
+    # (contracts/kernel/forward-dtype.md); the cast is rejected untouched.
+    with pytest.raises(RuntimeError, match="frozen after the first forward"):
+        layer.to(dtype=torch.bfloat16)
+    assert layer.scales.dtype == torch.float16
 
     layer.train()
     assert tuple(layer.qweight.shape) == original_shape
@@ -136,19 +145,18 @@ def test_fused_cpu_layer_restores_checkpoint_state_before_training(
     ("source_dtype", "target_dtype"),
     ((torch.float16, torch.bfloat16), (torch.bfloat16, torch.float16)),
 )
-def test_cpu_layer_accepts_new_activation_dtype_after_move(
+def test_cpu_layer_rejects_dtype_change_after_forward(
     module_name,
     class_name,
     source_dtype,
     target_dtype,
 ):
-    """A low-precision move must re-finalize the fused affine layout.
+    """Weight dtypes are frozen after the first forward.
 
-    The runtime ``qzeros`` holds offsets computed from the pre-move scale
-    dtype, so keeping the packed runtime layout would pair the narrowed scales
-    with stale offsets. Compare the moved layer with a checkpoint-layout copy
-    that is moved before its first forward, which finalizes the same operands
-    for the target dtype.
+    contracts/kernel/forward-dtype.md: a post-forward ``to(dtype)`` is a
+    caller bug. It raises before touching the runtime layout, so the layer keeps
+    serving its locked dtype bit-identically. A cast before the first forward
+    stays allowed.
     """
 
     from tests.module_tree.test_fusion_kernel_backends import _projection
@@ -163,61 +171,133 @@ def test_cpu_layer_accepts_new_activation_dtype_after_move(
     fresh = copy.deepcopy(layer)
 
     layer.eval()
+    activation = torch.randn(2, 5, 256, dtype=source_dtype)
     with torch.no_grad():
-        layer(torch.randn(2, 5, 256, dtype=source_dtype))
-    layer.to(dtype=target_dtype)
+        before = layer(activation)
+    dtypes = {name: tensor.dtype for name, tensor in layer.state_dict(keep_vars=True).items()}
+    with pytest.raises(RuntimeError, match="frozen after the first forward"):
+        layer.to(dtype=target_dtype)
+    assert {name: tensor.dtype for name, tensor in layer.state_dict(keep_vars=True).items()} == dtypes
+    with torch.no_grad():
+        torch.testing.assert_close(layer(activation), before, rtol=0, atol=0)
 
     fresh.to(dtype=target_dtype)
     fresh.eval()
-    activation = torch.randn(2, 5, 256, dtype=target_dtype)
     with torch.no_grad():
-        actual = layer(activation)
-        expected = fresh(activation)
-
-    assert actual.dtype == target_dtype
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        assert fresh(activation.to(target_dtype)).dtype == target_dtype
 
 
 @pytest.mark.parametrize(
-    ("module_name", "class_name"),
+    ("module_name", "class_name", "requires_avx512"),
     (
-        ("gptqmodel.nn_modules.qlinear.torch_aten_kernel", "TorchAtenLinear"),
-        ("gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq", "TorchAtenAwqLinear"),
-        ("gptqmodel.nn_modules.qlinear.torch_fused", "TorchFusedLinear"),
-        ("gptqmodel.nn_modules.qlinear.torch_fused_awq", "TorchFusedAwqLinear"),
+        ("gptqmodel.nn_modules.qlinear.torch_aten_kernel", "TorchAtenLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq", "TorchAtenAwqLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_fused", "TorchFusedLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_fused_awq", "TorchFusedAwqLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_cpu_avx512", "TorchCpuAvx512Linear", True),
+        ("gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq", "TorchCpuAvx512AwqLinear", True),
     ),
 )
-def test_device_move_restores_checkpoint_layout(module_name, class_name):
+def test_device_move_restores_checkpoint_layout(module_name, class_name, requires_avx512):
     """A device move must not hand one backend's packed layout to another.
 
     The CPU int4pack packing is not the XPU packing, so the runtime layout is
     only valid for the device that produced it. ``meta`` is used as the move
     target because the CPU backends have no second real device; the decision
-    under test is the device change, not the destination kernel.
+    under test is the device change, not the destination kernel. A meta tensor
+    carries no values, so the checkpoint layout has to come from the snapshot
+    descriptor instead of a rebuild that reads the runtime words (#5533).
     """
 
     from tests.module_tree.test_fusion_kernel_backends import _projection
 
     cls = getattr(importlib.import_module(module_name), class_name)
+    if requires_avx512:
+        ok, error = cls.cached_validate_once()
+        if not ok:
+            pytest.skip(f"{class_name} requires AVX512-BF16: {error}")
+
     torch.manual_seed(1234)
     linear = torch.nn.Linear(256, 256, bias=True)
-    layer, _weight, _bias, _checkpoint = _projection(cls, linear, torch.float16, "cpu")
+    layer, _weight, _bias, _checkpoint = _projection(cls, linear, torch.bfloat16, "cpu")
     checkpoint_shape = tuple(layer.qweight.shape)
     checkpoint_dtype = layer.qweight.dtype
+    checkpoint_layout = {
+        name: (tuple(tensor.shape), tensor.dtype)
+        for name, tensor in layer.state_dict().items()
+    }
 
     layer.eval()
     with torch.no_grad():
-        layer(torch.randn(2, 5, 256, dtype=torch.float16))
+        layer(torch.randn(2, 5, 256, dtype=torch.bfloat16))
     runtime_shape = tuple(layer.qweight.shape)
     assert (runtime_shape, layer.qweight.dtype) != (checkpoint_shape, checkpoint_dtype)
 
     layer._apply(lambda tensor: tensor.to("meta") if isinstance(tensor, torch.Tensor) else tensor)
 
+    # The transform rewrites ``qzeros`` for every CPU int4pack kernel and
+    # ``scales`` for the AVX512 AWQ pair, so the move must restore every
+    # checkpoint operand, not just the packed ``qweight``.
+    assert {
+        name: (tuple(tensor.shape), tensor.dtype)
+        for name, tensor in layer.state_dict().items()
+    } == checkpoint_layout
     assert tuple(layer.qweight.shape) == checkpoint_shape
     assert layer.qweight.dtype == checkpoint_dtype
-    assert layer.linear_mode is None
+    assert getattr(layer, "linear_mode", None) is None
     assert getattr(layer, "_cpu_transformed", False) is False
-    assert layer._fused_train_state is None
+    assert getattr(layer, "_fused_train_state", None) is None
+
+
+@pytest.mark.parametrize(
+    ("module_name", "class_name", "requires_avx512"),
+    (
+        ("gptqmodel.nn_modules.qlinear.torch", "TorchLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_aten_kernel", "TorchAtenLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq", "TorchAtenAwqLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_fused", "TorchFusedLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_fused_awq", "TorchFusedAwqLinear", False),
+        ("gptqmodel.nn_modules.qlinear.torch_cpu_avx512", "TorchCpuAvx512Linear", True),
+        ("gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq", "TorchCpuAvx512AwqLinear", True),
+    ),
+)
+def test_meta_to_empty_roundtrip_restores_exact_output(module_name, class_name, requires_avx512):
+    """``meta`` -> ``to_empty`` -> ``load_state_dict`` must preserve the output.
+
+    The GPTQ torch kernels keep their unpack shift tables as non-persistent
+    buffers, so ``to_empty`` materializes them from uninitialized storage and
+    the subsequent load cannot restore them. The AVX512 AWQ transform also
+    replaced ``qweight`` with its runtime layout, so a meta move must restore
+    the checkpoint layout before ``to_empty``; otherwise the load either
+    crashes on the retained meta scales or copies into the wrong shape.
+    """
+
+    from tests.module_tree.test_fusion_kernel_backends import _projection
+
+    cls = getattr(importlib.import_module(module_name), class_name)
+    if requires_avx512:
+        ok, error = cls.cached_validate_once()
+        if not ok:
+            pytest.skip(f"{class_name} requires AVX512-BF16: {error}")
+
+    torch.manual_seed(1234)
+    linear = torch.nn.Linear(256, 256, bias=True)
+    layer, _weight, _bias, _checkpoint = _projection(cls, linear, torch.bfloat16, "cpu")
+    state = {name: value.clone() for name, value in layer.state_dict().items()}
+    activation = torch.randn(2, 5, 256, dtype=torch.bfloat16)
+
+    layer.eval()
+    with torch.no_grad():
+        expected = layer(activation)
+
+    layer._apply(lambda tensor: tensor.to("meta") if isinstance(tensor, torch.Tensor) else tensor)
+    layer.to_empty(device="cpu")
+    layer.load_state_dict(state)
+
+    with torch.no_grad():
+        actual = layer(activation)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_gemv_fast_rejects_unaligned_shapes_before_packing():
@@ -266,6 +346,9 @@ def test_gemv_fast_rejects_unaligned_shapes_before_packing():
     assert isinstance(error, NotImplementedError)
 
 
+@pytest.mark.skipif(
+    not requires_nvidia_cuda(), reason="the native AWQ GEMM contract is CUDA-only"
+)
 def test_awq_gemm_validation_matches_native_width_and_group_contract(monkeypatch):
     monkeypatch.setattr(gemm_awq, "awq_runtime_available", lambda: True)
     gemm_awq.AwqGEMMLinear.cached_validate_once.cache_clear()
@@ -331,6 +414,9 @@ def test_awq_gemm_validation_matches_native_width_and_group_contract(monkeypatch
     assert not ok
 
 
+@pytest.mark.skipif(
+    not requires_nvidia_cuda(), reason="Machete is CUDA-only"
+)
 def test_machete_validation_checks_extension_availability(monkeypatch):
     monkeypatch.setattr(machete, "machete_extension_available", lambda: False)
     monkeypatch.setattr(
@@ -375,6 +461,11 @@ def test_torch_linear_rejects_non_int32_three_bit_packing():
 def test_native_pack_block_rejects_partial_output_words():
     from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
 
+    if load_pack_block_extension() is None:
+        # The shape check lives in the C++ op; without a JIT toolchain (ninja)
+        # there is no native op to exercise.
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
     weight = torch.zeros((33, 32), dtype=torch.float32)
     scales = torch.ones((1, 33), dtype=torch.float32)
     zeros = torch.zeros((1, 33), dtype=torch.float32)
@@ -384,8 +475,77 @@ def test_native_pack_block_rejects_partial_output_words():
         pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
 
 
-def test_paroquant_runtime_dtype_does_not_mutate_checkpoint_metadata():
-    from gptqmodel.nn_modules.qlinear.paroquant import ParoLinear
+@pytest.mark.parametrize(
+    ("bits", "zero", "overflow_scale"),
+    (
+        (2, 1, 3.0 * 2.0**125),
+        (3, 3, 3.0 * 2.0**124),
+        (4, 7, 3.0 * 2.0**123),
+        (8, 127, 2.0**121 - 2.0**98),
+    ),
+)
+def test_native_pack_block_keeps_exact_codes_when_affine_sum_overflows(bits, zero, overflow_scale):
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    max_q = (1 << bits) - 1
+    if max_q + 1 <= 32:
+        codes = torch.arange(32, dtype=torch.int32) % (max_q + 1)
+    else:
+        selected = torch.tensor([0, 127, 128, 129, 130, 254, 255], dtype=torch.int32)
+        codes = selected[torch.arange(32) % len(selected)]
+    zeros = torch.full((1, 32), zero, dtype=torch.int32)
+    g_idx = torch.zeros(32, dtype=torch.int32)
+
+    for scale in (1.0, overflow_scale):
+        weight = ((codes - zero).to(torch.float32) * scale).unsqueeze(1).expand(32, 32).contiguous()
+        scales = torch.full((1, 32), scale, dtype=torch.float32)
+        qweight, _ = pack_block_cpu(weight, scales, zeros, g_idx, bits, 32, 32, 1)
+        assert torch.equal(qweight[0] & max_q, codes)
+
+
+def test_native_pack_block_preserves_affine_tie_rounding():
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    ties = torch.tensor([0.5, 1.5, 2.5, 3.5, 4.5], dtype=torch.float32)
+    expected = torch.tensor([8, 10, 10, 12, 12], dtype=torch.int32)
+    rows = torch.arange(32) % len(ties)
+    weight = ties[rows].unsqueeze(1).expand(32, 32).contiguous()
+    scales = torch.ones((1, 32), dtype=torch.float32)
+    zeros = torch.full((1, 32), 8, dtype=torch.int32)
+    g_idx = torch.zeros(32, dtype=torch.int32)
+
+    qweight, _ = pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+    assert torch.equal(qweight[0] & 15, expected[rows])
+
+
+@pytest.mark.parametrize("group", [0, 1, 2**32, -(2**32), 2**63 - 1])
+def test_native_pack_block_validates_group_index_before_narrowing(group):
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    weight = torch.ones((32, 32), dtype=torch.float32)
+    scales = torch.ones((1, 32), dtype=torch.float32)
+    zeros = torch.zeros((1, 32), dtype=torch.int32)
+    g_idx = torch.full((32,), group, dtype=torch.int64)
+
+    if group == 0:
+        pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+        return
+
+    with pytest.raises(RuntimeError, match=r"g_idx\[0\]=.*out of range for groups=1"):
+        pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+
+
+def test_paro_runtime_dtype_does_not_mutate_checkpoint_metadata():
+    from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 
     module = SimpleNamespace(
         scales=torch.tensor([1.001, 1.003], dtype=torch.float16),
@@ -568,14 +728,14 @@ def test_exllamav2_gptq_forward_compacts_noncontiguous_activations(monkeypatch):
 
 
 def test_exllamav3_wide_inputs_route_to_torch_reconstruction():
-    """Wide activations must not reach the FP16-only native EXL3 kernel.
+    """Non-CUDA wide activations keep the bounded Torch reconstruction.
 
     #3717 pinned a native path that upcast wide inputs to FP32. #3731
     (``86a59903e``) replaced it with the bounded Torch reconstruction path,
     which receives the caller dtype as-is and upcasts internally inside
-    ``ExllamaV3TorchLinear._forward_eager``. Because that inner takes a single
-    ``x`` argument, the native ``(x, _params, out_dtype=...)`` call would still
-    be reached here under the stale contract and explode.
+    ``ExllamaV3TorchLinear._forward_eager``. #5942 keeps that reconstruction
+    for non-CUDA input while the CUDA native GEMM folds the bound into its own
+    Hadamard and epilogue (covered by ``test_exl3_native_guard_5942``).
     """
     seen = {}
 
@@ -590,6 +750,9 @@ def test_exllamav3_wide_inputs_route_to_torch_reconstruction():
             return torch.ones(x.shape[:-1] + (4,), dtype=out_dtype or x.dtype)
 
     layer = SimpleNamespace(
+        # #4835: ``forward`` asks the module whether it must reconstruct through
+        # the portable kernel before it looks at the input width.
+        _needs_torch_fallback=lambda: False,
         _ensure_torch_inner=lambda: TorchInner(),
         _ensure_inner=lambda: pytest.fail("wide inputs must not use the native kernel"),
         out_features=4,
@@ -605,13 +768,27 @@ def test_exllamav3_wide_inputs_route_to_torch_reconstruction():
     assert out.dtype == torch.bfloat16
     assert torch.isfinite(out).all()
 
-    # FP16 keeps the FP16 native kernel with an explicit out_dtype.
+    # FP16 keeps the native kernel behind the same input-range guard as BF16
+    # and asks it for an FP32 result, so an in-range input cannot overflow the
+    # GEMM output (#5331, #5838). One activation dtype per module
+    # (contracts/kernel/forward-dtype.md), so the FP16 case uses its own layer.
     seen.clear()
-    layer._ensure_torch_inner = lambda: pytest.fail("FP16 must keep the native path")
-    layer._ensure_inner = lambda: NativeInner()
+    layer = SimpleNamespace(
+        _needs_torch_fallback=lambda: False,
+        _ensure_torch_inner=lambda: pytest.fail("FP16 must keep the native path"),
+        _ensure_inner=lambda: NativeInner(),
+        _native_bf16_input=lambda x: (x.to(torch.float16), torch.ones(x.shape[:-1] + (1,))),
+        _rescale_native_output=lambda result, scale: result.float() * scale,
+        # The real probe reduces the row bound; this CPU input is finite. The
+        # folded-guard op is absent from this fake build, so the eager native
+        # fallback must still run (#5942).
+        _native_input_is_finite=lambda x: True,
+        _guarded_native_forward=lambda x: None,
+        out_features=4,
+    )
     out = ExllamaV3Linear.forward(layer, torch.ones((1, 2), dtype=torch.float16))
 
-    assert seen == {"native": (torch.float16, torch.float16)}
+    assert seen == {"native": (torch.float16, torch.float32)}
     assert out.dtype == torch.float16
 
 
@@ -622,8 +799,8 @@ def test_exllamav3_wide_inputs_route_to_torch_reconstruction():
         ("TorchAtenAwqLinear", torch.bfloat16),
         ("TorchFusedLinear", torch.bfloat16),
         ("TorchFusedAwqLinear", torch.bfloat16),
-        ("TorchCpuAvx512Linear", torch.bfloat16),
-        ("TorchCpuAvx512AwqLinear", torch.bfloat16),
+        pytest.param("TorchCpuAvx512Linear", torch.bfloat16, marks=requires_avx512_bf16),
+        pytest.param("TorchCpuAvx512AwqLinear", torch.bfloat16, marks=requires_avx512_bf16),
     ),
 )
 def test_cpu_inference_forward_preserves_checkpoint_save_layout(class_name, expected_dtype):
@@ -759,8 +936,8 @@ def _transformed_layer(cls, *, seed=17):
         ("TorchAtenAwqLinear", "gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq"),
         ("TorchFusedLinear", "gptqmodel.nn_modules.qlinear.torch_fused"),
         ("TorchFusedAwqLinear", "gptqmodel.nn_modules.qlinear.torch_fused_awq"),
-        ("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512"),
-        ("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq"),
+        pytest.param("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512", marks=requires_avx512_bf16),
+        pytest.param("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq", marks=requires_avx512_bf16),
     ),
 )
 @pytest.mark.parametrize("assign", (False, True))
@@ -787,11 +964,21 @@ def test_transformed_cpu_layer_round_trips_its_own_state_dict(class_name, module
     # ``scales`` is shape-identical across both layouts; it must never be the
     # operand that decides the load.
     live_qweight = tuple(layer.qweight.shape)
-    snapshot_qweight = tuple(layer._buffers[layer._fused_train_state["qweight"]].shape)
-    assert live_qweight != snapshot_qweight
-    assert tuple(layer.scales.shape) == tuple(
-        layer._buffers[layer._fused_train_state["scales"]].shape
+    snapshot_qweight = tuple(
+        _materialize_snapshot_entry(layer, layer._fused_train_state["qweight"]).shape
     )
+    assert live_qweight != snapshot_qweight
+    if class_name.startswith("TorchCpuAvx512"):
+        # The AVX512 transform widens ``scales`` in place, so it remains a
+        # rewritten checkpoint operand and needs a snapshot.
+        assert tuple(layer.scales.shape) == tuple(
+            layer._buffers[layer._fused_train_state["scales"]].shape
+        )
+    else:
+        # The int4pack transform leaves ``scales`` in the checkpoint layout, so
+        # the live tensor *is* the checkpoint tensor; a second copy would be a
+        # byte-identical duplicate.
+        assert "scales" not in layer._fused_train_state
 
     state = {name: value.clone() for name, value in layer.state_dict().items()}
     layer.load_state_dict(state, assign=assign)
@@ -821,8 +1008,8 @@ def test_edited_checkpoint_scales_export_instead_of_stale_snapshot():
     holder, _x, _baseline = _transformed_layer(TorchAtenLinear)
     state = {name: value.clone() for name, value in holder.proj.state_dict().items()}
     checkpoint = dict(state)
-    for name, buffer_name in holder.proj._fused_train_state.items():
-        checkpoint[name] = holder.proj._buffers[buffer_name].clone()
+    for name, entry in holder.proj._fused_train_state.items():
+        checkpoint[name] = _materialize_snapshot_entry(holder.proj, entry).clone()
     state["scales"].mul_(2)
     holder.proj.load_state_dict(state, assign=True)
 
@@ -858,8 +1045,8 @@ def test_runtime_load_materializes_inference_g_idx():
         ("TorchAtenAwqLinear", "gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq"),
         ("TorchFusedLinear", "gptqmodel.nn_modules.qlinear.torch_fused"),
         ("TorchFusedAwqLinear", "gptqmodel.nn_modules.qlinear.torch_fused_awq"),
-        ("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512"),
-        ("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq"),
+        pytest.param("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512", marks=requires_avx512_bf16),
+        pytest.param("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq", marks=requires_avx512_bf16),
     ),
 )
 def test_checkpoint_layout_gate_uses_discriminating_operands(class_name, module_path):
@@ -882,14 +1069,14 @@ def test_checkpoint_layout_gate_uses_discriminating_operands(class_name, module_
     holder, _x, _baseline = _transformed_layer(cls)
     layer = holder.proj
     runtime = {name: value.clone() for name, value in layer.state_dict().items()}
-    for name, buffer_name in layer._fused_train_state.items():
+    for name in layer._fused_train_state:
         runtime[name] = getattr(layer, name).clone()
     assert state_dict_matches_runtime_layout(layer, runtime)
     assert not state_dict_matches_checkpoint_layout(layer, runtime)
 
     checkpoint = {
-        name: layer._buffers[buffer_name].clone()
-        for name, buffer_name in layer._fused_train_state.items()
+        name: _materialize_snapshot_entry(layer, entry).clone()
+        for name, entry in layer._fused_train_state.items()
     }
     assert state_dict_matches_checkpoint_layout(layer, checkpoint)
     assert not state_dict_matches_runtime_layout(layer, checkpoint)
@@ -902,8 +1089,8 @@ def test_checkpoint_layout_gate_uses_discriminating_operands(class_name, module_
         ("TorchAtenAwqLinear", "gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq"),
         ("TorchFusedLinear", "gptqmodel.nn_modules.qlinear.torch_fused"),
         ("TorchFusedAwqLinear", "gptqmodel.nn_modules.qlinear.torch_fused_awq"),
-        ("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512"),
-        ("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq"),
+        pytest.param("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512", marks=requires_avx512_bf16),
+        pytest.param("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq", marks=requires_avx512_bf16),
     ),
 )
 @pytest.mark.parametrize("assign", (False, True))
@@ -915,7 +1102,7 @@ def test_transformed_cpu_layer_accepts_partial_checkpoint_state(class_name, modu
         pytest.skip(f"{class_name} does not support bfloat16")
     holder, x, baseline = _transformed_layer(cls)
     layer = holder.proj
-    saved = layer._buffers[layer._fused_train_state["qweight"]].clone()
+    saved = _materialize_snapshot_entry(layer, layer._fused_train_state["qweight"]).clone()
     missing = holder.load_state_dict({"proj.qweight": saved}, strict=False, assign=assign)
     assert "proj.qzeros" in missing.missing_keys
     assert torch.equal(layer.qweight, saved)
@@ -973,7 +1160,9 @@ def test_transformed_cpu_layer_rejects_mixed_layout_without_mutation():
     holder, _x, _baseline = _transformed_layer(TorchAtenLinear)
     layer = holder.proj
     runtime_qweight = layer.qweight.clone()
-    checkpoint_qweight = layer._buffers[layer._fused_train_state["qweight"]].clone()
+    checkpoint_qweight = _materialize_snapshot_entry(
+        layer, layer._fused_train_state["qweight"]
+    ).clone()
     with pytest.raises(RuntimeError, match="mixed or invalid CPU int4pack"):
         layer.load_state_dict({"qweight": checkpoint_qweight, "qzeros": layer.qzeros.clone()}, strict=False)
     assert torch.equal(layer.qweight, runtime_qweight)
@@ -998,8 +1187,8 @@ def test_empty_partial_load_does_not_restore_transformed_layer():
         ("TorchAtenAwqLinear", "gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq"),
         ("TorchFusedLinear", "gptqmodel.nn_modules.qlinear.torch_fused"),
         ("TorchFusedAwqLinear", "gptqmodel.nn_modules.qlinear.torch_fused_awq"),
-        ("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512"),
-        ("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq"),
+        pytest.param("TorchCpuAvx512Linear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512", marks=requires_avx512_bf16),
+        pytest.param("TorchCpuAvx512AwqLinear", "gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq", marks=requires_avx512_bf16),
     ),
 )
 def test_fused_cpu_group_preserves_checkpoint_save_layout(class_name, module_path):

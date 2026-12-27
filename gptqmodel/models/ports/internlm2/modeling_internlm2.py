@@ -1,0 +1,305 @@
+# Copyright (c) The InternLM team and The HuggingFace Inc. team. All rights reserved.
+#
+# This code is based on transformers/src/transformers/models/llama/modeling_llama.py
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Adapted for Transformers 5 by ModelCloud.ai.
+"""InternLM2/2.5 with checkpoint-native, KV-group-interleaved packed QKV."""
+
+from collections.abc import Callable
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
+
+from ..inkling2_loop.conversion import CheckpointRename
+from ..model_entry import TypedModelBase
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
+    GradientCheckpointingLayer,
+    can_return_tuple,
+    capture_outputs,
+    create_causal_mask,
+    deprecate_kwarg,
+    get_checkpoint_conversion_mapping,
+    merge_with_config_defaults,
+    register_checkpoint_conversion_mapping,
+    slice_logits_to_keep,
+)
+from ..runtime import initialization as init
+from .configuration_internlm2 import InternLM2Config
+
+
+_CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.attention\.wqkv\.", target_patterns=r".attention.qkv."),
+    CheckpointRename(source_patterns=r"\.attention\.wo\.", target_patterns=r".attention.out."),
+    CheckpointRename(source_patterns=r"\.feed_forward\.w1\.", target_patterns=r".feed_forward.gate."),
+    CheckpointRename(source_patterns=r"\.feed_forward\.w3\.", target_patterns=r".feed_forward.up."),
+    CheckpointRename(source_patterns=r"\.feed_forward\.w2\.", target_patterns=r".feed_forward.down."),
+]
+if get_checkpoint_conversion_mapping("internlm2") is None:
+    register_checkpoint_conversion_mapping("internlm2", _CHECKPOINT_CONVERSION_MAPPING)
+
+
+class InternLM2RMSNorm(LlamaRMSNorm):
+    pass
+
+
+class InternLM2RotaryEmbedding(nn.Module):
+    inv_freq: torch.Tensor
+
+    def __init__(self, config):
+        super().__init__()
+        self.dim = config.hidden_size // config.attention_heads
+        self.max_position_embeddings = config.max_position_embeddings
+        params = config.rope_parameters
+        self.base = params["rope_theta"]
+        self.kind = params["rope_type"]
+        self.factor = params.get("factor", 1.0)
+        self.register_buffer("inv_freq", self.compute_inv_freq(), persistent=False)
+
+    def compute_inv_freq(self, base=None, device=None):
+        base = self.base if base is None else base
+        return 1.0 / (base ** (torch.arange(0, self.dim, 2, device=device).float() / self.dim))
+
+    @torch.no_grad()
+    def forward(self, x, position_ids):
+        positions = position_ids.float()
+        inv_freq = self.inv_freq
+        if self.kind == "linear":
+            positions = positions / self.factor
+        elif self.kind == "dynamic":
+            # Request-local frequencies avoid long->short and concurrent-request state leakage.
+            seq_len = (positions.max() + 1).clamp(min=self.max_position_embeddings)
+            base = self.base * (
+                self.factor * seq_len / self.max_position_embeddings - (self.factor - 1)
+            ) ** (self.dim / (self.dim - 2))
+            inv_freq = self.compute_inv_freq(base, x.device)
+        device_type = x.device.type if x.device.type != "mps" else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            freqs = (inv_freq[None, :, None].float() @ positions[:, None, :]).transpose(1, 2)
+            emb = torch.cat((freqs, freqs), dim=-1)
+            return emb.cos().to(x.dtype), emb.sin().to(x.dtype)
+
+
+class InternLM2MLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.act_fn = ACT2FN[config.hidden_act]
+
+    def forward(self, x):
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
+
+
+class InternLM2Attention(nn.Module):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.head_dim = config.hidden_size // self.num_heads
+        self.scaling = self.head_dim**-0.5
+        self.is_causal = True
+        self.fused_qkv = nn.Linear(
+            config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.bias,
+        )
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias)
+
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+        batch, length, _ = hidden_states.shape
+        tp = self.config.pretraining_tp
+        # Upstream eager tensor-parallel simulation omits QKV/output biases.
+        tp_eager = tp > 1 and self.config._attn_implementation == "eager"
+        if tp_eager:
+            width = self.num_key_value_heads * self.head_dim // tp
+            qkv = torch.cat([F.linear(hidden_states, w) for w in self.fused_qkv.weight.split(width, dim=0)], dim=-1)
+        else:
+            qkv = self.fused_qkv(hidden_states)
+        qkv = qkv.reshape(batch, length, self.num_key_value_heads, self.num_key_value_groups + 2, self.head_dim)
+        query = qkv[..., :self.num_key_value_groups, :].reshape(batch, length, self.num_heads, self.head_dim)
+        query = query.transpose(1, 2)
+        key, value = qkv[..., -2, :].transpose(1, 2), qkv[..., -1, :].transpose(1, 2)
+        cos, sin = position_embeddings
+        query, key = apply_rotary_pos_emb(query, key, cos, sin)
+        if past_key_values is not None:
+            key, value = past_key_values.update(key, value, self.layer_idx)
+        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attention_forward
+        )
+        output, weights = attention_interface(
+            self, query, key, value, attention_mask, dropout=0.0, scaling=self.scaling, **kwargs,
+        )
+        output = output.reshape(batch, length, -1).contiguous()
+        if tp_eager:
+            parts = output.split(self.config.hidden_size // tp, dim=-1)
+            output = sum(F.linear(x, w) for x, w in zip(parts, self.out.weight.chunk(tp, dim=1)))
+        else:
+            output = self.out(output)
+        return output, weights
+
+
+class InternLM2DecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.self_attn = InternLM2Attention(config, layer_idx)
+        self.mlp = InternLM2MLP(config)
+        self.attention_norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.ffn_norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
+
+    def forward(
+        self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None, use_cache=False,
+        position_embeddings=None, **kwargs,
+    ):
+        attention_output, _ = self.self_attn(
+            self.attention_norm(hidden_states), position_embeddings=position_embeddings,
+            attention_mask=attention_mask, past_key_values=past_key_values, **kwargs,
+        )
+        hidden_states = hidden_states + attention_output
+        return hidden_states + self.mlp(self.ffn_norm(hidden_states))
+
+
+class InternLM2ModelBase(TypedModelBase):
+    config_class = InternLM2Config
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["InternLM2DecoderLayer"]
+    _skip_keys_device_placement = ["cache"]
+    _supports_sdpa = True
+    _can_record_outputs = {
+        "hidden_states": InternLM2DecoderLayer,
+        "attentions": InternLM2Attention,
+    }
+
+    @torch.no_grad()
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, InternLM2RMSNorm):
+            init.ones_(module.weight)
+        elif isinstance(module, InternLM2RotaryEmbedding):
+            init.copy_(module.inv_freq, module.compute_inv_freq())
+
+
+class InternLM2Model(InternLM2ModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([InternLM2DecoderLayer(config, i) for i in range(config.layers_hidden)])
+        self.norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = InternLM2RotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.token_embedding = value
+
+    @merge_with_config_defaults
+    @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
+        inputs_embeds=None, use_cache=None, **kwargs,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Specify exactly one of input_ids or inputs_embeds")
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        if position_ids is None:
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
+            position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
+            position_ids = position_ids.unsqueeze(0)
+        causal_mask = create_causal_mask(
+            config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
+            past_key_values=cache, position_ids=position_ids,
+        )
+        hidden_states = inputs_embeds
+        position_embeddings = self.rotary_emb(hidden_states, position_ids)
+        for layer in self.layers:
+            hidden_states = layer(
+                hidden_states, attention_mask=causal_mask, position_ids=position_ids,
+                past_key_values=cache, use_cache=use_cache,
+                position_embeddings=position_embeddings, **kwargs,
+            )
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
+
+
+class InternLM2ForCausalLM(InternLM2ModelBase, GenerationMixin):
+    _tied_weights_keys = {"output.weight": "model.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = InternLM2Model(config)
+        self.output = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.model.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.model.token_embedding = value
+
+    def get_output_embeddings(self):
+        return self.output
+
+    def set_output_embeddings(self, value):
+        self.output = value
+
+    def get_decoder(self):
+        return self.model
+
+    def set_decoder(self, value):
+        self.model = value
+
+    @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
+        inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs,
+    ):
+        outputs = self.model(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+        )
+        hidden = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
+        if self.config.pretraining_tp > 1:
+            logits = torch.cat([F.linear(hidden, w) for w in self.output.weight.chunk(self.config.pretraining_tp)], -1)
+        else:
+            logits = self.output(hidden)
+        logits = logits.float()
+        loss = None
+        if labels is not None:
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
+        return CausalLMOutputWithPast(
+            loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+            hidden_states=outputs.hidden_states, attentions=outputs.attentions,
+        )

@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""GLM-5 sparse MLA with full or shared indexers."""
+
+from .deepseek import _RoutedMLP
+from .deepseek_v32 import (
+    StandaloneDeepseekV32,
+    _fp32_indexed_router_keys,
+    _IndexedAttention,
+    _IndexedLayer,
+    _indexer_schedule,
+    _IndexSelection,
+    _ScaledIndexer,
+)
+from .llama import _positive_int
+
+
+class _GlmIndexer(_ScaledIndexer):
+    input_interleaved = True
+
+
+class _GlmAttention(_IndexedAttention):
+    indexer_class = _GlmIndexer
+
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        super().__init__(
+            config, index, heads, kv_heads, head_dim, group,
+            full_indexer=config["indexer_types"][index] == "full",
+        )
+
+
+class _GlmRoutedMLP(_RoutedMLP):
+    inactive_router_score = float("-inf")
+
+
+class _GlmLayer(_IndexedLayer):
+    attention_class = _GlmAttention
+    routed_mlp_class = _GlmRoutedMLP
+
+
+class StandaloneGlmMoeDsa(StandaloneDeepseekV32):
+    family = "glm_moe_dsa"
+    layer_class = _GlmLayer
+
+    def __init__(self, config):
+        count = _positive_int(config.get("layers_hidden"), "layers_hidden")
+        indexers = _indexer_schedule(config, count, "GLM")
+        if config.get("indexer_rope_interleave", True) is not True:
+            raise ValueError("Standalone GLM sparse MLA requires interleaved indexer rotary channels")
+        super().__init__({
+            "q_lora_rank": 2048, "qk_nope_head_dim": 192, "v_head_dim": 256,
+            "index_n_heads": 32, "n_group": 1, "topk_group": 1, **config, "indexer_types": indexers,
+        })
+        self.has_shared_indexers = "shared" in indexers
+        self.keep_in_fp32 = _fp32_indexed_router_keys(self)
+
+    def initial_layer_inputs(self):
+        return {"index_selection": _IndexSelection()} if self.has_shared_indexers else {}
+
+    def run_layers(self, x, input_ids, rotations, masks, cache):
+        layer_inputs = self.initial_layer_inputs()
+        for layer, window in zip(self.text_backbone.layers, self.layer_windows):
+            x = layer(x, rotations, masks[window], cache, **layer_inputs)
+        return x

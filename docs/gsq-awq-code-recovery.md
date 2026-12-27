@@ -57,6 +57,16 @@ Baseline scoring uses the same code recovery and stored-scale decoder. If no
 candidate improves the score, the original tensors are returned. Row chunks
 use the same rule and combine their normalized scores by teacher energy.
 
+`refine_affine_scalar` and `refine_gptq_scalar` now both decide through
+`_score_hard_export`. It rounds the proposed scales through the public return
+dtype and then the layout's storage dtype, derives the finite code bounds on
+that stored grid, narrows the replay tensor, and scores the export recovered
+from that tensor. AWQ recovery uses the stored scale (the packer casts before
+recovering); GPTQ recovery uses the returned FP32 source scale while decode
+uses the FP16 scale the checkpoint stores. A row with a non-finite replay or
+an out-of-grid recovered code is ineligible, and a failed trial keeps the
+initializer tensor verbatim.
+
 ## Before and after
 
 | Mechanism and previous location | Previous behavior | Current contract |

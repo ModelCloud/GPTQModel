@@ -18,6 +18,7 @@ if sys.platform != "darwin":
 mx = pytest.importorskip("mlx.core")
 torch = pytest.importorskip("torch")
 
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import foem as foem_module
 from gptqmodel.quantization.config import FOEMConfig, GPTQConfig
 from gptqmodel.quantization.foem import FOEM
@@ -90,6 +91,9 @@ def _torch_foem_oracle(
         zeros.append(zero[:, None])
         if end < columns:
             remaining = remaining[:, group_size:] - errors @ factor[start:end, end:]
+            # #4046: the first column of every block after the first gets the
+            # same beta correction the Torch loop applies at the boundary.
+            remaining[:, 0] -= beta * (remaining[:, 0] - raw[:, end])
     result = tuple(
         torch.cat(values, dim=1).numpy() for values in (quantized, scales, zeros)
     )
@@ -103,7 +107,8 @@ def _processor_quantize(source, factor, config, *, blocksize):
         source.shape[1], source.shape[0], bias=False, dtype=source.dtype
     )
     layer.weight.data.copy_(source)
-    task = FOEM(layer, config)
+    # Native processors read routing metadata from the NamedModule wrapper.
+    task = FOEM(NamedModule(layer, "proj", "proj", 0), config)
     task.quantizer.configure(
         perchannel=True,
         grid=100,
@@ -531,6 +536,73 @@ def test_foem_processor_mps_bridge_matches_cpu_torch_oracle(monkeypatch):
             actual[index].cpu().float(), expected[index].float(), rtol=0, atol=1e-6
         )
     assert abs(actual[5] - expected[5]) <= 1e-6
+
+
+def test_foem_mlx_bridge_keeps_inputs_alive_until_outputs_convert(monkeypatch):
+    """MLX views of MPS operands must outlive the conversion of every output.
+
+    Dropping one while its GPU work is still in flight releases the shared
+    buffer mid-kernel, and the following ``mx.synchronize()`` never returns.
+    """
+
+    import gc
+    import weakref
+
+    from gptqmodel.quantization import mlx_foem
+
+    class _View:
+        pass
+
+    weight = torch.zeros((2, 32), dtype=torch.float32)
+    factor = torch.eye(32, dtype=torch.float32)
+    views = []
+    backings = []
+
+    def fake_to_mx_many(tensors):
+        del tensors
+        arrays = []
+        for _ in range(2):
+            view = _View()
+            views.append(weakref.ref(view))
+            arrays.append(view)
+        backing = [_View(), _View()]
+        backings.extend(weakref.ref(item) for item in backing)
+        return arrays, backing
+
+    def fake_quantize(weight_mx, inverse_mx, **kwargs):
+        del kwargs
+        assert weight_mx is views[0]()
+        assert inverse_mx is views[1]()
+        # The returned arrays carry no reference to their inputs.
+        return (_View(), _View(), _View(), _View())
+
+    def fake_to_torch(value, device):
+        del value, device
+        gc.collect()
+        assert all(ref() is not None for ref in views), (
+            "an MLX input view was released before the outputs were converted"
+        )
+        assert all(ref() is not None for ref in backings), (
+            "an input backing tensor was released before the outputs were converted"
+        )
+        return torch.zeros((2, 32), dtype=torch.float32)
+
+    monkeypatch.setattr(foem_module, "to_mx_many", fake_to_mx_many)
+    monkeypatch.setattr(foem_module, "_mlx_array_to_torch", fake_to_torch)
+    monkeypatch.setattr(
+        mlx_foem, "foem_quantize_weight_mlx", fake_quantize
+    )
+
+    _, _, _, loss = foem_module._quantize_foem_weight_mlx_to_torch(
+        weight,
+        factor,
+        bits=4,
+        group_size=32,
+        beta=0.2,
+        sym=True,
+    )
+
+    assert loss == 0.0
 
 
 @pytest.mark.parametrize("name,out_features,in_features", QWEN38_27B_PROJECTIONS)

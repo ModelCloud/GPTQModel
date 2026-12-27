@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Cholesky factorization of a dense FP32 SPD matrix.
+
+Measured outcome (Apple M-series, MLX 0.32, torch 2.17 nightly)
+---------------------------------------------------------------
+The previous implementation was a blocked Metal kernel: one launch per
+diagonal block, one per panel, plus ``gemm.fp32_gemm`` per trailing update.
+At n=2048 that is hundreds of dispatches, and it measured 0.08-0.36x of
+``torch.linalg.cholesky`` on MPS.
+
+Two facts decide the implementation:
+
+* MLX's GPU stream costs about 0.2 ms per ``mx.eval`` + ``mx.synchronize``
+  on this host.  Even a trivial 64x64 elementwise kernel needs ~0.2 ms of
+  stream overhead, which is already most of torch's entire MPS dispatch for
+  these shapes.  A fused threadgroup kernel therefore cannot win, and the
+  blocked kernel loses by more.
+* MLX's CPU stream (Accelerate/LAPACK) does the same factorization in
+  ~0.06 ms at n=64 and ~0.70 ms at n=1024, i.e. 1.75-4.8x faster than
+  torch's MPS path, with no GPU synchronisation on the critical path.
+
+So the winning envelope delegates to ``mx.linalg.cholesky`` on the CPU
+stream, which is still MLX JIT (no binary is built or shipped) and keeps the
+same torch-shaped contract.  Above the measured crossover the CPU stream
+loses to torch MPS (n=1536: 1.08x, n=1792: 0.95x, n=2048: 0.67x), so those
+sizes are left to the torch fallback.
+
+The factorization reads the lower triangle only, like LAPACK ``potrf``; the
+caller is expected to pass an SPD matrix.  Only square FP32 matrices on an
+MPS device with ``64 <= n <= 1024`` and ``n % 32 == 0`` are handled here;
+everything else makes :func:`cholesky_supported` return ``False``.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+
+from ._bridge import (
+    aligned,
+    diagonal_extrema,
+    diagonal_first_nonpositive,
+    matrix_ok,
+    metal_enabled,
+    move_to_torch,
+    mx,
+    same_float_dtype,
+    to_mx,
+)
+
+
+#: Smallest supported matrix.
+MIN_DIM = 64
+
+#: Largest measured winner.  Against torch MPS on an M5 Ultra: 1024 1.97x,
+#: 1280 1.50-1.59x, 1536 1.20-1.41x, then it turns over (2048 0.72x, 4096
+#: 0.39x), so the envelope stops at 1536.
+MAX_DIM = 1536
+
+#: Supported dimensions are a multiple of this.
+DIM_STEP = 32
+
+
+def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
+    """Whether :func:`cholesky` handles ``matrix`` on the MLX path."""
+
+    if not metal_enabled() or not torch.is_tensor(matrix):
+        return False
+    if matrix.device.type != "mps" or not same_float_dtype(matrix):
+        return False
+    if matrix.dtype is not torch.float32:
+        return False
+    if not matrix_ok(matrix, dims=2, square=True):
+        return False
+    n = int(matrix.shape[-1])
+    return MIN_DIM <= n <= MAX_DIM and aligned(n, DIM_STEP)
+
+
+def _factorize(matrix: torch.Tensor, *, upper: bool, need_info: bool = True):
+    """Return ``(factor, info)`` with ``factor`` in ``matrix``'s layout.
+
+    ``info`` is only meaningful for :func:`cholesky_ex`.  The plain
+    :func:`cholesky` entry point only needs a yes/no validity gate, so
+    ``need_info=False`` avoids the O(n) Python scan and, more importantly, the
+    ``.tolist()`` host round-trip that forced a synchronisation on the
+    critical path.
+    """
+
+    a = to_mx(matrix)
+    # The CPU stream avoids MLX's ~0.2 ms GPU evaluation/synchronisation
+    # floor; LAPACK on the CPU is also simply faster at these sizes.  Pass the
+    # CPU stream explicitly instead of opening a stream context: the
+    # factorization runs on the CPU and the eval is synchronous, so the
+    # context manager only adds Python overhead on this hot path.
+    factor_mx = mx.linalg.cholesky(a, stream=mx.cpu)
+
+    # The factor already lives on the CPU (LAPACK stream). Reduce the
+    # diagonal inside an MLX CPU stream: exporting the factor to torch first
+    # would place it on the MPS device, and each probe op there costs a kernel
+    # launch that dominates the factorization at small sizes.
+    info = 0
+    if need_info:
+        # LAPACK reports the 1-based order of the first leading minor that is
+        # not positive definite, i.e. the first non-positive (or non-finite)
+        # diagonal entry of the factor.
+        info = diagonal_first_nonpositive(factor_mx)
+    else:
+        # ``cholesky`` only needs to know whether to raise, not *where*. A
+        # finite min and max is equivalent to "every entry finite and > 0"
+        # (min catches NaN/negatives, max catches +inf) without allocating a
+        # full boolean mask. The index is recomputed only on the rare failure
+        # path.
+        smallest, largest = diagonal_extrema(factor_mx)
+        if (
+            not math.isfinite(smallest)
+            or smallest <= 0.0
+            or not math.isfinite(largest)
+        ):
+            info = diagonal_first_nonpositive(factor_mx)
+
+    # ``diagonal_extrema`` already evaluated the graph; this is a no-op guard
+    # so the DLPack export below can never read a half-built factor.
+    mx.eval(factor_mx)
+    factor = move_to_torch(factor_mx, device=matrix.device, dtype=matrix.dtype)
+    if upper:
+        factor = factor.transpose(-1, -2)
+    return factor, info
+
+
+def cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
+    """Return the Cholesky factor of ``matrix`` (lower unless ``upper``)."""
+
+    if not cholesky_supported(matrix, upper=upper):
+        raise ValueError(
+            "MLX cholesky needs a square FP32 MPS matrix with a dimension that "
+            f"is between {MIN_DIM} and {MAX_DIM} and a multiple of {DIM_STEP}"
+        )
+    factor, info = _factorize(matrix, upper=upper, need_info=False)
+    if info:
+        raise torch.linalg.LinAlgError(
+            "torch.linalg.cholesky: The factorization could not be completed because "
+            f"the input is not positive-definite (the leading minor of order {info} "
+            "is not positive-definite)."
+        )
+    return factor
+
+
+def cholesky_ex(
+    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return ``(factor, info)`` like :func:`torch.linalg.cholesky_ex`."""
+
+    if not cholesky_supported(matrix, upper=upper):
+        raise ValueError(
+            "MLX cholesky_ex needs a square FP32 MPS matrix with a dimension that "
+            f"is between {MIN_DIM} and {MAX_DIM} and a multiple of {DIM_STEP}"
+        )
+    factor, info = _factorize(matrix, upper=upper)
+    info_tensor = torch.tensor(info, dtype=torch.int32, device=matrix.device)
+    if info and check_errors:
+        raise torch.linalg.LinAlgError(
+            "torch.linalg.cholesky_ex: The factorization could not be completed because "
+            f"the input is not positive-definite (the leading minor of order {info} "
+            "is not positive-definite)."
+        )
+    return factor, info_tensor
+
+
+__all__ = ["cholesky", "cholesky_ex", "cholesky_supported"]

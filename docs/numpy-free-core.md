@@ -5,20 +5,20 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 GPT-QModel is removing hard dependencies on packages outside the ModelCloud
 organization. NumPy is the first target because the engine stack
-(`torch`, `transformers`) installs it anyway, so a direct pin buys nothing while
-forcing every downstream consumer to keep it.
+(`torch`, plus the test-only `transformers` dependency) installs it anyway, so
+a direct pin buys nothing while forcing every downstream consumer to keep it.
 
 NumPy is no longer a base dependency: it was removed from `requirements.txt`
-and is declared only by the `gguf`, `bitblas`, and `mlx` extras. The core
-quantization path never imports it, and the GGUF modules are loaded lazily so
-`gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
+and is declared only by the `gguf` and `mlx` extras. (The `bitblas` extra is
+withdrawn for CUDA 13; see [support matrix](support-matrix.md#bitblas-availability).)
+The core quantization path never imports it, and the GGUF modules are loaded
+lazily so `gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
 
-This does not yet make `import gptqmodel` succeed in a NumPy-free environment.
-`transformers` hard-imports NumPy at module scope (`transformers/utils/generic.py`)
-and `gptqmodel.models` imports `transformers` eagerly, so NumPy still arrives
-transitively. Removing that edge is the larger transformers-decoupling effort,
-not part of this change; what this change guarantees is that GPT-QModel's own
-code contributes no NumPy import and no NumPy-accelerated fallback.
+`import gptqmodel` no longer imports Transformers eagerly; Transformers is a
+test-only dependency (`requirements/test.txt`), not a runtime requirement. The
+core therefore does not pull NumPy in through Transformers. What this change
+guarantees is that GPT-QModel's own code contributes no NumPy import and no
+NumPy-accelerated fallback.
 
 The byte-extraction and packing paths are fully NumPy-free. The one remaining
 optional integration is the checkpoint RNG snapshot, which can only exist when
@@ -153,9 +153,9 @@ Three findings drove the implementation:
    storage paths as fast as the 32-bit one.
 2. **Vectorize the loops, do not just translate them.** The original packers
    touched one row or column per Python iteration (4096 Torch dispatches for a
-   4096x4096 layer). `_pack_codes_to_words`, `_pack_block_rows_2_4_8`,
-   `_pack_block_rows_3`, `_pack_code_cols_2_4_8` and `_pack_code_cols_3`
-   process whole chunks per step, which is both exact and faster than the NumPy
+   4096x4096 layer). `_pack_codes_to_words`, `_pack_rows_3`,
+   `_pack_code_cols_2_4_8` and `_pack_code_cols_3` process whole chunks per
+   step, which is both exact and faster than the NumPy
    loop for `marlin.pack_cols` and `marlin.unpack_cols`. The `pack_factor == 1`
    case is the identity and skips packing entirely.
 3. **The RCO DP is compiled, not a NumPy fast path.** The inner step is a few
@@ -176,4 +176,4 @@ The remaining NumPy surface is concentrated and intentional for now:
 | --- | --- |
 | `utils/internal_gguf.py`, `qlinear/gguf.py`, `qlinear/gguf_cpp.py` | GGUF/ggml reader (`np.memmap`, dtype views) and codecs; provided by the `gguf` extra |
 | `qlinear/mlx*.py`, `quantization/mlx_*.py`, `utils/mlx*.py`, `quantization/rco_mlx.py` | NumPy is the `mx.array` ↔ `torch.Tensor` bridge; provided by the `mlx` extra |
-| `qlinear/bitblas.py` | `general_compress` takes a NumPy array; provided by the `bitblas` extra |
+| `qlinear/bitblas.py` | `general_compress` takes a NumPy array; provided by `bitblas` itself (the `gptqmodel[bitblas]` extra is withdrawn for CUDA 13) |

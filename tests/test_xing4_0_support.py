@@ -10,23 +10,15 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 
 
-def test_xing4_0_registry_and_loader_contract(monkeypatch):
-    fake_config = SimpleNamespace(model_type="xing4_0")
-    monkeypatch.setattr(
-        auto,
-        "resolve_trust_remote_code",
-        lambda _path, trust_remote_code=False: trust_remote_code,
-    )
-    monkeypatch.setattr(auto, "patch_remote_code_before_config_load", lambda _path: None)
-    monkeypatch.setattr(
-        auto.AutoConfig,
-        "from_pretrained",
-        lambda *_args, **_kwargs: fake_config,
-    )
+def test_xing4_0_registry_and_loader_contract(tmp_path):
+    from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
+
+    Xing4_0Config().save(tmp_path)
 
     assert auto.MODEL_MAP["xing4_0"] is Xing4_0QModel
-    assert auto.check_and_get_model_definition("xing4-fixture", trust_remote_code=True) is Xing4_0QModel
-    assert Xing4_0QModel.require_trust_remote_code is True
+    for trust in (False, True):
+        assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is Xing4_0QModel
+    assert Xing4_0QModel.require_trust_remote_code is False
     assert Xing4_0QModel.require_fast_init is True
     assert Xing4_0QModel.layer_modules_strict is False
     assert Xing4_0QModel.dynamic_expert_index == "n_routed_experts"
@@ -42,18 +34,18 @@ def test_xing4_0_module_tree_covers_mla_dense_and_moe_paths():
     simple_names = {name for block in simple for name in block}
 
     assert {
-        "self_attn.q_proj",
+        "self_attn.q",
         "self_attn.q_a_proj",
         "self_attn.kv_a_proj_with_mqa",
         "self_attn.q_b_proj",
         "self_attn.kv_b_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.2.up_proj",
-        "mlp.shared_experts.down_proj",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+        "mlp.experts.0.gate",
+        "mlp.experts.2.up",
+        "mlp.shared_experts.down",
     } <= simple_names
 
     full_names = {
@@ -64,8 +56,8 @@ def test_xing4_0_module_tree_covers_mla_dense_and_moe_paths():
         "self_attn.q_a_layernorm:!",
         "self_attn.kv_a_layernorm:!",
         "post_attention_layernorm:!",
-        "mlp.gate:!",
-        "mlp.gate.e_score_correction_bias:!",
+        "mlp.router:!",
+        "mlp.router.e_score_correction_bias:!",
         "attn_hc.hc_fn:!",
         "attn_hc.hc_base:!",
         "attn_hc.hc_scale:!",

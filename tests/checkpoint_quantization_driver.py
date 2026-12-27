@@ -12,7 +12,6 @@ def main():
     faulthandler.dump_traceback_later(60)
 
     import torch
-    from transformers import AutoConfig
 
     from gptqmodel import (
         BACKEND,
@@ -23,6 +22,7 @@ def main():
     )
     from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
     from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
+    from gptqmodel.utils.hf import load_model_config
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
@@ -34,13 +34,15 @@ def main():
     parser.add_argument("--eora", action="store_true")
     parser.add_argument("--format")
     parser.add_argument("--paro-no-cudagraph", action="store_true")
+    parser.add_argument("--interval", default="layer:1")
+    parser.add_argument("--module-results", action="store_true")
+    parser.add_argument("--trace-process", action="store_true")
     parser.add_argument(
         "--method",
         choices=[
             "gptq",
             "awq",
             "rtn",
-            "fp8",
             "gguf",
             "bitsandbytes",
             "qqq",
@@ -62,6 +64,7 @@ def main():
             "error",
             "kill-hessian",
             "kill-hessian-early",
+            "kill-results",
         ],
     )
     args = parser.parse_args()
@@ -74,7 +77,7 @@ def main():
 
     random.seed(6789)
     np.random.seed(6789)
-    config = AutoConfig.from_pretrained(args.model)
+    config = load_model_config(args.model)
     calibration = [
         {
             "input_ids": torch.randint(3, min(config.vocab_size, 100), (1, 32)),
@@ -82,13 +85,13 @@ def main():
         }
         for _ in range(4)
     ]
+    from gptqmodel import CalibrationConfig
     from gptqmodel.adapter.adapter import Lora
     from gptqmodel.quantization import FORMAT, METHOD
     from gptqmodel.quantization.config import (
         AWQConfig,
         BitsAndBytesConfig,
         EXL3Config,
-        FP8Config,
         GGUFConfig,
         ParoConfig,
         QQQConfig,
@@ -98,7 +101,6 @@ def main():
     config_class = {
         "awq": AWQConfig,
         "rtn": RTNConfig,
-        "fp8": FP8Config,
         "gguf": GGUFConfig,
         "bitsandbytes": BitsAndBytesConfig,
         "qqq": QQQConfig,
@@ -109,7 +111,6 @@ def main():
         "gptq": {"method": METHOD.GPTQ, "format": FORMAT.GPTQ, "bits": 4},
         "awq": {"method": METHOD.AWQ, "format": FORMAT.GEMM, "bits": 4},
         "rtn": {"bits": 4},
-        "fp8": {"bits": 8},
         "gguf": {"bits": "q4_0"},
         "bitsandbytes": {"bits": 4},
         "qqq": {"bits": 4},
@@ -137,14 +138,18 @@ def main():
             else 32,
             desc_act=False,
         )
+    if args.format in {"gemv", "llm-awq"}:
+        # The native GEMV/LLM-AWQ kernels reject the generic group_size=32 at
+        # quantize time (GEMV accepts 64/128, LLM-AWQ only 128). These formats
+        # were never valid with 32; the fixture used to fail before it ran.
+        method_settings.update(group_size=128)
     if args.format == "gemv_fast":
         method_settings.update(group_size=128, pack_dtype=torch.int16)
     backend = {
-        "fp8": BACKEND.FP8_TORCH,
         "gguf": BACKEND.GGUF_TORCH,
         "bitsandbytes": BACKEND.BITSANDBYTES,
         "qqq": BACKEND.QQQ,
-        "paro": BACKEND.PAROQUANT_TRITON,
+        "paro": BACKEND.PARO_TRITON,
         "exl3": BACKEND.EXL3_EXLLAMA_V3,
     }.get(args.method, BACKEND.TORCH)
     if args.format in {"gemv", "gemv_fast"}:
@@ -249,7 +254,7 @@ def main():
             add_batch(task, inp, out, batch_index=batch_index)
             emit("batch", task, batch_index=batch_index, input_hash=digest(inp))
             name = task._named_module.full_name
-            late_target = name.endswith((".mlp.down_proj", ".mlp.experts.0.down_proj"))
+            late_target = name.endswith((".mlp.down", ".mlp.experts.0.down"))
             target = (
                 late_target if args.mode == "kill-hessian" else ".self_attn." in name
             )
@@ -290,6 +295,31 @@ def main():
         GPTQ.add_batch = accumulate
         GPTQ.finalize_hessian = finalized
 
+    if args.trace_process:
+        from gptqmodel.looper.gptq_processor import GPTQProcessor
+
+        process = GPTQProcessor.process
+
+        def traced(processor, module, *positional, **keywords):
+            print(f"PROCESS {module.full_name}", flush=True)
+            return process(processor, module, *positional, **keywords)
+
+        GPTQProcessor.process = traced
+
+    if args.mode == "kill-results":
+        save_result = CheckpointExtension.save_result
+        saved = []
+
+        def save_then_kill(extension, key, state):
+            save_result(extension, key, state)
+            if state["stat"]["layer"] == 1 and ".experts." in state["stat"]["module"]:
+                saved.append(state["stat"]["module"])
+                print(f"RESULT_SAVED model.layers.1.{saved[-1]}", flush=True)
+                if len(saved) == 3:
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+        CheckpointExtension.save_result = save_then_kill
+
     original = CheckpointExtension.on_boundary
 
     def boundary(extension, event):
@@ -317,13 +347,19 @@ def main():
     CheckpointExtension.on_boundary = boundary
     try:
         model.quantize(
-            calibration,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
             backend=backend,
-            calibration_data_min_length=1,
             checkpoint=None
             if args.mode == "baseline"
-            else CheckpointConfig(args.checkpoint),
+            else CheckpointConfig(
+                args.checkpoint,
+                interval=args.interval,
+                module_results=args.module_results,
+            ),
         )
     except CheckpointStopped:
         return 75

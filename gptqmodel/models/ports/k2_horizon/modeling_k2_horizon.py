@@ -1,0 +1,942 @@
+# coding=utf-8
+# Copyright 2025 The Qwen team, Alibaba Group and the HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import math
+from typing import Callable, Optional, Union
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
+from gptqmodel_torch.attention import sliced_mask_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
+
+from ..model_entry import TypedModelBase
+from ..rotary import RotaryEmbedding
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    Cache,
+    DynamicCache,
+    FlashAttentionKwargs,
+    GenerationMixin,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    OutputRecorder,
+    TransformersKwargs,
+    Unpack,
+    can_return_tuple,
+    capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+    slice_logits_to_keep,
+)
+from .configuration_k2_horizon import K2HorizonConfig
+
+
+def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
+    """Applies Rotary Position Embedding to the query and key tensors.
+
+    Args:
+        q (`torch.Tensor`): The query tensor.
+        k (`torch.Tensor`): The key tensor.
+        cos (`torch.Tensor`): The cosine part of the rotary embedding.
+        sin (`torch.Tensor`): The sine part of the rotary embedding.
+        position_ids (`torch.Tensor`, *optional*):
+            Deprecated and unused.
+        unsqueeze_dim (`int`, *optional*, defaults to 1):
+            The 'unsqueeze_dim' argument specifies the dimension along which to unsqueeze cos[position_ids] and
+            sin[position_ids] so that they can be properly broadcasted to the dimensions of q and k. For example, note
+            that cos[position_ids] and sin[position_ids] have the shape [batch_size, seq_len, head_dim]. Then, if q and
+            k have the shape [batch_size, heads, seq_len, head_dim], then setting unsqueeze_dim=1 makes
+            cos[position_ids] and sin[position_ids] broadcastable to the shapes of q and k. Similarly, if q and k have
+            the shape [batch_size, seq_len, heads, head_dim], then set unsqueeze_dim=2.
+    Returns:
+        `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
+    """
+    cos = cos.unsqueeze(unsqueeze_dim)
+    sin = sin.unsqueeze(unsqueeze_dim)
+    q_embed = (q * cos) + (rotate_half(q) * sin)
+    k_embed = (k * cos) + (rotate_half(k) * sin)
+    return q_embed, k_embed
+
+
+def split_to_interleaved(x):
+    # Split halves:  x0 x1 x2 x3 ... y0 y1 y2 y3 ...
+    # Interleaved:   x0 y0 x1 y1 x2 y2 x3 y3 ...
+    return x.reshape(*x.shape[:-1], 2, -1).transpose(-1, -2).reshape(*x.shape[:-1], -1)
+
+
+def interleaved_to_split(x):
+    # Interleaved:   x0 y0 x1 y1 x2 y2 x3 y3 ...
+    # Split halves:  x0 x1 x2 x3 ... y0 y1 y2 y3 ...
+    return x.reshape(*x.shape[:-1], -1, 2).transpose(-1, -2).reshape(*x.shape[:-1], -1)
+
+
+def calc_router_weights(
+    router_logits: torch.Tensor,
+    router_bias: Optional[torch.Tensor],
+    score_func: str,
+    top_k: int,
+    scaling_factor: Optional[float],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return native-XLLM-compatible routing weights and selected experts.
+
+    XLLM applies router bias only to the values used for top-k selection. The
+    selected routes are still weighted by the original router probabilities,
+    then optionally normalized and scaled.
+    """
+    if score_func == "softmax":
+        routing_scores = F.softmax(router_logits, dim=-1, dtype=torch.float32)
+    elif score_func == "sigmoid":
+        routing_scores = torch.sigmoid(router_logits.to(torch.float32))
+    else:
+        raise ValueError(f"Unsupported router score function: {score_func}")
+
+    selection_scores = routing_scores
+    if router_bias is not None:
+        selection_scores = selection_scores + router_bias.to(selection_scores)
+
+    selected_indices = torch.topk(selection_scores, top_k, dim=-1).indices
+    routing_weights = torch.gather(routing_scores, dim=-1, index=selected_indices)
+    if top_k > 1:
+        routing_weights = routing_weights / routing_weights.sum(dim=-1, keepdim=True)
+    if scaling_factor is not None:
+        routing_weights = routing_weights * scaling_factor
+    return routing_weights, selected_indices
+
+
+def combine_routed_experts(
+    hidden_states: torch.Tensor,
+    routing_weights: torch.Tensor,
+    selected_indices: torch.Tensor,
+    experts: nn.ModuleList,
+    activation: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+) -> torch.Tensor:
+    num_tokens, hidden_dim = hidden_states.shape
+    final_hidden_states = torch.zeros(
+        (num_tokens, experts[0].out_features),
+        dtype=hidden_states.dtype,
+        device=hidden_states.device,
+    )
+    expert_mask = torch.nn.functional.one_hot(
+        selected_indices, num_classes=len(experts)
+    ).permute(2, 1, 0)
+
+    for expert_idx in torch.nonzero(expert_mask.sum(dim=(-1, -2)), as_tuple=False).flatten():
+        topk_positions, token_positions = torch.where(expert_mask[int(expert_idx)])
+        expert_states = experts[int(expert_idx)](hidden_states[token_positions])
+        if activation is not None:
+            expert_states = activation(expert_states)
+        expert_states = expert_states * routing_weights[token_positions, topk_positions, None].to(expert_states.dtype)
+        final_hidden_states.index_add_(0, token_positions, expert_states.to(hidden_states.dtype))
+
+    return final_hidden_states
+
+
+class K2HorizonAttention(nn.Module):
+    """Multi-headed attention from 'Attention Is All You Need' paper"""
+
+    def __init__(self, config: K2HorizonConfig, layer_idx: int):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.head_dim = config.head_dim
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.scaling = self.head_dim ** -0.5
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+
+        self.rope_head_dim = self.head_dim if config.rope_head_dim is None else config.rope_head_dim
+
+        self.q = nn.Linear(
+            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
+        )
+        self.k = nn.Linear(
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+        )
+        self.v = nn.Linear(
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+        )
+        self.out = nn.Linear(
+            config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
+        )
+
+        self.gate_func = config.attention_gate_func
+        if self.gate_func is not None:
+            self.gate = nn.Linear(
+                config.hidden_size,
+                config.attention_heads * self.head_dim,
+                bias=False)
+
+        if config.query_key_norm:
+            self.q_norm = K2HorizonRMSNorm(
+                hidden_size=config.attention_heads * self.head_dim,
+                n_groups=config.attention_heads,
+                eps=config.rms_norm_eps)
+            self.k_norm = K2HorizonRMSNorm(
+                hidden_size=config.key_value_heads * self.head_dim,
+                n_groups=config.key_value_heads,
+                eps=config.rms_norm_eps)
+
+        self.sliding_window = config.sliding_window
+
+    def forward(
+            self,
+            hidden_states: torch.Tensor,
+            position_embeddings: tuple[torch.Tensor, torch.Tensor],
+            attention_mask: Optional[torch.Tensor],
+            past_key_values: Optional[Cache] = None,
+            **kwargs: Unpack[FlashAttentionKwargs],
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+        input_shape = hidden_states.shape[:-1]
+        hidden_shape = (*input_shape, -1, self.head_dim)
+
+        if self.config.query_key_norm:
+            query_states = self.q_norm(self.q(hidden_states)).view(hidden_shape).transpose(1, 2)
+            key_states = self.k_norm(self.k(hidden_states)).view(hidden_shape).transpose(1, 2)
+        else:
+            query_states = self.q(hidden_states).view(hidden_shape).transpose(1, 2)
+            key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2)
+
+        value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2)
+
+        cos, sin = position_embeddings
+        if self.rope_head_dim == self.head_dim:
+            query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+        else:
+            query_states, query_states_ = torch.split(
+                split_to_interleaved(query_states),
+                split_size_or_sections=[self.rope_head_dim, self.head_dim - self.rope_head_dim],
+                dim=-1)
+
+            key_states, key_states_ = torch.split(
+                split_to_interleaved(key_states),
+                split_size_or_sections=[self.rope_head_dim, self.head_dim - self.rope_head_dim],
+                dim=-1)
+
+            query_states, key_states = apply_rotary_pos_emb(
+                interleaved_to_split(query_states),
+                interleaved_to_split(key_states),
+                cos,
+                sin)
+
+            query_states = interleaved_to_split(torch.cat(
+                [split_to_interleaved(query_states), query_states_], dim=-1))
+            key_states = interleaved_to_split(torch.cat(
+                [split_to_interleaved(key_states), key_states_], dim=-1))
+
+        if past_key_values is not None:
+            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+
+        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attention_forward
+        )
+
+        attn_output, attn_weights = attention_interface(
+            self,
+            query_states,
+            key_states,
+            value_states,
+            attention_mask,
+            dropout=0.0 if not self.training else self.attention_dropout,
+            scaling=self.scaling,
+            sliding_window=self.sliding_window,  # diff with Llama
+            **kwargs,
+        )
+
+        if self.gate_func is not None:
+            gate = self.gate(hidden_states).view(
+                input_shape + (-1, self.head_dim))
+            if self.gate_func == 'silu':
+                gate = F.silu(gate)
+            else:
+                assert self.gate_func == 'softplus'
+                gate = F.softplus(gate, beta=math.log(2))
+
+            attn_output = attn_output * gate
+
+        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
+        attn_output = self.out(attn_output)
+        return attn_output, attn_weights
+
+
+def apply_rotary_pos_emb_xllm(q, k, freqs_cis):
+    if q.shape[-1] % 2 != 0 or k.shape[-1] % 2 != 0:
+        raise ValueError(f"RoPE dimensions must be even, got q={q.shape[-1]} and k={k.shape[-1]}")
+    q_ = torch.view_as_complex(q.float().reshape(*q.shape[:-1], -1, 2))
+    k_ = torch.view_as_complex(k.float().reshape(*k.shape[:-1], -1, 2))
+    if freqs_cis.ndim == 2:
+        freqs_cis = freqs_cis.unsqueeze(1)
+    elif freqs_cis.ndim == 3:
+        freqs_cis = freqs_cis.unsqueeze(2)
+    else:
+        raise ValueError(f"Unsupported freqs_cis shape: {tuple(freqs_cis.shape)}")
+    if freqs_cis.shape[-1] != q_.shape[-1] or freqs_cis.shape[-1] != k_.shape[-1]:
+        raise ValueError(
+            "RoPE frequency dimension mismatch: "
+            f"q_rope_dim={q.shape[-1]}, k_rope_dim={k.shape[-1]}, "
+            f"q_complex_dim={q_.shape[-1]}, k_complex_dim={k_.shape[-1]}, "
+            f"freqs_complex_dim={freqs_cis.shape[-1]}, freqs_shape={tuple(freqs_cis.shape)}"
+        )
+    q_embed = torch.view_as_real(q_ * freqs_cis).flatten(-2).to(q.dtype)
+    k_embed = torch.view_as_real(k_ * freqs_cis).flatten(-2).to(k.dtype)
+    return q_embed, k_embed
+
+
+class K2HorizonMoVAAttention(nn.Module):
+    """MoVA attention with routed value experts and optional post-attention gate."""
+
+    def __init__(self, config: K2HorizonConfig, layer_idx: int):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.head_dim = config.head_dim
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.scaling = self.head_dim**-0.5
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+
+        self.num_experts_per_tok = config.mova_num_experts_per_tok
+        self.router_score_func = config.router_score_func
+        self.router_scaling_factor = config.router_scaling_factor
+        self.gate_func = config.attention_gate_func
+
+        self.rope_head_dim = self.head_dim if config.rope_head_dim is None else config.rope_head_dim
+
+        self.q = nn.Linear(
+            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
+        )
+        self.k = nn.Linear(
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+        )
+        self.out = nn.Linear(
+            config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
+        )
+        self.v_router = nn.Linear(
+            config.hidden_size,
+            config.mova_num_experts,
+            bias=config.moe_gate_bias)
+        self.v_experts = nn.ModuleList([
+            nn.Linear(
+                config.hidden_size,
+                config.key_value_heads * self.head_dim,
+                bias=False
+            ) for _ in range(config.mova_num_experts)
+        ])
+
+        if self.gate_func is not None:
+            self.gate = nn.Linear(
+                config.hidden_size,
+                config.attention_heads * self.head_dim,
+                bias=False)
+
+        if config.query_key_norm:
+            self.q_norm = K2HorizonRMSNorm(
+                hidden_size=config.attention_heads * self.head_dim,
+                n_groups=config.attention_heads,
+                eps=config.rms_norm_eps,
+            )
+            self.k_norm = K2HorizonRMSNorm(
+                hidden_size=config.key_value_heads * self.head_dim,
+                n_groups=config.key_value_heads,
+                eps=config.rms_norm_eps,
+            )
+
+        self.sliding_window = config.sliding_window
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        position_embeddings: torch.Tensor,
+        attention_mask: Optional[torch.Tensor],
+        past_key_values: Optional[Cache] = None,
+        **kwargs: Unpack[FlashAttentionKwargs],
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+        input_shape = hidden_states.shape[:-1]
+        hidden_shape = (*input_shape, -1, self.head_dim)
+        flat_hidden_states = hidden_states.reshape(-1, hidden_states.shape[-1])
+
+        # Match native MOVAttention router semantics exactly: compute logits with
+        # the weight-only linear and apply router bias only to selection scores.
+        router_logits = F.linear(flat_hidden_states, self.v_router.weight)
+        routing_weights, selected_values = calc_router_weights(
+            router_logits=router_logits,
+            router_bias=self.v_router.bias,
+            score_func=self.router_score_func,
+            top_k=self.num_experts_per_tok,
+            scaling_factor=self.router_scaling_factor,
+        )
+
+        mixed_value_states = combine_routed_experts(
+            hidden_states=flat_hidden_states,
+            routing_weights=routing_weights,
+            selected_indices=selected_values,
+            experts=self.v_experts,
+            activation=F.silu)
+
+        value_states = mixed_value_states.view(hidden_shape).transpose(1, 2)
+
+        if self.config.query_key_norm:
+            query_states = self.q_norm(self.q(hidden_states)).view(hidden_shape).transpose(1, 2)
+            key_states = self.k_norm(self.k(hidden_states)).view(hidden_shape).transpose(1, 2)
+        else:
+            query_states = self.q(hidden_states).view(hidden_shape).transpose(1, 2)
+            key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2)
+
+        cos, sin = position_embeddings
+        if self.rope_head_dim == self.head_dim:
+            query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+        else:
+            query_states, query_states_ = torch.split(
+                split_to_interleaved(query_states),
+                split_size_or_sections=[self.rope_head_dim, self.head_dim - self.rope_head_dim],
+                dim=-1)
+
+            key_states, key_states_ = torch.split(
+                split_to_interleaved(key_states),
+                split_size_or_sections=[self.rope_head_dim, self.head_dim - self.rope_head_dim],
+                dim=-1)
+
+            query_states, key_states = apply_rotary_pos_emb(
+                interleaved_to_split(query_states),
+                interleaved_to_split(key_states),
+                cos,
+                sin)
+
+            query_states = interleaved_to_split(torch.cat(
+                [split_to_interleaved(query_states), query_states_], dim=-1))
+            key_states = interleaved_to_split(torch.cat(
+                [split_to_interleaved(key_states), key_states_], dim=-1))
+
+        if past_key_values is not None:
+            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+
+        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attention_forward
+        )
+
+        attn_output, attn_weights = attention_interface(
+            self,
+            query_states,
+            key_states,
+            value_states,
+            attention_mask,
+            dropout=0.0 if not self.training else self.attention_dropout,
+            scaling=self.scaling,
+            sliding_window=self.sliding_window,
+            **kwargs,
+        )
+
+        if self.gate_func is not None:
+            gate = self.gate(hidden_states).view(input_shape + (-1, self.head_dim))
+            if self.gate_func == 'silu':
+                gate = F.silu(gate)
+            else:
+                assert self.gate_func == 'softplus'
+                gate = F.softplus(gate, beta=math.log(2))
+
+            attn_output = attn_output * gate
+
+        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
+        attn_output = self.out(attn_output)
+        return attn_output, attn_weights
+
+
+class K2HorizonMLP(nn.Module):
+    def __init__(self, config, intermediate_size=None):
+        super().__init__()
+        self.config = config
+        self.hidden_size = config.hidden_size
+        self.intermediate_size = intermediate_size if intermediate_size is not None else config.intermediate_size
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.act_fn = ACT2FN[config.hidden_act]
+
+    def forward(self, x):
+        down = self.down(self.act_fn(self.gate(x)) * self.up(x))
+        return down
+
+
+class K2HorizonSparseMoeBlock(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.num_experts = config.experts
+        self.top_k = config.experts_per_token
+        self.norm_topk_prob = config.norm_topk_prob
+        self.num_shared_experts = config.shared_experts
+        self.router_score_func = config.router_score_func
+        self.router_scaling_factor = config.router_scaling_factor
+
+        # gating
+        self.router = nn.Linear(config.hidden_size, config.experts, bias=config.moe_gate_bias)
+        self.experts = nn.ModuleList(
+            [K2HorizonMLP(config, intermediate_size=config.moe_intermediate_size) for _ in range(self.num_experts)]
+        )
+
+        if config.shared_experts > 0:
+            self.shared_experts = K2HorizonMLP(
+                config=config,
+                intermediate_size=config.moe_intermediate_size * config.shared_experts)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """ """
+        residuals = hidden_states
+
+        batch_size, sequence_length, hidden_dim = hidden_states.shape
+        hidden_states = hidden_states.view(-1, hidden_dim)
+        # router_logits: (batch * sequence_length, n_experts)
+        # router_logits = self.router(hidden_states)
+        router_logits = F.linear(hidden_states, self.router.weight)
+
+        if self.router_score_func == "softmax":
+            routing_weights = F.softmax(router_logits, dim=1, dtype=torch.float)
+        else:
+            assert self.router_score_func == "sigmoid"
+            routing_weights = F.sigmoid(router_logits.to(torch.float32))
+
+        routing_weights_for_choice = routing_weights
+        if self.router.bias is not None:
+            routing_weights_for_choice = routing_weights + self.router.bias.to(routing_weights.dtype)
+
+        _, selected_experts = torch.topk(routing_weights_for_choice, self.top_k, dim=-1)
+        routing_weights = torch.gather(routing_weights, dim=-1, index=selected_experts)
+
+        if self.norm_topk_prob:  # only diff with mixtral sparse moe block!
+            routing_weights /= routing_weights.sum(dim=-1, keepdim=True)
+        routing_weights = routing_weights * self.router_scaling_factor
+        # we cast back to the input dtype
+        routing_weights = routing_weights.to(hidden_states.dtype)
+
+        final_hidden_states = torch.zeros(
+            (batch_size * sequence_length, hidden_dim), dtype=hidden_states.dtype, device=hidden_states.device
+        )
+
+        # One hot encode the selected experts to create an expert mask
+        # this will be used to easily index which expert is going to be sollicitated
+        expert_mask = torch.nn.functional.one_hot(selected_experts, num_classes=self.num_experts).permute(2, 1, 0)
+
+        # Loop over all available experts in the model and perform the computation on each expert
+        expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero()
+        for expert_idx in expert_hit:
+            expert_layer = self.experts[expert_idx]
+            idx, top_x = torch.where(expert_mask[expert_idx].squeeze(0))
+
+            # Index the correct hidden states and compute the expert hidden state for
+            # the current expert. We need to make sure to multiply the output hidden
+            # states by `routing_weights` on the corresponding tokens (top-1 and top-2)
+            current_state = hidden_states[None, top_x].reshape(-1, hidden_dim)
+            current_hidden_states = expert_layer(current_state) * routing_weights[top_x, idx, None]
+
+            # However `index_add_` only support torch tensors for indexing so we'll use
+            # the `top_x` tensor here.
+            final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
+        final_hidden_states = final_hidden_states.reshape(batch_size, sequence_length, hidden_dim)
+
+        if self.num_shared_experts > 0:
+            final_hidden_states = final_hidden_states + self.shared_experts(residuals)
+
+        return final_hidden_states, router_logits
+
+
+# @use_kernel_forward_from_hub("RMSNorm")
+class K2HorizonRMSNorm(nn.Module):
+    def __init__(self, hidden_size: int, n_groups: int, eps=1e-6):
+        """
+        K2HorizonRMSNorm is equivalent to T5LayerNorm
+        """
+        super().__init__()
+        self.n_groups = n_groups
+        self.hidden_size = hidden_size
+        assert hidden_size % n_groups == 0
+        self.weight = nn.Parameter(torch.ones(hidden_size))
+        self.variance_epsilon = eps
+
+    def forward(self, hidden_states):
+        grouped = hidden_states.float().reshape(*hidden_states.shape[:-1], self.n_groups, -1)
+        normalized = rms_norm(grouped, self.variance_epsilon).flatten(-2)
+        return (self.weight * normalized).to(hidden_states.dtype)
+
+    def extra_repr(self):
+        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+
+
+class K2HorizonDecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config: K2HorizonConfig, layer_idx: int):
+        super().__init__()
+        self.hidden_size = config.hidden_size
+
+        is_sparse_layer = (layer_idx not in config.mlp_only_layers) and (
+                config.experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0)
+
+        if is_sparse_layer and config.mova_num_experts > 0:
+            self.self_attn = K2HorizonMoVAAttention(config=config, layer_idx=layer_idx)
+        else:
+            self.self_attn = K2HorizonAttention(config, layer_idx)
+
+        if is_sparse_layer:
+            self.mlp = K2HorizonSparseMoeBlock(config)
+        else:
+            self.mlp = K2HorizonMLP(config, intermediate_size=config.intermediate_size)
+
+        assert config.hidden_size % config.layernorm_num_groups == 0
+        self.input_layernorm = K2HorizonRMSNorm(
+            hidden_size=config.hidden_size,
+            n_groups=config.layernorm_num_groups,
+            eps=config.rms_norm_eps)
+        self.post_attention_layernorm = K2HorizonRMSNorm(
+            hidden_size=config.hidden_size,
+            n_groups=config.layernorm_num_groups,
+            eps=config.rms_norm_eps)
+
+    def forward(
+            self,
+            hidden_states: torch.Tensor,
+            position_embeddings: tuple[torch.Tensor, torch.Tensor],
+            attention_mask: Optional[torch.Tensor] = None,
+            position_ids: Optional[torch.LongTensor] = None,
+            past_key_values: Optional[Cache] = None,
+            **kwargs: Unpack[FlashAttentionKwargs],
+    ) -> torch.FloatTensor:
+        """
+        Args:
+            hidden_states (`torch.FloatTensor`): input to the layer of shape `(batch, seq_len, embed_dim)`
+            attention_mask (`torch.FloatTensor`, *optional*): attention mask of size
+                `(batch, sequence_length)` where padding elements are indicated by 0.
+            output_attentions (`bool`, *optional*):
+                Whether or not to return the attentions tensors of all attention layers. See `attentions` under
+                returned tensors for more detail.
+            output_router_logits (`bool`, *optional*):
+                Whether or not to return the logits of all the routers. They are useful for computing the router loss,
+                and should not be returned during inference.
+            use_cache (`bool`, *optional*):
+                If set to `True`, `past_key_values` key value states are returned and can be used to speed up decoding
+                (see `past_key_values`).
+            past_key_values (`Cache`, *optional*): cached past key and value projection states
+            position_embeddings (`tuple[torch.FloatTensor, torch.FloatTensor]`, *optional*):
+                Tuple containing the cosine and sine positional embeddings of shape `(batch_size, seq_len, head_dim)`,
+                with `head_dim` being the embedding dimension of each attention head.
+            kwargs (`dict`, *optional*):
+                Arbitrary kwargs to be ignored, used for FSDP and other methods that injects code
+                into the model
+        """
+        residual = hidden_states
+        hidden_states = self.input_layernorm(hidden_states)
+
+        # Self Attention
+        hidden_states, _ = self.self_attn(
+            hidden_states=hidden_states,
+            position_embeddings=position_embeddings,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            **kwargs,
+        )
+
+        hidden_states = residual + hidden_states
+
+        # Fully Connected
+        residual = hidden_states
+        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.mlp(hidden_states)
+        # For the MoE layers, we need to unpack
+        if isinstance(hidden_states, tuple):
+            hidden_states, _ = hidden_states
+        hidden_states = residual + hidden_states
+
+        return hidden_states
+
+
+class K2HorizonRotaryEmbedding(RotaryEmbedding):
+
+    @staticmethod
+    def compute_default_rope_parameters(
+        config: K2HorizonConfig | None = None,
+        device: Optional["torch.device"] = None,
+        seq_len: int | None = None,
+    ) -> tuple["torch.Tensor", float]:
+        """
+        Computes the inverse frequencies according to the original RoPE implementation
+        Args:
+            config ([`ConfigBase`]):
+                The model configuration.
+            device (`torch.device`):
+                The device to use for initialization of the inverse frequencies.
+            seq_len (`int`, *optional*):
+                The current sequence length. Unused for this type of RoPE.
+        Returns:
+            Tuple of (`torch.Tensor`, `float`), containing the inverse frequencies for the RoPE embeddings and the
+            post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
+        """
+        base = config.rope_parameters["rope_theta"]
+        dim = (
+            config.rope_head_dim
+            if config.rope_head_dim is not None
+            else config.head_dim or config.hidden_size // config.attention_heads
+        )
+
+        attention_factor = 1.0  # Unused in this type of RoPE
+
+        # Compute the inverse frequencies
+        inv_freq = 1.0 / (
+            base ** (torch.arange(0, dim, 2, dtype=torch.int64).to(device=device, dtype=torch.float) / dim)
+        )
+        return inv_freq, attention_factor
+
+
+class K2HorizonModelBase(TypedModelBase):
+    config_class = K2HorizonConfig
+    config: K2HorizonConfig
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["K2HorizonDecoderLayer"]
+    _skip_keys_device_placement = ["cache"]
+    _supports_flash_attn = True
+    _supports_sdpa = True
+    _supports_flex_attn = True
+    _can_compile_fullgraph = False  # MoE models don't work with torch.compile (`torch.where(condition)` not supported)
+    _supports_attention_backend = True
+    _can_record_outputs = {
+        "router_logits": OutputRecorder(K2HorizonSparseMoeBlock, index=1),
+        "hidden_states": K2HorizonDecoderLayer,
+        "attentions": [K2HorizonAttention, K2HorizonMoVAAttention],
+    }
+
+    @torch.no_grad()
+    def _init_weights(self, module):
+        if isinstance(module, K2HorizonRotaryEmbedding):
+            module.reset_frequencies()
+        else:
+            super()._init_weights(module)
+
+
+class K2HorizonModel(K2HorizonModelBase):
+    def __init__(self, config: K2HorizonConfig):
+        super().__init__(config)
+        # self.padding_idx = config.pad_token_id
+        self.padding_idx = config.padding_idx
+        self.vocab_size = config.vocab
+
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(
+            [K2HorizonDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
+        )
+
+        assert config.hidden_size % config.layernorm_num_groups == 0
+        self.norm = K2HorizonRMSNorm(
+            hidden_size=config.hidden_size,
+            n_groups=config.layernorm_num_groups,
+            eps=config.rms_norm_eps)
+
+        self.rotary_emb = K2HorizonRotaryEmbedding(config=config)
+        self.gradient_checkpointing = False
+
+        # Initialize weights and apply final processing
+        self.post_init()
+
+    @merge_with_config_defaults
+    @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(
+            self,
+            input_ids: Optional[torch.LongTensor] = None,
+            attention_mask: Optional[torch.Tensor] = None,
+            position_ids: Optional[torch.LongTensor] = None,
+            cache: Optional[Cache] = None,
+            inputs_embeds: Optional[torch.FloatTensor] = None,
+            use_cache: Optional[bool] = None,
+            **kwargs: Unpack[TransformersKwargs],
+    ) -> MoeModelOutputWithPast:
+        if (input_ids is None) ^ (inputs_embeds is not None):
+            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
+
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+
+        if position_ids is None:
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
+            position_ids = torch.arange(
+                past_seen_tokens, past_seen_tokens + inputs_embeds.shape[1], device=inputs_embeds.device
+            ).unsqueeze(0)
+
+        mask_function = create_causal_mask if self.config.sliding_window is None else create_sliding_window_causal_mask
+        causal_mask = mask_function(
+            config=self.config,
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            past_key_values=cache,
+            position_ids=position_ids,
+        )
+
+        hidden_states = inputs_embeds
+
+        # create position embeddings to be shared across the decoder layers
+        position_embeddings = self.rotary_emb(hidden_states, position_ids)
+
+        for layer_idx, decoder_layer in enumerate(self.layers[: self.config.layers_hidden]):
+            hidden_states = decoder_layer(
+                hidden_states,
+                position_embeddings=position_embeddings,
+                attention_mask=causal_mask,
+                position_ids=position_ids,
+                past_key_values=cache,
+                use_cache=use_cache,
+                **kwargs,
+            )
+
+        hidden_states = self.norm(hidden_states)
+
+        return MoeModelOutputWithPast(  # only diff with Mistral is the output type, we need MoE
+            last_hidden_state=hidden_states,
+            past_key_values=cache,
+        )
+
+
+class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    # _tp_plan = {"lm_head": "colwise_rep"}
+    # _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = K2HorizonModel(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.router_aux_loss_coef = config.router_aux_loss_coef
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
+
+        # Initialize weights and apply final processing
+        self.post_init()
+
+    @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(
+            self,
+            input_ids: Optional[torch.LongTensor] = None,
+            attention_mask: Optional[torch.Tensor] = None,
+            position_ids: Optional[torch.LongTensor] = None,
+            cache: Optional[Cache] = None,
+            inputs_embeds: Optional[torch.FloatTensor] = None,
+            labels: Optional[torch.LongTensor] = None,
+            use_cache: Optional[bool] = None,
+            output_router_logits: Optional[bool] = None,
+            logits_to_keep: Union[int, torch.Tensor] = 0,
+            **kwargs: Unpack[TransformersKwargs],
+    ) -> MoeCausalLMOutputWithPast:
+        r"""
+        labels (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
+            Labels for computing the masked language modeling loss. Indices should either be in `[0, ...,
+            config.vocab]` or -100 (see `input_ids` docstring). Tokens with indices set to `-100` are ignored
+            (masked), the loss is only computed for the tokens with labels in `[0, ..., config.vocab]`.
+
+        Example:
+
+        ```python
+        >>> from transformers import AutoTokenizer
+        >>> from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
+
+        >>> model = K2HorizonForCausalLM.from_pretrained("IFM/K2-Horizon-MoVA-36B-A4B")
+        >>> tokenizer = AutoTokenizer.from_pretrained("IFM/K2-Horizon-MoVA-36B-A4B")
+
+        >>> prompt = "Hey, are you conscious? Can you talk to me?"
+        >>> inputs = tokenizer(prompt, return_tensors="pt")
+
+        >>> # Generate
+        >>> generate_ids = model.generate(inputs.input_ids, max_length=30)
+        >>> tokenizer.batch_decode(generate_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
+        "Hey, are you conscious? Can you talk to me?\nI'm not conscious, but I can talk to you."
+        ```"""
+
+        output_router_logits = (
+            output_router_logits if output_router_logits is not None else self.config.output_router_logits
+        )
+
+        # decoder outputs consists of (dec_features, layer_state, dec_hidden, dec_attn)
+        outputs: MoeModelOutputWithPast = self.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=cache,
+            inputs_embeds=inputs_embeds,
+            use_cache=use_cache,
+            output_router_logits=output_router_logits,
+            **kwargs,
+        )
+
+        hidden_states = outputs.last_hidden_state
+        # Only compute necessary logits, and do not upcast them to float if we are not computing the loss
+        logits = self.lm_head(slice_logits_to_keep(hidden_states, logits_to_keep))
+
+        loss = None
+        if labels is not None:
+            loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
+
+        aux_loss = None
+        if output_router_logits:
+            aux_loss = load_balancing_loss_func(
+                outputs.router_logits,
+                self.num_experts,
+                self.num_experts_per_tok,
+                attention_mask,
+            ) if outputs.router_logits else logits.new_zeros(())
+            if labels is not None:
+                loss += self.router_aux_loss_coef * aux_loss.to(loss.device)  # make sure to reside in the same device
+
+        return MoeCausalLMOutputWithPast(
+            loss=loss,
+            aux_loss=aux_loss,
+            logits=logits,
+            past_key_values=outputs.past_key_values,
+            hidden_states=outputs.hidden_states,
+            attentions=outputs.attentions,
+            router_logits=outputs.router_logits,
+        )
+
+
+class K2HorizonForSequenceClassification(GenericForSequenceClassification, K2HorizonModelBase):
+    base_model_class = K2HorizonModel
+
+
+class K2HorizonForTokenClassification(GenericForTokenClassification, K2HorizonModelBase):
+    base_model_class = K2HorizonModel
+
+
+class K2HorizonForQuestionAnswering(GenericForQuestionAnswering, K2HorizonModelBase):
+    base_model_prefix = "transformer"  # For BC, where `transformer` was used instead of `model`
+    base_model_class = K2HorizonModel
+
+
+__all__ = [
+    "K2HorizonForCausalLM",
+    "K2HorizonForQuestionAnswering",
+    "K2HorizonModel",
+    "K2HorizonModelBase",
+    "K2HorizonForSequenceClassification",
+    "K2HorizonForTokenClassification",
+]

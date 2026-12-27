@@ -3,34 +3,39 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import itertools
 from collections.abc import Mapping, Sized
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch
-from PIL import Image
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
 
-from ...utils.calibration import batched_conversations
+from gptqmodel.models.ports.runtime import ProcessorMixin
+
+from ...utils.calibration import _frame_columns, batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
-from ..base import BaseQModel
+from ...utils.model import MODALITY
+from ..base import BaseQModel, outer_replay_key
+from ..local import LocalModelLoader
 from ._vlm_calibration import (
     finalize_conversation_batches,
     pop_conversation_calibration_options,
 )
 
 
+if TYPE_CHECKING:
+    from PIL import Image
+
+
 QWEN_VL_UTILS_INSTALL_HINT = (
     "qwen_vl_utils is required for Qwen3-VL video inputs. "
-    "Install it with `pip install qwen-vl-utils`."
+    "Install it with `pip install 'gptqmodel[video]'`."
 )
 
 
-_DEEPSTACK_VISUAL_MASK = "__gptqmodel_deepstack_visual_pos_masks"
-_DEEPSTACK_VISUAL_EMBEDS = "__gptqmodel_deepstack_visual_embeds"
+_DEEPSTACK_VISUAL_MASK = outer_replay_key("visual_pos_masks")
+_DEEPSTACK_VISUAL_EMBEDS = outer_replay_key("deepstack_visual_embeds")
 
 
 class DeepStackReplayMixin:
@@ -41,64 +46,11 @@ class DeepStackReplayMixin:
     first ``len(deepstack_visual_embeds)`` layers. That happens in the model
     loop, not inside a decoder layer, so isolated layer replay never applies it
     and every later layer is calibrated on activations the real model never
-    produces. Capture the outer-loop tensors at the layer-0 hook and apply the
-    residual to the replayed output in place.
+    produces. The base outer-forward capture caches the outer-loop tensors, and
+    the residual is applied to the replayed output in place.
     """
 
-    def _deepstack_language_model(self):
-        raise NotImplementedError
-
-    def _start_deepstack_input_capture(self) -> None:
-        self._stop_deepstack_input_capture()
-        language_model = self._deepstack_language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            setattr(module, _DEEPSTACK_VISUAL_MASK, kwargs.get("visual_pos_masks"))
-            setattr(module, _DEEPSTACK_VISUAL_EMBEDS, kwargs.get("deepstack_visual_embeds"))
-
-        self._deepstack_input_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_deepstack_input_capture(self) -> None:
-        handle = getattr(self, "_deepstack_input_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_deepstack_input_capture_handle")
-
-        language_model = self._deepstack_language_model()
-        for name in (_DEEPSTACK_VISUAL_MASK, _DEEPSTACK_VISUAL_EMBEDS):
-            if hasattr(language_model, name):
-                delattr(language_model, name)
-
-    def capture_first_layer_input_kwargs(
-        self,
-        args,
-        kwargs,
-        batch_device,
-        layer_input_kwargs,
-    ):
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            batch_device,
-            layer_input_kwargs,
-        )
-        language_model = self._deepstack_language_model()
-        visual_pos_masks = getattr(language_model, _DEEPSTACK_VISUAL_MASK, None)
-        deepstack_visual_embeds = getattr(language_model, _DEEPSTACK_VISUAL_EMBEDS, None)
-        if visual_pos_masks is not None and deepstack_visual_embeds is not None:
-            layer_input_kwargs[_DEEPSTACK_VISUAL_MASK] = nested_move_to(
-                visual_pos_masks,
-                device=batch_device,
-            )
-            layer_input_kwargs[_DEEPSTACK_VISUAL_EMBEDS] = nested_move_to(
-                deepstack_visual_embeds,
-                device=batch_device,
-            )
-        return layer_input_kwargs
+    replay_outer_kwargs = ("visual_pos_masks", "deepstack_visual_embeds")
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         additional_inputs = super().prepare_layer_replay_kwargs(
@@ -122,7 +74,8 @@ class DeepStackReplayMixin:
         del target_device
         visual_pos_masks = layer_input_kwargs.get(_DEEPSTACK_VISUAL_MASK)
         deepstack_visual_embeds = layer_input_kwargs.get(_DEEPSTACK_VISUAL_EMBEDS)
-        layer_index = getattr(getattr(layer, "self_attn", None), "layer_idx", None)
+        attention = getattr(layer, "self_attn", None)
+        layer_index = None if attention is None else attention.layer_idx
         if (
             visual_pos_masks is None
             or deepstack_visual_embeds is None
@@ -135,14 +88,13 @@ class DeepStackReplayMixin:
         if not torch.is_tensor(primary_output):
             return layer_input_kwargs
 
-        language_model = self._deepstack_language_model()
-        deepstack_process = getattr(language_model, "_deepstack_process", None)
+        deepstack_process = getattr(self._outer_replay_module(), "_deepstack_process", None)
         if not callable(deepstack_process):
             return layer_input_kwargs
 
         updated_output = deepstack_process(
             primary_output,
-            visual_pos_masks,
+            visual_pos_masks.to(device=primary_output.device),
             deepstack_visual_embeds[layer_index],
         )
         primary_output.copy_(updated_output)
@@ -159,7 +111,16 @@ def _load_fetch_video():
 
 
 class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
-    loader = AutoModelForImageTextToText
+    lazy_checkpoint_aliases = (
+        (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
+    )
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
 
     # Wrapped Qwen3-VL layouts keep the text decoder under ``language_model``;
     # direct layouts expose the same norm without the outer prefix.
@@ -178,19 +139,22 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
                 "q_norm:!",
                 "k_norm:!",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+
+    multimodal_core_required = ("language_model", "visual")
+    multimodal_core_replaces_base_modules = True
 
     require_load_processor = True
 
@@ -202,86 +166,12 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
     def extract_layers_node(cls):
         return ["model.language_model.layers", "language_model.layers"]
 
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
-
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "visual"):
-                return prefix, core_model
-
-        raise AttributeError(
-            "Unable to resolve a Qwen VL core model with `language_model` and `visual` modules."
+    def calibration_device_module_paths(self):
+        prefix, _ = self._resolve_multimodal_layout(self.model)
+        prefix = f"{prefix}." if prefix else ""
+        return tuple(
+            f"{prefix}{path}" for path in ("language_model.token_embedding", "language_model.rotary_emb", "visual")
         )
-
-    def _core_multimodal_model(self):
-        _, core_model = self._resolve_multimodal_layout(self.model)
-        return core_model
-
-    def _deepstack_language_model(self):
-        return self._core_multimodal_model().language_model
-
-    def _materialize_core_module(self, parent, attr_name: str):
-        module = getattr(parent, attr_name)
-        if (
-            "_turtle_lock" not in self.__dict__
-            and "shell_module_materialize" not in self.__dict__
-        ):
-            setattr(
-                parent, attr_name, move_to(module, device=self.quantize_config.device)
-            )
-            return
-        setattr(
-            parent,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
-        )
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self._core_multimodal_model()
-        self._materialize_core_module(core_model.language_model, "embed_tokens")
-        self._materialize_core_module(core_model.language_model, "rotary_emb")
-        self._materialize_core_module(core_model, "visual")
-        self._start_deepstack_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_deepstack_input_capture()
-        core_model = self._core_multimodal_model()
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=core_model.language_model,
-                module=core_model.language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model.language_model,
-                module=core_model.language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.visual,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        core_model.language_model.embed_tokens = move_to(
-            core_model.language_model.embed_tokens, device=CPU
-        )
-        core_model.language_model.rotary_emb = move_to(
-            core_model.language_model.rotary_emb, device=CPU
-        )
-        core_model.visual = move_to(core_model.visual, device=CPU)
 
     @staticmethod
     def process_vision_info(
@@ -365,12 +255,42 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
             return image_inputs
         return image_inputs, video_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
+    @staticmethod
+    def _processor_image_patch_size(processor: ProcessorMixin) -> Optional[int]:
+        """Return the patch size qwen-vl-utils must use for this processor.
+
+        qwen-vl-utils resizes images and videos to multiples of
+        ``image_patch_size * merge_size`` before the processor sees them. Its
+        default is Qwen2.5-VL's 14, while Qwen3-VL uses 16; a mismatch resizes
+        every frame twice to different grids.
+        """
+        for attribute in ("image_processor", "video_processor"):
+            patch_size = getattr(getattr(processor, attribute, None), "patch_size", None)
+            if isinstance(patch_size, int) and patch_size > 0:
+                return patch_size
+        return None
+
+    @staticmethod
+    def _processor_wants_video_metadata(processor: ProcessorMixin) -> bool:
+        """Whether the processor builds video tokens from frame metadata.
+
+        Qwen3-VL's processor declares ``videos_kwargs = {"return_metadata": True}``
+        and raises without it. Other processors sharing this base (notably
+        Mage-VL) consume raw frame tensors and keep the legacy call contract.
+        """
+        videos_kwargs = getattr(processor, "videos_kwargs", None) or {}
+        return bool(videos_kwargs.get("return_metadata", False))
 
     def load_processor(self) -> ProcessorMixin:
+        processor = self.__dict__.get("processor")
+        if processor is not None:
+            return processor
         try:
-            return AutoProcessor.from_pretrained(self.model_local_path)
+            return self.loader.load_processor(
+                self.model_local_path,
+                config=self.model.config,
+                tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+            )
         except Exception as exc:
             raise RuntimeError(
                 "Unable to load the Qwen3-VL processor for model "
@@ -561,10 +481,15 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
         return prefix, iter(()), True
 
     def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        if isinstance(calibration_dataset, (str, bytes, bytearray, Mapping)):
+        # A DataFrame is not a ``Mapping``: iterating it yields its column
+        # labels, which would be calibrated as text. This definition does not
+        # use the shared columnar splitter, so reject the table explicitly.
+        if isinstance(calibration_dataset, (str, bytes, bytearray, Mapping)) or (
+            _frame_columns(calibration_dataset) is not None
+        ):
             raise ValueError(
                 "Qwen3-VL calibration dataset must be an iterable of samples, "
-                "not a single string or mapping."
+                "not a single string, mapping, or DataFrame."
             )
         if isinstance(calibration_dataset, Sized) and len(calibration_dataset) == 0:
             raise ValueError("Qwen3-VL calibration dataset is empty.")
@@ -603,17 +528,50 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
                     text = processor.apply_chat_template(
                         batch, tokenize=False, add_generation_prompt=True
                     )
-                    vision_inputs = self.process_vision_info(batch)
-                    if isinstance(vision_inputs, tuple):
-                        image_inputs, video_inputs = vision_inputs
+                    vision_kwargs = {}
+                    image_patch_size = self._processor_image_patch_size(processor)
+                    if image_patch_size is not None:
+                        vision_kwargs["image_patch_size"] = image_patch_size
+                    processor_kwargs = {}
+                    if self._processor_wants_video_metadata(processor):
+                        # qwen-vl-utils already sampled the clip and built the
+                        # processor kwargs for it. Ask for both so the
+                        # processor does not sample the frames a second time
+                        # without metadata.
+                        (
+                            image_inputs,
+                            video_inputs,
+                            video_kwargs,
+                        ) = self.process_vision_info(
+                            batch,
+                            return_video_kwargs=True,
+                            return_video_metadata=True,
+                            **vision_kwargs,
+                        )
+                        if video_inputs is not None:
+                            # With return_video_metadata=True each entry is a
+                            # (video, metadata) pair, as in the Qwen3-VL
+                            # reference pipeline. Keep the metadata so
+                            # timestamps are real.
+                            video_inputs, video_metadata = zip(*video_inputs)
+                            video_inputs = list(video_inputs)
+                            processor_kwargs["video_metadata"] = list(video_metadata)
+                            processor_kwargs.update(video_kwargs)
                     else:
-                        image_inputs, video_inputs = vision_inputs, None
+                        vision_inputs = self.process_vision_info(
+                            batch, **vision_kwargs
+                        )
+                        if isinstance(vision_inputs, tuple):
+                            image_inputs, video_inputs = vision_inputs
+                        else:
+                            image_inputs, video_inputs = vision_inputs, None
                     inputs = processor(
                         text=text,
                         images=image_inputs,
                         videos=video_inputs,
                         padding=True,
                         return_tensors="pt",
+                        **processor_kwargs,
                     )
                     self._validate_processor_output(inputs, batch, batch_index)
                     calib_data.append(inputs)

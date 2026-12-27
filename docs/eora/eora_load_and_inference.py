@@ -18,7 +18,6 @@ import os
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 # -- end do not touch
 
 from gptqmodel import BACKEND, GPTQModel  # noqa: E402
@@ -55,7 +54,7 @@ if __name__ == '__main__':
 
 
     model = GPTQModel.load(
-        model_id_or_path=args.quantized_model,
+        src=args.quantized_model,
         backend=BACKEND.TORCH,
         adapter=eora,
     )

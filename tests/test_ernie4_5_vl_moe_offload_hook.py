@@ -25,6 +25,7 @@ from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models import definitions
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR, is_file_backed
 
 
 _HIDDEN = 64  # 64x64 float32 == 16 KiB, above the 4 KiB disk-offload floor
@@ -34,7 +35,7 @@ class _CoreModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.language_model = nn.Module()
-        self.language_model.embed_tokens = nn.Embedding(_HIDDEN, _HIDDEN)
+        self.language_model.token_embedding = nn.Embedding(_HIDDEN, _HIDDEN)
         self.language_model.rotary_emb = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
         self.vision_tower = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
         self.resampler_model = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
@@ -70,7 +71,7 @@ def test_hook_start_materializes_named_modules():
     # used as an attribute name would have raised before this point.
     assert isinstance(core_model.vision_tower, nn.Linear)
     assert isinstance(core_model.resampler_model, nn.Linear)
-    assert isinstance(core_model.language_model.embed_tokens, nn.Embedding)
+    assert isinstance(core_model.language_model.token_embedding, nn.Embedding)
     assert isinstance(core_model.language_model.rotary_emb, nn.Linear)
 
 
@@ -92,7 +93,7 @@ def test_hook_end_without_disk_offload_uses_string_attribute_names(monkeypatch, 
     definition.pre_quantize_generate_hook_end()
 
     assert moved == [
-        core_model.language_model.embed_tokens,
+        core_model.language_model.token_embedding,
         core_model.language_model.rotary_emb,
         vision_tower,
         resampler_model,
@@ -133,20 +134,26 @@ def test_hook_end_with_disk_offload_keeps_modules_registered(tmp_path):
 
     assert core_model.vision_tower is vision_tower
     assert core_model.resampler_model is resampler_model
-    # Disk offload leaves meta placeholders plus restore hooks in place.
-    assert vision_tower.weight.is_meta
-    assert resampler_model.weight.is_meta
-    assert core_model.language_model.embed_tokens.weight.is_meta
-    assert core_model.language_model.rotary_emb.weight.is_meta
-    assert hasattr(vision_tower, "_hf_hook")
-    assert hasattr(resampler_model, "_hf_hook")
+    # Disk offload leaves the same (registered) modules file-backed: real CPU
+    # tensors viewing the offload files, no meta placeholders, no hooks.
+    released = (
+        vision_tower,
+        resampler_model,
+        core_model.language_model.token_embedding,
+        core_model.language_model.rotary_emb,
+    )
+    for module in released:
+        assert is_file_backed(module), module
+        assert not module.weight.is_meta and module.weight.device.type == "cpu"
+        assert not hasattr(module, "_hf_hook")
+        assert str(tmp_path) in getattr(module, FILE_BACKED_ATTR)
 
 
 def test_hook_end_releases_other_modules_after_one_offload_fails(monkeypatch, tmp_path):
     definition = _definition(offload_to_disk=True)
     definition.quantize_config.offload_to_disk_path = str(tmp_path)
     core_model = definition.model.model
-    failing_module = core_model.language_model.embed_tokens
+    failing_module = core_model.language_model.token_embedding
     real_offload = definitions.ernie4_5_vl_moe.offload_to_disk
 
     def failing_first_offload(*, model, module, disk_path):
@@ -160,9 +167,11 @@ def test_hook_end_releases_other_modules_after_one_offload_fails(monkeypatch, tm
         definition.pre_quantize_generate_hook_end()
 
     assert not failing_module.weight.is_meta
-    assert core_model.language_model.rotary_emb.weight.is_meta
-    assert core_model.vision_tower.weight.is_meta
-    assert core_model.resampler_model.weight.is_meta
+    assert not is_file_backed(failing_module)
+    # Every other captured module was still released.
+    assert is_file_backed(core_model.language_model.rotary_emb)
+    assert is_file_backed(core_model.vision_tower)
+    assert is_file_backed(core_model.resampler_model)
 
 
 @pytest.mark.parametrize("offload_to_disk", [True, False])
@@ -178,10 +187,10 @@ def test_hook_end_skips_absent_optional_modules(tmp_path, offload_to_disk):
 
 
 def _tiny_ernie4_5_vl_moe():
-    from transformers.models.ernie4_5_vl_moe.configuration_ernie4_5_vl_moe import (
+    from gptqmodel.models.ports.native.ernie4_5_vl_moe.configuration_ernie4_5_vl_moe import (
         Ernie4_5_VLMoeConfig,
     )
-    from transformers.models.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe import (
+    from gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe import (
         Ernie4_5_VLMoeForConditionalGeneration,
     )
 
@@ -248,14 +257,14 @@ def test_hook_start_uses_shell_materialize_when_lazy_loading():
     """The lazy/turtle path must materialize by name through the shell helper.
 
     `_materialize_module` only takes the plain `move_to` shortcut when the
-    instance has no `_turtle_lock`. A loaded wrapper always has it, so the
+    instance has no `_checkpoint_source_lock`. A loaded wrapper always has it, so the
     hook start has to route through `shell_module_materialize` and register the
     returned module under the same attribute name.
     """
 
     definition = _definition(offload_to_disk=False)
-    # `_turtle_lock` is what selects the shell-materialize branch.
-    definition._turtle_lock = object()
+    # `_checkpoint_source_lock` is what selects the shell-materialize branch.
+    definition._checkpoint_source_lock = object()
 
     calls = []
 
@@ -275,7 +284,7 @@ def test_hook_start_uses_shell_materialize_when_lazy_loading():
     # Registration survived the shell round trip, under the original names.
     assert isinstance(core_model.vision_tower, nn.Linear)
     assert isinstance(core_model.resampler_model, nn.Linear)
-    assert isinstance(core_model.language_model.embed_tokens, nn.Embedding)
+    assert isinstance(core_model.language_model.token_embedding, nn.Embedding)
     assert isinstance(core_model.language_model.rotary_emb, nn.Linear)
 
 
@@ -283,7 +292,7 @@ def test_hook_end_releases_by_name_when_lazy_loading():
     """Cleanup stays a CPU release on the lazy path; it must not re-register."""
 
     definition = _definition(offload_to_disk=False)
-    definition._turtle_lock = object()
+    definition._checkpoint_source_lock = object()
 
     def _fail_shell_materialize(*args, **kwargs):  # pragma: no cover - guard
         raise AssertionError("hook end must not materialize; it releases")
@@ -382,8 +391,12 @@ class _FakeGPTQModel:
     finalize_input_capture_example = BaseQModel.finalize_input_capture_example
     move_input_capture_example = BaseQModel.move_input_capture_example
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
+    prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
     run_input_capture = BaseQModel.run_input_capture
+    _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
     _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
+    get_input_embeddings = BaseQModel.get_input_embeddings
+    get_input_embeddings_name = BaseQModel.get_input_embeddings_name
 
     def __init__(
         self,
@@ -627,41 +640,9 @@ def test_capture_removes_hook_when_hook_start_raises(capture_contexts, tracked_p
     assert len(model.hooked_layer._forward_pre_hooks) == 0
 
 
-def test_capture_runs_cleanup_when_progress_bar_close_raises(capture_contexts, tracked_pre_hook):
-    """A failing progress-bar close must not skip the capture cleanup.
-
-    Closing the bar is cosmetic; releasing the generate-hook state and detaching
-    the pre-hook are not. When the two were sequential statements in the same
-    `finally`, a raising `close()` escaped before either obligation ran, leaving
-    the model mutated and the pre-hook live for the rest of the quantization run.
-    """
-
-    events = []
-    model = _HookedModel()
-    capture = _capture(
-        _FakeGPTQModel(
-            model,
-            hook_start=lambda: events.append("hook_start"),
-            hook_end=lambda: events.append("hook_end"),
-        ),
-        close_error=RuntimeError("progress bar close failed"),
-    )
-
-    with pytest.raises(RuntimeError, match="progress bar close failed"):
-        capture.cache_inputs(
-            layers=[model.hooked_layer],
-            calibration_data=_calibration_data(),
-            use_cache=False,
-        )
-
-    assert events == ["hook_start", "hook_end"]
-    assert tracked_pre_hook["count"] == 1
-    assert len(model.hooked_layer._forward_pre_hooks) == 0
-
-
 @pytest.mark.parametrize("forward_raises", [True, False])
 def test_capture_preserves_original_error_when_progress_bar_close_raises(
-    capture_contexts, forward_raises
+    capture_contexts, tracked_pre_hook, forward_raises
 ):
     """A renderer failure follows the same precedence as a release failure.
 
@@ -705,6 +686,7 @@ def test_capture_preserves_original_error_when_progress_bar_close_raises(
         assert warnings == []
 
     assert events == ["hook_start", "hook_end"]
+    assert tracked_pre_hook["count"] == 1
     assert len(model.hooked_layer._forward_pre_hooks) == 0
 
 
@@ -801,7 +783,7 @@ def test_capture_releases_partial_module_after_hook_start_raises(
         def __init__(self):
             super().__init__()
             self.language_model = nn.Module()
-            self.language_model.embed_tokens = nn.Embedding(_HIDDEN, _HIDDEN)
+            self.language_model.token_embedding = nn.Embedding(_HIDDEN, _HIDDEN)
             self.language_model.rotary_emb = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
             self.vision_tower = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
             self.resampler_model = nn.Linear(_HIDDEN, _HIDDEN, bias=False)

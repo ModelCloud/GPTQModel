@@ -7,10 +7,11 @@ import hashlib
 import ntpath
 import os
 import posixpath
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 from urllib.parse import unquote, urlparse
+
+import pcre
 
 from ..utils.hub import hf_hub_download
 from ..utils.logger import setup_logger
@@ -21,8 +22,8 @@ log = setup_logger()
 if TYPE_CHECKING:
     from .adapter import Adapter
 
-_REVISION_RE = re.compile(r"[0-9a-fA-F]{40}\Z")
-_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
+_REVISION_RE = pcre.compile(r"[0-9a-fA-F]{40}\Z")
+_SHA256_RE = pcre.compile(r"[0-9a-fA-F]{64}\Z")
 
 
 def _as_path_str(path) -> Optional[str]:

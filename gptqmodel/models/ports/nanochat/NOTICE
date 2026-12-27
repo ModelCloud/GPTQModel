@@ -1,0 +1,4 @@
+Independent implementation of Andrej Karpathy's NanoChat model, using the
+published architecture and Hugging Face NanoChat configuration and tensor schema.
+https://github.com/karpathy/nanochat
+https://huggingface.co/docs/transformers/model_doc/nanochat

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 
+from gptqmodel.models.ports.runtime import ModelBase
 from gptqmodel.utils.structure import restore_init_owned_rotary_buffers
 
 
@@ -57,9 +57,9 @@ class _LegacyRemoteModel(nn.Module):
 
 
 class _DefaultInitModel(_LegacyRemoteModel):
-    """Native-style model: transformers' default ``_init_weights`` owns rotary."""
+    """Native-style model: the package default ``_init_weights`` owns rotary."""
 
-    _init_weights = PreTrainedModel._init_weights
+    _init_weights = ModelBase._init_weights
 
 
 def _oracle_inv_freq(dim: int, base: float) -> torch.Tensor:
@@ -86,6 +86,25 @@ def test_restore_rebuilds_legacy_rotary_inv_freq():
     expected = _oracle_inv_freq(16, 10000.0).to(torch.float32)
     assert restored == 3
     assert torch.allclose(model.rotary_emb.inv_freq, expected, rtol=0.0, atol=1e-7)
+
+
+def test_restore_rebuilds_rotary_with_the_nested_decoder_config():
+    class _ConfigRotaryEmbedding(_LegacyRotaryEmbedding):
+        def __init__(self, config):
+            super().__init__(config.dim, base=config.base, max_position_embeddings=32)
+
+    model = nn.Module()
+    model.config = SimpleNamespace(dim=16, base=10000.0)
+    model.decoder = nn.Module()
+    model.decoder.config = SimpleNamespace(dim=16, base=256.0)
+    model.decoder.rotary_emb = _ConfigRotaryEmbedding(model.decoder.config)
+    _corrupt(model.decoder.rotary_emb)
+
+    assert restore_init_owned_rotary_buffers(model) == 3
+    torch.testing.assert_close(
+        model.decoder.rotary_emb.inv_freq,
+        _oracle_inv_freq(16, 256.0).to(torch.float32),
+    )
 
 
 def test_restore_rebuilds_legacy_cos_sin_caches():

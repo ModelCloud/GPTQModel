@@ -77,8 +77,112 @@ def test_import_gptqmodel_skips_optional_backend_modules():
                 # core package helpers, not optional kernel backends.
                 and not name.rsplit(".", 1)[-1].startswith("_")
             ]
-            assert len(kernel_modules) <= 12, (
+            assert not kernel_modules, (
                 f"kernel discovery ran eagerly at import time: {{sorted(kernel_modules)}}"
+            )
+            """
+        )
+    )
+
+
+def test_ftq_linear_exports_resolve_lazily():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            import gptqmodel
+
+            assert "gptqmodel.nn_modules.qlinear.ftq" not in sys.modules
+            assert "FTQLinear" in dir(gptqmodel)
+            assert "FTQGroupedLinear" in dir(gptqmodel)
+
+            from gptqmodel import FTQGroupedLinear, FTQLinear
+
+            assert "gptqmodel.nn_modules.qlinear.ftq" in sys.modules
+            assert FTQLinear.__name__ == "FTQLinear"
+            assert FTQGroupedLinear.__name__ == "FTQGroupedLinear"
+            assert gptqmodel.FTQLinear is FTQLinear
+            assert gptqmodel.FTQGroupedLinear is FTQGroupedLinear
+
+            namespace = {}
+            exec("from gptqmodel import *", namespace)
+            assert namespace["FTQLinear"] is FTQLinear
+            assert namespace["FTQGroupedLinear"] is FTQGroupedLinear
+
+            try:
+                gptqmodel._missing_export_probe
+            except AttributeError:
+                pass
+            else:
+                raise AssertionError("missing package attribute should raise AttributeError")
+            """
+        )
+    )
+
+
+def test_auto_torch_linear_export_is_discoverable_and_lazy():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            from gptqmodel.models import auto
+
+            kernel = "gptqmodel.nn_modules.qlinear.torch"
+            assert kernel not in sys.modules
+            assert "TorchLinear" in dir(auto)
+            assert kernel not in sys.modules
+
+            namespace = {}
+            exec("from gptqmodel.models.auto import *", namespace)
+            from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+
+            assert namespace.get("TorchLinear") is TorchLinear
+            assert auto.TorchLinear is TorchLinear
+            assert namespace["GPTQModel"] is auto.GPTQModel
+            """
+        )
+    )
+
+
+def test_eora_type_hints_resolve_without_loading_torch_linear():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            from typing import get_args, get_type_hints
+
+            from gptqmodel.models.base import BaseQModel
+            from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+            hints = get_type_hints(BaseQModel._eora_generate)
+            key_type, module_type = get_args(hints["quantized_modules"])
+            assert key_type is str
+            assert issubclass(module_type, BaseQuantLinear)
+            assert "gptqmodel.nn_modules.qlinear.torch" not in sys.modules
+            """
+        )
+    )
+
+
+def test_importing_model_helpers_and_fusion_does_not_load_kernels():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            import gptqmodel
+            import gptqmodel.models.base
+            import gptqmodel.models.fusion
+            import gptqmodel.models.loader
+            import gptqmodel.utils.model
+
+            kernel_modules = [
+                name for name in sys.modules
+                if name.startswith("gptqmodel.nn_modules.qlinear.")
+                and name.count(".") == 3
+                and not name.rsplit(".", 1)[-1].startswith("_")
+            ]
+            assert not kernel_modules, (
+                f"importing model helpers loaded kernel modules: {sorted(kernel_modules)}"
             )
             """
         )
@@ -106,6 +210,43 @@ def test_kernel_registry_is_built_lazily_and_cached():
             assert importer.AUTO_BACKEND_KERNEL_MAPPING is auto
             assert importer.BACKEND_TO_METHOD_FORMAT_MAPPING is supports
             assert importer.build_kernel_support_maps.cache_info().currsize == 1
+            """
+        )
+    )
+
+
+def test_awq_backend_selection_under_meta_device():
+    """Transformers selects the AWQ kernel while building the model on meta."""
+
+    _assert_ok(
+        _run(
+            """
+            import sys
+            import torch
+
+            with torch.device("meta"):
+                from gptqmodel.utils.importer import hf_select_quant_linear_v2
+
+                # Cold kernel discovery encountered the FITQ codec even for AWQ.
+                codec = "gptqmodel.quantization.fitq_codec"
+                assert codec not in sys.modules
+                selected = hf_select_quant_linear_v2(
+                    bits=4,
+                    group_size=128,
+                    desc_act=False,
+                    sym=False,
+                    format="gemm",
+                    quant_method="awq",
+                    zero_point=True,
+                    pack=False,
+                    device_map="cpu",
+                    backend="awq_torch",
+                )
+                assert codec in sys.modules
+
+            from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
+            assert selected is AwqTorchLinear, selected
             """
         )
     )

@@ -23,7 +23,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-import gptqmodel_nf12 as nf12
+import gptqmodel_nfx.nf12 as nf12
 
 
 # N, K, M. Router/FP32-gate shapes are BF16 kernel diagnostics only: Lite must

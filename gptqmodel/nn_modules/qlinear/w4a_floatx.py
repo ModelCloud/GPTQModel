@@ -10,9 +10,11 @@ import torch
 
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
+from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import PackableQuantLinear
+from ._compile_support import COMPILE_LEVEL
 
 
 log = setup_logger()
@@ -31,6 +33,12 @@ W4A_ROCM_UNSUPPORTED = (
 
 
 class W4AFP8Linear(PackableQuantLinear):
+    # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
+    # torch.cuda.graph capture succeeds, but `forward` is decorated with
+    # `@torch.compiler.disable`, so dynamo always breaks: EAGER only.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
+
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_W4AFP8]
     SUPPORTS_METHODS = [METHOD.GPTQ]
     # A saved activation policy selects this backend. Ordinary GPTQ loads do not.
@@ -60,12 +68,12 @@ class W4AFP8Linear(PackableQuantLinear):
     # is an expansion of the native INT4 codes and is rebuilt per call.
     _WEIGHT_CACHE_NAMES: Tuple[str, ...] = ()
 
-    def __init__(self, bits: int, group_size: int, sym: bool, desc_act: bool,
+    def __init__(self, bits: int, group_size: int, desc_act: bool, sym: bool,
                  in_features: int, out_features: int, bias: bool = False,
                  pack_dtype: torch.dtype = torch.int32, register_buffers: bool = True,
                  **kwargs):
         super().__init__(
-            bits=bits, group_size=group_size, sym=sym, desc_act=desc_act,
+            bits=bits, group_size=group_size, desc_act=desc_act, sym=sym,
             in_features=in_features, out_features=out_features, bias=bias,
             pack_dtype=pack_dtype, register_buffers=register_buffers,
             backend=kwargs.pop("backend", BACKEND.GPTQ_W4AFP8),
@@ -128,6 +136,9 @@ class W4AFP8Linear(PackableQuantLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        # Unlike BaseQuantLinear.validate, the Triton probe in
+        # cached_validate_once() runs last, and only once a CUDA device passed
+        # the checks below. Kept as-is; changing it is a selection change.
         ok, err = cls._validate(**args)
         if not ok:
             return ok, err
@@ -145,27 +156,9 @@ class W4AFP8Linear(PackableQuantLinear):
             ordinal = torch.cuda.current_device()
         return cls._validate_compute_capability(ordinal)
 
-    def pack(self, linear, scales, zeros, g_idx, **kwargs):
+    def _register_pack_g_idx(self, g_idx: torch.Tensor) -> None:
         self._invalidate_weight_cache()
-        super().pack(linear, scales, zeros, g_idx, **kwargs)
-        # pack() stores logical zero points. Saved GPTQ-v1 conversion is a
-        # separate serialization step, reversed by the loader before post_init.
-        self.qzero_format(2)
-
-    def pack_block(self, linear, scales, zeros, g_idx, *args, **kwargs):
-        self._invalidate_weight_cache()
-        super().pack_block(linear, scales, zeros, g_idx, *args, **kwargs)
-        self.qzero_format(2)
-
-    def pack_gpu(self, linear, scales, zeros, g_idx, *args, **kwargs):
-        self._invalidate_weight_cache()
-        super().pack_gpu(linear, scales, zeros, g_idx, *args, **kwargs)
-        self.qzero_format(2)
-
-    def pack_original(self, linear, scales, zeros, g_idx=None):
-        self._invalidate_weight_cache()
-        super().pack_original(linear, scales, zeros, g_idx)
-        self.qzero_format(2)
+        super()._register_pack_g_idx(g_idx)
 
     def _load_from_state_dict(self, *args, **kwargs):
         self._invalidate_weight_cache()
@@ -435,6 +428,41 @@ class W4AFP8Linear(PackableQuantLinear):
             )
         return self._centered_int4_codes().to(torch.float8_e4m3fn)
 
+    def _fp8_gemm_weight(self, rows: int) -> torch.Tensor:
+        if (
+            0 < rows <= 16 and self.in_features >= 4096 and self.out_features >= 4096
+            and self.qweight.dtype == torch.int32 and cuda_capability(self.qweight.device) == (8, 9)
+        ):
+            return self.qweight
+        return self.fp8_weight_operand()
+
+    def _forward_fp8_operand(self, x) -> torch.Tensor:
+        """Consume the FP8 activation carrier used by both W4A linears."""
+        from .w4a_activation import pack_activation
+        from .w4a_triton import fp8_linear_prepacked
+
+        if x.mode != "w4afp8" or x.shape[-1] != self.in_features:
+            raise ValueError("W4AFP8 requires a matching scale-aware FP8 activation.")
+        needs_rotation = bool(self.online_full_had or self.online_partial_had)
+        if x.rotation_applied and not needs_rotation:
+            raise ValueError("This FP8 operand was rotated for a different Linear contract.")
+        output_shape = x.shape[:-1] + (self.out_features,)
+        if x.codes.shape[0] == 0:
+            from .w4a_triton import _validate_prepacked_fp8_input
+
+            _validate_prepacked_fp8_input(
+                x.codes, x.scales, self.qweight.device, self.in_features, self.scales, self.bias,
+            )
+            return torch.empty((0, self.out_features), device=x.codes.device, dtype=x.model_dtype).reshape(output_shape)
+
+        if needs_rotation and not x.rotation_applied:
+            rotated = self._apply_rotation_to_input(x.decode(torch.float32))
+            x = pack_activation(rotated, "w4afp8", model_dtype=x.model_dtype)
+        result = fp8_linear_prepacked(
+            x.codes, x.scales, self._fp8_gemm_weight(x.codes.shape[0]), self.scales, self.bias, x.model_dtype,
+        )
+        return result.reshape(output_shape)
+
     @torch.compiler.disable
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # The Gluon FP8 GEMM is emitted as a Triton kernel that Inductor
@@ -450,29 +478,22 @@ class W4AFP8Linear(PackableQuantLinear):
             )
         if not self._layout_token_is_observable():
             self._warn_unobservable_layout()
-        from .w4a_activation import W4AActivation, pack_activation
-        from .w4a_triton import fp8_linear, fp8_linear_prepacked
+        from .w4a_activation import W4AActivation
+        from .w4a_triton import fp8_linear
 
         if isinstance(x, W4AActivation):
-            if x.mode != "w4afp8" or x.shape[-1] != self.in_features:
-                raise ValueError("W4AFP8 requires a matching scale-aware FP8 activation.")
-            needs_rotation = bool(self.online_full_had or self.online_partial_had)
-            if x.rotation_applied and not needs_rotation:
-                raise ValueError("This FP8 operand was rotated for a different Linear contract.")
-            if needs_rotation and not x.rotation_applied:
-                rotated = self._apply_rotation_to_input(x.decode(torch.float32))
-                x = pack_activation(rotated, "w4afp8", model_dtype=x.model_dtype)
-            weight = self.fp8_weight_operand()
-            result = fp8_linear_prepacked(
-                x.codes, x.scales, weight, self.scales.contiguous(), self.bias, torch.float32,
-            )
-            result = result.reshape(x.shape[:-1] + (self.out_features,))
-            return result.to(x.model_dtype)
+            return self._forward_fp8_operand(x)
         if getattr(self, "_require_activation_stream", False):
             raise TypeError("This W4AFP8 Linear requires encoded FP8 input with token scales.")
 
+        if x.ndim and self.input_rows(x) == 0:
+            from .w4a_triton import _validate_fp8_linear_input
+
+            _validate_fp8_linear_input(x, self.qweight.device, self.in_features)
+            return x.new_empty(x.shape[:-1] + (self.out_features,))
+
         x = self._apply_rotation_to_input(x)
-        weight = self.fp8_weight_operand()
+        weight = self._fp8_gemm_weight(self.input_rows(x))
         return fp8_linear(x, weight, self.scales.contiguous(), self.bias)
 
 

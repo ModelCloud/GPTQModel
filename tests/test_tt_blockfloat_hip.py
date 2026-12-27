@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -98,6 +99,128 @@ def test_quantize_matches_torch_oracle(bits):
     assert torch.equal(exponents, expected_exponents.to(torch.int8))
 
 
+def _scalar_block_oracle(values, bits):
+    """Independent double-precision expectation for one 16-value block.
+
+    ``math.frexp`` gives the exact binade index, ``round`` performs the
+    round-to-nearest grid snap and the squared error accumulates in Python
+    floats.  Every fp32 input and every power-of-two scale is exact in double,
+    so this is a bit-level expectation, not a re-run of the kernel.
+    """
+
+    import math
+
+    levels = 1 << max(bits - 2, 0)
+    limit = 2.0 - 1.0 / levels
+    offset = 2 * levels - 1
+    smallest = 1.17549435e-38
+    magnitude = max(abs(float(v)) for v in values)
+    base = math.frexp(max(magnitude, smallest))[1] - 1
+
+    def round_with(exp):
+        scale = 2.0 ** exp
+        out = []
+        for value in values:
+            unit = round(float(value) / scale * levels) / levels
+            out.append(min(max(unit, -limit), limit) * scale)
+        return out
+
+    def error(grid):
+        return sum((v - float(x)) ** 2 for v, x in zip(grid, values))
+
+    best = round_with(base)
+    best_error = error(best)
+    best_exp = base
+    for delta in (-1, 1):
+        candidate_exp = base + delta
+        if not -127 <= candidate_exp <= 127:
+            continue
+        candidate = round_with(candidate_exp)
+        candidate_error = error(candidate)
+        if math.isfinite(candidate_error) and candidate_error < best_error:
+            best, best_error, best_exp = candidate, candidate_error, candidate_exp
+    scale = 2.0 ** best_exp
+    codes = [int(round(v / scale * levels)) + offset for v in best]
+    return codes, best_exp
+
+
+def _extreme_blocks():
+    """Blocks whose exponent derivation is the operation under test."""
+
+    fmax = torch.finfo(torch.float32).max
+    blocks = [[fmax] * 16, [-fmax] * 16, [3e38] * 16]
+    # Binades where ``log2``/``log2f`` rounds up while the squared error is still
+    # representable in float32. Above ~2**64 every candidate's error saturates to
+    # inf for float32 inputs, which would hide the exponent defect.
+    for k in (20, 24, 40, 50, 60):
+        boundary = torch.tensor(2.0**k, dtype=torch.float32)
+        below = float(torch.nextafter(boundary, torch.zeros((), dtype=torch.float32)))
+        blocks.append([below] * 16)
+    return blocks
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_quantize_extreme_finite_blocks_follow_the_exact_binade(bits):
+    """Extreme finite blocks must use the exact binade, never an illegal one.
+
+    ``log2``/``log2f`` round to nearest, so a value just below ``2**k`` -- and
+    ``float32.max``, one ulp below ``2**128`` -- was read as binade ``k``.  The
+    ``+1`` candidate then used ``2**128 = inf``, ``0 * inf`` made the block NaN,
+    and that NaN error also blocked the ``-1`` candidate.
+
+    Expected values come from ``_scalar_block_oracle``, which performs its own
+    arithmetic; the device result is asserted on its own before any comparison
+    with a reference path.
+    """
+
+    blocks = _extreme_blocks()
+    weight = torch.tensor(blocks, dtype=torch.float32, device="cuda")
+    codes, exponents = quantize(weight, bits)
+    unpacked = _unpack_codes(codes, bits, tuple(weight.shape)).cpu()
+    exponents = exponents.reshape(weight.shape[0], -1)
+    for row, block in enumerate(blocks):
+        expected_codes, expected_exp = _scalar_block_oracle(block, bits)
+
+        assert int(exponents[row, 0]) == expected_exp, (
+            f"row {row}: kernel exponent {int(exponents[row, 0])} != {expected_exp}"
+        )
+        assert unpacked[row].tolist() == expected_codes, row
+    assert int(exponents.max()) <= 127
+    grid = recompose_blockfloat(unpacked, exponents.cpu(), bits=bits)
+    assert torch.isfinite(grid).all(), "an illegal candidate leaked a NaN"
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("exponent", [-80, -40, 0, 40, 80])
+def test_quantize_exponent_matches_the_float64_oracle_across_scales(bits, exponent):
+    """The exponent search is scale invariant on the device too.
+
+    The raw squared error of a block near ``2**80`` overflows to ``inf`` and of
+    a block near ``2**-80`` underflows to ``0``, which used to pin the base
+    exponent instead of comparing the two neighbours. The expected exponent comes
+    from an independent float64 enumeration, not from the Torch quantiser, so a
+    defect present in both implementations still fails here.
+    """
+
+    from tests.test_blockfloat_exponent_search_scaling import oracle_block
+
+    gen = torch.Generator(device="cuda").manual_seed(9000 + bits + exponent)
+    weight = torch.randn(32, 128, device="cuda", generator=gen).abs().clamp_min(0.5)
+    weight = (weight * torch.exp2(weight.new_tensor(float(exponent)))).contiguous()
+
+    codes, exponents = quantize(weight, bits)
+    unpacked = _unpack_codes(codes, bits, tuple(weight.shape)).to(torch.int64)
+
+    offset = 2 * (1 << (bits - 2)) - 1
+    for row in range(weight.shape[0]):
+        for block in range(weight.shape[1] // 16):
+            expected_exponent, expected_codes, tied, _ = oracle_block(
+                weight[row, block * 16:(block + 1) * 16], bits
+            )
+            assert int(exponents[row, block]) == expected_exponent
+            got_codes = (unpacked[row, block * 16:(block + 1) * 16] - offset).cpu()
+            assert torch.equal(got_codes[~tied], expected_codes[~tied])
+
+
 @pytest.mark.parametrize("bits", [4, 8])
 def test_decompose_roundtrips_exactly(bits):
     gen = torch.Generator(device="cuda").manual_seed(7)
@@ -135,6 +258,68 @@ def test_linear_matches_float32_gemm(bits, m, dtype):
     # Compare against the reference rounded to the activation dtype so the
     # mandatory output rounding is not charged to the kernel's arithmetic.
     rounded = expected.to(dtype).float()
+    norm_l1 = float((got.float() - rounded).abs().sum() / rounded.abs().sum().clamp_min(1e-6))
+    assert norm_l1 < ATOL, f"norm_l1={norm_l1}"
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+# One row count per WMMA M block so the K tile width (256, 256, 128, 64) and
+# the N tile width (64, 64, 64, 128) all see a partial last tile.  The shared
+# memory rows are chunk-swizzled, so both the partial-K scalar store and the
+# out-of-range row zero-fill must follow the same permutation as the fragment
+# loads.
+@pytest.mark.parametrize("m", [16, 32, 64, 128])
+def test_linear_wmma_partial_tiles_match_oracle(bits, m):
+    rows, cols = 200, 272  # neither a multiple of the 64/128 tile widths
+    codes = _random_codes(rows, cols, bits, seed=bits + m)
+    exponents = _random_exponents(rows, cols, seed=bits + m)
+    weight = recompose_blockfloat(_unpack_codes(codes, bits, (rows, cols)), exponents, bits=bits)
+
+    gen = torch.Generator(device="cuda").manual_seed(41)
+    x = torch.randn(m, cols, device="cuda", generator=gen).to(torch.bfloat16)
+    bias = torch.randn(rows, device="cuda", generator=gen)
+
+    got = linear(x, codes, exponents, bits, bias)
+    expected = x.float() @ weight.float().T + bias
+
+    assert got.shape == (m, rows)
+    assert got.dtype == torch.bfloat16
+    rounded = expected.to(torch.bfloat16).float()
+    norm_l1 = float((got.float() - rounded).abs().sum() / rounded.abs().sum().clamp_min(1e-6))
+    assert norm_l1 < ATOL, f"norm_l1={norm_l1}"
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_prefill_gemm_fp16_and_fp32_layout(bits, dtype):
+    """The fp32/fp16 prefill kernel (m >= 16) stages both tiles in shared memory.
+
+    Keep the exponents small enough that the 128-wide dot product stays inside
+    float16's finite range, so the fp16 instantiation can be compared directly
+    against the fp32 oracle.
+    """
+    rows, cols, m = 128, 128, 64
+    codes = _random_codes(rows, cols, bits, seed=bits + m)
+    exponents = torch.randint(
+        -8,
+        8,
+        (rows, cols // 16),
+        dtype=torch.int8,
+        device="cuda",
+        generator=torch.Generator(device="cuda").manual_seed(bits + m + 1),
+    )
+    weight = recompose_blockfloat(_unpack_codes(codes, bits, (rows, cols)), exponents, bits=bits)
+
+    gen = torch.Generator(device="cuda").manual_seed(37)
+    x = torch.randn(m, cols, device="cuda", generator=gen).to(dtype)
+    bias = torch.randn(rows, device="cuda", generator=gen).to(dtype)
+
+    got = linear(x, codes, exponents, bits, bias)
+    expected = x.float() @ weight.float().T + bias.float()
+    rounded = expected.to(dtype).float()
+
+    assert got.dtype == dtype
+    assert torch.isfinite(got).all()
     norm_l1 = float((got.float() - rounded).abs().sum() / rounded.abs().sum().clamp_min(1e-6))
     assert norm_l1 < ATOL, f"norm_l1={norm_l1}"
 
@@ -354,6 +539,11 @@ def test_concurrent_first_use_of_the_wmma_dispatch_cache(attempt):
     produces. It runs under ``PYTHON_GIL=0`` because a GIL-enabled interpreter
     would serialize the burst and prove nothing.
     """
+
+    # A GIL-enabled build aborts at startup under PYTHON_GIL=0 ("Disabling the
+    # GIL is not supported by this build") before the script can report it.
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("this interpreter cannot disable the GIL")
 
     repo_root = Path(__file__).resolve().parents[1]
     env = dict(os.environ)

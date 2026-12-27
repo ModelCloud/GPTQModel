@@ -27,3 +27,8 @@ jobs:
       - name: Ruff Check
         run: |
           format/check.sh
+
+      - name: Check runtime imports
+        run: |
+          python -m pip install pytest packaging
+          python -m pytest --noconftest -q tests/test_transformers_dependency_inventory.py::test_runtime_does_not_import_transformers

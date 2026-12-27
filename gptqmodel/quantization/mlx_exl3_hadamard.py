@@ -17,10 +17,11 @@ def _exl3_hadamard_kernel(columns: int, axis: int):
     return mx.fast.metal_kernel(
         name="gptqmodel_exl3_hadamard_128",
         input_names=["input"],
-        output_names=["output"],
+        output_names=["output", "nonfinite"],
         source="""
             threadgroup float current[128];
             threadgroup float next_values[128];
+            threadgroup int warp_nonfinite[4];
 
             uint lane = thread_position_in_threadgroup.x;
             uint vector = threadgroup_position_in_grid.x;
@@ -36,6 +37,7 @@ def _exl3_hadamard_kernel(columns: int, axis: int):
             }
 
             float value = input[element];
+            int lane_nonfinite = simd_any(!metal::isfinite(value)) ? 1 : 0;
 
             for (uint stride = 1; stride < 32; stride <<= 1) {
                 float other = simd_shuffle_xor(value, stride);
@@ -45,21 +47,26 @@ def _exl3_hadamard_kernel(columns: int, axis: int):
             }
 
             current[lane] = value;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            for (uint stride = 32; stride < 128; stride <<= 1) {
-                uint partner = lane ^ stride;
-                float own = current[lane];
-                float other = current[partner];
-                next_values[lane] = (lane & stride) == 0
-                    ? own + other
-                    : other - own;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                current[lane] = next_values[lane];
-                threadgroup_barrier(mem_flags::mem_threadgroup);
+            if ((lane & 31u) == 0u) {
+                warp_nonfinite[lane >> 5] = lane_nonfinite;
             }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float partner32 = current[lane ^ 32u];
+            value = (lane & 32u) == 0
+                ? value + partner32
+                : partner32 - value;
+            next_values[lane] = value;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float partner64 = next_values[lane ^ 64u];
+            value = (lane & 64u) == 0
+                ? value + partner64
+                : partner64 - value;
 
-            output[element] = current[lane] * 0.08838834764831845f;
+            output[element] = value * 0.08838834764831845f;
+            if (lane == 0u) {
+                nonfinite[vector] = warp_nonfinite[0] | warp_nonfinite[1]
+                    | warp_nonfinite[2] | warp_nonfinite[3];
+            }
         """,
     )
 
@@ -84,17 +91,12 @@ def exl3_hadamard_128_mlx(matrix, *, axis: int):
     if matrix.shape[axis] % _EXL3_HADAMARD_SIZE:
         raise ValueError("the transformed dimension must be divisible by 128")
 
-    finite = mx.all(mx.isfinite(matrix))
-    mx.eval(finite)
-    if not bool(finite.item()):
-        raise ValueError("matrix must contain only finite values")
-
     rows, columns = matrix.shape
     column_blocks = max(1, columns // _EXL3_HADAMARD_SIZE)
     vector_count = (
         rows * column_blocks if axis == 1 else (rows // _EXL3_HADAMARD_SIZE) * columns
     )
-    output = _exl3_hadamard_kernel(columns, axis)(
+    output, nonfinite = _exl3_hadamard_kernel(columns, axis)(
         inputs=[mx.contiguous(matrix)],
         template=[
             ("AXIS", axis),
@@ -103,10 +105,14 @@ def exl3_hadamard_128_mlx(matrix, *, axis: int):
         ],
         grid=(vector_count * _EXL3_HADAMARD_SIZE, 1, 1),
         threadgroup=(_EXL3_HADAMARD_SIZE, 1, 1),
-        output_shapes=[matrix.shape],
-        output_dtypes=[mx.float32],
-    )[0]
-    mx.eval(output)
+        output_shapes=[matrix.shape, (vector_count,)],
+        output_dtypes=[mx.float32, mx.int32],
+    )
+    # The kernel records one flag per 128-value vector, so the finiteness check
+    # reads a few hundred KB instead of the whole matrix. ``item()`` is what
+    # materializes ``output``; evaluating it first would add a second round trip.
+    if bool(mx.any(nonfinite).item()):
+        raise ValueError("matrix must contain only finite values")
     return output
 
 

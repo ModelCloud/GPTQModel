@@ -5,7 +5,7 @@
 
 Jamba interleaves Mamba, attention, dense-MLP and routed-MoE layers inside one
 ``layers`` list, so ``layer_modules_strict`` is False and a missing branch is
-silently skipped. The definition must therefore declare both ``feed_forward``
+silently skipped. The definition must therefore declare both ``mlp``
 shapes and expand the routed experts; otherwise a supported sparse Jamba
 checkpoint is quantized with every expert left in its source dtype.
 """
@@ -13,12 +13,11 @@ checkpoint is quantized with every expert left in its source dtype.
 from __future__ import annotations
 
 import copy
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
-import transformers
 from module_tree.looper_doubles import no_auto_dtype_cast_forward
 
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -26,16 +25,17 @@ from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.auto import NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
 QC = SimpleNamespace(dynamic=None)
-PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
-ROLES = {"gate_proj": "gate", "up_proj": "up", "down_proj": "down"}
+PROJECTIONS = ("gate", "up", "down")
+ROLES = {"gate": "gate", "up": "up", "down": "down"}
 
 
 def _mixed_jamba_config():
-    config = transformers.AutoConfig.for_model("jamba")
+    config = NativeConfig.build("jamba")
     # Shrink the default 32-layer stack and interleave every branch so one
     # config exercises Mamba, attention, dense MLP and routed-MoE layers.
     config.num_hidden_layers = 4
@@ -51,7 +51,7 @@ def _build_case() -> SimpleNamespace:
     config = _mixed_jamba_config()
     definition = MODEL_MAP["jamba"]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -78,8 +78,8 @@ def _quantizable_specs(definition, config) -> tuple[str, ...]:
 
 
 def _matches(spec: str, name: str) -> bool:
-    pattern = "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
-    return re.match(pattern, name) is not None
+    pattern = "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+    return pcre.match(pattern, name) is not None
 
 
 def _resolved_modules(layers) -> set[str]:
@@ -97,6 +97,9 @@ class _StubProcessor:
     """Minimal processor contract used by ``create_named_modules``."""
 
     def preprocess(self, module, **kwargs):
+        return None
+
+    def on_named_module_created(self, module):
         return None
 
     def is_skipped(self, module) -> bool:
@@ -126,33 +129,33 @@ def _looper(plan: ModulePlan) -> ModuleLooper:
     return looper
 
 
-def test_jamba_tree_declares_both_feed_forward_shapes(jamba_case):
+def test_jamba_tree_declares_both_mlp_shapes(jamba_case):
     plan = jamba_case.plan
 
-    assert tuple(spec.template for spec in plan.moe_roots()) == ("feed_forward",)
-    assert plan.expert_container_leaf("feed_forward") == "experts"
-    assert plan.shared_container_leaf("feed_forward") is None
+    assert tuple(spec.template for spec in plan.moe_roots()) == ("mlp",)
+    assert plan.expert_container_leaf("mlp") == "experts"
+    assert plan.shared_container_leaf("mlp") is None
 
-    router = plan.find("feed_forward.router")
+    router = plan.find("mlp.router")
     assert router is not None
     assert not router.quantize
 
     for projection in PROJECTIONS:
-        dense = plan.find(f"feed_forward.{projection}")
+        dense = plan.find(f"mlp.{projection}")
         assert dense is not None and dense.quantize
-        expert = plan.find(f"feed_forward.experts.0.{projection}")
+        expert = plan.find(f"mlp.experts.0.{projection}")
         assert expert is not None and expert.quantize
         assert expert.roles == (ROLES[projection],)
 
-    assert plan.is_expert("feed_forward.experts.1.gate_proj")
-    assert plan.expert_root("feed_forward.experts.1.down_proj") == "feed_forward.experts.1"
+    assert plan.is_expert("mlp.experts.1.gate")
+    assert plan.expert_root("mlp.experts.1.down") == "mlp.experts.1"
     assert plan.same_moe_family(
-        "feed_forward.experts.1.gate_proj",
-        "feed_forward.experts.1.down_proj",
+        "mlp.experts.1.gate",
+        "mlp.experts.1.down",
     )
     assert not plan.same_moe_family(
-        "feed_forward.experts.0.gate_proj",
-        "feed_forward.experts.1.down_proj",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.down",
     )
 
 
@@ -162,7 +165,7 @@ def test_jamba_experts_are_selected_and_resolve_on_real_layers(jamba_case):
 
     assert expert_specs, "jamba: definition emits no routed-expert specs"
     assert not any(EXPERT_INDEX_PLACEHOLDER in spec for spec in specs)
-    assert {f"feed_forward.{projection}" for projection in PROJECTIONS} <= set(specs)
+    assert {f"mlp.{projection}" for projection in PROJECTIONS} <= set(specs)
 
     resolved = _resolved_modules(jamba_case.layers)
     missing = [
@@ -190,13 +193,13 @@ def test_jamba_expert_owners_are_checkpoint_weights(jamba_case):
         assert spec is not None, owner
         assert spec.quantize, owner
 
-    # The dense layer keeps the projections directly on `feed_forward`.
+    # The dense layer keeps the projections directly on `mlp`.
     assert _expert_owners(dense_layer) == []
-    assert "feed_forward.gate_proj.weight" in dense_layer.state_dict()
+    assert "mlp.gate.weight" in dense_layer.state_dict()
 
     # The router is checkpoint-owned but intentionally kept in the source dtype.
-    assert "feed_forward.router.weight" in moe_layer.state_dict()
-    router = jamba_case.plan.find("feed_forward.router")
+    assert "mlp.router.weight" in moe_layer.state_dict()
+    router = jamba_case.plan.find("mlp.router")
     assert router is not None and not router.quantize
 
 
@@ -207,7 +210,7 @@ def test_jamba_looper_subsets_include_every_expert(jamba_case):
         quantize_config=QC,
     )
     ffn_blocks = [
-        block for block in blocks if any(name.startswith("feed_forward.") for name in block)
+        block for block in blocks if any(name.startswith("mlp.") for name in block)
     ]
 
     moe_layer = jamba_case.layers[1]
@@ -232,7 +235,7 @@ def test_jamba_looper_subsets_include_every_expert(jamba_case):
         for block in ffn_blocks
     ]
     dense_selected = {name for subset in dense_subsets for name in subset}
-    assert {f"feed_forward.{projection}" for projection in PROJECTIONS} <= dense_selected
+    assert {f"mlp.{projection}" for projection in PROJECTIONS} <= dense_selected
 
 
 def test_jamba_is_moe_module_uses_exact_tree_paths(jamba_case):
@@ -240,11 +243,11 @@ def test_jamba_is_moe_module_uses_exact_tree_paths(jamba_case):
     moe_prefix = jamba_case.layer_names[1]
     dense_prefix = jamba_case.layer_names[0]
 
-    assert definition.is_moe_module(f"{moe_prefix}.feed_forward")
-    assert definition.is_moe_module(f"{moe_prefix}.feed_forward.experts.0.gate_proj")
-    assert definition.is_moe_module("layers.1.feed_forward.experts.0.gate_proj")
-    assert not definition.is_moe_module(f"{moe_prefix}.self_attn.q_proj")
-    assert not definition.is_moe_module(f"{dense_prefix}.feed_forward.gate_proj.undeclared")
+    assert definition.is_moe_module(f"{moe_prefix}.mlp")
+    assert definition.is_moe_module(f"{moe_prefix}.mlp.experts.0.gate")
+    assert definition.is_moe_module("layers.1.mlp.experts.0.gate")
+    assert not definition.is_moe_module(f"{moe_prefix}.self_attn.q")
+    assert not definition.is_moe_module(f"{dense_prefix}.mlp.gate.undeclared")
 
 
 def test_jamba_moe_hooks_follow_the_declared_containers(jamba_case):
@@ -266,6 +269,6 @@ def test_jamba_moe_hooks_follow_the_declared_containers(jamba_case):
 def test_jamba_looper_groups_expert_paths_by_declared_family(jamba_case):
     looper = _looper(jamba_case.plan)
 
-    assert looper._extract_moe_group_key("feed_forward.experts.0.gate_proj") == "feed_forward.experts.0"
-    assert looper._extract_moe_group_key("feed_forward.experts.1.down_proj") == "feed_forward.experts.1"
-    assert looper._extract_moe_group_key("feed_forward.gate_proj") is None
+    assert looper._extract_moe_group_key("mlp.experts.0.gate") == "mlp.experts.0"
+    assert looper._extract_moe_group_key("mlp.experts.1.down") == "mlp.experts.1"
+    assert looper._extract_moe_group_key("mlp.gate") is None

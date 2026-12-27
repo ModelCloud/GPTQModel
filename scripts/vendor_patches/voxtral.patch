@@ -1,0 +1,86 @@
+--- a/voxtral/configuration_voxtral.py
++++ b/voxtral/configuration_voxtral.py
+@@ -17,14 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
+ @strict
+-class VoxtralEncoderConfig(ConfigBase):
++class VoxtralEncoderConfig(ModelingConfig):
+     r"""
+     max_source_positions (`int`, *optional*, defaults to 1500):
+         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
+@@ -75,7 +75,7 @@
+ 
+ @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
+ @strict
+-class VoxtralConfig(ConfigBase):
++class VoxtralConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -95,7 +95,7 @@
+     model_type = "voxtral"
+     sub_configs_defaults = {
+         "text_config": SubConfigSpec(
+-            config_class=AutoConfig,
++            config_class=NativeConfig,
+             model_type="llama",
+             init_kwargs={
+                 "vocab_size": 131072,
+@@ -110,7 +110,7 @@
+                 "head_dim": 128,
+             },
+         ),
+-        "audio_config": SubConfigSpec(config_class=AutoConfig, model_type="voxtral_encoder"),
++        "audio_config": SubConfigSpec(config_class=NativeConfig, model_type="voxtral_encoder"),
+     }
+ 
+     audio_config: dict | ConfigBase | None = None
+--- a/voxtral/processing_voxtral.py
++++ b/voxtral/processing_voxtral.py
+@@ -17,13 +17,13 @@
+ import io
+ 
+ from ...runtime import (
+-    auto_docstring,
+     is_mistral_common_available,
+     is_soundfile_available,
+     is_torch_available,
+-    logging,
+     requires_backends,
+ )
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import requires
+ 
+ 
+@@ -39,7 +39,9 @@
+ 
+ from ...runtime import AudioInput, load_audio_as, make_list_of_audio
+ from ...runtime import BatchFeature
+-from ...runtime import AudioKwargs, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import AudioKwargs, ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+ from ...runtime import _get_template_variables
+ 
+@@ -269,7 +271,7 @@
+         It relies on MistralCommonBackend and WhisperFeatureExtractor to prepare input ids and input features to the model.
+ 
+         ```python
+-        from transformers import VoxtralProcessor
++        from gptqmodel.models.ports.native.voxtral.processing_voxtral import VoxtralProcessor
+ 
+         model_id = "mistralai/Voxtral-Mini-3B-2507"
+         processor = VoxtralProcessor.from_pretrained(model_id)

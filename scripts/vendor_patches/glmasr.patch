@@ -1,0 +1,75 @@
+--- a/glmasr/configuration_glmasr.py
++++ b/glmasr/configuration_glmasr.py
+@@ -17,14 +17,15 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
+ @strict
+-class GlmAsrEncoderConfig(ConfigBase):
++class GlmAsrEncoderConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -47,6 +48,7 @@
+     intermediate_size: int = 5120
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 20
++    head_dim: int | None = None
+     num_key_value_heads: int | None = None
+     hidden_act: str = "gelu"
+     max_position_embeddings: int = 1500
+@@ -65,7 +67,7 @@
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
+ @strict
+-class GlmAsrConfig(ConfigBase):
++class GlmAsrConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -85,7 +87,7 @@
+     model_type = "glmasr"
+     sub_configs_defaults = {
+         "text_config": SubConfigSpec(
+-            config_class=AutoConfig,
++            config_class=NativeConfig,
+             model_type="llama",
+             init_kwargs={
+                 "vocab_size": 59264,
+@@ -101,7 +103,7 @@
+                 "rope_parameters": {"rope_theta": 10000.0, "rope_type": "default"},
+             },
+         ),
+-        "audio_config": SubConfigSpec(config_class=AutoConfig, model_type="glmasr_encoder"),
++        "audio_config": SubConfigSpec(config_class=NativeConfig, model_type="glmasr_encoder"),
+     }
+ 
+     audio_config: dict | ConfigBase | None = None
+--- a/glmasr/processing_glmasr.py
++++ b/glmasr/processing_glmasr.py
+@@ -19,9 +19,13 @@
+ 
+ from ...runtime import AudioInput, make_audio_chat_template_content, make_list_of_audio_chat_template
+ from ...runtime import BatchFeature
+-from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import TextInput
+-from ...runtime import auto_docstring, is_torch_available, logging
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ from ...runtime import requires
+ 

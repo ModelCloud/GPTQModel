@@ -13,6 +13,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.python import has_gil_disabled
+from ._compile_support import COMPILE_LEVEL
 from ._g_idx import validate_g_idx_bounds
 from .torch import TorchLinear
 
@@ -40,7 +41,7 @@ class TritonV2Linear(TorchLinear):
     # TODO: ROCM also has Triton support. Need to validate ROCM for triton
     SUPPORTS_DEVICES = [DEVICE.CUDA]  # Intel XPU can use Triton but this has not been validated yet
     # `post_init` only validates g_idx bounds with CPU Torch ops; the Triton
-    # kernel runs after Accelerate materializes the layer on the execution
+    # kernel runs after the offload hook materializes the layer on the execution
     # device, so a CPU-mapped layer loads correctly.
     SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
@@ -50,6 +51,12 @@ class TritonV2Linear(TorchLinear):
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     REQUIRES_FORMAT_V2 = True
+
+    # GB10 (sm_121), torch 2.11.0+cu130: eager=True, graph_breaks=2 (the tensor
+    # `_version` read in the weight-cache key), so dynamo/aot/inductor reject
+    # it; explicit CUDA-graph capture succeeds and matches eager.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "tritonv2"
@@ -98,22 +105,34 @@ class TritonV2Linear(TorchLinear):
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
-        import triton  # noqa: F401  # validate Triton is importable
-        import triton.language as tl  # noqa: F401  # ensure Triton language bindings load
-        from packaging import version
-        from triton import __version__ as triton_version
+        # Probe the runtime here and report a failure instead of raising. The
+        # base ``validate`` consults ``cached_validate_once`` before any shape
+        # checks, so a missing/incompatible Triton must fail closed: otherwise
+        # selection accepts this kernel and the first forward import fails.
+        try:
+            import triton  # noqa: F401  # validate Triton is importable
+            import triton.language as tl  # noqa: F401  # ensure Triton language bindings load
+            from packaging import version
+            from triton import __version__ as triton_version
 
-        from ..triton_utils.dequant import QuantLinearFunction  # noqa: F401  # dependency check for validate_once
-        from ..triton_utils.mixin import TritonModuleMixin  # noqa: F401  # ensure mixin is available at runtime
+            from ..triton_utils.dequant import QuantLinearFunction  # noqa: F401  # dependency check for validate_once
+            from ..triton_utils.mixin import TritonModuleMixin  # noqa: F401
+        except Exception as exc:
+            return False, exc
 
         triton_v = version.parse(triton_version)
 
         if triton_v < version.parse("2.0.0"):
-            raise ImportError(f"triton version must be >= 2.0.0: actual = {triton_version}")
+            return False, ImportError(
+                f"triton version must be >= 2.0.0: actual = {triton_version}"
+            )
 
         # GIL=0 is tested with Triton 3.4.0 and it works
         if has_gil_disabled() and triton_v < version.parse("3.4.0"):
-            raise Exception("GIL is disabled and not compatible with current Triton. Please upgrade to Triton >= 3.4.0")
+            return False, RuntimeError(
+                "GIL is disabled and not compatible with current Triton. "
+                "Please upgrade to Triton >= 3.4.0"
+            )
 
         return True, None
 
@@ -125,6 +144,10 @@ class TritonV2Linear(TorchLinear):
         if device == DEVICE.XPU and not triton_xpu_available():
             return False, ValueError(
                 "Trying to use the triton backend and xpu device, but it could not be imported. Please install triton by [intel-xpu-backend-for-triton](https://github.com/intel/intel-xpu-backend-for-triton)")
+
+        ok, error = cls.cached_validate_once()
+        if not ok:
+            return False, error
 
         return cls._validate(**args)
 
@@ -151,32 +174,38 @@ class TritonV2Linear(TorchLinear):
         )
 
     def forward(self, x):
-        from ..triton_utils.dequant import QuantLinearFunction
-
         if self.training:
             return super().forward(x)
 
-        # The fused GEMV / small-M GEMM already dispatch from
-        # ``TorchLinear._forward_eager`` on Ada, Blackwell and ROCm.  This
-        # backend used to bypass them and always dequantize the whole weight,
-        # which made decode slower than ``BACKEND.TORCH`` on the same hardware.
-        x2 = x.reshape(-1, x.shape[-1])
-        if self._can_use_rocm_gemv(x2) or self._can_use_rocm_gemm(x2):
-            x2 = self._apply_rotation_to_input(x2)
-            return TorchLinear._forward_eager(
-                self, x2, x.shape[:-1] + (self.out_features,)
-            )
+        if x.numel() == 0:
+            # The Torch empty-batch path validates the width and keeps the
+            # input, scales, bias and adapter connected to autograd without
+            # decoding the weight or launching a zero-grid kernel.
+            return super().forward(x)
 
-        x = self._apply_rotation_to_input(x)
+        if torch.is_grad_enabled() and self.scales is not None and self.scales.requires_grad:
+            # QuantLinearFunction differentiates only the input and bias. Keep
+            # scale gradients on the differentiable Torch decode path.
+            return super().forward(x)
 
-        # if in_features is padded, we need to pad the input as well
-        # if x.size(-1) != self.padded_infeatures:
-        #     x = F.pad(x, (0, self.padded_infeatures - self.in_features))
+        from ..triton_utils.dequant import QuantLinearFunction
 
         out_shape = x.shape[:-1] + (self.out_features,)
+        x2 = self._apply_rotation_to_input(x.reshape(-1, x.shape[-1]))
+        input_scale = self._input_channel_scale()
+        out = self._try_forward_fused(x2, out_shape, input_scale)
+        if out is not None:
+            return out
+
+        # The Triton decoder writes to the activation dtype. If a decoded
+        # weight would overflow there, use the range-safe Torch reduction.
+        if not self._decoded_weight_fits(x.dtype):
+            if self._should_use_streaming(x2):
+                return self._forward_streaming(x2, out_shape)
+            return self._forward_dequantized(x2, out_shape, input_scale)
 
         out = QuantLinearFunction.apply(
-            x.reshape(-1, x.shape[-1]),
+            x2,
             self.qweight,
             self.scales,
             self.qzeros,
@@ -188,7 +217,7 @@ class TritonV2Linear(TorchLinear):
         ).reshape(out_shape)
 
         if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
+            out = self.adapter.apply(x=x2.reshape(x.shape), out=out)
 
         return out.to(dtype=x.dtype)
 
@@ -201,8 +230,10 @@ def triton_test_add(x: torch.Tensor, y: torch.Tensor):
     import triton  # noqa: F401  # ensure Triton language bindings load
     import triton.language as tl  # noqa: F401  # ensure Triton language bindings load
 
+    from gptqmodel.utils.triton_jit import jit as triton_jit
+
     # don't put it on top-level to avoid crash if triton was not installed
-    @triton.jit
+    @triton_jit
     def add_kernel(x_ptr,  # *Pointer* to first input vector.
                    y_ptr,  # *Pointer* to second input vector.
                    output_ptr,  # *Pointer* to output vector.

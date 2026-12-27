@@ -3,117 +3,50 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import os
-from types import SimpleNamespace
-from typing import Dict, Optional
+from typing import TYPE_CHECKING, Optional
 
 import torch
-from PIL import Image
-from transformers import AutoModelForTextToWaveform, AutoProcessor, PreTrainedModel, ProcessorMixin
 
 from ...utils.audio import process_audio_info
-from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, thinker_multimodal_model, thinker_text_model, thinker_text_prefix
 from ...utils.offload import offload_to_disk
 from .._const import CPU
 from ..base import BaseQModel
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
+from ..local import LocalModelLoader
+from ._omni_thinker_layout import OmniThinkerCheckpointLayoutMixin
+from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 _THINKER_LAYER_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
-    "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+    "self_attn": ("q:0", "k:0", "v:0", "out:1"),
     "post_attention_layernorm": ("post_attention_layernorm:!",),
-    "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+    "mlp": ("gate:0", "up:0", "down:1"),
 }
 
 
-def _patch_qwen2_5_omni_talker_prepare_inputs_for_generation(talker_cls):
-    original = getattr(talker_cls, "prepare_inputs_for_generation", None)
-    if original is None or getattr(original, "_gptqmodel_qwen2_5_omni_compat", False):
-        return
-
-    def prepare_inputs_for_generation(
-        self,
-        input_ids,
-        input_text_ids,
-        past_key_values=None,
-        attention_mask=None,
-        inputs_embeds=None,
-        thinker_reply_part=None,
-        cache_position=None,
-        position_ids=None,
-        use_cache=True,
-        pixel_values=None,
-        pixel_values_videos=None,
-        image_grid_thw=None,
-        video_grid_thw=None,
-        input_audio_features=None,
-        audio_feature_attention_mask=None,
-        audio_feature_lengths=None,
-        use_audio_in_video=False,
-        video_second_per_grid=None,
-        **kwargs,
-    ):
-        model_inputs = super(talker_cls, self).prepare_inputs_for_generation(
-            input_ids,
-            past_key_values=past_key_values,
-            attention_mask=attention_mask,
-            inputs_embeds=inputs_embeds,
-            cache_position=cache_position,
-            use_cache=use_cache,
-            thinker_reply_part=thinker_reply_part,
-            input_text_ids=input_text_ids,
-            image_grid_thw=image_grid_thw,
-            video_grid_thw=video_grid_thw,
-            use_audio_in_video=use_audio_in_video,
-            audio_feature_lengths=audio_feature_lengths,
-            video_second_per_grid=video_second_per_grid,
-            **kwargs,
-        )
-        model_inputs["position_ids"] = None
-        return model_inputs
-
-    prepare_inputs_for_generation._gptqmodel_qwen2_5_omni_compat = True
-    talker_cls.prepare_inputs_for_generation = prepare_inputs_for_generation
-
-
-class BaseQwen2_5_OmniGPTQ(BaseQModel):
+class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     ATTENTION_MASKS_REQUIRED_FOR_INPUT = True
     ATTENTION_MASKS_DTYPE = torch.long
-    require_monkeypatch = True
-
-    # Transformers 5.22 registers the checkpoint -> runtime renames for the
-    # Qwen2.5-Omni thinker (``thinker.visual`` -> ``thinker.model.visual``, and
-    # likewise for the audio tower and ``language_model``) under the nested
-    # ``qwen2_5_omni_thinker`` model type, not the top-level ``qwen2_5_omni``.
-    # Resolving the top-level type therefore finds no conversion map, and the
-    # lazy disk loader leaves the towers and ``embed_tokens`` on META. Declare
-    # the runtime -> checkpoint aliases explicitly so both layouts resolve.
-    HF_CONVERSION_MAP_REVERSED = (
-        SimpleNamespace(
-            source_patterns=[r"^thinker\.model\.visual\.(.+)$"],
-            target_patterns=[r"^thinker.visual.\1"],
-            operations=[],
-        ),
-        SimpleNamespace(
-            source_patterns=[r"^thinker\.model\.audio_tower\.(.+)$"],
-            target_patterns=[r"^thinker.audio_tower.\1"],
-            operations=[],
-        ),
-        SimpleNamespace(
-            source_patterns=[r"^thinker\.model\.language_model\.(.+)$"],
-            target_patterns=[r"^thinker.model.\1"],
-            operations=[],
-        ),
+    lazy_checkpoint_aliases = (
+        (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
+        (r"\.transformer_blocks\.(\d+)\.self_attn\.", r".transformer_blocks.\1.attn."),
     )
 
-    loader = AutoModelForTextToWaveform
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForTextToWaveform",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
 
     lm_head = "thinker.lm_head"
     # transformers 5.22 nests the thinker decoder under `language_model`.
@@ -124,6 +57,12 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
 
     require_pkgs = ["audioread>=3.1.0", "librosa>=0.11.0", "av>=16.0.1"]
 
+    # `Qwen2_5OmniForConditionalGeneration.generate()` reads the speaker map
+    # before it looks at `generation_mode`, so a checkpoint without the
+    # dictionary fails every generate() call, including text-only generation.
+    # The writer copies it from the source checkpoint (#6173).
+    checkpoint_auxiliary_files = ("spk_dict.pt",)
+
     # transformers >= 5.22 nests the thinker decoder under `language_model`.
     module_tree = [
         ["thinker", "model", "layers", "#", _THINKER_LAYER_MODULES],
@@ -133,23 +72,40 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     require_load_processor = True
+    conversation_calibration = True
 
-    def before_model_load(self, model_local_path: str, load_quantized_model: bool):
-        from transformers import Qwen2_5OmniForConditionalGeneration
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        if "token2wav." in name:
+            name = name.replace(".self_attn.q.", ".attn.to_q.")
+            name = name.replace(".self_attn.k.", ".attn.to_k.")
+            name = name.replace(".self_attn.v.", ".attn.to_v.")
+            name = name.replace(".self_attn.out.", ".attn.to_out.")
+            return name.replace(".mlp.", ".ff.")
 
-        # The quantized loader discovers endpoints before constructing our
-        # wrapper. Supply the missing HF getters there as well as on the wrapper.
-        model_cls = Qwen2_5OmniForConditionalGeneration
-        if model_cls.get_input_embeddings is PreTrainedModel.get_input_embeddings:
-            model_cls.get_input_embeddings = lambda model: model.thinker.get_input_embeddings()
-        if model_cls.get_output_embeddings is PreTrainedModel.get_output_embeddings:
-            model_cls.get_output_embeddings = lambda model: model.thinker.lm_head
+        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
-    def get_input_embeddings(self):
-        return self.model.thinker.get_input_embeddings()
-
-    def get_output_embeddings(self):
-        return self.model.thinker.lm_head
+        name = super().checkpoint_key_for_save(name)
+        if name.startswith("thinker.audio_tower."):
+            for canonical, released in (
+                (".self_attn.q.", ".self_attn.q_proj."),
+                (".self_attn.k.", ".self_attn.k_proj."),
+                (".self_attn.v.", ".self_attn.v_proj."),
+                (".self_attn.out.", ".self_attn.out_proj."),
+                (".final_layernorm.", ".final_layer_norm."),
+                (".up.", ".fc1."),
+                (".down.", ".fc2."),
+            ):
+                name = name.replace(canonical, released)
+            return name
+        if name.startswith("thinker.visual."):
+            name = name.replace(".self_attn.", ".attn.")
+            name = name.replace(".input_layernorm.", ".norm1.").replace(
+                ".post_attention_layernorm.", ".norm2."
+            )
+            return default_checkpoint_leaf(name)
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
 
     def after_model_load(self, model, load_quantized_model=False):
         # The thinker decoder lives under `thinker.model` before transformers
@@ -157,22 +113,20 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
         text_prefix = thinker_text_prefix(model)
         if text_prefix:
             self.pre_lm_head_norm_module = f"{text_prefix}.norm"
+        # Quantized loads build the model with `from_config`, which bypasses the
+        # port's `from_pretrained` speaker hook. Restore the speaker map from
+        # the checkpoint the writer now keeps beside the weights (#6173).
+        model_local_path = getattr(self, "model_local_path", None)
+        if load_quantized_model and model_local_path:
+            spk_path = os.path.join(model_local_path, "spk_dict.pt")
+            if os.path.isfile(spk_path):
+                model.load_speakers(spk_path)
         return model
 
     def run_input_capture(self, example, use_cache, data_device):
         # Calibration only needs the thinker's forward pass. The speech
         # generation wrapper requires a talker even for text-only checkpoints.
         return self.model.thinker(**example, use_cache=use_cache)
-
-    def monkey_patch(self):
-        talker = getattr(getattr(self, "model", None), "talker", None)
-        if talker is None:
-            return
-
-        if not getattr(type(talker), "__module__", "").startswith("transformers.models.qwen2_5_omni."):
-            return
-
-        _patch_qwen2_5_omni_talker_prepare_inputs_for_generation(type(talker))
 
     def pre_quantize_generate_hook_start(self):
         # load speaker
@@ -181,7 +135,7 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
 
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
-        self.shell_module_materialize(text_model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(text_model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(mm_model.visual, self.quantize_config.device)
         self.shell_module_materialize(mm_model.audio_tower, self.quantize_config.device)
         self.shell_module_materialize(mm_model.visual.rotary_pos_emb, self.quantize_config.device)
@@ -199,7 +153,7 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
         mm_model = thinker_multimodal_model(self.model)
         if self.quantize_config.offload_to_disk:
             offload_to_disk(model=text_model,
-                            module=text_model.embed_tokens,
+                            module=text_model.token_embedding,
                             disk_path=self.quantize_config.offload_to_disk_path,
                             )
 
@@ -243,7 +197,7 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
 
             return
 
-        text_model.embed_tokens = text_model.embed_tokens.to(CPU)
+        text_model.token_embedding = text_model.token_embedding.to(CPU)
         mm_model.visual = mm_model.visual.to(CPU)
         mm_model.audio_tower = mm_model.audio_tower.to(CPU)
         if hasattr(self.model, "talker"):
@@ -274,8 +228,14 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(
+            processor,
+            conversations,
+            images=cls.process_vision_info(conversations),
+            audio=process_audio_info(conversations, use_audio_in_video=False),
+        )
 
     def forward(self, *args, **kwargs):
         """Delegate textual forward passes to the thinker submodule.
@@ -286,41 +246,3 @@ class BaseQwen2_5_OmniGPTQ(BaseQModel):
         """
 
         return self.model.thinker(*args, **kwargs)
-
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path)
-
-    def prepare_dataset(self, calibration_dataset, calibration_dataset_concat_size=None, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(
-                pretokenized,
-                calibration_dataset_concat_size=calibration_dataset_concat_size,
-                batch_size=batch_size,
-                **kwargs,
-            )
-
-        kwargs["calibration_dataset_concat_size"] = calibration_dataset_concat_size
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            text = processor.apply_chat_template(
-                batch, tokenize=False, add_generation_prompt=True
-            )
-            image_inputs = self.process_vision_info(batch)
-            audio_inputs = process_audio_info(batch, use_audio_in_video=False)
-            inputs = processor(
-                text=text,
-                images=image_inputs,
-                audio=audio_inputs,
-                videos=None,
-                padding=True,
-                return_tensors="pt",
-            )
-            calib_data.append(inputs)
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )

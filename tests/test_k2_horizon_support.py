@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import dynamic_module_utils
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.k2_horizon import (
     K2HorizonMoELifecycleHooks,
     K2HorizonQModel,
 )
+from gptqmodel.utils.hf import load_model_config
 from gptqmodel.utils.model import (
     find_moe_routing_modules,
     restore_moe_topk,
@@ -28,24 +28,14 @@ def _quantize_config():
     return SimpleNamespace(dynamic=None)
 
 
-def test_k2_horizon_model_type_selects_definition(monkeypatch):
-    monkeypatch.setattr(
-        auto,
-        "resolve_trust_remote_code",
-        lambda path, trust_remote_code=False: trust_remote_code,
-    )
-    monkeypatch.setattr(
-        auto.AutoConfig,
-        "from_pretrained",
-        lambda *args, **kwargs: SimpleNamespace(model_type="k2_horizon"),
-    )
+@pytest.mark.parametrize("trust_remote_code", [False, True])
+def test_k2_horizon_model_type_selects_definition(tmp_path, trust_remote_code):
+    # The definition-owned loader reads config.json directly; AutoConfig is never consulted.
+    from gptqmodel.models.ports.k2_horizon import K2HorizonConfig
 
-    assert (
-        auto.check_and_get_model_definition(
-            "k2-horizon-fixture", trust_remote_code=True
-        )
-        is K2HorizonQModel
-    )
+    K2HorizonConfig(num_hidden_layers=1, num_experts=0).save(tmp_path)
+
+    assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=trust_remote_code) is K2HorizonQModel
 
 
 def test_k2_horizon_expands_mlp_and_mova_experts_with_independent_counts():
@@ -61,22 +51,22 @@ def test_k2_horizon_expands_mlp_and_mova_experts_with_independent_counts():
     assert "self_attn.v_experts.0" in modules
     assert "self_attn.v_experts.63" in modules
     assert "self_attn.v_experts.64" not in modules
-    assert "mlp.experts.0.gate_proj" in modules
-    assert "mlp.experts.99.down_proj" in modules
-    assert "mlp.experts.100.gate_proj" not in modules
+    assert "mlp.experts.0.gate" in modules
+    assert "mlp.experts.99.down" in modules
+    assert "mlp.experts.100.gate" not in modules
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.gate_proj",
-        "self_attn.o_proj",
-        "mlp.shared_experts.gate_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.gate",
+        "self_attn.out",
+        "mlp.shared_experts.gate",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     } <= modules
     assert "self_attn.v_router" not in modules
-    assert "mlp.gate" not in modules
+    assert "mlp.router" not in modules
 
 
 def test_k2_horizon_dense_config_does_not_expand_expert_placeholders():
@@ -90,10 +80,10 @@ def test_k2_horizon_dense_config_does_not_expand_expert_placeholders():
     assert not any(name.startswith("self_attn.v_experts.") for name in modules)
     assert not any(name.startswith("mlp.experts.") for name in modules)
     assert {
-        "self_attn.v_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.v",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     } <= modules
 
 
@@ -102,26 +92,75 @@ def test_k2_horizon_attention_projections_share_one_awq_group():
 
     q/k/v/gate all read the same attention input, so they must form one group.
     Declaring each as its own node made AWQ fold `input_layernorm` into
-    `q_proj` alone (0.27-0.36 fold error, PPL 1100 vs RTN 21.03).
+    `q` alone (0.27-0.36 fold error, PPL 1100 vs RTN 21.03).
     """
 
     config = SimpleNamespace(num_experts=0, mova_num_experts=0)
     blocks = K2HorizonQModel.simple_layer_modules(config, _quantize_config())
 
     qkv_gate = {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.gate_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.gate",
     }
 
     assert qkv_gate in [set(block) for block in blocks], (
         "q/k/v/gate must be one flat attention group"
     )
-    assert ["self_attn.o_proj"] in blocks, "o_proj consumes the attention output"
+    assert ["self_attn.out"] in blocks, "out consumes the attention output"
     # No projection may be split into its own single-module group.
     for name in qkv_gate:
         assert [name] not in blocks
+
+
+@pytest.mark.parametrize(
+    "variant,overrides",
+    [("dense", {}), ("qknorm", {}), ("mova", {"query_key_norm": True, "attention_gate_func": "silu"})],
+)
+def test_k2_horizon_awq_attention_groups_with_mha_widths(variant, overrides):
+    """With MHA widths v -> out and the q/k output norms pass the width
+    check. out reads the gated attention output (``v`` is ``nosrc``) and
+    q/k/v/gate read ``input_layernorm`` (q_norm/k_norm are ``postnorm``). A MoVA
+    layer's attention input stays unscaled: its router never runs as a module."""
+
+    from torch import nn
+
+    from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
+    from tests.test_k2_horizon_local_port import variant_config
+
+    torch.manual_seed(0)
+    model = K2HorizonForCausalLM(variant_config(variant, num_key_value_heads=4, **overrides)).eval()
+    mova = variant == "mova"
+    layer = next(layer for layer in model.model.layers if hasattr(layer.self_attn, "v_router") is mova)
+    attention = layer.self_attn
+    if not mova:
+        assert attention.v.out_features == attention.out.in_features
+    if variant != "dense":
+        assert attention.q_norm.weight.numel() == attention.k_norm.weight.numel() == model.config.hidden_size
+    qmodel = K2HorizonQModel.__new__(K2HorizonQModel)
+    nn.Module.__init__(qmodel)
+    qmodel.__dict__["model"] = model
+    modules = dict(layer.named_modules())
+    features = {
+        name: torch.randn(1, 4, modules[name].in_features)
+        for block in K2HorizonQModel.simple_layer_modules(model.config, _quantize_config())
+        for name in block
+        if isinstance(modules.get(name), nn.Linear)
+    }
+
+    nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
+    groups = {id(node["prev_op"]): node["layers"] for node in nodes}
+    assert all(attention.out not in layers for layers in groups.values())
+    assert id(getattr(attention, "q_norm", None)) not in groups
+    assert id(getattr(attention, "k_norm", None)) not in groups
+    if mova:
+        assert id(layer.input_layernorm) not in groups
+    else:
+        expected = [attention.q, attention.k, attention.v]
+        expected += [attention.gate] if getattr(attention, "gate", None) is not None else []
+        assert groups[id(layer.input_layernorm)] == expected
+    assert id(layer.post_attention_layernorm) in groups
 
 
 class _MLPRouter(torch.nn.Module):
@@ -171,7 +210,7 @@ def test_k2_horizon_lifecycle_selects_expert_family_from_subset():
         hooks.get_moe_block_for_subset(
             layer,
             K2HorizonQModel,
-            current_subset={"mlp.experts.0.gate_proj": object()},
+            current_subset={"mlp.experts.0.gate": object()},
         )
         is layer.mlp
     )
@@ -238,12 +277,7 @@ def test_local_k2_horizon_remote_config_matches_registered_definition(
     if not model_path.is_dir():
         pytest.skip(f"local K2 fixture is unavailable: {model_path}")
 
-    modules_cache = tmp_path / "hf_modules"
-    monkeypatch.setattr(dynamic_module_utils, "HF_MODULES_CACHE", str(modules_cache))
-    config = auto.AutoConfig.from_pretrained(
-        model_path,
-        trust_remote_code=True,
-        local_files_only=True,
-    )
+    # The definition-owned K2-Horizon port reads the config; no checkpoint Python runs.
+    config = load_model_config(model_path, local_files_only=True)
     assert config.model_type == "k2_horizon"
     assert auto.MODEL_MAP[config.model_type] is K2HorizonQModel

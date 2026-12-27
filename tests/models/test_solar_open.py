@@ -17,14 +17,17 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.solar_open import SolarOpenQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.solar_open.configuration_solar_open import SolarOpenConfig
+from gptqmodel.models.ports.native.solar_open.modeling_solar_open import SolarOpenForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, VramStrategy
 from gptqmodel.utils.hf import build_shell_model
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/Solar-Open-100B")
@@ -35,12 +38,8 @@ CALIBRATION_TEXTS = [
 
 
 def _tiny_model():
-    transformers = pytest.importorskip("transformers")
-    SolarOpenConfig = getattr(transformers, "SolarOpenConfig", None)
-    SolarOpenForCausalLM = getattr(transformers, "SolarOpenForCausalLM", None)
-    if SolarOpenConfig is None or SolarOpenForCausalLM is None:
-        pytest.skip("Installed Transformers does not provide Solar Open")
-
+    # Solar Open is a vendored 5.23 port: the loader only accepts the vendored
+    # config class (`build_shell_model` rejects `transformers`' config below).
     config = SolarOpenConfig(
         vocab_size=64,
         hidden_size=16,
@@ -80,7 +79,7 @@ def test_solar_open_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="solar_open")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/solar-open") is SolarOpenQModel
 
@@ -106,24 +105,24 @@ def test_solar_open_module_tree_covers_gqa_and_moe_paths():
 
     assert SolarOpenQModel.dynamic_expert_index == "n_routed_experts"
     assert SolarOpenQModel.extract_layers_node() == ["model.layers"]
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.2.down_proj" in flat_modules
-    assert "mlp.shared_experts.gate_proj" in flat_modules
-    assert "mlp.shared_experts.up_proj" in flat_modules
-    assert "mlp.shared_experts.down_proj" in flat_modules
-    assert "mlp.gate" not in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.2.down" in flat_modules
+    assert "mlp.shared_experts.gate" in flat_modules
+    assert "mlp.shared_experts.up" in flat_modules
+    assert "mlp.shared_experts.down" in flat_modules
+    assert "mlp.router" not in flat_modules
     assert "input_layernorm:!" in capture_modules
     assert "post_attention_layernorm:!" in capture_modules
-    assert "mlp.gate:!" in capture_modules
+    assert "mlp.router:!" in capture_modules
 
 
 def test_solar_open_defuser_expands_routed_experts_without_changing_forward():
-    from defuser.model_registry import MODEL_CONFIG
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
     assert "solar_open" in MODEL_CONFIG
 
@@ -140,9 +139,9 @@ def test_solar_open_defuser_expands_routed_experts_without_changing_forward():
 
     experts = model.model.layers[0].mlp.experts
     assert not hasattr(experts, "gate_up_proj")
-    assert isinstance(experts[0].gate_proj, nn.Linear)
-    assert isinstance(experts[0].up_proj, nn.Linear)
-    assert isinstance(experts[0].down_proj, nn.Linear)
+    assert isinstance(experts[0].gate, nn.Linear)
+    assert isinstance(experts[0].up, nn.Linear)
+    assert isinstance(experts[0].down, nn.Linear)
     with torch.inference_mode():
         actual = model(input_ids=input_ids, use_cache=False).logits
 
@@ -153,21 +152,20 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     source = _tiny_model()
     assert _convert_model_with_defuser(SolarOpenQModel, source, cleanup_original=False) is True
     source_expert = source.model.layers[0].mlp.experts[0]
-    expected_gate = source_expert.gate_proj.weight.detach().clone()
-    expected_up = source_expert.up_proj.weight.detach().clone()
-    expected_down = source_expert.down_proj.weight.detach().clone()
-    source.save_pretrained(tmp_path, safe_serialization=True)
+    expected_gate = source_expert.gate.weight.detach().clone()
+    expected_up = source_expert.up.weight.detach().clone()
+    expected_down = source_expert.down.weight.detach().clone()
+    source.save(tmp_path, safe_serialization=True)
 
     shell = build_shell_model(
         SolarOpenQModel.loader,
         config=copy.deepcopy(source.config),
         trust_remote_code=False,
-        device_map={"": "cpu"},
         _fast_init=True,
     )
     assert _convert_model_with_defuser(SolarOpenQModel, shell, cleanup_original=False) is True
-    turtle = LazyTurtle(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(tmp_path)),
         config=shell.config,
         model_init_kwargs={},
         module_tree=SolarOpenQModel.module_tree,
@@ -182,9 +180,9 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
         device=torch.device("cpu"),
     )
 
-    torch.testing.assert_close(expert.gate_proj.weight, expected_gate)
-    torch.testing.assert_close(expert.up_proj.weight, expected_up)
-    torch.testing.assert_close(expert.down_proj.weight, expected_down)
+    torch.testing.assert_close(expert.gate.weight, expected_gate)
+    torch.testing.assert_close(expert.up.weight, expected_up)
+    torch.testing.assert_close(expert.down.weight, expected_down)
 
 
 @pytest.mark.cpu
@@ -193,7 +191,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
     native_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
     source = _tiny_model()
-    source.save_pretrained(native_dir, safe_serialization=True)
+    source.save(native_dir, safe_serialization=True)
     tokenizer = _save_tiny_tokenizer(native_dir)
     calibration = []
     for text in CALIBRATION_TEXTS:
@@ -218,10 +216,12 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
         attn_implementation="eager",
     )
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
     model.save(quantized_dir)
 
@@ -232,16 +232,16 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
     )
     modules = dict(quantized_model.named_modules())
     for layer_index in range(source.config.num_hidden_layers):
-        for projection in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        for projection in ("q", "k", "v", "out"):
             module_name = f"model.model.layers.{layer_index}.self_attn.{projection}"
             assert isinstance(modules[module_name], TorchLinear), module_name
 
         for expert_index in range(source.config.n_routed_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 module_name = f"model.model.layers.{layer_index}.mlp.experts.{expert_index}.{projection}"
                 assert isinstance(modules[module_name], TorchLinear), module_name
 
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             module_name = f"model.model.layers.{layer_index}.mlp.shared_experts.{projection}"
             assert isinstance(modules[module_name], TorchLinear), module_name
 

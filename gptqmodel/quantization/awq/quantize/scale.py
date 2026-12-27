@@ -4,77 +4,63 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 import logging
-from typing import Dict, List, Set, Tuple
+from importlib import import_module
+from typing import Dict, Iterable, List, Set, Tuple
 
 import torch
 import torch.nn as nn
-from packaging.version import Version
-from transformers import __version__ as transformers_version
-from transformers.activations import GELUActivation, NewGELUActivation
-
-
-if Version(transformers_version) >= Version("4.57.0"):
-    from transformers.activations import GELUTanh
-else:
-    from transformers.activations import PytorchGELUTanh as GELUTanh
-from transformers.models.bloom.modeling_bloom import BloomGelu
-from transformers.models.cohere.modeling_cohere import CohereLayerNorm
-from transformers.models.gemma.modeling_gemma import GemmaRMSNorm
-from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
-from transformers.models.llama.modeling_llama import LlamaRMSNorm
 
 from gptqmodel._rocm_env import running_on_rocm
 from gptqmodel.quantization.awq.modules.act import ScaledActivation
 from gptqmodel.quantization.awq.utils.module import get_op_by_name, set_op_by_name
 from gptqmodel.quantization.norm_tuning import resolve_gain_offset
 from gptqmodel.utils.device import get_device
+from gptqmodel.utils.device import resolve_module_exec_device as _resolve_module_exec_device
 from gptqmodel.utils.model import move_to
+from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
 
 
 log = logging.getLogger(__name__)
-
 
 class UnresolvableGainOffset(RuntimeError):
     """The norm's gain parameterization could not be measured on the live module."""
 
 
-try:
-    from transformers.models.gemma4.modeling_gemma4 import Gemma4RMSNorm
-except Exception:  # pragma: no cover - older transformers builds do not expose Gemma 4 yet
-    Gemma4RMSNorm = None
-
-try:
-    from transformers.models.cohere_compass.modeling_cohere_compass import CohereCompassLayerNorm
-except Exception:  # pragma: no cover - older transformers builds do not expose Cohere Compass yet
-    CohereCompassLayerNorm = None
-
-try:
-    from transformers.models.cohere2.modeling_cohere2 import Cohere2LayerNorm
-except Exception:  # pragma: no cover - older transformers builds do not expose Cohere2 yet
-    Cohere2LayerNorm = None
-
-try:
-    from transformers.models.cohere2_moe.modeling_cohere2_moe import Cohere2MoeLayerNorm
-except Exception:  # pragma: no cover - older transformers builds do not expose Cohere2-MoE yet
-    Cohere2MoeLayerNorm = None
+# Fold sources: framework modules plus the vendored Transformers 5.23 norm and
+# activation classes that definitions load (never ``transformers.models``).
+_VENDORED_FOLD_NORMS = (
+    ("llama", "LlamaRMSNorm"),
+    ("gemma", "GemmaRMSNorm"),
+    ("gemma2", "Gemma2RMSNorm"),
+    ("gemma4", "Gemma4RMSNorm"),
+    ("cohere", "CohereLayerNorm"),
+    ("cohere2", "Cohere2LayerNorm"),
+    ("cohere_compass", "CohereCompassLayerNorm"),
+    ("cohere2_moe", "Cohere2MoeLayerNorm"),
+)
+_VENDORED_FOLD_ACTIVATIONS = (("bloom", "BloomGelu"),)
 
 
-allowed_norms = [nn.LayerNorm, LlamaRMSNorm, GemmaRMSNorm, Gemma2RMSNorm, CohereLayerNorm]
-if Gemma4RMSNorm is not None:
-    allowed_norms.append(Gemma4RMSNorm)
-if CohereCompassLayerNorm is not None:
-    allowed_norms.append(CohereCompassLayerNorm)
-if Cohere2LayerNorm is not None:
-    allowed_norms.append(Cohere2LayerNorm)
-if Cohere2MoeLayerNorm is not None:
-    allowed_norms.append(Cohere2MoeLayerNorm)
+def _vendored(family, name):
+    return getattr(import_module(f"gptqmodel.models.ports.native.{family}.modeling_{family}"), name)
+
+
+allowed_norms = [nn.LayerNorm, *(_vendored(family, name) for family, name in _VENDORED_FOLD_NORMS)]
 allowed_act_fns = [
     nn.GELU,
-    BloomGelu,
     NewGELUActivation,
     GELUTanh,
     GELUActivation,
+    *(_vendored(family, name) for family, name in _VENDORED_FOLD_ACTIVATIONS),
 ]
+
+
+def _is_fold_norm(module) -> bool:
+    return isinstance(module, tuple(allowed_norms))
+
+
+def _is_fold_activation(module) -> bool:
+    return isinstance(module, tuple(allowed_act_fns))
 
 
 def is_foldable_source(prev_op: nn.Module) -> bool:
@@ -88,15 +74,30 @@ def is_foldable_source(prev_op: nn.Module) -> bool:
 
     if isinstance(prev_op, nn.Linear):
         return True
-    if any(isinstance(prev_op, t) for t in allowed_act_fns):
+    if _is_fold_activation(prev_op):
         return True
-    is_norm = any(isinstance(prev_op, t) for t in allowed_norms) or "rmsnorm" in str(
+    is_norm = _is_fold_norm(prev_op) or "rmsnorm" in str(
         prev_op.__class__
     ).lower()
     if not is_norm:
         return False
     weight = getattr(prev_op, "weight", None)
     return isinstance(weight, torch.Tensor) and weight.ndim == 1
+
+
+def _is_norm_source(prev_op: nn.Module) -> bool:
+    """Whether ``prev_op`` divides its output on the source device's own gain.
+
+    A norm (RMSNorm/LayerNorm and the registered family aliases) owns a
+    per-channel gain, so ``scale_ln_fcs`` can fold it locally and let each
+    consumer apply the shared channel scale on its own device. Linear and
+    activation sources reshape/concatenate the weight instead, so their
+    consumers are co-located for the fold.
+    """
+
+    if _is_fold_norm(prev_op):
+        return True
+    return "rmsnorm" in str(prev_op.__class__).lower()
 
 
 def _norm_gain_offset(ln: nn.Module) -> float:
@@ -117,33 +118,21 @@ def _norm_gain_offset(ln: nn.Module) -> float:
         ) from exc
 
 
-@torch.inference_mode()
-def _resolve_module_exec_device(module: nn.Module) -> torch.device:
-    """Prefer a module's planned target device, then fall back to its current device."""
-
-    target_device = getattr(module, "target_device", None)
-    if target_device is not None:
-        try:
-            return torch.device(target_device)
-        except (TypeError, RuntimeError, ValueError):
-            pass
-    return get_device(module)
-
-
 def _release_rocm_layer_cache(module: nn.Module) -> None:
     """Return AWQ's freed per-layer scratch to the driver on ROCm.
 
     AWQ's clip search pre-allocates a ``scratch_prod`` buffer per clip-eligible
     module sized from the GPU MSE budget (256 MiB by default). PyTorch rounds
-    those 255 MiB requests up to 256 MiB segments, and the ROCm default
-    ``max_split_size_mb:256`` makes the allocator refuse to serve any request
-    below 256 MiB from a free block of at least that size (see
-    ``get_free_block``'s "Do not return an oversized block for a large
-    request"). Consecutive modules therefore cannot reuse each other's
+    those 255 MiB requests up to 256 MiB segments. Under a configured
+    ``max_split_size_mb:256`` - the ROCm default until #5072 - the allocator
+    refuses to serve any request below 256 MiB from a free block of at least
+    that size (see ``get_free_block``'s "Do not return an oversized block for a
+    large request"). Consecutive modules then cannot reuse each other's
     segments: Qwen3-0.6B adds four 256 MiB plus one 250 MiB segment per decoder
     layer, and the reserved cache grows by ~1 GiB per layer while active memory
-    stays flat. ``garbage_collection_threshold`` does not help because it is
-    inert without a memory fraction.
+    stays flat. The default no longer pins the cap, but a caller can, and this
+    release bounds that case too. ``garbage_collection_threshold`` does not
+    help because it is inert without a memory fraction.
 
     ``apply_clip`` runs once per AWQ layer, after the clip search has released
     all of those scratch tensors and before the next layer allocates its own.
@@ -254,13 +243,22 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
             continue
         layers = [get_op_by_name(module, name) for name in layer_names]
 
+        # A norm-anchored group does not have to be co-located: `scale_ln_fcs`
+        # divides the norm on its own device and multiplies every consumer on
+        # that consumer's device. `VramStrategy.BALANCED` relies on this, since
+        # its routed experts live on every device of the MoE pool and copying a
+        # whole expert family onto one device can exhaust it (#5104).
+        co_locate_layers = not _is_norm_source(prev_op)
+
         original_prev_device = get_device(prev_op)
         original_layer_devices = [get_device(layer) for layer in layers]
-        target_device = _resolve_module_exec_device(layers[0] if layers else prev_op)
-
+        if co_locate_layers:
+            target_device = _resolve_module_exec_device(layers[0] if layers else prev_op)
+            for layer in layers:
+                move_to(layer, device=target_device)
+        else:
+            target_device = _resolve_module_exec_device(prev_op)
         move_to(prev_op, device=target_device)
-        for layer in layers:
-            move_to(layer, device=target_device)
         scales = scales.to(target_device)
 
         try:
@@ -275,17 +273,14 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                 assert len(layers) == 1
                 scale_fc_fc(prev_op, layers[0], scales)
 
-            elif (
-                any(isinstance(prev_op, t) for t in allowed_norms)
-                or "rmsnorm" in str(prev_op.__class__).lower()
-            ):
+            elif _is_norm_source(prev_op):
                 # `scale_ln_fcs` renormalises the per-channel scale for
                 # offset-gain norms (see its docstring). The captured input
                 # features and the non-quantized consumers must use the same
                 # effective scale as the folded weights, so take it back.
                 scales = scale_ln_fcs(prev_op, layers, scales)
 
-            elif any(isinstance(prev_op, t) for t in allowed_act_fns):
+            elif _is_fold_activation(prev_op):
                 new_module = ScaledActivation(prev_op, scales)
                 set_op_by_name(module, prev_op_name, new_module)
                 scale_gelu_fc(prev_op, layers[0], scales)
@@ -300,8 +295,9 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                 exc,
             )
             move_to(prev_op, device=original_prev_device)
-            for layer, original_device in zip(layers, original_layer_devices):
-                move_to(layer, device=original_device)
+            if co_locate_layers:
+                for layer, original_device in zip(layers, original_layer_devices):
+                    move_to(layer, device=original_device)
             continue
 
         if consumer_map and prev_op_name in consumer_map:
@@ -315,6 +311,12 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                 # Skip the modules that are not quantized
                 if layer_name in input_feat_dict:
                     inp = input_feat_dict[layer_name]
+                    if inp is None or inp.numel() == 0:
+                        # A starved member captured no rows: there is nothing to
+                        # divide. Its weights were still multiplied by the
+                        # folded scale, which is what keeps the layer equivalent
+                        # to the unscaled one (#4675).
+                        continue
                     previous_group = divided.get(id(inp))
                     if previous_group == group_index:
                         # A sibling in this group already applied the same scale.
@@ -330,8 +332,9 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                     divided[id(inp)] = group_index
 
         move_to(prev_op, device=original_prev_device)
-        for layer, original_device in zip(layers, original_layer_devices):
-            move_to(layer, device=original_device)
+        if co_locate_layers:
+            for layer, original_device in zip(layers, original_layer_devices):
+                move_to(layer, device=original_device)
 
     # A norm that was divided by `s` no longer emits the tensor its non-quantized
     # consumers were trained on. Fold the accumulated scale into those consumers
@@ -347,12 +350,44 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                 move_to(consumer, device=original_device)
 
 
+def _require_foldable_scales(scales: torch.Tensor, operation: str) -> None:
+    """Reject a scale that would corrupt the fold before any weight is changed.
+
+    Dividing by zero writes ``inf`` into the source and zero into every
+    consumer, while a non-finite scale poisons the whole group. The post-fold
+    check runs after the in-place update, so this guard has to run first.
+    ``assert`` cannot carry this check because ``python -O`` removes it.
+    """
+
+    if not bool(torch.isfinite(scales).all()):
+        raise ValueError(
+            f"AWQ: {operation} received non-finite channel scales; the fold was not applied."
+        )
+    if bool((scales == 0).any()):
+        raise ValueError(
+            f"AWQ: {operation} received zero channel scales; the fold was not applied."
+        )
+
+
+def _require_finite_fold(modules: Iterable[nn.Module], operation: str) -> None:
+    """Fail loudly if an in-place fold overflowed a parameter to ``inf``/``NaN``."""
+
+    for module in modules:
+        for parameter in module.parameters():
+            if not bool(torch.isfinite(parameter).all()):
+                raise ValueError(
+                    f"AWQ: {operation} produced a non-finite parameter in "
+                    f"{type(module).__name__}; the fold overflowed."
+                )
+
+
 @torch.inference_mode()
 def scale_ln_fcs(ln: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor) -> torch.Tensor:
     if not isinstance(fcs, list):
         fcs = [fcs]
 
     scales = scales.to(ln.weight.device)
+    _require_foldable_scales(scales, "scale_ln_fcs")
 
     # Offset-gain norms (Gemma, Gemma 2/3, Qwen3.5, Qwen3-Next, ...) multiply
     # the output by (1 + weight) instead of weight. Resolve that semantics from
@@ -372,6 +407,9 @@ def scale_ln_fcs(ln: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor) -> t
         peak = scales.max()
         if peak > 1:
             scales = scales / peak
+        # The gauge renormalisation divides again: a finite input grid can
+        # still underflow a channel to zero.
+        _require_foldable_scales(scales, "scale_ln_fcs")
         folded = ln.weight.detach().to(torch.float32, copy=True)
         folded.add_(gain_offset).div_(scales.to(torch.float32)).sub_(gain_offset)
         ln.weight.copy_(folded.to(ln.weight.dtype))
@@ -381,14 +419,14 @@ def scale_ln_fcs(ln: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor) -> t
     if hasattr(ln, "bias") and ln.bias is not None:
         ln.bias.div_(scales)
 
+    # A group can span several devices: `VramStrategy.BALANCED` splits the
+    # routed experts of one norm-anchored MoE group across the MoE pool
+    # (#5104). The channel scale is one tensor, but each consumer applies it on
+    # its own device, so the fold never has to co-locate (and copy) the group.
     for fc in fcs:
-        fc.weight.mul_(scales.view(1, -1))
+        fc.weight.mul_(scales.to(device=fc.weight.device).view(1, -1))
 
-    for p in ln.parameters():
-        assert torch.isnan(p).sum() == 0
-    for fc in fcs:
-        for p in fc.parameters():
-            assert torch.isnan(p).sum() == 0
+    _require_finite_fold([ln, *fcs], "scale_ln_fcs")
 
     return scales
 
@@ -399,17 +437,15 @@ def scale_fc_fc(fc1: nn.Linear, fc2: nn.Linear, scales: torch.Tensor):
     assert isinstance(fc2, nn.Linear)
 
     scales = scales.to(fc1.weight.device)
+    _require_foldable_scales(scales, "scale_fc_fc")
 
     fc1.weight[-scales.size(0) :].div_(scales.view(-1, 1))
     if fc1.bias is not None:
         fc1.bias.div_(scales.view(-1))
 
-    fc2.weight.mul_(scales.view(1, -1))
+    fc2.weight.mul_(scales.to(device=fc2.weight.device).view(1, -1))
 
-    for p in fc1.parameters():
-        assert torch.isnan(p).sum() == 0
-    for p in fc2.parameters():
-        assert torch.isnan(p).sum() == 0
+    _require_finite_fold([fc1, fc2], "scale_fc_fc")
 
 
 @torch.inference_mode()
@@ -418,27 +454,24 @@ def scale_fc_fcs(fc1: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor):
         fcs = [fcs]
 
     scales = scales.to(fc1.weight.device)
+    _require_foldable_scales(scales, "scale_fc_fcs")
 
     fc1.weight[-scales.size(0) :].div_(scales.view(-1, 1))
     if fc1.bias is not None:
         fc1.bias.div_(scales.view(-1))
 
     for fc in fcs:
-        fc.weight.mul_(scales.view(1, -1))
+        fc.weight.mul_(scales.to(device=fc.weight.device).view(1, -1))
 
-    for p in fc1.parameters():
-        assert torch.isnan(p).sum() == 0
-    for fc in fcs:
-        for p in fc.parameters():
-            assert torch.isnan(p).sum() == 0
+    _require_finite_fold([fc1, *fcs], "scale_fc_fcs")
 
 
 @torch.inference_mode()
 def scale_gelu_fc(gelu: allowed_act_fns, fc: nn.Linear, scales: torch.Tensor):
-    assert any(isinstance(gelu, t) for t in allowed_act_fns)
+    assert _is_fold_activation(gelu)
     assert isinstance(fc, nn.Linear)
 
+    _require_foldable_scales(scales, "scale_gelu_fc")
     fc.weight.mul_(scales.view(1, -1).to(fc.weight.device))
 
-    for p in fc.parameters():
-        assert torch.isnan(p).sum() == 0
+    _require_finite_fold([fc], "scale_gelu_fc")

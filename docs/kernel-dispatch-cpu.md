@@ -99,6 +99,27 @@ same packed op (`torch_aten_kernel_awq.py`, `torch_fused_awq.py`).
 | `group_size == in_features` | accepted by the base escape, rejected later by ATen | rejected during selection |
 | AVX512 group size | inherited from `TorchAtenLinear` | still owns `[16, 32, 64, 128, 256, 512]` |
 
+### Empty CPU projections
+
+`TorchAtenLinear`, `TorchAtenAwqLinear`, `TorchFusedLinear`,
+`TorchFusedAwqLinear`, and the two AVX512 variants use
+`BaseQuantLinear.empty_linear_output` for CPU inputs with zero rows or
+projections with zero output columns. The result keeps the input's leading
+dimensions, dtype and device. The shared path applies the adapter once and
+connects the input and trainable scales and bias to backward.
+
+| Forward | Previous behavior | Empty-output path |
+| --- | --- | --- |
+| No rows, checkpoint layout, inference eligible | Prepare the packed layout and call the fused kernel | Prepare the packed layout and return the empty result |
+| No rows, established layout or dense path | Call the fused kernel or decode weights | Return the empty result immediately |
+| Present rows and zero input columns with a nonzero output width | Fail while reshaping | Reject the geometry before decode |
+
+`empty_forward_needs_inference_layout` lets a cold, inference-eligible
+zero-row call reach the existing packed layout setup. That call still
+finishes before dense weight dequantization or multiplication. The next
+same-dtype inference call can use the packed buffers without changing their dtypes. See the
+[forward dtype contract](../contracts/kernel/forward-dtype.md).
+
 ### `dequantize_model` contract
 
 `TorchAtenLinear.dequantize_model` and `TorchFusedLinear.dequantize_model`
@@ -134,9 +155,23 @@ flowchart TD
 
 `normalize_device_device_map` deliberately ignores CPU map entries when it picks
 the accelerator family for kernel validation. The loader then runs
-`gptqmodel_post_init` while the CPU-mapped layers are still on CPU; Accelerate
+`gptqmodel_post_init` while the CPU-mapped layers are still on CPU; the `CpuOffload` hook
 moves them to the execution device only for `forward`
 (`simple_dispatch_model` -> `cpu_offload_with_hook`).
+
+Two placement rules keep that path runnable (#4866):
+
+* A tied group is never split across devices. `retie_parameters` rebinds the
+  whole group to one tensor, so a map with `lm_head` on `cpu` and
+  `model.embed_tokens` on the accelerator would put the shared weight on CPU
+  while the embedding's `AlignDevicesHook` kept moving `input_ids` to the
+  accelerator. The group follows the accelerator of its GPU member, and the
+  hooks share one materialized copy per device through the hooks'
+  `tied_params_map`.
+* A module with no parameters (rotary embeddings) cannot carry
+  `CpuOffload.pre_forward`, which reads `next(module.parameters())`. Such a
+  module mapped to `cpu` stays on `main_device` with an `AlignDevicesHook`
+  instead, the same choice `max_memory` makes for structural modules.
 
 A CUDA-only kernel such as `MarlinLinear` or `ExllamaV2Linear` needs CUDA during
 `post_init`, so it cannot serve that map. `TritonV2Linear` is CUDA-only for
@@ -145,7 +180,7 @@ it remains valid.
 
 ```mermaid
 flowchart TD
-    A["from_quantized(device_map)"] --> B["_device_map_uses_cpu(explicit_device_map)"]
+    A["_load_quantized(device_map)"] --> B["_device_map_uses_cpu(explicit_device_map)"]
     B --> C{"any CPU entry, or a cpu<br/>max_memory budget?"}
     C -- "no" --> D["cpu_offload = False"]
     C -- "yes" --> E["cpu_offload = True"]
@@ -164,6 +199,115 @@ flowchart TD
 `BaseQuantLinear` is `False` (fail closed). An explicit `gptq_marlin` or
 `gptq_exllamav2` request with a CPU-offload map raises with the same message.
 
+### Kernel declarations that pick the post-init, offload and pack route
+
+`gptqmodel_post_init`, `_reselect_offloaded_marlin_kernels`,
+`_offload_replacement_class` and `pack_module` read class attributes declared
+on `BaseQuantLinear`. They do not test kernel classes or `QUANT_TYPE` names.
+
+| Declaration (default) | Set by | Read by |
+| --- | --- | --- |
+| `POST_INIT_SCRATCH_SPACE` (`False`) | `ExllamaV2Linear`, `AwqExllamaV2Linear` | `gptqmodel_post_init` sizes one `ScratchSpace` per device and calls `post_init(scratch_space=...)`. Only the AWQ kernel (`METHOD.AWQ` in `SUPPORTS_METHODS`) is sized from `max_input_length`/`awq_batch_size`. |
+| `POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT` (`False`) | `MarlinLinear`, `AwqMarlinLinear` | `gptqmodel_post_init` calls `_post_init_cpu_offloaded_marlin` (#5022) |
+| `OFFLOAD_REPLACEMENT` (`None`) | `MarlinLinear`, `AwqMarlinLinear` | the HF bridge reselection (#6152), below: `(method, live format, accepted module.format values, CPU backend, accepted kernels)` |
+| `PACK_ARGS` (`()`) | `AWQuantLinear` and `AWQBitBlasKernel`: `scales, zeros, g_idx`; `QQQLinear`: `scales, s_extra` | `pack_module` calls `module.pack(linear, **those tensors)`. Empty means the `pack_impl` choice. |
+
+```mermaid
+flowchart TD
+    A["gptqmodel_post_init: each BaseQuantLinear"] --> B{"POST_INIT_SCRATCH_SPACE?"}
+    B -- "yes" --> C["post_init(scratch_space=model.device_tensors[device])"]
+    B -- "no" --> D{"POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT?"}
+    D -- "yes" --> E["_post_init_cpu_offloaded_marlin"]
+    D -- "no" --> F["_post_init_offloaded<br/>payload probe below"]
+    style C fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+    style E fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+    style F fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+```
+
+Before #6445, `gptqmodel/utils/model.py` used `isinstance` checks against
+`ExllamaV2Linear`/`AwqExllamaV2Linear` and `MarlinLinear`/`AwqMarlinLinear`
+in `gptqmodel_post_init` and `_reselect_offloaded_marlin_kernels`. It used a
+per-class `if` chain that imported five kernels in `_offload_replacement_class`,
+and `QUANT_TYPE == "qqq"` / `startswith("awq_")` / `== "llm-awq"` in
+`pack_module`. Every concrete kernel kept its route. The one route that was
+wrong is `AllSparkAwqLinear`'s: its `QUANT_TYPE` (`"allspark"`) never matched
+the AWQ test, so it went to `pack_original`, which it does not have, and
+`quantize(backend=BACKEND.ALLSPARK)` raised `AttributeError`. It now inherits
+the AWQ `PACK_ARGS` and packs through its own `pack()`.
+`TorchCpuAvx512AwqLinear`, `TorchFusedAwqLinear` and `TorchInt8AwqLinear`
+reset `PACK_ARGS = ()`; they have no packer and are load-only.
+`tests/test_kernel_post_init_declarations.py` pins every kernel class to its
+route and checks that each packable AWQ kernel packs through its own `pack()`.
+
+### The post-init payload probe
+
+`gptqmodel_post_init` runs `post_init` for every remaining `BaseQuantLinear`.
+Before that call it asks the module whether its checkpoint payload is a meta
+placeholder, and only a meta layer goes through `_post_init_offloaded`. That
+probe is a kernel contract, not a GPTQ attribute (#5261):
+
+* `checkpoint_payload_tensors()` resolves the names in
+  `CHECKPOINT_REQUIRED_BUFFERS` (dotted names such as VPTQ's
+  `centroids.weight` are allowed) and falls back to every registered tensor
+  when the declaration is empty or the live tensors are absent.
+* `checkpoint_payload_is_meta()` is true when any of those tensors is a meta
+  placeholder.
+
+`CHECKPOINT_REQUIRED_BUFFERS` is the same declaration
+`validate_checkpoint_qweights` uses, so the probe cannot drift from the
+loader's required payload.
+
+| Kernel family | Payload tensors |
+| --- | --- |
+| GPTQ / RTN (`PackedGroupedQuantLinear`) | `qweight`, `scales`, `qzeros` (+ `g_idx` with `desc_act`) |
+| Marlin / AWQ Marlin | inherits the GPTQ payload |
+| NF12 | `nf12_packed`, `nf12_escapes`, `nf12_exp_base` |
+| QQQ | `B`, `s_channel`, `s_group` |
+| VPTQ | `indices` + the live codebook / norm / permutation tensors |
+| FP8 | `weight`, `weight_scale_inv` |
+| BitsAndBytes | `weight` + the live quant-state tensors |
+| MacaQ | `W_packed`, `W_scales`, `BH`, `pre_scale` |
+
+```mermaid
+flowchart TD
+    A["gptqmodel_post_init(submodule)"] --> B["checkpoint_payload_is_meta()"]
+    B --> C["checkpoint_payload_tensors()<br/>resolve CHECKPOINT_REQUIRED_BUFFERS"]
+    C --> D{"any payload tensor<br/>is meta?"}
+    D -- "no, resident" --> E["submodule.post_init()"]
+    D -- "yes, disk-offloaded" --> F{"SUPPORTS_CPU_OFFLOAD?"}
+    F -- "no" --> G["RuntimeError<br/>fail closed"]
+    F -- "yes" --> H["hook.pre_forward -> post_init<br/>-> hook.post_forward"]
+    style E fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+    style G fill:#f8d7da,stroke:#b02a37,stroke-width:2px
+    style H fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+```
+
+Before #5261 the first decision read `module.qweight.is_meta` directly. NF12,
+QQQ, VPTQ and BitsAndBytes never register `qweight`, so every plain
+single-GPU load raised
+`AttributeError: '<Kernel>' object has no attribute 'qweight'` even though no
+offload was involved.
+
+```mermaid
+flowchart LR
+    subgraph Before["Before #5261"]
+        A1["BaseQuantLinear"] --> A2["module.qweight.is_meta"]
+        A2 --> A3["AttributeError for<br/>NF12 / QQQ / VPTQ / BnB"]
+    end
+    subgraph After["After #5261"]
+        B1["BaseQuantLinear"] --> B2["checkpoint_payload_is_meta()"]
+        B2 --> B3["family payload declaration"]
+        B3 --> B4["resident -> post_init()<br/>meta -> offload hook"]
+    end
+```
+
+A resident layer is initialized exactly once: the probe returns `False`, so
+`post_init` runs in place and the layer never enters the materialize/restore
+path. A disk-offloaded layer still runs `post_init` while materialized and is
+returned to meta afterwards, so the offload map stays authoritative.
+`_post_init_cpu_offloaded_marlin` uses the same probe for the GPTQ and AWQ
+Marlin repack path.
+
 Measured on Qwen2.5-0.5B-Instruct-GPTQ-Int4 with
 `model.layers.2`/`model.layers.3` mapped to `cpu`:
 
@@ -171,6 +315,45 @@ Measured on Qwen2.5-0.5B-Instruct-GPTQ-Int4 with
 | --- | --- | --- | --- |
 | AUTO, before | `MarlinLinear` | `ValueError: GPTQ Marlin requires CUDA tensors, got cpu` | n/a |
 | AUTO, after | `TritonV2Linear` | loads | bitwise equal (`rel 0.0`) |
+
+### Transformers/Optimum selectors derive the same contract
+
+`GPTQModel.load` is not the only entry point that can receive an offloading map.
+`AutoModelForCausalLM.from_pretrained` reaches the kernels through two public
+selectors that Transformers and Optimum call, and both must derive
+`cpu_offload` from the map they are handed (#5022):
+
+* `gptqmodel.utils.importer.hf_select_quant_linear` — Transformers' GPTQ
+  quantizer (`GptqHfQuantizer`).
+* `gptqmodel.utils.importer.hf_select_quant_linear_v2` — Optimum's
+  `GPTQQuantizer.convert_model` and Transformers' AWQ `replace_with_awq_linear`.
+
+Both selectors also need the layer width: a grouped kernel such as
+`MarlinLinear` requires `in_features % group_size == 0`, and the bridge cannot
+check that contract when the caller omits `in_features`. The bridge now raises
+a `ValueError` that names the missing arguments and the upstream caller
+instead of returning a kernel that would fail during layer replacement
+(#6149). Pass `in_features` (and `out_features`) whenever the layer shape is
+known.
+
+`utils.importer.device_map_uses_cpu` is the single implementation (the native
+loader's `_device_map_uses_cpu` delegates to it), and
+`utils.importer.auto_cpu_offload` narrows it to AUTO: an explicit
+`backend="marlin"` with a CPU-offload map stays the caller's choice, because
+`_post_init_cpu_offloaded_marlin` can repack such a layer.
+
+That repack needs a **writable in-memory** map. Transformers dispatches through
+Accelerate, which attaches
+`AlignDevicesHook(weights_map=PrefixedDataset(OffloadedWeightsLoader(...)))` —
+not the plain `dict` the original guard accepted. `_cpu_offload_writable_storage`
+unwraps the prefix and uses the loader's `state_dict` (its `index` names the
+entries that live on disk and therefore cannot be rewritten). A disk-backed
+entry still fails closed with the original
+`CPU-offloaded Marlin requires a writable in-memory weights map.` message.
+
+`AwqMarlinLinear` shares that post-init: it repacks AWQ weights into the Marlin
+layout the same way, so before the fix it ran `post_init` on `meta` and raised
+`AWQ Marlin requires CUDA tensors, got 'meta'` for every offloading map.
 
 ## 3. `max_memory` placement
 
@@ -192,7 +375,7 @@ named ones, and places units in order:
 ```mermaid
 flowchart TD
     A["GPTQModel.load(max_memory=...)"]
-    A --> B["from_quantized pops max_memory"]
+    A --> B["_load_quantized pops max_memory"]
     B --> C["_normalize_max_memory"]
     C --> D["ordered list of<br/>device string and byte budget"]
     D --> E["build_layerwise_device_map<br/>device_strs = budget devices"]
@@ -210,7 +393,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["from_quantized(device, device_map, max_memory)"] --> B["_normalize_explicit_placement"]
+    A["_load_quantized(device, device_map, max_memory)"] --> B["_normalize_explicit_placement"]
     B --> C{"explicit device_map dict<br/>and max_memory?"}
     C -- "yes" --> D["ValueError:<br/>pass one, not both"]
     C -- "no" --> E{"indexed device and<br/>no max_memory?"}
@@ -234,8 +417,8 @@ Rules that the implementation pins:
 * A unit that does not fit any budget raises; a memory cap is never exceeded
   silently.
 * Parameterless structural modules (rotary embeddings) stay on an accelerator
-  when one is budgeted, because Accelerate's offload hook reads
-  `next(module.parameters())` and cannot attach to them.
+  when one is budgeted, because a CPU-offload hook has no parameter to
+  move on them.
 
 Measured with Qwen2.5-0.5B-Instruct-GPTQ-Int4 on one RTX 4090:
 
@@ -314,7 +497,7 @@ hid it) and a read-only site-packages install could not build at all.
 `TorchOpsJitExtension(stage_hip_sources=True)` copies the source root into
 `<base_build_root>/_src` before the fingerprint/build, rewrites the source and
 include paths to that copy, and leaves the shipped tree untouched. It is used
-by `allspark_hip`, `hadamard`, `gptq_cuda`, `exllamav3` and `paroquant`;
+by `allspark_hip`, `hadamard`, `gptq_cuda`, `exllamav3` and `paro`;
 `nf12_hip` and `tt_blockfloat_hip` already stage their own sources.
 
 ```mermaid
@@ -331,10 +514,10 @@ flowchart TD
     style H fill:#d1e7dd,stroke:#146c43,stroke-width:2px
 ```
 
-## 6. ParoQuant strided decode
+## 6. Paro strided decode
 
 `generate()` feeds `hidden_states[:, -1:, :]`, which is a strided view.
-`ParoLinear.forward` packed it after #4047, but `ParoQuantTritonLinear`
+`ParoLinear.forward` packed it after #4047, but `ParoTritonLinear`
 overrode `forward` and passed `x.reshape(-1, K)` to the fused rotation, which
 rejects non-contiguous tensors. The Triton override now calls
 `.contiguous()` on the flat activation.
@@ -382,10 +565,53 @@ flowchart TD
 | `tests/test_cpu_kernel_optimize.py` | `model.optimize()` reaches all five CPU kernel overrides |
 | `tests/test_inference_fp16_overflow.py::test_cpu_fused_layers_compile_through_the_int4pack_path` | FP16+Bias and BF16 int4pack layers compile and stay finite |
 | `tests/test_hip_jit_source_staging.py` | HIP sources are staged under the build cache; no loader writes into the checkout |
-| `tests/kernels/test_paroquant.py::test_paroquant_cuda_forward_packs_a_strided_activation` | both `ParoLinear` and `ParoQuantTritonLinear` accept a strided decode slice |
+| `tests/kernels/test_paro.py::test_paro_cuda_forward_packs_a_strided_activation` | both `ParoLinear` and `ParoTritonLinear` accept a strided decode slice |
 | `tests/kernels/test_bitsandbytes_rocm_triton.py::test_triton_dispatch_falls_back_when_the_input_needs_grad` | M=16 grad input uses the vendor kernel |
 | `tests/kernels/test_gguf_triton_bias_epilogue.py::test_grad_input_uses_the_differentiable_torch_path` | GGUF grad input uses `GGUFTorchLinear` |
 | `tests/kernels/test_linear_fp32_reduce.py::test_bias_path_eager_output_is_bitwise_unchanged` | eager bias rounding is bitwise unchanged |
 | `tests/kernels/test_linear_fp32_reduce.py::test_compiled_bias_path_uses_a_lowerable_gemm` | the compiled graph contains no `addmm` |
 | `tests/kernels/test_w4afp8_gb10.py::test_w4afp8_linear_runs_under_torch_compile` | W4A runs inside `torch.compile` |
 | `tests/test_train_mode_atomicity.py` | a failed `.train()` leaves no module in training mode |
+
+### AVX512 bias storage and launch precision
+
+The AVX512 FP32 epilogue reads an FP32 bias operand. GPTQ and AWQ keep the
+registered checkpoint bias in its original FP16, BF16, or FP32 dtype. The
+shared launch helper widens and compacts it for the call. A contiguous FP32
+bias already satisfies the ABI and needs no copy.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Packed layout installation | Widen the registered bias and keep a checkpoint snapshot | Detach its checkpoint mapping in the original dtype |
+| AVX512 launch | Read the widened registered buffer | Read the operand from `_avx512_launch_bias` |
+| Checkpoint save | Restore the saved bias view from the snapshot | Emit the registered bias |
+
+```mermaid
+flowchart LR
+    A["Registered checkpoint bias"] --> B["_avx512_launch_bias"]
+    B --> C["FP32 epilogue"]
+    A --> D["state_dict"]
+```
+
+
+### AVX512 range recovery
+
+The GPTQ and AWQ AVX512 int4 kernel normally scales FP32 sums after
+reducing BF16 activations against integer residuals. An unscaled sum can
+overflow even when the final output is finite. The shared `gemm_int4()`
+checks BF16 inputs for subnormals before native dispatch, and checks the
+native output for non-finites. Both cases use scale-before-multiply FP64
+arithmetic. The retry decodes at most
+128 weight columns at a time and adds the canonical bias before converting
+to BF16.
+
+```mermaid
+flowchart LR
+    A["gemm_int4"] --> S{"BF16 subnormal input?"}
+    S -- no --> B["AVX512 BF16 native reduction"]
+    S -- yes --> E
+    B --> C{"Output finite?"}
+    C -- yes --> D["Return native output"]
+    C -- no --> E["Decode a 128-column tile in FP64"]
+    E --> F["Multiply, add bias, round to BF16"]
+```

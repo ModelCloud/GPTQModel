@@ -32,7 +32,8 @@ def _cpu():
 
 
 def _qwen3_vl():
-    from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
+    from gptqmodel.models.ports.native.qwen3_vl.configuration_qwen3_vl import Qwen3VLConfig
+    from gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
 
     torch.manual_seed(0)
     config = Qwen3VLConfig(
@@ -43,6 +44,7 @@ def _qwen3_vl():
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
             "head_dim": 8,
+            "rope_parameters": {"rope_type": "default", "mrope_section": [2, 1, 1]},
             "vocab_size": 128,
             "max_position_embeddings": 128,
             "pad_token_id": 0,
@@ -217,7 +219,8 @@ def _qwen2_vl(kind):
 
 
 def _mllama():
-    from transformers import MllamaConfig, MllamaForConditionalGeneration
+    from gptqmodel.models.ports.native.mllama.configuration_mllama import MllamaConfig
+    from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForConditionalGeneration
 
     torch.manual_seed(0)
     config = MllamaConfig(
@@ -285,8 +288,6 @@ def _replay_layers(
     layers,
     forward,
     example,
-    start_capture=None,
-    stop_capture=None,
 ):
     """Capture the first-layer state, then replay every layer through the definition hooks."""
 
@@ -321,8 +322,7 @@ def _replay_layers(
         raise _StopCapture
 
     handle = layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)
-    if callable(start_capture):
-        start_capture()
+    qmodel._start_outer_replay_capture()
     qmodel.begin_input_capture_example(
         {"input_ids": example.get("input_ids"), "attention_mask": example.get("attention_mask")},
         _cpu(),
@@ -333,8 +333,7 @@ def _replay_layers(
         pass
     finally:
         handle.remove()
-        if callable(stop_capture):
-            stop_capture()
+        qmodel._stop_outer_replay_capture()
         qmodel.end_input_capture_example()
 
     recorded = {}
@@ -394,17 +393,12 @@ def test_qwen3_vl_replay_applies_deepstack_residual(batch_size):
     layers = model.model.language_model.layers
     native = _record_native_layers(layers, lambda: model(**example, use_cache=False))
 
-    qmodel = object.__new__(Qwen3_VLQModel)
-    nn.Module.__init__(qmodel)
-    qmodel.model = model
     replayed = _replay_layers(
         model,
         Qwen3_VLQModel,
         layers,
         lambda: model(**example, use_cache=False),
         example,
-        start_capture=qmodel._start_deepstack_input_capture,
-        stop_capture=qmodel._stop_deepstack_input_capture,
     )
 
     # The tiny model applies three DeepStack residuals, so layers 1..3 must be
@@ -425,17 +419,12 @@ def test_gemma3_vl_replay_keeps_bidirectional_image_mask():
     layers = model.model.language_model.layers
     native = _record_native_layers(layers, lambda: model(**example, use_cache=False))
 
-    qmodel = object.__new__(Gemma3ForConditionalGenerationGPTQ)
-    nn.Module.__init__(qmodel)
-    qmodel.model = model
     replayed = _replay_layers(
         model,
         Gemma3ForConditionalGenerationGPTQ,
         layers,
         lambda: model(**example, use_cache=False),
         example,
-        start_capture=qmodel._start_replay_mask_capture,
-        stop_capture=qmodel._stop_replay_mask_capture,
     )
 
     # The image block must be bidirectional: a plain causal mask forbids an
@@ -501,8 +490,14 @@ def test_qwen_vl_batch_capture_builds_the_4d_mask(kind):
         torch.testing.assert_close(expected, actual, rtol=0, atol=0)
 
 
-def test_mllama_batch_capture_builds_the_4d_mask():
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_mllama_batch_capture_builds_the_4d_mask(device):
     model, example = _mllama()
+    model.to(device=device)
+    example = {key: value.to(device=device) for key, value in example.items()}
     language_model = model.model.language_model
     native = _record_native_layers(
         [language_model.layers[0]],
@@ -521,7 +516,7 @@ def test_mllama_batch_capture_builds_the_4d_mask():
 
     handle = language_model.layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)
     try:
-        qmodel.run_input_capture(example, use_cache=False, data_device=_cpu())
+        qmodel.run_input_capture(example, use_cache=False, data_device=torch.device(device))
     except _StopCapture:
         pass
     finally:

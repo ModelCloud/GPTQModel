@@ -667,19 +667,20 @@ def _convert_tiny_qwen2(path, dynamic, desc_act=False, stock_compatible=False):
     from gptqmodel import GPTQModel
     from gptqmodel.quantization.config import RTNConfig
     from gptqmodel.utils.backend import BACKEND
-    from gptqmodel.utils.mlx import convert_gptq_to_mlx_weights
+    from gptqmodel.utils.mlx import _convert_gptq_to_mlx_weights
 
     _tiny_qwen2_dir(path)
     qcfg = RTNConfig(bits=4, group_size=128, sym=False, desc_act=desc_act, dynamic=dynamic)
     model = GPTQModel.load(str(path), quantize_config=qcfg, device="cpu")
-    model.quantize(calibration=None)
+    model.quantize()
     quantized = path.parent / (path.name + "_quantized")
     model.save(str(quantized))
-    # Export reloads the saved checkpoint; do the same so the source tensors
+    # Conversion reloads the saved checkpoint; do the same so the source tensors
     # are materialized rather than the quantization pass's meta scaffolding.
-    # `GPTQModel.export` pins the portable Torch GPTQ backend, so do the same.
+    # Pin the portable Torch GPTQ backend so conversion sees the same layout as
+    # the in-process checkpoint.
     source = GPTQModel.load(str(quantized), device="cpu", backend=BACKEND.GPTQ_TORCH)
-    return source, convert_gptq_to_mlx_weights(
+    return source, _convert_gptq_to_mlx_weights(
         str(quantized), source, qcfg.to_dict(), source.lm_head,
         stock_compatible=stock_compatible,
     )
@@ -728,7 +729,7 @@ def test_mlx_export_transfers_packed_dynamic_layout_without_requantization(tmp_p
 
     # Decode the exported 8-bit group-32 words independently and compare with
     # the source layer's own quantized weight (exact packed transfer).
-    module = source.model.get_submodule("model.layers.0.self_attn.o_proj")
+    module = source.model.get_submodule("model.layers.0.self_attn.out")
     expected = module.dequantize_weight().detach().float().numpy().T
     words = params["model.layers.0.self_attn.o_proj.linear.weight"].astype(np.uint64)
     scales = params["model.layers.0.self_attn.o_proj.linear.scales"].astype(np.float32)
@@ -787,7 +788,7 @@ def test_mlx_stock_compatible_export_loads_with_stock_mlx_lm(tmp_path):
     out = tmp_path / "export"
     save_model(str(out), mlx_model, donate_model=True)
     save_config(mlx_config, config_path=str(out / "config.json"))
-    source.tokenizer.save_pretrained(str(out))
+    source.tokenizer.save(str(out))
 
     loaded, _ = mlx_load(str(out))
     o_proj = loaded.model.layers[0].self_attn.o_proj

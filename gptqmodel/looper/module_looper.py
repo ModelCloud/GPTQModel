@@ -7,7 +7,7 @@
 
 ModuleLooper is the high-level coordinator that fans calibration batches across
 the available accelerators, runs each processing stage, and keeps the shell and
-turtle model state coherent. The implementation mixes synchronous orchestration
+checkpoint source state coherent. The implementation mixes synchronous orchestration
 with asynchronous workers, so the helpers below focus on keeping device context
 consistent and ensuring data dependencies survive the roundtrips through the
 thread pool.
@@ -15,23 +15,26 @@ thread pool.
 
 from __future__ import annotations
 
+import copy
 import os
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
+import pcre
 import torch
 import torch.nn as nn
-from accelerate.utils import find_tied_parameters
 
 from .. import DEVICE_THREAD_POOL
-from ..looper.dequantize_processor import DequantizeProcessor
-from ..looper.eora_processor import EoraProcessor
-from ..looper.gptq_processor import GPTQProcessor
+from ..looper.inflight_layer import InflightLayerTracker
 from ..looper.input_cache import InputCache
-from ..looper.loop_processor import LoopProcessor, record_quant_log
+from ..looper.loop_processor import (
+    LoopProcessor,
+    record_quant_log,
+)
 from ..looper.module_coverage import LayerModuleCoverageMixin, LayerModuleCoverageTracker
 from ..looper.named_module import NamedModule
+from ..looper.run_exit_recovery import RunExitRecovery
 from ..models import BaseQModel
 from ..models._const import SUPPORTS_MODULE_TYPES
 from ..models.base import CAPTURE_ONLY_FLAG
@@ -45,14 +48,13 @@ from ..quantization.config import (
 )
 from ..utils.attn_mask import apply_keep_mask_bt
 from ..utils.device import get_device
-from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.device_telemetry import device_telemetry_enabled, emit_device_telemetry
 from ..utils.disk import estimate_disk_io_speed
 from ..utils.kernel import configure_kernel, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import (
-    clone_module_for_devices,
+    bind_processor_masks,
     find_last_quantized_layer_index,
-    forward_batch_worker,
     move_module_to_device,
     normalize_device_like,
     plan_layer_count,
@@ -69,10 +71,8 @@ from ..utils.model import (
     untie_word_embeddings,
 )
 from ..utils.offload import (
-    bind_private_offload_root,
     capture_offloaded_base_modules,
     offload_to_disk,
-    restore_offloaded_modules,
 )
 from ..utils.p2p import (
     configure_p2p,
@@ -81,20 +81,37 @@ from ..utils.p2p import (
     safe_move_to,
 )
 from ..utils.python import has_gil_control, has_gil_disabled
+from ..utils.tied_weights import lm_head_quantization_is_tied
 from ..utils.torch import CPU, META, tf32_high_precision_guard
-from .awq_processor import AWQProcessor
 from .execution_state import DeviceAssignmentState
 from .extension import LoopContext, LoopExtensions, LoopPlan, LoopStep
 from .forward_executor import ForwardExecutor
-from .paroquant_processor import ParoQuantProcessor
 from .stage_inputs_capture import StageInputsCapture
 from .stage_layer import run_layer_stage
+from .stage_subset import layer_module_groups
 
+
+# Model-level hooks that decide what the initial calibration capture records.
+# A model that overrides any of them needs its own qualification before the
+# GPTAQ/FOEM native capture can stand in for the GPTQ capture (#5831).
+_CAPTURE_REUSE_GUARDED_HOOKS = (
+    "run_input_capture",
+    "pre_quantize_generate_hook_start",
+    "pre_quantize_generate_hook_end",
+    "move_input_capture_example",
+    "begin_input_capture_example",
+    "end_input_capture_example",
+    "capture_first_layer_positional_inputs",
+    "capture_first_layer_input_kwargs",
+    "capture_layer_type_replay_kwargs",
+    "build_quantization_input_cache",
+)
 
 log = setup_logger()
 
 _IO_WRITE_SPEED_MB: Optional[float] = None
 _IO_WRITE_SPEED_LOCK = threading.Lock()
+_SAME_MASK = object()
 
 if TYPE_CHECKING:  # pragma: no cover - type hints only
     from logbar.progress import ProgressBar
@@ -162,6 +179,28 @@ def _resolve_strategy_device_pool(
     return resolved
 
 
+def validate_moe_routing_support(gptq_model) -> None:
+    """Reject ``ExpertsRoutingBypass`` when the definition cannot feed all experts.
+
+    A model without ``moe_lifecycle_hooks`` cannot replay the whole calibration
+    batch through every expert. Warning per forward and continuing to calibrate
+    only the natively routed tokens while the saved config still claimed bypass
+    routing made the option a silent no-op.
+    """
+
+    if not gptq_model.quantize_config.moe_routing_bypass():
+        return
+    if getattr(gptq_model, "moe_lifecycle_hooks", None) is not None:
+        return
+    raise ValueError(
+        f"ModuleLooper: MoEConfig(routing=ExpertsRoutingBypass()) was requested but "
+        f"{type(gptq_model).__name__} does not declare `moe_lifecycle_hooks`. "
+        "The all-experts calibration path cannot run, and continuing would silently "
+        "fall back to native routed calibration. Declare `moe_lifecycle_hooks` on the "
+        "model definition, or use `ExpertsRoutingOverride` instead."
+    )
+
+
 class StopMainLoop(Exception):
     """Signal that the module loop should abort immediately."""
 
@@ -183,28 +222,7 @@ def io_write_performance(enabled: bool = True) -> Optional[float]:
     return _IO_WRITE_SPEED_MB
 
 
-def _config_declares_tied_embeddings(config) -> bool:
-    """Return whether ``config`` or its text sub-config ties embeddings."""
-
-    seen: set[int] = set()
-    current = config
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if bool(getattr(current, "tie_word_embeddings", False)):
-            return True
-        text_config = getattr(current, "text_config", None)
-        if text_config is None:
-            get_text_config = getattr(current, "get_text_config", None)
-            if callable(get_text_config):
-                try:
-                    text_config = get_text_config()
-                except TypeError:
-                    text_config = None
-        current = text_config
-    return False
-
-
-class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
+class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignmentState):
     """Drive the per-layer quantisation workflow over one or more devices.
 
     The looper executes work on the shared global :class:`DeviceThreadPool`
@@ -227,7 +245,19 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
 
         self.processors = processors
         self.extensions = LoopExtensions(extensions)
+        if getattr(model, "quantization_layer_boundary_checkpoint", None) is not None:
+            # Fail before any work instead of quantizing without the caller's
+            # resume and commit callbacks.
+            raise TypeError(
+                "`quantization_layer_boundary_checkpoint` was removed; pass a LoopExtension "
+                "(`on_start` returns the resume cursor, `on_boundary` commits) through "
+                "`ModuleLooper(extensions=...)`"
+            )
         self.gptq_model = model
+        # `quantized` is already true when `requantize()` drives this looper on
+        # a loaded checkpoint. Only a fresh run needs its save metadata
+        # reconciled with the endpoints it actually packed (#6219).
+        self._fresh_quantize = not getattr(model, "quantized", False)
         # Base modules offloaded at the start of the run are restored when the
         # loop exits so the model stays usable in-session.
         self._offloaded_base_modules: List[Tuple[str, nn.Module, torch.device]] = []
@@ -330,7 +360,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         if dense_vram_strategy not in supported_dense_strategies:
             log.debug(
                 "ModuleLooper: Model %s does not support dense VRAM strategy %s; falling back to exclusive.",
-                getattr(self.gptq_model, "__class__", type(self.gptq_model)).__name__,
+                type(self.gptq_model).__name__,
                 dense_vram_strategy,
             )
             dense_vram_strategy = VramStrategy.EXCLUSIVE
@@ -358,7 +388,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         if moe_vram_strategy not in supported_moe_strategies:
             log.debug(
                 "ModuleLooper: Model %s does not support MoE VRAM strategy %s; falling back to exclusive.",
-                getattr(self.gptq_model, "__class__", type(self.gptq_model)).__name__,
+                type(self.gptq_model).__name__,
                 moe_vram_strategy,
             )
             moe_vram_strategy = VramStrategy.EXCLUSIVE
@@ -382,6 +412,14 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         self._dense_vram_strategy_explicit = bool(dense_strategy_devices) or self._dense_vram_strategy != VramStrategy.EXCLUSIVE
         self._moe_vram_strategy_explicit = bool(moe_strategy_devices) or self._moe_vram_strategy != VramStrategy.EXCLUSIVE
 
+        # Processors are built before the looper, so hand the resolved MoE pool
+        # to the ones that own per-device capture state. EXL3 keys a routed
+        # expert's shared Hessian accumulator by owner device; deriving that
+        # owner from the bare `qcfg.device` family let every data-parallel
+        # worker resolve "cuda" to its own current GPU (#5093).
+        for processor in self.processors:
+            processor.bind_moe_quant_devices(self._moe_quant_devices)
+
         # Best-effort peer enablement once the dense/MoE pools are known.  The
         # pools can span devices that ``quant_devices`` does not contain (for
         # example ``device="cuda:0"`` with
@@ -401,11 +439,19 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         # Track current subset for MoE lifecycle hooks
         self._current_subset: Optional[Dict[str, Any]] = None
 
+        # The decoder layer (or embedding/lm_head endpoint) currently in the
+        # quantization stage, paired with the device it lived on before the
+        # stage moved it. A cancelled or failed run must return it there;
+        # otherwise the in-flight layer stays on the accelerator while the rest
+        # of the model is on CPU and the next forward raises a device mismatch
+        # (issue #4546).
+        self._inflight_layer: Optional[Tuple[torch.nn.Module, torch.device]] = None
+
         # moe_routing_override is only required for MoE models (i.e., models with dynamic_expert_index).
         # `get_num_experts()` returns None when the config does not expose a
         # scalar cardinality (e.g. a per-modality list); routing override
         # cannot be resolved against that, so leave it disabled.
-        if getattr(self.gptq_model, "dynamic_expert_index", None):
+        if self.gptq_model.dynamic_expert_index:
             num_experts = self.gptq_model.get_num_experts(self.gptq_model.model.config)
             self.moe_routing_override = (
                 None
@@ -415,6 +461,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         else:
             self.moe_routing_override = None
         self.moe_routing_bypass = self.gptq_model.quantize_config.moe_routing_bypass()
+        validate_moe_routing_support(self.gptq_model)
         self._emit_moe_parallel_quant_runtime()
 
         for processor in self.processors:
@@ -431,42 +478,23 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         self.input_embeddings_name = None
         self.output_embeddings_name = None
         if self.embed_quant_mode is not None:
-            get_input_embeddings = getattr(self.gptq_model, "get_input_embeddings", None)
-            get_output_embeddings = getattr(self.gptq_model, "get_output_embeddings", None)
-            self.input_embeddings_module = (
-                get_input_embeddings() if callable(get_input_embeddings) else None
-            )
-            self.output_embeddings_module = (
-                get_output_embeddings() if callable(get_output_embeddings) else None
-            )
-            get_input_name = getattr(self.gptq_model, "get_input_embeddings_name", None)
-            get_output_name = getattr(self.gptq_model, "get_output_embeddings_name", None)
+            self.input_embeddings_module = self.gptq_model.get_input_embeddings()
+            self.output_embeddings_module = self.gptq_model.get_output_embeddings()
             self.input_embeddings_name = (
-                get_input_name()
-                if self.input_embeddings_module is not None and callable(get_input_name)
+                self.gptq_model.get_input_embeddings_name()
+                if self.input_embeddings_module is not None
                 else None
             )
             self.output_embeddings_name = (
-                get_output_name()
-                if self.output_embeddings_module is not None and callable(get_output_name)
+                self.gptq_model.get_output_embeddings_name()
+                if self.output_embeddings_module is not None
                 else None
             )
-
-    def _cross_device_pool(self) -> List[torch.device]:
-        """Return the de-duplicated union of all pools that move tensors."""
-
-        pool: List[torch.device] = []
-        for device in (*self._quant_devices, *self._dense_quant_devices, *self._moe_quant_devices):
-            if device.type != "cuda":
-                continue
-            if device not in pool:
-                pool.append(device)
-        return pool
 
     def _emit_moe_parallel_quant_runtime(self) -> None:
         """Log the runtime knobs that decide whether MoE quant can fan out efficiently."""
 
-        if not getattr(self.gptq_model, "dynamic_expert_index", None):
+        if not self.gptq_model.dynamic_expert_index:
             return
 
         dense_devices = [str(device) for device in self._dense_quant_devices]
@@ -564,6 +592,11 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             self.moe_hooks_active = False
             self.moe_block = None
             self.moe_forward_original = None
+            # Whether `forward` lived in the block's instance dict before patching.
+            # An inherited `forward` must not be written back on exit: storing the
+            # bound method creates moe_block -> __dict__ -> bound method -> moe_block,
+            # which keeps every data-parallel replica alive until cyclic GC (#5520).
+            self._moe_forward_was_instance_attr = False
 
         def __enter__(self):
             """Set up MoE lifecycle hooks if applicable."""
@@ -580,7 +613,10 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                 )
 
                 if self.moe_block is not None:
-                    # Save original forward method
+                    # Remember whether `forward` was already an instance attribute. The
+                    # wrapper below must be removed on exit instead of being replaced by
+                    # a bound method, which would leave a reference cycle behind.
+                    self._moe_forward_was_instance_attr = "forward" in vars(self.moe_block)
                     self.moe_forward_original = self.moe_block.forward
 
                     # Create wrapper that forwards to all experts
@@ -611,13 +647,23 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
 
         def __exit__(self, exc_type, exc_val, exc_tb):
             """Restore original MoE forward method if it was patched."""
-            if self.moe_hooks_active and self.moe_forward_original is not None and self.moe_block is not None:
-                self.moe_block.forward = self.moe_forward_original
+            if self.moe_hooks_active and self.moe_block is not None:
+                if self._moe_forward_was_instance_attr:
+                    # Restore the exact instance value that was shadowing the class method.
+                    self.moe_block.forward = self.moe_forward_original
+                else:
+                    # `forward` was inherited: remove the instance attribute so the class
+                    # method applies again. Writing the saved bound method back here would
+                    # create moe_block -> __dict__ -> bound method -> moe_block and pin the
+                    # replica (and its experts) until cyclic GC collects it (#5520).
+                    vars(self.moe_block).pop("forward", None)
+            # Drop every reference to the replica so a context kept alive by the caller
+            # cannot extend the replica's lifetime.
+            self.moe_hooks_active = False
+            self.moe_forward_original = None
+            self.moe_block = None
+            self.module = None
             return False  # Don't suppress exceptions
-
-    def register_layer_callback(self, callback) -> None:
-        """Register or replace the layer-complete callback target."""
-        self._layer_callback = callback
 
     def register_subset_callback(self, callback) -> None:
         """Register or replace the subset event callback target."""
@@ -855,27 +901,19 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         tls = getattr(processor, "_hooks_paused_tls", None)
         return getattr(tls, "value", False) if tls else False
 
-    def _set_processor_mask(self, processor: LoopProcessor, mask):
-        """Store the active sequence mask for the current worker thread."""
+    def _set_processor_mask(self, processor: LoopProcessor, mask, padding_mask=_SAME_MASK):
+        """Store the active sequence mask for the current worker thread.
 
-        tls = self._processor_mask_tls(processor)
-        tls.value = mask
-        # ``mask`` is [batch, seq] on the execution device. Derive the
-        # per-sample emptiness flags once per batch here; every module's
-        # forward hook would otherwise synchronize once per sample.
-        tls.sample_has_tokens = (
-            mask.any(dim=1).tolist()
-            if torch.is_tensor(mask) and mask.ndim == 2
-            else None
-        )
-        # Routed-expert hooks need to know whether this batch contains padding
-        # before they scan a `[routed_rows, H]` activation for all-zero rows.
-        # Resolve it here, once per batch, instead of synchronizing per expert.
-        tls.mask_has_padding = (
-            not bool(mask.all())
-            if torch.is_tensor(mask) and mask.ndim == 2
-            else None
-        )
+        ``mask`` is the calibration row mask every statistic uses (padding and,
+        with ``SinkTokenPolicy.exclude``, the attention-sink
+        tokens). ``padding_mask`` is the attention padding alone; it drives the
+        forward-visible MoE padding zeroing and activation ranges, which must
+        never alter a real token. It defaults to ``mask``.
+        """
+
+        if padding_mask is _SAME_MASK:
+            padding_mask = mask
+        bind_processor_masks(processor, mask, padding_mask=padding_mask)
 
     def _get_processor_mask(self, processor: LoopProcessor):
         """Return the sequence mask bound to the current worker thread."""
@@ -980,10 +1018,10 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             if any(
                 isinstance(count, bool)
                 or not isinstance(count, int)
-                or count <= 0
+                or count < 0
                 for count in counts
             ):
-                raise ValueError("lazy layer-input row counts must be positive integers")
+                raise ValueError("lazy layer-input row counts must be non-negative integers")
             return counts
 
         counts: List[int] = []
@@ -1030,15 +1068,16 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         if not flag_enabled:
             return False
 
-        # Check if model has lifecycle hooks
+        # Check if model has lifecycle hooks. __init__ already rejects a bypass
+        # request for a model without hooks; keep this guard so a config mutated
+        # after construction cannot silently re-enable native routing.
         hooks = getattr(self.gptq_model, 'moe_lifecycle_hooks', None)
         if hooks is None:
-            log.warn(
-                f"pass_whole_dataset_to_each_expert is enabled but {self.gptq_model.__class__.__name__} "
-                f"model does not have 'moe_lifecycle_hooks' configured. MoE optimization will be disabled. "
-                f"Please ensure your model definition has proper MoE lifecycle hooks configured."
+            raise ValueError(
+                f"ModuleLooper: ExpertsRoutingBypass was requested but "
+                f"{self.gptq_model.__class__.__name__} does not declare `moe_lifecycle_hooks`. "
+                "The all-experts calibration path cannot run."
             )
-            return False
 
         # Check if this module contains an MoE block
         moe_block = hooks.get_moe_block_for_subset(
@@ -1070,50 +1109,6 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             "moe": [str(device) for device in self._moe_quant_devices],
             "forward": [str(device) for device in forward_devices],
         }
-
-    def _assign_quant_device_for_module(
-        self,
-        named_module: NamedModule,
-        fallback_device: torch.device,
-    ) -> torch.device:
-        """Pick and memoize the quantization device for one named module."""
-
-        key = getattr(named_module, "full_name", None) or named_module.name
-        with self._quant_device_lock:
-            cached = self._module_device_map.get(key)
-            if cached is not None:
-                emit_device_telemetry(
-                    "quant_device_cache_hit",
-                    module=key,
-                    target_device=cached,
-                )
-                return cached
-            device: Optional[torch.device]
-            preferred_device = normalize_device_like(named_module.state.get("preferred_quant_device"))
-            if preferred_device is not None and any(dev == preferred_device for dev in self._quant_devices if dev is not None):
-                device = preferred_device
-                emit_device_telemetry(
-                    "quant_device_preferred_hint",
-                    module=key,
-                    target_device=device,
-                )
-            elif len(self._quant_devices) <= 1:
-                device = self._quant_devices[0]
-            else:
-                device = self._quant_devices[self._quant_device_rr % len(self._quant_devices)]
-                self._quant_device_rr += 1
-
-            if device is None:
-                device = fallback_device
-
-            self._module_device_map[key] = device
-            emit_device_telemetry(
-                "quant_device_assign",
-                module=key,
-                target_device=device,
-                fallback_device=fallback_device,
-            )
-            return device
 
     def _apply_forward_device_overrides(
         self,
@@ -1176,7 +1171,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                 move_module_to_device(
                     module_ref,
                     target,
-                    root_module=getattr(self.gptq_model, "model", None),
+                    root_module=self.gptq_model.model,
                 )
             except NotImplementedError as exc:
                 module_label = (
@@ -1225,7 +1220,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             move_module_to_device(
                 module_ref,
                 revert_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
             if isinstance(named_module, NamedModule):
                 setattr(named_module, "target_device", revert_device)
@@ -1269,7 +1264,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             move_module_to_device(
                 module_attr,
                 target_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
             setattr(module_attr, "target_device", target_device)
 
@@ -1278,7 +1273,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             move_module_to_device(
                 layer_attr,
                 target_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
             setattr(layer_attr, "target_device", target_device)
 
@@ -1294,6 +1289,9 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         # cannot mix devices (issue #4312).
         tensor_attrs = ("H", "module_copy", "dXXT")
         for attr_name in tensor_attrs:
+            # Let finalize_hessian retry a shared CPU Hessian at solve time.
+            if attr_name == "H" and target_device.type == "cuda" and getattr(task, "hessian_on_cpu_after_oom", False):
+                continue
             tensor_value = getattr(task, attr_name, None)
             if isinstance(tensor_value, torch.Tensor):
                 setattr(
@@ -1318,12 +1316,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         # directly on the final forward device, after capture/Hessian state has
         # been released.
         for processor in getattr(self, "processors", ()):
-            prepare_runtime = getattr(
-                processor, "prepare_runtime_weight_for_forward", None
-            )
-            if not callable(prepare_runtime):
-                continue
-            prepared_runtime = prepare_runtime(
+            prepared_runtime = processor.prepare_runtime_weight_for_forward(
                 module=named_module,
                 target_device=fallback_device,
             )
@@ -1356,50 +1349,55 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
     def _lm_head_is_tied(self) -> bool:
         """Return whether `lm_head` shares its source weight with another module.
 
-        `find_tied_parameters` only compares materialized parameters. A lazily
-        loaded shell keeps both sides as independent META parameters until the
-        loader ties them, so identity never matches and quantization continues
-        until the source reload fails with a misleading "missing checkpoint
-        tensors" error. Detect that shape from the checkpoint instead: a tied
-        HF checkpoint omits `lm_head.weight`, so the head has no independent
-        source tensor to quantize.
+        The check is shared with `WeightOnlyLooper`, which used
+        `find_tied_parameters` alone and therefore missed a lazily loaded shell
+        (#4034, #5027).
         """
 
-        model = self.gptq_model.model
-        lm_head_name = self.gptq_model.lm_head
-        if any(
-            f"{lm_head_name}.weight" in names
-            for names in find_tied_parameters(model)
-        ):
-            return True
-        if not _config_declares_tied_embeddings(getattr(model, "config", None)):
+        return lm_head_quantization_is_tied(self.gptq_model)
+
+    def _resolve_lm_head_quantization(self) -> bool:
+        """Resolve whether this run quantizes the output head.
+
+        `EXL3Config.head_bits` implies `lm_head=True`, but a tied head cannot
+        be packed separately. The config resolves that implication against the
+        loaded model's real tying: an implied request warns and is withdrawn,
+        while an explicit `lm_head=True` keeps the hard error (#6347).
+        """
+
+        quantize_config = self.gptq_model.quantize_config
+        if not quantize_config.lm_head:
             return False
-        # A tied checkpoint may still contain `lm_head.weight` (Qwen3 stores it
-        # even though the head is tied). The checkpoint tensor is not evidence
-        # of an independent head: the model's declared tied-weight keys and the
-        # config decide, and the loader ties the tensors after materialization.
-        tied_keys = getattr(model, "_tied_weights_keys", None)
-        tied_head = f"{lm_head_name}.weight"
-        if isinstance(tied_keys, dict):
-            declared_tied = tied_head in tied_keys
-        elif tied_keys:
-            declared_tied = tied_head in set(tied_keys)
-        else:
-            declared_tied = False
-        if declared_tied:
-            return True
-        lm_head_module = get_module(model, key=lm_head_name)
-        if lm_head_module is None:
-            return False
-        weight = getattr(lm_head_module, "weight", None)
-        if not torch.is_tensor(weight) or not getattr(weight, "is_meta", False):
-            # A materialized head either has its own storage or shares it; the
-            # identity check above already covered the shared case.
-            return False
-        checker = getattr(getattr(self.gptq_model, "turtle_model", None), "has_checkpoint_tensor", None)
-        if not callable(checker):
-            return False
-        return not checker(target_model=model, target_submodule=lm_head_module)
+
+        tied = self._lm_head_is_tied()
+        resolve_tied_lm_head = getattr(quantize_config, "resolve_tied_lm_head", None)
+        if callable(resolve_tied_lm_head):
+            resolve_tied_lm_head(tied=tied)
+            if not quantize_config.lm_head:
+                return False
+
+        if tied:
+            raise NotImplementedError(
+                "quantization of `lm_head` layer with tied weights is not supported. "
+                "Untie the model weights before quantization."
+            )
+        return True
+
+    def _implicit_lm_head_dynamic(self) -> Optional[Dict[str, Any]]:
+        """Return the implicit `lm_head` override, or `None` for the base contract.
+
+        AWQ consumers (vLLM, AutoAWQ and Transformers) build every quantized
+        module from the global `bits`/`group_size` and ignore `dynamic`. An
+        implicit 8-bit/g32 head therefore produces a checkpoint those loaders
+        cannot read (#6195), so AWQ leaves the head at the base contract.
+        OSTQuant trains the head against the global grid and must pack it
+        with the same settings. Ordinary GPTQ keeps its 8-bit default.
+        """
+
+        if self.gptq_model.quantize_config.method in (METHOD.AWQ, METHOD.OSTQUANT):
+            return None
+
+        return {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
 
     def _prepare_layer_direct_state_for_forward(
         self,
@@ -1407,13 +1405,14 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         fallback_device: torch.device,
         *,
         projection_modules: Optional[Dict[str, object]] = None,
+        module_path: Optional[str] = None,
     ) -> int:
         """Materialize non-projection direct state needed by a lazy layer forward.
 
         Projection leaves are excluded because packed floatx weights must pass
         through decoder-aware NamedModule materialization. Norms, routers,
         hyper-connections, attention sinks, and other direct parameters/buffers
-        can be restored safely through LazyTurtle's direct-meta boundary.
+        can be restored safely through CheckpointSource's direct-meta boundary.
         """
 
         excluded_ids = set()
@@ -1424,7 +1423,24 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             if isinstance(candidate_module, torch.nn.Module):
                 excluded_ids.add(id(candidate_module))
 
-        module_names = {id(child): name for name, child in module.named_modules()}
+        # A descriptor such as a layer index is not a model path.  Drop it
+        # once instead of letting every child pay a failed lookup.
+        if module_path:
+            try:
+                resolved = self.gptq_model.model.get_submodule(module_path)
+            except (AttributeError, IndexError, KeyError):
+                resolved = None
+            if resolved is not module:
+                module_path = None
+
+        module_names: Dict[int, str] = {}
+        full_names: Optional[Dict[int, str]] = {} if module_path else None
+        for name, child in module.named_modules():
+            module_names.setdefault(id(child), name)
+            if full_names is not None:
+                full_names.setdefault(
+                    id(child), f"{module_path}.{name}" if name else module_path
+                )
         materialized = 0
         for child in module.modules():
             if id(child) in excluded_ids or getattr(child, "QUANT_TYPE", None):
@@ -1437,6 +1453,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             self.gptq_model.shell_direct_meta_materialize(
                 target_submodule=child,
                 device=fallback_device,
+                module_path=full_names.get(id(child)) if full_names is not None else None,
             )
             remaining = [
                 tensor
@@ -1461,10 +1478,14 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
     ) -> torch.device:
         """Place a named module and its processor task on the chosen device."""
 
+        # Read the current placement once: the telemetry event and the deferred
+        # source check below used to walk the module's parameters twice.
         try:
-            previous_device = get_device(named_module.module)
+            current_device = get_device(named_module.module)
         except Exception:
-            previous_device = None
+            current_device = None
+        # Only telemetry consumes the previous placement.
+        previous_device = current_device if device_telemetry_enabled() else None
 
         target_device = self._assign_quant_device_for_module(
             named_module,
@@ -1476,12 +1497,20 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             isinstance(decoder_plan, dict)
             and named_module.state.get("auto_module_decoder_forward_mode") == "native"
         )
-        deferred_quant_source = (
+        if (
             isinstance(named_module.state.get("quant_source_module"), torch.nn.Module)
             or named_module.state.get("auto_dtype_cast_source_spec") is not None
             or needs_deferred_quant_source
-            or get_device(named_module.module) == META
-        )
+        ):
+            deferred_quant_source = True
+        else:
+            # An unreadable placement still raises here, exactly as before, but
+            # only when no earlier condition already selected the deferred path.
+            deferred_quant_source = (
+                current_device
+                if current_device is not None
+                else get_device(named_module.module)
+            ) == META
         auto_dtype_cast_source = named_module.state.get("auto_dtype_cast_source_spec")
         if deferred_quant_source:
             prepared = self.gptq_model.shell_module_materialize(
@@ -1499,20 +1528,20 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                     None,
                     prepared,
                 )
-            # Shell materialization may leave Accelerate hooks pointing at the
+            # Shell materialization may leave dispatch hooks pointing at the
             # previous placement, so realign them explicitly.
             rehome_module_to_device(
                 named_module.module,
                 target_device,
                 move_parameters=True,
                 move_buffers=True,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
         else:
             move_module_to_device(
                 named_module.module,
                 target_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
 
         # Remember the device this module was quantized on so the final pack
@@ -1556,6 +1585,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         force_serial: bool = False,
         preserve_module_devices: bool = False,
         apply_moe_config: bool = True,
+        consume_inputs: bool = False,
     ) -> List[List[torch.Tensor]]:
         """Run cached batches through the module using serial or parallel execution."""
 
@@ -1582,104 +1612,8 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             force_serial=force_serial,
             preserve_module_devices=preserve_module_devices,
             apply_moe_config=apply_moe_config,
+            consume_inputs=consume_inputs,
             select_forward_devices_fn=select_forward_devices,
-        )
-
-    def _run_forward_batches_single(
-        self,
-        *,
-        module: torch.nn.Module,
-        processor: LoopProcessor,
-        layer_inputs: List[List[torch.Tensor]],
-        layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
-        attention_masks: List[torch.Tensor],
-        cur_layer_device: torch.device,
-        is_lm_head_module: bool,
-        shared_kv_cache_dict: Dict[int, torch.Tensor],
-        layer_index: int,
-        need_outputs: bool,
-        reuse_kv: bool,
-        progress_pb: "ProgressBar" | None = None,
-        progress_title: Optional[str] = None,
-        progress_stage: Optional[str] = None,
-        progress_rows_per_batch: Optional[List[int]] = None,
-        progress_total_rows: Optional[int] = None,
-        preserve_module_devices: bool = False,
-        apply_moe_config: bool = True,
-    ) -> List[List[torch.Tensor]]:
-        """Run cached batches on a single device and return ordered outputs when requested."""
-
-        return self._forward_executor.run_single(
-            module=module,
-            processor=processor,
-            layer_inputs=layer_inputs,
-            layer_input_kwargs=layer_input_kwargs,
-            position_ids=position_ids,
-            attention_masks=attention_masks,
-            cur_layer_device=cur_layer_device,
-            is_lm_head_module=is_lm_head_module,
-            shared_kv_cache_dict=shared_kv_cache_dict,
-            layer_index=layer_index,
-            need_outputs=need_outputs,
-            reuse_kv=reuse_kv,
-            progress_pb=progress_pb,
-            progress_title=progress_title,
-            progress_stage=progress_stage,
-            progress_rows_per_batch=progress_rows_per_batch,
-            progress_total_rows=progress_total_rows,
-            preserve_module_devices=preserve_module_devices,
-            apply_moe_config=apply_moe_config,
-        )
-
-    def _run_forward_batches_parallel(
-        self,
-        *,
-        module: torch.nn.Module,
-        processor: LoopProcessor,
-        layer_inputs: List[List[torch.Tensor]],
-        layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
-        attention_masks: List[torch.Tensor],
-        cur_layer_device: torch.device,
-        is_lm_head_module: bool,
-        shared_kv_cache_dict: Dict[int, torch.Tensor],
-        layer_index: int,
-        need_outputs: bool,
-        reuse_kv: bool,
-        devices: List[torch.device],
-        progress_pb: "ProgressBar" | None = None,
-        progress_title: Optional[str] = None,
-        progress_stage: Optional[str] = None,
-        progress_rows_per_batch: Optional[List[int]] = None,
-        progress_total_rows: Optional[int] = None,
-        apply_moe_config: bool = True,
-    ) -> List[List[torch.Tensor]]:
-        """Run cached batches across device replicas and preserve batch ordering in the result."""
-
-        return self._forward_executor.run_parallel(
-            module=module,
-            processor=processor,
-            layer_inputs=layer_inputs,
-            layer_input_kwargs=layer_input_kwargs,
-            position_ids=position_ids,
-            attention_masks=attention_masks,
-            cur_layer_device=cur_layer_device,
-            is_lm_head_module=is_lm_head_module,
-            shared_kv_cache_dict=shared_kv_cache_dict,
-            layer_index=layer_index,
-            need_outputs=need_outputs,
-            reuse_kv=reuse_kv,
-            devices=devices,
-            progress_pb=progress_pb,
-            progress_title=progress_title,
-            progress_stage=progress_stage,
-            progress_rows_per_batch=progress_rows_per_batch,
-            progress_total_rows=progress_total_rows,
-            apply_moe_config=apply_moe_config,
-            clone_module_for_devices_fn=clone_module_for_devices,
-            forward_batch_worker_fn=forward_batch_worker,
-            device_thread_pool=DEVICE_THREAD_POOL,
         )
 
     def _masked_hook_wrapper(self, processor: LoopProcessor, inner_hook, hook_source: str):
@@ -1695,7 +1629,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             keep = self._get_processor_mask(processor)
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
-            timer = getattr(self.gptq_model, "quant_region_timer", None)
+            timer = self.gptq_model.quant_region_timer
             start = time.perf_counter() if timer else None
 
             # Mask first tensor-like input if it's [B, S, ...]
@@ -1768,7 +1702,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             keep = self._get_processor_mask(processor)
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
-            timer = getattr(self.gptq_model, "quant_region_timer", None)
+            timer = self.gptq_model.quant_region_timer
             start = time.perf_counter() if timer else None
 
             # Mask first tensor-like input if it's [B, S, ...]
@@ -1799,7 +1733,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
 
         return pre_hook
 
-    def cache_inputs(self, layers, calibration_data, use_cache, layer_names=None):
+    def cache_inputs(self, layers, calibration_data, use_cache, layer_names=None, spill_path=None):
         """Capture and cache per-layer calibration inputs for later replay."""
 
         lazy_cache_builder = getattr(
@@ -1830,59 +1764,134 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             use_cache=use_cache,
             embed_quant_mode=self.embed_quant_mode,
             layer_names=layer_names,
+            spill_path=spill_path,
         )
 
-    def _bind_private_offload_namespace(self) -> None:
-        """Give this run a private offload root under the configured path."""
+    def _finalize_deferred_runtime_weights(self) -> None:
+        """Let each processor publish packed state a stopped run never replayed.
 
-        config = getattr(self.gptq_model, "quantize_config", None)
-        if config is None:
-            return
-        run_root = bind_private_offload_root(self.gptq_model)
-        if run_root is None:
-            return
-        private_config = self.gptq_model.quantize_config
-        # Processors are built before the looper and may hold the shared config
-        # object; point them at the private copy so every offload write during
-        # this run lands in the same namespace the model saves from.
-        for processor in self.processors:
-            if getattr(processor, "qcfg", None) is config:
-                processor.qcfg = private_config
+        A calibrated processor can finish packing a projection and defer the
+        dense replay weight until the layer's next forward. A stop, exception
+        or Ctrl-C in that window leaves the in-flight layer holding a
+        placeholder weight that no forward can read. Processors that defer such
+        state publish it here, before the layer is rehomed and before the
+        remaining-meta verdict (#5083).
+        """
 
-    def _restore_offloaded_base_modules(self, *, strict: bool) -> None:
-        entries = getattr(self, "_offloaded_base_modules", None)
-        if not entries:
-            return
-        self._offloaded_base_modules = []
-        restore_offloaded_modules(self.gptq_model.model, entries, strict=strict)
+        for processor in getattr(self, "processors", ()) or ():
+            finalize = getattr(
+                processor, "finalize_deferred_runtime_weights", None
+            )
+            if not callable(finalize):
+                continue
+            finalize(self.gptq_model)
+
+    def _run_processors(self):
+        return getattr(self, "processors", ()) or ()
+
+    def _make_run_exit_recovery(self) -> RunExitRecovery:
+        """Build the run's exit owner; only this looper has watchers and deferred weights."""
+
+        return super()._make_run_exit_recovery(
+            fence=lambda: self._fence_run_work(
+                ("finalizer watcher threads", self.wait_dangling_threads)
+            ),
+            restore_deferred=self._finalize_deferred_runtime_weights,
+            # A layer callback that raises ``StopMainLoop`` requests a clean
+            # early stop: the loop drains and returns, and the remaining lazy
+            # shells must not be materialized as if the run had completed.
+            partial=lambda: self._loop_stop_event.is_set() and self._loop_stop_exc is None,
+        )
 
     def loop(self, fallback=None, **kwargs):
         """Run the quantization loop under the TF32 guard."""
 
         with tf32_high_precision_guard():
+            recovery = self._make_run_exit_recovery()
+            # Exposed for diagnostics and tests: the run, not the exception
+            # handler, owns the exit sequence (#5060).
+            self._run_exit_recovery = recovery
+            config = self.gptq_model.model.config
+            unset = object()
+            use_cache = getattr(config, "use_cache", unset)
             try:
-                result = self._loop_impl(fallback=fallback, **kwargs)
-            except BaseException:
-                # A failed run must not leave the base modules stranded on meta.
-                self._restore_offloaded_base_modules(strict=False)
-                raise
-            self._restore_offloaded_base_modules(strict=True)
-            return result
+                return recovery.run(lambda: self._loop_impl(fallback=fallback, **kwargs))
+            finally:
+                if use_cache is not unset:
+                    config.use_cache = use_cache
+                elif hasattr(config, "use_cache"):
+                    del config.use_cache
 
-    def _materialize_deferred_boundary_prefix(self, checkpoint) -> None:
-        """Install a recovered packed prefix only when publication needs it."""
+    def _model_initial_capture_is_generic(self) -> bool:
+        """Whether the model keeps every initial-capture hook at its base form.
 
-        if checkpoint is None:
-            return
-        materialize_prefix = getattr(
-            checkpoint, "materialize_deferred_prefix", None
-        )
-        if callable(materialize_prefix):
-            materialize_prefix(
-                model=self.gptq_model,
-                processors=self.processors,
-            )
-            self._check_loop_stop()
+        Model-specific capture hooks (vision-tower staging, looped-decoder
+        capture, custom positional inputs) can change what the first forward
+        records. Only the generic path is qualified to hand its capture to the
+        next processor; a model that overrides a hook must be audited first.
+        """
+
+        model_cls = type(self.gptq_model)
+        # Declared side modules and outer replay kwargs drive the base capture
+        # hooks, so a model that declares them captures like an override does.
+        base_paths = BaseQModel.calibration_device_module_paths
+        if (
+            getattr(model_cls, "calibration_device_modules", ())
+            or getattr(model_cls, "replay_outer_kwargs", ())
+            or getattr(model_cls, "calibration_device_module_paths", base_paths) is not base_paths
+        ):
+            return False
+        for name in _CAPTURE_REUSE_GUARDED_HOOKS:
+            base = getattr(BaseQModel, name, None)
+            override = getattr(model_cls, name, None)
+            if base is None:
+                # Hooks outside the base class (e.g. the looped-decoder lazy
+                # capture) are opt-in; a model that defines one is not generic.
+                if override is not None:
+                    return False
+                continue
+            if override is not base:
+                return False
+        # A declared vision tower drives the base input cast like an override.
+        return getattr(model_cls, "calibration_vision_module", None) is None
+
+    def _reusable_initial_capture(
+        self,
+        processor: LoopProcessor,
+        previous_processor: Optional[LoopProcessor],
+    ) -> Optional[InputCache]:
+        """Returns the completed first-layer capture GPTQ may replay.
+
+        GPTAQ/FOEM pair the native and quantized captures of the same prepared
+        batches (#4869). Both used to run the model-level capture forward, which
+        repeated the identical deterministic pass before the first decoder
+        block was quantized (#5831). The caller clones the returned cache so
+        each processor keeps private replay state as the two streams diverge.
+        """
+
+        if previous_processor is None or not getattr(previous_processor, "native_capture", False):
+            return None
+        if not getattr(processor, "reuses_native_capture", False):
+            return None
+        qcfg = self.gptq_model.quantize_config
+        if getattr(qcfg, "gptaq", None) is None and getattr(qcfg, "foem", None) is None:
+            return None
+        # A distinct adapter/rotation dataset must run its own capture; only the
+        # shared prepared object can stand in for the second pass.
+        if processor.calibration_dataset is not previous_processor.calibration_dataset:
+            return None
+        if not self._model_initial_capture_is_generic():
+            return None
+
+        cache = previous_processor.inputs_cache
+        unwrap = getattr(cache, "unwrap", None)
+        if callable(unwrap):
+            cache = unwrap()
+        # Lazy/looped captures own per-layer state outside the cache and keep
+        # their own replay path; only a plain completed capture is reusable.
+        if type(cache) is not InputCache or not cache.layer_inputs:
+            return None
+        return cache
 
     @torch.inference_mode()
     def _loop_impl(self, fallback=None, **kwargs):
@@ -1920,19 +1929,11 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                         f"supported types are {SUPPORTS_MODULE_TYPES}."
                     )
                 if self.gptq_model.quantize_config.dynamic_get(name, default=None) is None:
-                    missing_defaults[name] = dict(default_config)
+                    missing_defaults[self.gptq_model.dynamic_module_pattern(name)] = dict(default_config)
             if missing_defaults:
                 self.gptq_model.quantize_config.dynamic = {**missing_defaults, **dynamic}
 
-        if self.gptq_model.quantize_config.lm_head:
-            # Composite models can keep both the head and tying configuration
-            # below the root. Check actual sharing by the fully qualified name.
-            if self._lm_head_is_tied():
-                raise NotImplementedError(
-                    "quantization of `lm_head` layer with tied weights is not supported. "
-                    "Untie the model weights before quantization."
-                )
-
+        if self._resolve_lm_head_quantization():
             lm_head_module = get_module(self.gptq_model.model, key=self.gptq_model.lm_head)
             if get_module(self.gptq_model.model, key=self.gptq_model.lm_head) is None:
                 raise ValueError(f"could not find layer {self.gptq_model.lm_head} in the model, exit...")
@@ -1941,41 +1942,47 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                 raise NotImplementedError(f"This type({type(lm_head_module)}) of lm_head quantization is currently not "
                                           f"supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}")
 
-            lm_head_quant_config = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
-            if self.gptq_model.quantize_config.dynamic is None:
-                self.gptq_model.quantize_config.dynamic = {self.gptq_model.lm_head: lm_head_quant_config}
-            elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
-                self.gptq_model.quantize_config.dynamic[self.gptq_model.lm_head] = lm_head_quant_config
+            lm_head_quant_config = self._implicit_lm_head_dynamic()
+            if lm_head_quant_config is not None:
+                lm_head_pattern = self.gptq_model.dynamic_module_pattern(self.gptq_model.lm_head)
+                if self.gptq_model.quantize_config.dynamic is None:
+                    self.gptq_model.quantize_config.dynamic = {lm_head_pattern: lm_head_quant_config}
+                elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
+                    self.gptq_model.quantize_config.dynamic[lm_head_pattern] = lm_head_quant_config
 
-        forward_pass_use_cache = self.gptq_model.model.config.use_cache if hasattr(self.gptq_model.model.config, "use_cache") else False
         self.gptq_model.model.config.use_cache = False
         layers, layer_names = get_layers_with_prefixes(
             self.gptq_model.model,
             self.gptq_model.extract_layers_node(),
         )
-        region_timer = getattr(self.gptq_model, "quant_region_timer", None)
+        region_timer = self.gptq_model.quant_region_timer
 
         for p_index, processor in enumerate(self.processors):
             if not processor.verify_calibration_dataset(p_index):
-                if isinstance(processor, EoraProcessor) or\
-                        (isinstance(processor, GPTQProcessor) and getattr(self.gptq_model.quantize_config, "gptaq", None) is not None) or\
-                        (isinstance(processor, GPTQProcessor) and getattr(self.gptq_model.quantize_config, "foem", None) is not None):
-                    prev_processor = self.processors[p_index - 1]
-                    processor.set_calibration_dataset(prev_processor.calibration_dataset)
-                    # If calibration_dataset is None or Empty, the input_cache of the previous processor is used.
-                    processor.receive_input_cache(prev_processor.inputs_cache)
-                elif isinstance(processor, DequantizeProcessor):
-                    # DequantizeProcessor does not perform any operations on dataset.
-                    processor.set_calibration_dataset([])
-                    processor.receive_input_cache(InputCache([], [], [], []))
+                processor.adopt_previous_calibration(self.processors[p_index - 1])
+                continue
 
+            previous_processor = self.processors[p_index - 1] if p_index else None
+            reusable_capture = self._reusable_initial_capture(processor, previous_processor)
+            if reusable_capture is not None:
+                # Private copy: per-layer kwargs and hidden frontiers diverge
+                # between the native and quantized streams (#5831).
+                processor.receive_input_cache(copy.deepcopy(reusable_capture))
+                # The processor owns the copy; do not keep the source capture
+                # alive through the run if its owner later replaces it.
+                del reusable_capture
                 continue
 
             input_cache = self.cache_inputs(layers=layers,
                                             layer_names=layer_names,
                                             calibration_data=processor.calibration_dataset,
-                                            use_cache=False)
+                                            use_cache=False,
+                                            spill_path=getattr(getattr(processor, "calibration", None), "spill_path", None))
             processor.receive_input_cache(input_cache)
+            # The processor owns the capture now. A checkpoint restore replaces
+            # its backing cache, so a lingering local would keep the discarded
+            # first-layer replay frontier alive for the rest of the run (#5829).
+            del input_cache
 
         # release calibration_dataset
         for processor in self.processors:
@@ -1997,25 +2004,23 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             offload_to_disk(
                 model=self.gptq_model.model,
                 module=base_modules,
-                disk_path=self.gptq_model.quantize_config.offload_to_disk_path
+                disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
+                source_root=self.gptq_model.model_local_path,
+                source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
+                source_tensor_resolver=getattr(
+                    getattr(self.gptq_model, "checkpoint_source", None), "resolve_tensor_source", None
+                ),
             )
 
         for processor in self.processors:
-            # Pre-build ParoQuant's optional fused rotation extension before the
-            # first timed layer so layer 0 does not absorb a one-time JIT cost.
-            if isinstance(processor, ParoQuantProcessor):
-                processor.prewarm_runtime()
+            # Pre-build optional runtime extensions (Paro's fused rotation)
+            # before the first timed layer so layer 0 does not absorb a JIT cost.
+            processor.prewarm_runtime()
 
         if region_timer is not None:
             region_timer.flush()
 
-        is_awq_quantize = any(isinstance(proc, (AWQProcessor, ParoQuantProcessor)) for proc in self.processors)
-        # Capture-only layer groups are driven by processor forward config,
-        # not by ad-hoc processor attributes.
-        requires_activation_capture = any(
-            getattr(getattr(proc, "forward", None), "activation_capture", False)
-            for proc in self.processors
-        )
+        is_awq_quantize, requires_activation_capture = self._layer_module_flags()
         layer_modules = self.gptq_model.simple_layer_modules(
             model_config=self.gptq_model.model.config,
             quantize_config=self.gptq_model.quantize_config,
@@ -2048,28 +2053,6 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
 
         shared_kv_cache_dict = {}
 
-        layer_boundary_checkpoint = getattr(
-            self.gptq_model, "quantization_layer_boundary_checkpoint", None
-        )
-        start_layer_index = 0
-        if layer_boundary_checkpoint is not None:
-            restore_boundary = getattr(layer_boundary_checkpoint, "restore", None)
-            if not callable(restore_boundary):
-                raise TypeError(
-                    "quantization layer-boundary checkpoint has no restore() method"
-                )
-            start_layer_index = restore_boundary(
-                model=self.gptq_model,
-                processors=self.processors,
-            )
-            if (
-                isinstance(start_layer_index, bool)
-                or not isinstance(start_layer_index, int)
-                or not 0 <= start_layer_index <= layer_count
-            ):
-                raise ValueError(
-                    "quantization layer-boundary restore returned an invalid layer"
-                )
         # An extension may restore a complete continuation and select the next
         # execution step. Persistence and model-specific schemas live outside
         # the looper. Non-checkpoint observers may omit on_start entirely.
@@ -2080,6 +2063,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             layer_modules=layer_modules,
             layer_names=layer_names,
             layer_count=layer_count,
+            layers=layers,
         )
         # `run_layer_stage()` only stops early at the last quantized layer when
         # no embedding endpoint is requantized. With INPUT/OUTPUT/BOTH it still
@@ -2093,14 +2077,20 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         steps = []
         if quant_input_embeddings:
             steps.append(LoopStep("input_embeddings", -1, "input_embeddings"))
-        steps.extend(
-            LoopStep("layer", index, get_layer_name(layer_names, index))
-            for index in range(planned_layer_count)
-        )
+        for index in range(planned_layer_count):
+            layer_name = get_layer_name(layer_names, index)
+            if self.extensions.subset_steps:
+                # One boundary per module group, published after its process().
+                groups = layer_module_groups(self, self.processors[0], layer_modules, layer_name)
+                steps.extend(
+                    LoopStep("subset", index, f"{layer_name}:subset{group}")
+                    for group in range(len(groups))
+                )
+            steps.append(LoopStep("layer", index, layer_name))
         if quant_output_embeddings:
             steps.append(LoopStep("output_embeddings", layer_count, "output_embeddings"))
         elif self.gptq_model.quantize_config.lm_head:
-            steps.append(LoopStep("lm_head", layer_count, "lm_head"))
+            steps.append(LoopStep("lm_head", layer_count, self.gptq_model.lm_head))
         plan = LoopPlan(tuple(steps))
         self.start_step = self.extensions.start(LoopContext(
             plan, self.gptq_model, tuple(self.processors), shared_kv_cache_dict, self,
@@ -2128,7 +2118,6 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             layer_count=layer_count,
             region_timer=region_timer,
             finalize_progress_cls=FinalizeProgressInfo,
-            start_layer_index=start_layer_index,
             embed_quant_mode=self.embed_quant_mode,
             embed_only=self.embed_only,
             plan=plan,
@@ -2146,8 +2135,6 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         from ..utils.stream import STREAM_DEVICE_POOL
         STREAM_DEVICE_POOL.wait()
         self._check_loop_stop()
-
-        self._materialize_deferred_boundary_prefix(layer_boundary_checkpoint)
 
         # paranoid safety check
         # torch_sync()
@@ -2207,8 +2194,6 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         if region_timer is not None:
             region_timer.flush()
 
-        self.gptq_model.model.config.use_cache = forward_pass_use_cache
-
         # Publish one row per module from the primary quantizer. Auxiliary
         # processors (EoRA) opt out via ``owns_quant_log``, so an adapter pass
         # cannot duplicate rows or replace the primary log (#4367). Reading the
@@ -2216,7 +2201,65 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         # changed mid-run.
         record_quant_log(self.gptq_model, self.processors)
 
+        self._finalize_fresh_embed_output_metadata()
+
         return total_log
+
+    def _finalize_fresh_embed_output_metadata(self) -> None:
+        """Describe the output endpoint a fresh ``embed_quant_config`` run packed.
+
+        The fresh OUTPUT flow packs the head through a ``dynamic`` override but
+        used to leave ``quantize_config.lm_head`` false. The saved checkpoint
+        therefore disagreed with its own tensors: vLLM built a dense head for
+        the packed ``lm_head.qweight``, and the save-time HF warning keyed on
+        ``lm_head`` never fired (#6219).
+
+        With ``embed_only=True`` only that endpoint is packed and every decoder
+        linear stays dense. The global ``bits``/``group_size`` then describe
+        modules the checkpoint never wrote, so ``GPTQModel.load`` demanded
+        qweights that do not exist. Record the untouched decoder as an explicit
+        ``-:`` exclusion, leaving ``lm_head`` covered by its positive rule.
+        """
+
+        if not self._fresh_quantize or self.embed_quant_mode not in (
+            QuantizeEmbed.OUTPUT,
+            QuantizeEmbed.BOTH,
+        ):
+            return
+
+        quantize_config = self.gptq_model.quantize_config
+        # Mirror the equivalent `lm_head=True` run so every consumer of the
+        # saved config agrees that the output head is packed.
+        quantize_config.lm_head = True
+        if not self.embed_only:
+            return
+
+        layer_paths = self.gptq_model.extract_layers_node()
+        if isinstance(layer_paths, str):
+            layer_paths = [layer_paths]
+        layer_prefixes = [prefix for prefix in (layer_paths or ()) if prefix]
+        if not layer_prefixes:
+            return
+        decoder_pattern = "|".join(
+            rf"{pcre.escape(prefix)}\..*" for prefix in layer_prefixes
+        )
+        exclusion = f"-:^(?:{decoder_pattern})$"
+        if quantize_config.dynamic is None:
+            quantize_config.dynamic = {}
+        if exclusion not in quantize_config.dynamic:
+            quantize_config.dynamic[exclusion] = {}
+
+    def _layer_module_flags(self) -> Tuple[bool, bool]:
+        """Return ``(is_awq_quantize, include_capture_only)`` for the module tree."""
+
+        # Capture-only layer groups are driven by processor forward config.
+        return (
+            any(getattr(proc, "uses_awq_layer_modules", False) for proc in self.processors),
+            any(
+                getattr(getattr(proc, "forward", None), "activation_capture", False)
+                for proc in self.processors
+            ),
+        )
 
     def layer_modules_for_prefix(self, prefix: Optional[str], *, planning: bool = False):
         """Return the leaf blocks declared by the tree branch that owns ``prefix``.
@@ -2237,7 +2280,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
         if cache_key in self._layer_modules_by_prefix:
             return self._layer_modules_by_prefix[cache_key]
 
-        tree = getattr(self.gptq_model, "effective_module_tree", None)
+        tree = self.gptq_model.effective_module_tree
         if tree is None:
             self._layer_modules_by_prefix[cache_key] = None
             return None
@@ -2263,14 +2306,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             return None
         best_variant = best[0][2]
 
-        is_awq_quantize = any(
-            isinstance(proc, (AWQProcessor, ParoQuantProcessor))
-            for proc in self.processors
-        )
-        include_capture_only = any(
-            getattr(getattr(proc, "forward", None), "activation_capture", False)
-            for proc in self.processors
-        )
+        is_awq_quantize, include_capture_only = self._layer_module_flags()
         with definition._module_tree_context(best_variant):
             if planning:
                 modules = definition.full_layer_modules(
@@ -2292,7 +2328,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
     def create_named_modules(self, module, full, is_lm_head_module, layer_index, layers_prefix, names, processor, fallback, layer_module=None) -> Dict[str, NamedModule]:
         """Build the named-module subset a processor will quantize for one layer."""
 
-        region_timer = getattr(self.gptq_model, "quant_region_timer", None)
+        region_timer = self.gptq_model.quant_region_timer
 
         subset = {}
         capture_only_flags: Dict[str, bool] = {}
@@ -2347,10 +2383,7 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                                            layer_index=layer_index)
                 if capture_only_flags.get(name, False):
                     named_module.state["capture_only"] = True
-                if isinstance(processor, EoraProcessor):
-                    named_module.state.update({
-                        "wq": processor.quantized_weights[layer_name],
-                    })
+                processor.on_named_module_created(named_module)
 
                 subset[name] = named_module
                 full[name] = named_module
@@ -2359,10 +2392,19 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
             elif capture_only_flags.get(name, False):
                 subset[name].state["capture_only"] = True
 
+            if plan is not None and not is_lm_head_module:
+                subset[name].state["projection_roles"] = plan.roles(name)
+
             if plan is not None and plan.is_expert(name):
                 subset[name].state["is_routed_expert"] = True
+                expert_index = plan.expert_index(name)
+                expert_container = plan.expert_container(name)
+                if expert_index is not None:
+                    subset[name].state["moe_expert_index"] = expert_index
+                if expert_container is not None:
+                    subset[name].state["moe_container"] = expert_container
 
-            if isinstance(processor, GPTQProcessor):
+            if getattr(processor, "preprocess_receives_loop_fallback", False):
                 processor.preprocess(subset[name], fallback=fallback, region_timer=region_timer)
             else:
                 processor.preprocess(subset[name])
@@ -2378,13 +2420,15 @@ class ModuleLooper(LayerModuleCoverageMixin, DeviceAssignmentState):
                     # AUTO_NF12 source afterwards, so the model tree keeps the
                     # dense module the next processor will quantize.
                     subset[name].state["auto_dtype_cast_forward_disabled"] = True
-                source_module = subset[name].module
-                # EoRA runs after quantization: its forward must consume the
-                # quantized module in the model tree, not a freshly packed
-                # copy of the restored dense source.
-                if isinstance(processor, EoraProcessor):
-                    subset[name].state["auto_dtype_cast_forward_disabled"] = True
+                if forward_policy is not None and not getattr(
+                    forward_policy, "required", True
+                ):
+                    # A planning processor never executes a forward, so
+                    # nothing would restore a packed AUTO_NF12 source before
+                    # the next processor's `preprocess`, which requires the
+                    # dense linear. Keep the module in the tree.
                     continue
+                source_module = subset[name].module
                 packed_module = self.gptq_model._maybe_auto_dtype_cast_forward_module(
                     source_module,
                     device=get_device(source_module),

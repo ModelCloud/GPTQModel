@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-"""End-to-end CPU GPTQ quantization of a tiny Llama with shared-input Hessian dedup on vs off."""
+"""CPU quantization of a tiny Llama with shared-input Hessian dedup enabled and disabled."""
 
 import tempfile
 from typing import Dict, List, Tuple
@@ -13,10 +13,10 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.quantization import GPTQ
-from gptqmodel.quantization.config import HessianConfig, QuantizeConfig
+from gptqmodel.quantization.config import METHOD, HessianConfig, QuantizeConfig
 
 
 @pytest.fixture(scope="module")
@@ -57,12 +57,12 @@ def _calibration() -> List[Dict[str, torch.Tensor]]:
     ]
 
 
-def _quantize(model_dir: str, dedup: bool, monkeypatch) -> Tuple[List[Tuple[Dict[str, str], List[str]]], Dict[str, torch.Tensor], Dict[str, int]]:
+def _quantize(model_dir: str, method: METHOD, dedup: bool, monkeypatch) -> Tuple[List[Tuple[Dict[str, str], List[str]]], Dict[str, torch.Tensor], Dict[str, int]]:
     with monkeypatch.context() as mp:
-        return _quantize_patched(model_dir, dedup, mp)
+        return _quantize_patched(model_dir, method, dedup, mp)
 
 
-def _quantize_patched(model_dir: str, dedup: bool, monkeypatch) -> Tuple[List[Tuple[Dict[str, str], List[str]]], Dict[str, torch.Tensor], Dict[str, int]]:
+def _quantize_patched(model_dir: str, method: METHOD, dedup: bool, monkeypatch) -> Tuple[List[Tuple[Dict[str, str], List[str]]], Dict[str, torch.Tensor], Dict[str, int]]:
     elections: List[Tuple[Dict[str, str], List[str]]] = []
     weights: Dict[str, torch.Tensor] = {}
     captured: Dict[str, int] = {}
@@ -88,6 +88,7 @@ def _quantize_patched(model_dir: str, dedup: bool, monkeypatch) -> Tuple[List[Tu
     monkeypatch.setattr(GPTQ, "quantize", spy_quantize)
 
     qcfg = QuantizeConfig(
+        method=method,
         bits=4,
         group_size=32,
         desc_act=False,
@@ -95,34 +96,35 @@ def _quantize_patched(model_dir: str, dedup: bool, monkeypatch) -> Tuple[List[Tu
         hessian=HessianConfig(dedup_shared_inputs=dedup),
     )
     model = GPTQModel.load(model_dir, quantize_config=qcfg, backend=BACKEND.TORCH)
-    model.quantize(_calibration(), batch_size=1, backend=BACKEND.GPTQ_TORCH, calibration_data_min_length=1)
+    model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     return elections, weights, captured
 
 
-def test_tiny_llama_dedup_matches_independent_hessians(tiny_llama_dir, monkeypatch):
-    elections_on, weights_on, captured_on = _quantize(tiny_llama_dir, True, monkeypatch)
-    elections_off, weights_off, captured_off = _quantize(tiny_llama_dir, False, monkeypatch)
+@pytest.mark.parametrize("method", [METHOD.GPTQ, METHOD.ADMMQ])
+def test_tiny_llama_dedup_matches_independent_hessians(tiny_llama_dir, monkeypatch, method):
+    elections_on, weights_on, captured_on = _quantize(tiny_llama_dir, method, True, monkeypatch)
+    elections_off, weights_off, captured_off = _quantize(tiny_llama_dir, method, False, monkeypatch)
 
-    qkv = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
-    gate_up = ["mlp.gate_proj", "mlp.up_proj"]
+    qkv = ["self_attn.q", "self_attn.k", "self_attn.v"]
+    gate_up = ["mlp.gate", "mlp.up"]
     expected_on = [
-        ({"self_attn.k_proj": "self_attn.q_proj", "self_attn.v_proj": "self_attn.q_proj"}, qkv),
-        ({}, ["self_attn.o_proj"]),
-        ({"mlp.up_proj": "mlp.gate_proj"}, gate_up),
-        ({}, ["mlp.down_proj"]),
+        ({"self_attn.k": "self_attn.q", "self_attn.v": "self_attn.q"}, qkv),
+        ({}, ["self_attn.out"]),
+        ({"mlp.up": "mlp.gate"}, gate_up),
+        ({}, ["mlp.down"]),
     ] * 2
     assert elections_on == expected_on
     assert elections_off == [({}, names) for _, names in expected_on]
 
     # Followers never ran their own capture hook; leaders and singletons captured every batch.
     for full_name, count in captured_on.items():
-        if full_name.endswith(("k_proj", "v_proj", "up_proj")):
+        if full_name.endswith(("self_attn.k", "self_attn.v", "mlp.up")):
             assert count == 0, full_name
         else:
             assert count == captured_off[full_name] > 0, full_name
 
     # k_proj/v_proj have a narrower output than q_proj (GQA) yet share q_proj's Hessian.
-    assert weights_on["model.layers.0.self_attn.k_proj"].shape[0] < weights_on["model.layers.0.self_attn.q_proj"].shape[0]
+    assert weights_on["model.layers.0.self_attn.k"].shape[0] < weights_on["model.layers.0.self_attn.q"].shape[0]
 
     assert weights_on.keys() == weights_off.keys()
     assert len(weights_on) == 14

@@ -1,0 +1,51 @@
+--- a/hrm_text/configuration_hrm_text.py
++++ b/hrm_text/configuration_hrm_text.py
+@@ -15,17 +15,18 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from ...runtime import ConfigBase
+-from ...rope_parameters import RopeParameters
+ from ...runtime import auto_docstring
+ from ...runtime import is_flash_attention_requested
+ from ...runtime import interval
+ 
++from ...configuration import ModelingConfig
++from ...rope_parameters import RopeParameters
++
+ 
+ @auto_docstring(checkpoint="sapientinc/HRM-Text-1B")
+ @strict
+-class HrmTextConfig(ConfigBase):
++class HrmTextConfig(ModelingConfig):
+     r"""
+     H_cycles (`int`, *optional*, defaults to 2):
+         Number of high-level cycles.
+@@ -51,17 +52,17 @@
+     model_type = "hrm_text"
+ 
+     base_model_tp_plan = {
+-        **{f"{stack}.layers.*.self_attn.q_proj": "colwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.self_attn.k_proj": "colwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.self_attn.v_proj": "colwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.self_attn.gate_proj": "colwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.self_attn.o_proj": "rowwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.mlp.gate_proj": "colwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.mlp.up_proj": "colwise" for stack in ("L_module", "H_module")},
+-        **{f"{stack}.layers.*.mlp.down_proj": "rowwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.self_attn.q": "colwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.self_attn.k": "colwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.self_attn.v": "colwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.self_attn.gate": "colwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.self_attn.out": "rowwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.mlp.gate": "colwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.mlp.up": "colwise" for stack in ("L_module", "H_module")},
++        **{f"{stack}.layers.*.mlp.down": "rowwise" for stack in ("L_module", "H_module")},
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }

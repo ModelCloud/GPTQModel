@@ -189,14 +189,30 @@ __global__ void gemm_half_q_half_gptq_kernel
     // needs no FP32 atomics and no pre-zeroed buffer; a single fused reduce
     // kernel then sums the splits in FP32 and converts once. When the caller
     // falls back to one shared buffer, accumulate with FP32 atomics instead.
+    // Each thread owns four adjacent columns of a private split, so emit one
+    // 128-bit store when the row stride and base pointer keep it aligned.
+    const bool vector_store =
+        c_split_stride != 0 &&
+        (c_split_stride & 3) == 0 &&
+        (size_n & 3) == 0 &&
+        (reinterpret_cast<size_t>(c) & 15) == 0;
     for (int m = 0; m < m_count; m++)
     {
         float* out = c + (int64_t) blockIdx.z * c_split_stride + (offset_m + m) * size_n + n;
-        #pragma unroll
-        for (int lane = 0; lane < 4; ++lane)
+        if (c_split_stride == 0)
         {
-            if (c_split_stride == 0) atomicAdd(out + lane, block_c[m][lane]);
-            else out[lane] = block_c[m][lane];
+            #pragma unroll
+            for (int lane = 0; lane < 4; ++lane) atomicAdd(out + lane, block_c[m][lane]);
+        }
+        else if (vector_store)
+        {
+            *reinterpret_cast<float4*>(out) = make_float4(
+                block_c[m][0], block_c[m][1], block_c[m][2], block_c[m][3]);
+        }
+        else
+        {
+            #pragma unroll
+            for (int lane = 0; lane < 4; ++lane) out[lane] = block_c[m][lane];
         }
     }
 }

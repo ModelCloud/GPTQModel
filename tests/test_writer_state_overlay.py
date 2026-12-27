@@ -14,35 +14,6 @@ from gptqmodel.models import writer
 from gptqmodel.utils import model as model_utils
 
 
-class _Owner:
-    def __init__(
-        self,
-        prefixes,
-        expected_suffixes=None,
-        remove_prefixes=None,
-        remove_expected_suffixes=None,
-    ):
-        self.prefixes = prefixes
-        self.expected_suffixes = expected_suffixes
-        self.remove_prefixes = remove_prefixes
-        self.remove_expected_suffixes = remove_expected_suffixes
-        self.model = torch.nn.Linear(1, 1)
-
-    def save_state_overlay(self):
-        contract = {
-            "model": torch.nn.Linear(1, 1),
-            "offload_root": "/offload",
-            "replace_prefixes": self.prefixes,
-        }
-        if self.expected_suffixes is not None:
-            contract["expected_suffixes"] = self.expected_suffixes
-        if self.remove_prefixes is not None:
-            contract["remove_prefixes"] = self.remove_prefixes
-        if self.remove_expected_suffixes is not None:
-            contract["remove_expected_suffixes"] = self.remove_expected_suffixes
-        return contract
-
-
 class _FakeEXL3(torch.nn.Module):
     QUANT_TYPE = "exl3"
 
@@ -51,11 +22,7 @@ def test_exl3_publication_guard_rejects_native_recovery_target():
     owner = SimpleNamespace(
         model=torch.nn.Module(),
         quant_log=[
-            {
-                "exl3_error_ledger_record": {
-                    "module": "experts.0.gate_proj"
-                }
-            }
+            {"exl3_module": "experts.0.gate_proj"}
         ],
     )
     owner.model.experts = torch.nn.ModuleList([torch.nn.Module()])
@@ -69,11 +36,7 @@ def test_exl3_publication_guard_accepts_packed_recovery_target():
     owner = SimpleNamespace(
         model=torch.nn.Module(),
         quant_log=[
-            {
-                "exl3_error_ledger_record": {
-                    "module": "experts.0.gate_proj"
-                }
-            }
+            {"exl3_module": "experts.0.gate_proj"}
         ],
     )
     owner.model.experts = torch.nn.ModuleList([torch.nn.Module()])
@@ -82,8 +45,7 @@ def test_exl3_publication_guard_accepts_packed_recovery_target():
     assert writer._validate_exllamav3_publication_modules(owner) == 1
 
 
-@pytest.mark.parametrize("fused", [False, True])
-def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, fused):
+def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path):
     snapshot = tmp_path / "snapshot"
     blobs = tmp_path / "blobs"
     snapshot.mkdir()
@@ -91,7 +53,7 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, 
     blob_path = blobs / "payload"
     source_path = snapshot / "source.safetensors"
     native = torch.tensor([1.25, -2.5], dtype=torch.float32)
-    source_weight = "fused.gate_up_proj" if fused else "expert.weight"
+    source_weight = "expert.weight"
     save_file(
         {
             source_weight: torch.ones((2, 2), dtype=torch.bfloat16),
@@ -110,11 +72,16 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, 
     model.expert.register_buffer("mcg", torch.ones((), dtype=torch.int32))
     # This runtime-only spelling must never leak into the published checkpoint.
     model.runtime_alias = torch.nn.Parameter(torch.zeros((2,), dtype=torch.float32))
+    # The native passthrough only republishes source tensors the loaded model
+    # owns (#5029), so the fixture must own `original.hc_attn_base` like a real
+    # decoder layer does.
+    model.original = torch.nn.Module()
+    model.original.register_buffer("hc_attn_base", native.clone())
     owner = SimpleNamespace(
         model=model,
-        turtle_model=SimpleNamespace(
-            model_local_path=str(snapshot),
-            _weight_map={
+        checkpoint_source=SimpleNamespace(
+            root=str(snapshot),
+            weight_map={
                 source_weight: source_path.name,
                 "expert.weight_scale_inv": source_path.name,
                 "original.hc_attn_base": source_path.name,
@@ -129,11 +96,6 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, 
             }
         }
     }
-
-    if fused:
-        owner.exllamav3_checkpoint_replaced_tensors = lambda storage: {
-            source_weight, "expert.weight_scale_inv"
-        }
 
     plan = writer._exllamav3_checkpoint_passthrough_plan(owner, storage)
     assert plan["replaced_source_names"] == frozenset(
@@ -199,11 +161,15 @@ def test_exl3_checkpoint_passthrough_accepts_reshard_per_layer_shards(tmp_path):
     model.model.layers[0].proj.register_buffer(
         "trellis", torch.ones((1,), dtype=torch.int16)
     )
+    # The passthrough only republishes source tensors the loaded model owns
+    # (#5029); give the fixture the modules those native tensors belong to.
+    model.model.layers[0].norm = torch.nn.LayerNorm(2)
+    model.model.embed_tokens = torch.nn.Embedding(4, 2)
     owner = SimpleNamespace(
         model=model,
-        turtle_model=SimpleNamespace(
-            model_local_path=str(resharded),
-            _weight_map=weight_map,
+        checkpoint_source=SimpleNamespace(
+            root=str(resharded),
+            weight_map=weight_map,
         ),
     )
     storage = {
@@ -274,11 +240,13 @@ def test_exl3_checkpoint_passthrough_rejects_unsafe_shard_paths(
     model = torch.nn.Module()
     model.expert = _FakeEXL3()
     model.expert.register_buffer("trellis", torch.ones((1,), dtype=torch.int16))
+    model.native = torch.nn.Module()
+    model.native.norm = torch.nn.LayerNorm(2)
     owner = SimpleNamespace(
         model=model,
-        turtle_model=SimpleNamespace(
-            model_local_path=str(snapshot),
-            _weight_map={
+        checkpoint_source=SimpleNamespace(
+            root=str(snapshot),
+            weight_map={
                 "expert.weight": shard_name,
                 "native.norm.weight": shard_name,
             },
@@ -294,9 +262,9 @@ def test_exl3_checkpoint_passthrough_rejects_unsafe_shard_paths(
 
 def test_exl3_checkpoint_passthrough_requires_source_weight_identity(tmp_path):
     owner = SimpleNamespace(
-        turtle_model=SimpleNamespace(
-            model_local_path=str(tmp_path),
-            _weight_map={"converted.expert.weight": "source.safetensors"},
+        checkpoint_source=SimpleNamespace(
+            root=str(tmp_path),
+            weight_map={"converted.expert.weight": "source.safetensors"},
         )
     )
     storage = {
@@ -308,9 +276,9 @@ def test_exl3_checkpoint_passthrough_requires_source_weight_identity(tmp_path):
 
 def test_exl3_checkpoint_passthrough_resolves_converted_source_module(tmp_path):
     owner = SimpleNamespace(
-        turtle_model=SimpleNamespace(
-            model_local_path=str(tmp_path),
-            _weight_map={
+        checkpoint_source=SimpleNamespace(
+            root=str(tmp_path),
+            weight_map={
                 "layers.0.ffn.experts.0.w1.weight": "source.safetensors",
                 "layers.0.ffn.experts.0.w1.scale": "source.safetensors",
                 "native.attention.weight": "source.safetensors",
@@ -339,175 +307,6 @@ def test_exl3_checkpoint_passthrough_resolves_converted_source_module(tmp_path):
     )
 
 
-def test_save_state_overlay_replaces_only_declared_prefixes(monkeypatch):
-    old = SimpleNamespace(value="old")
-    native = SimpleNamespace(value="native")
-    trellis = SimpleNamespace(value="trellis")
-    suh = SimpleNamespace(value="suh")
-    state = {
-        "mtp.0.mlp.experts.7.gate_proj.weight": old,
-        "mtp.0.mlp.experts.7.gate_proj.weight_scale_inv": old,
-        "mtp.0.main_norm.weight": native,
-    }
-    monkeypatch.setattr(
-        writer,
-        "get_state_dict_for_save",
-        lambda model, offload_root=None, include_prefixes=None: {
-            "mtp.0.mlp.experts.7.gate_proj.trellis": trellis,
-            "mtp.0.mlp.experts.7.gate_proj.suh": suh,
-            "mtp.0.main_norm.weight": SimpleNamespace(value="not-selected"),
-        },
-    )
-
-    writer._apply_save_state_overlay(
-        _Owner(["mtp.0.mlp.experts.7.gate_proj"]), state
-    )
-
-    assert state == {
-        "mtp.0.main_norm.weight": native,
-        "mtp.0.mlp.experts.7.gate_proj.trellis": trellis,
-        "mtp.0.mlp.experts.7.gate_proj.suh": suh,
-    }
-
-
-def test_save_state_overlay_removes_checkpoint_alias_prefixes(monkeypatch):
-    native = object()
-    state = {
-        "mtp.0.ffn.experts.7.w1.weight": native,
-        "mtp.0.ffn.experts.7.w1.scale": native,
-        "mtp.0.main_norm.weight": native,
-    }
-    monkeypatch.setattr(
-        writer,
-        "get_state_dict_for_save",
-        lambda *args, **kwargs: {
-            "mtp.0.mlp.experts.7.gate_proj.trellis": object(),
-            "mtp.0.mlp.experts.7.gate_proj.suh": object(),
-        },
-    )
-
-    writer._apply_save_state_overlay(
-        _Owner(
-            ["mtp.0.mlp.experts.7.gate_proj"],
-            remove_prefixes=["mtp.0.ffn.experts.7.w1"],
-            remove_expected_suffixes=["weight", "scale"],
-        ),
-        state,
-    )
-
-    assert set(state) == {
-        "mtp.0.main_norm.weight",
-        "mtp.0.mlp.experts.7.gate_proj.trellis",
-        "mtp.0.mlp.experts.7.gate_proj.suh",
-    }
-
-
-def test_save_state_overlay_removal_fails_closed_on_missing_source_suffix(
-    monkeypatch,
-):
-    state = {"mtp.0.ffn.experts.7.w1.weight": object()}
-    monkeypatch.setattr(
-        writer,
-        "get_state_dict_for_save",
-        lambda *args, **kwargs: {
-            "mtp.0.mlp.experts.7.gate_proj.trellis": object(),
-        },
-    )
-
-    with pytest.raises(ValueError, match="source-removal contract differs"):
-        writer._apply_save_state_overlay(
-            _Owner(
-                ["mtp.0.mlp.experts.7.gate_proj"],
-                remove_prefixes=["mtp.0.ffn.experts.7.w1"],
-                remove_expected_suffixes=["weight", "scale"],
-            ),
-            state,
-        )
-
-
-def test_save_tensor_storage_includes_exact_overlay_modules(monkeypatch):
-    base = {"model.layers.0.expert": {"stored_tensors": {}}}
-    mtp_module = "mtp.0.mlp.experts.7.gate_proj"
-    overlay = {
-        mtp_module: {
-            "stored_tensors": {
-                f"{mtp_module}.trellis": {},
-                f"{mtp_module}.suh": {},
-                f"{mtp_module}.svh": {},
-                f"{mtp_module}.mcg": {},
-            }
-        }
-    }
-    storage_by_model = iter((base, overlay))
-    monkeypatch.setattr(
-        writer,
-        "build_exllamav3_tensor_storage",
-        lambda _model: next(storage_by_model),
-    )
-
-    storage = writer._build_exllamav3_tensor_storage_for_save(
-        _Owner([mtp_module], ["trellis", "suh", "svh", "mcg"])
-    )
-
-    assert storage == {**base, **overlay}
-
-
-def test_save_tensor_storage_fails_closed_on_missing_overlay_module(monkeypatch):
-    monkeypatch.setattr(
-        writer,
-        "build_exllamav3_tensor_storage",
-        lambda _model: {},
-    )
-    with pytest.raises(ValueError, match="no EXL3 tensor-storage metadata"):
-        writer._build_exllamav3_tensor_storage_for_save(
-            _Owner(["mtp.0.missing"])
-        )
-
-
-def test_save_tensor_storage_fails_closed_on_tensor_contract(monkeypatch):
-    module = "mtp.0.expert"
-    storage_by_model = iter(
-        (
-            {},
-            {module: {"stored_tensors": {f"{module}.trellis": {}}}},
-        )
-    )
-    monkeypatch.setattr(
-        writer,
-        "build_exllamav3_tensor_storage",
-        lambda _model: next(storage_by_model),
-    )
-    with pytest.raises(ValueError, match="tensor-storage contract differs"):
-        writer._build_exllamav3_tensor_storage_for_save(
-            _Owner([module], ["trellis", "suh", "svh", "mcg"])
-        )
-
-
-def test_save_state_overlay_fails_closed_on_missing_prefix(monkeypatch):
-    monkeypatch.setattr(writer, "get_state_dict_for_save", lambda *args, **kwargs: {})
-    with pytest.raises(ValueError, match="no replacement tensors"):
-        writer._apply_save_state_overlay(_Owner(["mtp.0.missing"]), {})
-
-
-def test_save_state_overlay_fails_closed_on_tensor_contract(monkeypatch):
-    monkeypatch.setattr(
-        writer,
-        "get_state_dict_for_save",
-        lambda *args, **kwargs: {"mtp.0.expert.weight": object()},
-    )
-    with pytest.raises(ValueError, match="tensor contract differs"):
-        writer._apply_save_state_overlay(
-            _Owner(["mtp.0.expert"], ["trellis", "suh", "svh", "mcg"]),
-            {},
-        )
-
-
-@pytest.mark.parametrize("prefixes", ([], [""], ["mtp.0", "mtp.0"]))
-def test_save_state_overlay_rejects_ambiguous_prefix_contract(prefixes):
-    with pytest.raises(ValueError, match="unique non-empty"):
-        writer._apply_save_state_overlay(_Owner(prefixes), {})
-
-
 def test_prefixed_state_collection_does_not_resolve_unrelated_meta_tensors(
     monkeypatch,
 ):
@@ -529,3 +328,52 @@ def test_prefixed_state_collection_does_not_resolve_unrelated_meta_tensors(
 
     assert set(state) == {"selected.weight", "selected.bias"}
     assert resolved == [("selected", "weight"), ("selected", "bias")]
+
+
+def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
+    from safetensors.torch import load_file
+    from test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _tiny_source
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization.config import QuantizeConfig
+
+    source = _tiny_source(tmp_path / "source")
+    original = source / "model.safetensors"
+    dense = load_file(original)
+    original.unlink()
+    extra_key = "mtp.proj.weight"
+    expected = torch.arange(1024, dtype=torch.float32).reshape(32, 32)
+    entries = [*dense.items(), (extra_key, expected)]
+    weight_map = {}
+    for index in range(6):
+        values = dict(entries[index::6])
+        shard = f"model-{index + 1:05d}-of-00006.safetensors"
+        save_file(values, source / shard, metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(values, shard))
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": weight_map}), encoding="utf-8"
+    )
+
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+    model.out_of_model_tensors = {"prefixes": ["mtp"]}
+    opened = []
+    safe_open_original = writer.safe_open
+
+    def track(path, **kwargs):
+        opened.append(str(path))
+        return safe_open_original(path, **kwargs)
+
+    monkeypatch.setattr(writer, "safe_open", track)
+    destination = tmp_path / "export"
+    model.save(str(destination), max_shard_size=None)
+    published = load_file(destination / "model.safetensors")
+    torch.testing.assert_close(published[extra_key], expected, rtol=0, atol=0)
+    owner = source / weight_map[extra_key]
+    assert opened == [str(owner)]
+
+    owner.unlink()
+    with pytest.raises(ValueError, match="missing from or unreadable"):
+        model.save(str(tmp_path / "missing"), max_shard_size=None)
+    assert not (tmp_path / "missing").exists()

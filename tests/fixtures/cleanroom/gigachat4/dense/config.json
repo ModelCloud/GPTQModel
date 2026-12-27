@@ -1,0 +1,43 @@
+{
+  "bos_token_id": 1,
+  "dense_attention_layers": [
+    1
+  ],
+  "eos_token_id": 2,
+  "final_logit_softcapping": 3.0,
+  "first_k_dense_replace": 1,
+  "full_attention_layers": [
+    1
+  ],
+  "hidden_size": 24,
+  "index_head_dim": 12,
+  "index_n_heads": 12,
+  "index_topk": 3,
+  "intermediate_size": 40,
+  "kv_lora_rank": 8,
+  "linear_attn_o_norm_eps": 1e-06,
+  "linear_conv_kernel_dim": 4,
+  "linear_key_head_dim": 4,
+  "linear_num_key_heads": 2,
+  "linear_num_value_heads": 4,
+  "linear_value_head_dim": 6,
+  "max_position_embeddings": 128,
+  "moe_intermediate_size": 12,
+  "n_group": 2,
+  "n_routed_experts": 6,
+  "n_shared_experts": 1,
+  "num_attention_heads": 3,
+  "num_experts_per_tok": 2,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 3,
+  "pad_token_id": 2,
+  "q_lora_rank": 12,
+  "qk_nope_head_dim": 8,
+  "qk_rope_head_dim": 8,
+  "rope_interleave": false,
+  "swiglu_limit": 0.8,
+  "topk_group": 1,
+  "use_cache": false,
+  "v_head_dim": 8,
+  "vocab_size": 53
+}

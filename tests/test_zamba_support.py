@@ -4,11 +4,11 @@
 from types import SimpleNamespace
 
 import torch
-from transformers.models.zamba.configuration_zamba import ZambaConfig
-from transformers.models.zamba.modeling_zamba import ZambaForCausalLM
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.zamba import ZambaQModel
+from gptqmodel.models.ports.native.zamba.configuration_zamba import ZambaConfig
+from gptqmodel.models.ports.native.zamba.modeling_zamba import ZambaForCausalLM
 
 
 def _tiny_zamba_config() -> ZambaConfig:
@@ -35,13 +35,10 @@ def _tiny_zamba_config() -> ZambaConfig:
     )
 
 
-def test_zamba_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="zamba")
+def test_zamba_model_type_selects_definition(tmp_path):
+    _tiny_zamba_config().save(tmp_path)
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
-
-    assert auto.check_and_get_model_definition("/tmp/zamba") is ZambaQModel
+    assert auto.check_and_get_model_definition(str(tmp_path)) is ZambaQModel
 
 
 def test_zamba_module_tree_expands_mamba_and_hybrid_paths():
@@ -71,129 +68,9 @@ def test_zamba_base_modules_include_embeddings_and_final_norm():
     model = ZambaForCausalLM(_tiny_zamba_config())
     base_modules = set(ZambaQModel.get_base_modules(model))
 
-    assert "model.embed_tokens" in base_modules
+    assert "model.token_embedding" in base_modules
     assert "model.final_layernorm" in base_modules
     assert "model.layers" not in base_modules
-
-
-class _CudaTensorHandle:
-    def __init__(self):
-        self.device = SimpleNamespace(type="cuda")
-
-
-def _build_dummy_zamba_mixer():
-    def __init__(self):
-        self.x_proj_weight = _CudaTensorHandle()
-        self.path = None
-        self.call = None
-
-    def cuda_kernels_forward(self, hidden_states, cache_params=None, attention_mask=None):
-        self.path = "fast"
-        self.call = {
-            "hidden_states": hidden_states,
-            "cache_params": cache_params,
-            "attention_mask": attention_mask,
-        }
-        return "fast"
-
-    def slow_forward(self, hidden_states, cache_params=None, attention_mask=None):
-        self.path = "slow"
-        self.call = {
-            "hidden_states": hidden_states,
-            "cache_params": cache_params,
-            "attention_mask": attention_mask,
-        }
-        return "slow"
-
-    mixer_class = type(
-        "ZambaMambaMixer",
-        (),
-        {
-            "__init__": __init__,
-            "cuda_kernels_forward": cuda_kernels_forward,
-            "slow_forward": slow_forward,
-        },
-    )
-    return mixer_class()
-
-
-def test_zamba_mixer_falls_back_to_slow_path_when_fast_kernels_missing(monkeypatch):
-    from transformers.models.zamba import modeling_zamba
-
-    monkeypatch.setattr(modeling_zamba, "selective_state_update", None, raising=False)
-    monkeypatch.setattr(modeling_zamba, "selective_scan_fn", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "causal_conv1d_fn", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "causal_conv1d_update", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "mamba_inner_fn", object(), raising=False)
-
-    mixer = _build_dummy_zamba_mixer()
-    layer = SimpleNamespace(mamba=mixer)
-    qmodel = ZambaQModel.__new__(ZambaQModel)
-    qmodel.model = SimpleNamespace(model=SimpleNamespace(layers=[layer]))
-
-    qmodel.monkey_patch()
-
-    hidden_states = object()
-    cache_params = object()
-    attention_mask = object()
-
-    result = mixer.forward(hidden_states, cache_params=cache_params, attention_mask=attention_mask)
-
-    assert result == "slow"
-    assert mixer.path == "slow"
-    assert mixer.call == {
-        "hidden_states": hidden_states,
-        "cache_params": cache_params,
-        "attention_mask": attention_mask,
-    }
-
-
-def test_zamba_mixer_uses_fast_path_when_kernels_are_available(monkeypatch):
-    from transformers.models.zamba import modeling_zamba
-
-    monkeypatch.setattr(modeling_zamba, "selective_state_update", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "selective_scan_fn", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "causal_conv1d_fn", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "causal_conv1d_update", object(), raising=False)
-    monkeypatch.setattr(modeling_zamba, "mamba_inner_fn", object(), raising=False)
-
-    mixer = _build_dummy_zamba_mixer()
-    layer = SimpleNamespace(mamba_decoder=SimpleNamespace(mamba=mixer))
-    qmodel = ZambaQModel.__new__(ZambaQModel)
-    qmodel.model = SimpleNamespace(model=SimpleNamespace(layers=[layer]))
-
-    qmodel.monkey_patch()
-
-    hidden_states = torch.Tensor(1, 1).to("cuda")
-    cache_params = object()
-    attention_mask = object()
-
-    result = mixer.forward(hidden_states, cache_params=cache_params, attention_mask=attention_mask)
-
-    assert result == "fast"
-    assert mixer.path == "fast"
-    assert mixer.call == {
-        "hidden_states": hidden_states,
-        "cache_params": cache_params,
-        "attention_mask": attention_mask,
-    }
-
-
-def test_zamba_mixer_without_legacy_paths_keeps_upstream_forward():
-    """Transformers 5.22 removed slow_forward/cuda_kernels_forward from the mixer."""
-
-    def forward(self, hidden_states, cache_params=None, attention_mask=None, **kwargs):
-        return "upstream"
-
-    mixer_class = type("ZambaMambaMixer", (), {"forward": forward})
-    mixer = mixer_class()
-    layer = SimpleNamespace(mamba=mixer)
-    qmodel = ZambaQModel.__new__(ZambaQModel)
-    qmodel.model = SimpleNamespace(model=SimpleNamespace(layers=[layer]))
-
-    qmodel.monkey_patch()
-
-    assert mixer.forward(object()) == "upstream"
 
 
 def test_zamba_capture_and_replay_kwargs_preserve_original_hidden_states_and_layer_index():
@@ -222,3 +99,27 @@ def test_zamba_capture_and_replay_kwargs_preserve_original_hidden_states_and_lay
     assert torch.equal(replay_kwargs["attention_mask"], attention_mask)
     assert torch.equal(replay_kwargs["causal_mask"], causal_mask)
     assert replay_kwargs["layer_idx"] == 5
+
+
+def test_mixer_geometry_checkpoint_overrides_and_incremental_edits(tmp_path):
+    import pytest
+
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    options = {"hidden_size": 64, "mamba_dt_rank": "auto", "mamba_expand": 2, "n_mamba_heads": 4}
+    cfg = ZambaConfig(**options)
+    assert cfg.mixer.time_step_rank == 4 and cfg.mixer.heads == 4
+    assert cfg.to_dict() == ZambaConfig(hidden_size=64, mixer={"expand": 2, "heads": 4}).to_dict()
+    cfg.n_mamba_heads = 3
+    cfg.mamba_expand = 3
+    assert cfg.mixer.heads == cfg.mixer.expand == 3
+    cfg.save(tmp_path)
+    restored = ZambaConfig.load(tmp_path, mixer={"state_size": 12})
+    assert restored.mixer.state_size == 12 and restored.to_dict()["mamba_d_state"] == 12
+    assert "mixer" not in restored.to_dict()
+    source = {"model_type": "zamba", **options}
+    runtime = model_dimensions(source)
+    assert runtime["mixer"].time_step_rank == 4
+    assert checkpoint_dimensions(runtime, source=source) == source
+    with pytest.raises(ValueError, match="Conflicting"):
+        ZambaConfig(mixer={"heads": 4}, n_mamba_heads=2)

@@ -239,3 +239,136 @@ flowchart LR
 The regression coverage is
 `tests/test_hessian_fallback_contracts.py`; every case fails on the parent
 commit and passes after this change.
+
+### 4.1 Damping recovery inside the Hessian solve
+
+`GPTQ.hessian_inverse` and `QQQ._quantize_impl` both call
+`recover_damped_hessian_factor` (`gptqmodel/quantization/gptq.py`). The helper
+probes `damp_percent` on the untouched diagonal, then the additive
+`damp_auto_increment` grid, then a diagonal floor; `damp_auto_increment=0` is
+the explicit no-recovery control. QQQ keeps its own inverse-factor convention
+(lower Cholesky factor, then the inverse's upper factor), so only the damping
+decision is shared.
+
+```mermaid
+flowchart TD
+    A["QQQ._quantize_impl / GPTQ.hessian_inverse"] --> B["recover_damped_hessian_factor(H)"]
+    B --> C{"try_factor at damp_percent"}
+    C -- success --> S["return factor, damp_percent"]
+    C -- failure --> D{"damp_auto_increment == 0"}
+    D -- yes --> E["try diagonal floor"]
+    D -- no --> F["probe damp_percent + increment"]
+    F -- success --> S2["return factor, candidate damp"]
+    F -- failure --> G["walk additive grid, endpoint first"]
+    G -- success --> S2
+    G -- failure --> E
+    E -- success --> S3["return factor, floor candidate"]
+    E -- failure --> N["return None, 1.0"]
+    N --> R["QQQ: configured fallback or LinAlgError;<br/>GPTQ: existing no-Hessian fallback"]
+    style S fill:#d1e7dd,stroke:#0f5132,color:#0f5132
+    style S2 fill:#d1e7dd,stroke:#0f5132,color:#0f5132
+    style S3 fill:#d1e7dd,stroke:#0f5132,color:#0f5132
+    style N fill:#f9d5d5,stroke:#af3b3b,color:#222
+    style R fill:#f9d5d5,stroke:#af3b3b,color:#222
+```
+
+A CUDA allocation failure during the solve is not a numerical failure: QQQ
+restores the original diagonal, moves `H`/`W` to the host, and re-runs the same
+recovery there. A matrix that stays non-positive-definite through every
+candidate returns `None`; QQQ then applies its configured sample-count fallback
+or raises `torch._C._LinAlgError`, and GPTQ uses its existing fallback. The
+regression coverage is `tests/test_qqq_damp_recovery_5858.py`.
+
+## 5. Uncovered-module prune with `fallback=None`
+
+With `fallback=None`, a module that never received calibration input (usually
+an MoE expert no token was routed to) is pruned instead of quantized: the
+subset executor (`stage_subset.py:1445-1476`) removes it from the subset,
+restores its dense source (#4349) and records `-:<full_name>` in
+`qcfg.dynamic`. Every per-module record the processor created in `preprocess`
+must leave with it. The executor used to pop only `processor.tasks[name]`
+(`stage_subset.py:1450` on the parent commit), which is all GPTQ tracks. AWQ
+also registers each module in `_AWQLayerState.modules` and `pending_modules`
+(`awq_processor.py:4329` and `:4339` on the parent commit) and quantizes the
+layer only when nothing in scope is pending, so one uncovered expert blocked
+the whole layer (#4456):
+
+```mermaid
+flowchart TD
+    A["AWQProcessor.preprocess: state.modules[name], pending_modules += all layer linears"] --> B["forward: expert N gets no tokens"]
+    B --> C["stage_subset prune: subset.pop(name); processor.tasks.pop(name)"]
+    C --> D["expert N still in state.modules and pending_modules"]
+    D --> E["AWQProcessor.process: pending_in_scope never empties"]
+    E --> F["_quantize_layer never runs; no q_zeros on any module"]
+    F --> G["pack_module: RuntimeError reached packing without quantized zero points"]
+    style G fill:#f8d7da,stroke:#b02a37,color:#842029
+```
+
+The executor now hands the pruned module to the processor through
+`LoopProcessor.prune_uncovered_module(module)` (`loop_processor.py:1329`,
+called at `stage_subset.py:1451`). The base implementation pops
+`tasks[name]`; `AWQProcessor.prune_uncovered_module` (`awq_processor.py:4896`)
+also removes the module from its layer's `modules` and `pending_modules`.
+
+```mermaid
+flowchart TD
+    A["has_captured_input_ids(name) is False"] --> B{"calibration_coverage_policy.prune_uncovered_modules"}
+    B -- "no (fallback configured)" --> X["module stays; quantizer fallback handles it"]
+    B -- yes --> C["subset.pop(name)"]
+    C --> D["processor.prune_uncovered_module(module)"]
+    D --> E["LoopProcessor: tasks.pop(name)"]
+    D --> F["AWQProcessor: + state.modules.pop(name), pending_modules.discard(name)"]
+    C --> G["restore dense source if AUTO_NF12 packed"]
+    C --> H["_record_dynamic_exclusion: -:full_name"]
+    F --> I["process(): pending_in_scope empties after the covered modules"]
+    I --> J["_quantize_layer: _layer_input_features covers only tracked modules"]
+    J --> K{"scaling group contains a pruned layer?"}
+    K -- yes --> L["missing_layers: group skipped, no fold; its covered members are quantized without an AWQ scale"]
+    K -- no --> M["normal AWQ scale + clip"]
+    L --> N["apply_quant on every covered module"]
+    M --> N
+    style N fill:#d1e7dd,stroke:#0f5132,color:#0f5132
+```
+
+A pruned module never enters a fold, so its dense weight is bit-identical to the
+source. The shared gate/up group of a layer's routed experts (prev_op
+`post_attention_layernorm`, `module2inspect=mlp`) contains every expert, so one
+pruned expert removes the AWQ scale search for all routed gate/up projections
+of that layer; they are still clip-searched and quantized. This matches the
+configured-fallback path, where `_should_fallback_group` sends the same group to
+plain quantization when any member is starved. Per-expert `down_proj` groups of
+covered experts keep their scales.
+
+| Situation | Before | After |
+| --- | --- | --- |
+| AWQ, `fallback=None`, uncovered expert | every module of the layer reached `pack_module` without `q_zeros`; quantize aborted | uncovered expert dense and in `dynamic`; the rest of the layer quantized |
+| GPTQ, `fallback=None`, uncovered expert | dense + `dynamic` (#4349) | unchanged (same `tasks` pop, now through `prune_uncovered_module`) |
+| Uncovered expert weight | n/a (crash) | bit-identical to the source checkpoint |
+
+Measured on Qwen3-30B-A3B truncated to one decoder layer, AWQ 4-bit `g128`,
+`fallback=None`, 4 C4 rows × 8 tokens, `batch_size=4`,
+`CalibrationConfig(min_length=1)`, RTX 5090: 41 of 128 experts received no
+tokens. Before: `RuntimeError: AWQProcessor: module model.layers.0.self_attn.q_proj
+reached packing without quantized zero points`. After: 265 quantized modules,
+123 dense expert projections, all 123 bit-identical to the source and exactly
+the 123 `-:` entries in `dynamic`; the checkpoint saves, reloads and produces
+finite logits. Coverage: `tests/test_awq_moe_prune_uncovered_4456.py`.
+
+## 6. MoEQuant: EBSS and AGQ
+
+[MoEQuant](moequant.md) adds two calibration policies for MoE models:
+
+- **EBSS** generates the calibration token sequences from the model itself,
+  scoring each beam branch by cumulative likelihood and by the balance of
+  routed-expert usage.
+- **AGQ** weights each routed expert's Hessian rows by the router affinity that
+  the MoE block applies to that expert's output. GPTQ consumes
+  `H = X^T diag(c) X`; the block solve is unchanged.
+
+Both are opt-in through `GPTQConfig.moequant` / `AWQConfig.moequant`. The
+checkpoint format remains GPTQ or AWQ, and `meta.moequant` records the policy.
+AGQ captures the experts container's own `top_k_index`/`top_k_weights` instead
+of re-deriving a normalisation, and fails closed when that contract is not
+available. AWQ currently supports EBSS only; shared experts and dense
+projections are not affinity-weighted. See [MoEQuant](moequant.md) for the
+flow, configuration, failure contracts and citation.

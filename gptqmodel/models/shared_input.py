@@ -35,20 +35,21 @@ All structures are immutable and the derivation is a pure function of the defini
 
 from __future__ import annotations
 
-import re
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+import pcre
 import torch
 from torch import nn
 
 from ._const import EXPERT_INDEX_PLACEHOLDER
+from .module_plan import iter_variants, join_path, split_spec
 
 
 SHARED_INPUT_FLAG_PREFIX = "in="
 
-_PLACEHOLDER_RE = re.escape(EXPERT_INDEX_PLACEHOLDER)
+_PLACEHOLDER_RE = pcre.escape(EXPERT_INDEX_PLACEHOLDER)
 
 
 def parse_shared_input_tag(flags: Iterable[str]) -> Optional[str]:
@@ -62,21 +63,6 @@ def parse_shared_input_tag(flags: Iterable[str]) -> Optional[str]:
     return None
 
 
-def _split_spec(token: str) -> Tuple[str, List[str]]:
-    """``"gate_proj|w1:0:in=x"`` -> ``("gate_proj", ["0", "in=x"])`` (first alias is the runtime name)."""
-    parts = token.split(":")
-    aliases = [alias for alias in parts[0].split("|") if alias]
-    name = aliases[0] if aliases else parts[0]
-    flags = [p for p in parts[1:] if p]
-    return name, flags
-
-
-def _join(parent: str, child: str) -> str:
-    if not child:
-        return parent
-    return f"{parent}.{child}" if parent else child
-
-
 @dataclass(frozen=True)
 class LeafSpec:
     """Per-leaf metadata parsed straight from ``module_tree`` (template paths, pre-expansion)."""
@@ -87,8 +73,8 @@ class LeafSpec:
     quantize: bool
 
     @property
-    def pattern(self) -> "re.Pattern[str]":
-        return re.compile("^" + re.escape(self.template).replace(_PLACEHOLDER_RE, r"\d+") + "$")
+    def pattern(self) -> "pcre.Pattern":
+        return pcre.compile("^" + pcre.escape(self.template).replace(_PLACEHOLDER_RE, r"\d+") + "$")
 
 
 def collect_leaf_specs(module_tree: Any) -> Dict[str, LeafSpec]:
@@ -120,41 +106,30 @@ def collect_leaf_specs(module_tree: Any) -> Dict[str, LeafSpec]:
             for token in node:
                 if not isinstance(token, str):
                     continue
-                name, flags = _split_spec(token)
+                name, flags = split_spec(token)
                 # `"#"` and a leaf repeating its parent's last segment both denote the parent itself.
                 if name == "#" or parent == name or parent.endswith(f".{name}"):
                     record(parent, flags)
                 else:
-                    record(_join(parent, name), flags)
+                    record(join_path(parent, name), flags)
         elif isinstance(node, dict):
             for key, value in node.items():
                 if not isinstance(key, str):
                     continue
-                kname, _ = _split_spec(key)
+                kname, _ = split_spec(key)
                 if kname == "#":
-                    child = _join(parent, EXPERT_INDEX_PLACEHOLDER)
+                    child = join_path(parent, EXPERT_INDEX_PLACEHOLDER)
                 else:
-                    child = _join(parent, kname)
+                    child = join_path(parent, kname)
                 walk(child, value)
 
-    for variant in _iter_variants(module_tree):
+    for variant in iter_variants(module_tree):
         mapping = next((item for item in variant if isinstance(item, dict)), None)
         if mapping is None:
             continue
         walk("", mapping)
 
     return specs
-
-
-def _iter_variants(module_tree: Any) -> List[List[Any]]:
-    # BaseQModel stores an instance's effective module tree as a deeply frozen
-    # tuple.  Keep this helper compatible with both the class-level mutable
-    # declaration and that immutable runtime representation.
-    if not isinstance(module_tree, (list, tuple)):
-        return []
-    if module_tree and all(isinstance(item, (list, tuple)) for item in module_tree):
-        return [list(item) for item in module_tree]
-    return [list(module_tree)]
 
 
 def resolve_leaf_spec(specs: Mapping[str, LeafSpec], module_name: str) -> Optional[LeafSpec]:

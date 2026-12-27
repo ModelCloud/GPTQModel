@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real two-layer quantization equivalence; no replay of completed layers."""
 
+import functools
 import json
 import os
 import signal
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +27,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeForCausalLM,
 )
 
-from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.gptq_checkpoint import (
     GPTQCheckpointAdapter,
@@ -90,6 +92,13 @@ def run_guarded_driver(command, *, tmp_path, mode, timeout, visible_devices=None
     }
     if visible_devices is not None:
         env["CUDA_VISIBLE_DEVICES"] = visible_devices
+    command = list(command)
+    # Keep the driver directory (tests/) off sys.path: executing the driver by
+    # filename would otherwise let tests/kernels shadow the installed kernels
+    # package that Transformers imports. The repository root stays importable
+    # through PYTHONPATH above.
+    if command and command[0] == sys.executable and command[1:2] != ["-P"]:
+        command = [command[0], "-P", *command[1:]]
     # Files preserve diagnostics on timeout and avoid inherited pipe writers
     # keeping communicate() alive after a hostile kill of the driver.
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
@@ -152,7 +161,9 @@ def test_subprocess_recovery(
         "bos_token_id": 1,
         "eos_token_id": 2,
     }
-    if method in {"qqq", "exl3"} or format == "gemv_fast":
+    # LLM-AWQ only accepts group_size=128 and requires every in_features to be
+    # divisible by it, so the 64-wide attention fixture cannot be quantized.
+    if method in {"qqq", "exl3"} or format in {"gemv_fast", "llm-awq"}:
         args.update(hidden_size=128, intermediate_size=256)
     model = build_native_model(
         family,
@@ -298,7 +309,9 @@ def test_subprocess_recovery(
             for record in telemetry
             if record["event"] == "checkpoint_adapter_restored"
         )
-        assert adapter["packed_tensor_devices"] == ["meta"]
+        # Restored packed modules are file-backed by their checkpoint
+        # artifact: real CPU tensors whose storage is the file on disk.
+        assert adapter["packed_tensor_devices"] == ["cpu"]
         assert adapter["packed_storage"] == "disk"
         assert adapter["cuda_rng_indices"] == list(range(required_gpus))
     if audit:
@@ -347,8 +360,12 @@ def test_subprocess_recovery(
         )
 
 
-@pytest.mark.parametrize("family", FAMILIES)
-def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize(
+    ("family", "g2ptq"),
+    [pytest.param(family, None, id=family) for family in FAMILIES]
+    + [pytest.param("llama", True, id="llama-g2ptq")],
+)
+def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family, g2ptq):
     torch.manual_seed(1234)
     native = tmp_path / "native"
     config_args = {
@@ -372,6 +389,7 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family):
         config = QuantizeConfig(
             bits=4,
             group_size=32,
+            g2ptq=g2ptq,
             desc_act=False,
             device="cpu",
             offload_to_disk=True,
@@ -384,10 +402,12 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family):
             str(native), quantize_config=config, backend=BACKEND.TORCH
         )
         model.quantize(
-            calibration,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
             backend=BACKEND.TORCH,
-            calibration_data_min_length=1,
             checkpoint=checkpoint,
         )
         model.save(tmp_path / output)
@@ -412,11 +432,18 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family):
     def restore(adapter, state, artifacts):
         original_restore(adapter, state, artifacts)
         restored.extend(artifacts)
-        assert all(
-            tensor.is_meta
-            for name in artifacts
-            for tensor in adapter.model.model.get_submodule(name).state_dict().values()
-        )
+        # Restored packed modules are file-backed by their checkpoint artifact:
+        # real tensors (no meta placeholder, no offload hook) whose checkpoint
+        # view equals the artifact exactly -- read independently here.
+        for name, path in artifacts.items():
+            module = adapter.model.model.get_submodule(name)
+            assert getattr(module, "_hf_hook", None) is None
+            expected = load_file(str(path))
+            state = module.state_dict()
+            assert set(state) == set(expected)
+            for key, tensor in state.items():
+                assert not tensor.is_meta
+                assert tensor.dtype == expected[key].dtype and torch.equal(tensor, expected[key]), (name, key)
 
     monkeypatch.setattr(GPTQCheckpointAdapter, "restore", restore)
     resumed = run("resumed", checkpoint)
@@ -455,7 +482,7 @@ def test_dynamic_quantized_tensors_equal_after_resume(tmp_path, monkeypatch):
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={
-                r"+:^model\.layers\.0\.self_attn\.q_proj$": {
+                r"+:^model\.layers\.0\.self_attn\.q$": {
                     "bits": 8,
                 },
                 r"-:^model\.layers\.1\.": {},
@@ -465,10 +492,12 @@ def test_dynamic_quantized_tensors_equal_after_resume(tmp_path, monkeypatch):
             str(native), quantize_config=config, backend=BACKEND.TORCH
         )
         model.quantize(
-            calibration,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
             backend=BACKEND.TORCH,
-            calibration_data_min_length=1,
             checkpoint=checkpoint,
         )
         model.save(tmp_path / output)
@@ -497,7 +526,7 @@ def test_dynamic_quantized_tensors_equal_after_resume(tmp_path, monkeypatch):
 def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
     tmp_path, monkeypatch
 ):
-    from gptqmodel.quantization.config import FP8Config
+    from gptqmodel.quantization.config import RTNConfig
 
     torch.manual_seed(1234)
     native = tmp_path / "native"
@@ -519,36 +548,37 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
 
     def run(output, checkpoint):
         torch.manual_seed(6789)
-        config = FP8Config(
-            weight_scale_method="row",
+        # FP8 is load-only (#5242), so the dynamic weight-only layout resumes
+        # through RTN, which still quantizes (#5271).
+        config = RTNConfig(
+            bits=4,
+            group_size=32,
             device="cpu",
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={
-                r"+:^model\.layers\.0\.self_attn\.q_proj$": {
-                    "format": "float8_e5m2",
-                    "weight_scale_method": "block",
-                    "weight_block_size": [32, 32],
+                r"+:^model\.layers\.0\.self_attn\.q$": {
+                    "bits": 8,
                 },
             },
         )
         model = GPTQModel.load(
-            str(native), quantize_config=config, backend=BACKEND.FP8_TORCH
+            str(native), quantize_config=config, backend=BACKEND.TORCH
         )
         model.quantize(
-            calibration,
-            batch_size=1,
-            backend=BACKEND.FP8_TORCH,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+            ),
+            backend=BACKEND.TORCH,
             checkpoint=checkpoint,
         )
         model.save(tmp_path / output)
         loaded = GPTQModel.load(
-            str(tmp_path / output), device="cpu", backend=BACKEND.FP8_TORCH
+            str(tmp_path / output), device="cpu", backend=BACKEND.TORCH
         )
-        q_proj = loaded.model.model.layers[0].self_attn.q_proj
-        assert q_proj.fp8_format == "float8_e5m2"
-        assert q_proj.weight_scale_method == "block"
-        assert q_proj.weight_block_size == (32, 32)
+        q_proj = loaded.model.model.layers[0].self_attn.q
+        assert q_proj.bits == 8
         del loaded
         return load_file(tmp_path / output / "model.safetensors")
 
@@ -612,10 +642,12 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
             str(native), quantize_config=config, backend=BACKEND.TORCH
         )
         model.quantize(
-            calibration,
-            batch_size=1,
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
             backend=BACKEND.TORCH,
-            calibration_data_min_length=1,
             checkpoint=checkpoint,
         )
         model.save(tmp_path / output)
@@ -652,9 +684,9 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
 
 
 def test_checkpoint_identity_preserves_dynamic_rule_order():
-    specific = r"+:^model\.layers\.0\.self_attn\.q_proj$"
+    specific = r"+:^model\.layers\.0\.self_attn\.q$"
     broad = r"+:^model\.layers\.0\."
-    module_name = "model.layers.0.self_attn.q_proj"
+    module_name = "model.layers.0.self_attn.q"
 
     first = QuantizeConfig(
         bits=4,
@@ -801,3 +833,513 @@ def test_checkpoint_roundtrip_restores_runtime_dynamic_exclusions(tmp_path):
     assert resumed_config.dynamic == config.dynamic
     assert resumed_config._runtime_dynamic_exclusions == {runtime_rule}
     assert resumed.processors[0].loaded == {"cursor": 1}
+
+
+def test_resumed_quantize_leaves_a_usable_in_session_model(tmp_path, monkeypatch):
+    """#4572 + #4562: a resumed run must honour the #4498 in-session contract.
+
+    The checkpoint-restored packed layers were meta with no offload hook, so the
+    loop-exit restore skipped them, and the excluded dense layer kept the
+    `param.data =` parameters that cannot take part in a forward.
+    """
+
+    torch.manual_seed(1234)
+    native = tmp_path / "native"
+    config_args = {
+        "num_hidden_layers": 2,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "vocab_size": 128,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }
+    build_native_model("llama", config_args, moe_intermediate_size=32).save_pretrained(native)
+    tokenizer = _build_local_tokenizer(native)
+    calibration = _build_calibration_dataset(tokenizer)
+
+    def run(output, checkpoint):
+        torch.manual_seed(6789)
+        config = QuantizeConfig(
+            bits=4,
+            group_size=32,
+            desc_act=False,
+            device="cpu",
+            offload_to_disk=True,
+            offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+            dynamic={r"-:^model\.layers\.1\.": {}},
+        )
+        model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
+        model.quantize(
+            CalibrationConfig(
+                dataset=calibration,
+                batch_size=1,
+                min_length=1,
+            ),
+            backend=BACKEND.TORCH,
+            checkpoint=checkpoint,
+        )
+        return model
+
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            signal.raise_signal(signal.SIGTERM)
+        original(extension, boundary)
+
+    checkpoint = CheckpointConfig(tmp_path / "checkpoints")
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            run("interrupted", checkpoint)
+
+    resumed = run("resumed", checkpoint)
+
+    meta = [
+        name
+        for name, tensor in list(resumed.model.named_parameters())
+        + list(resumed.model.named_buffers())
+        if tensor.is_meta
+    ]
+    assert meta == []
+    for name, parameter in resumed.model.named_parameters():
+        parameter._version  # raises for the #4572 leftovers
+    ids = tokenizer("the quick brown fox", return_tensors="pt")["input_ids"]
+    with torch.inference_mode():
+        assert resumed.model(input_ids=ids).logits.shape[:2] == (1, ids.shape[1])
+
+
+def _tiny_native(tmp_path, family):
+    torch.manual_seed(1234)
+    native = tmp_path / "native"
+    config_args = {
+        "num_hidden_layers": 2,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "vocab_size": 128,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }
+    build_native_model(family, config_args, moe_intermediate_size=32).save_pretrained(native)
+    return native, _build_calibration_dataset(_build_local_tokenizer(native))
+
+
+def _quantize_tiny(
+    tmp_path,
+    native,
+    calibration,
+    family,
+    output,
+    checkpoint,
+    rtn=False,
+    device="cpu",
+    spill_path=None,
+    lm_head=False,
+):
+    from gptqmodel.quantization.config import RTNConfig
+
+    torch.manual_seed(6789)
+    config = (RTNConfig if rtn else QuantizeConfig)(
+        bits=4,
+        group_size=32,
+        **({} if rtn else {"desc_act": False}),
+        device=device,
+        lm_head=lm_head,
+        offload_to_disk=True,
+        offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+        moe=MoEConfig(routing=ExpertsRoutingOverride())
+        if family == "qwen3_moe"
+        else None,
+    )
+    model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1, spill_path=spill_path),
+        backend=BACKEND.TORCH,
+        checkpoint=checkpoint,
+    )
+    model.save(tmp_path / output)
+    return load_file(tmp_path / output / "model.safetensors")
+
+
+@pytest.mark.parametrize(
+    ("family", "rtn", "device", "stop_group"),
+    [
+        pytest.param(family, rtn, "cpu", 1, id=f"{family}-{'rtn' if rtn else 'gptq'}")
+        for family in ("llama", "qwen3_moe")
+        for rtn in (False, True)
+    ]
+    # Every subset of layer 1 committed, its layer step not.
+    + [pytest.param("llama", False, "cpu", 3, id="llama-gptq-last-subset")]
+    + [
+        pytest.param(
+            family,
+            False,
+            "cuda:0",
+            1,
+            id=f"{family}-gptq-cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires cuda:0"),
+        )
+        for family in ("llama", "qwen3_moe")
+    ],
+)
+def test_quantized_tensors_equal_after_subset_resume(
+    tmp_path, monkeypatch, family, rtn, device, stop_group
+):
+    from gptqmodel.looper.extension import LoopStep
+    from gptqmodel.looper.gptq_processor import GPTQProcessor
+    from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
+
+    native, calibration = _tiny_native(tmp_path, family)
+    baseline = _quantize_tiny(tmp_path, native, calibration, family, "baseline", None, rtn, device)
+    checkpoint = CheckpointConfig(tmp_path / "checkpoints", interval="subset:1")
+    boundaries = []
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        boundaries.append(boundary.step)
+        if boundary.step == LoopStep("subset", 1, f"model.layers.1:subset{stop_group}"):
+            assert rtn or boundary.pending, "GPTQ subsets stay unfinalized until the layer ends"
+            signal.raise_signal(signal.SIGTERM)
+        original(extension, boundary)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            _quantize_tiny(tmp_path, native, calibration, family, "interrupted", checkpoint, rtn, device)
+    assert [step.kind for step in boundaries[:3]] == ["subset"] * 3
+
+    processed = []
+    if rtn:
+        quantize = WeightOnlyLooper._quantize_subset_modules
+
+        def record(looper, modules):
+            processed.extend(module.full_name for module in modules)
+            return quantize(looper, modules)
+
+        monkeypatch.setattr(WeightOnlyLooper, "_quantize_subset_modules", record)
+    else:
+        process = GPTQProcessor.process
+
+        def record(processor, module, *args, **kwargs):
+            processed.append(module.full_name)
+            return process(processor, module, *args, **kwargs)
+
+        monkeypatch.setattr(GPTQProcessor, "process", record)
+    resumed = _quantize_tiny(tmp_path, native, calibration, family, "resumed", checkpoint, rtn, device)
+    # Layer-1 subsets up to stop_group (q/k/v, o_proj, then the MLP groups)
+    # were committed and are never quantized again; the rest of layer 1 is.
+    if stop_group == 1:
+        assert processed and all(".layers.1.mlp." in name for name in processed)
+    else:
+        assert not processed
+    assert_identical_tensors(baseline, resumed)
+
+
+def test_module_results_skip_solved_experts_after_kill(tmp_path):
+    """SIGKILL after 3 of the 8 layer-1 expert gate/up solves; resume solves 5."""
+    native, _ = _tiny_native(tmp_path, "qwen3_moe")
+    driver = Path(__file__).with_name("checkpoint_quantization_driver.py")
+
+    def run(mode, expected):
+        output = tmp_path / mode
+        result = run_guarded_driver(
+            [
+                sys.executable,
+                str(driver),
+                "--model",
+                str(native),
+                "--checkpoint",
+                str(tmp_path / "checkpoints"),
+                "--output",
+                str(output),
+                "--mode",
+                mode,
+                "--interval",
+                "subset:1",
+                "--module-results",
+                "--trace-process",
+            ],
+            tmp_path=tmp_path,
+            mode=mode,
+            timeout=300,
+        )
+        assert result.returncode == expected, (
+            result.stdout.decode()[-10000:] + result.stderr.decode()[-10000:]
+        )
+        return result.stdout.decode(), output
+
+    def processed(stdout):
+        return [line.split(" ", 1)[1] for line in stdout.splitlines() if line.startswith("PROCESS ")]
+
+    reference, baseline_path = run("baseline", 0)
+    killed, _ = run("kill-results", -signal.SIGKILL)
+    saved = [line.split(" ", 1)[1] for line in killed.splitlines() if line.startswith("RESULT_SAVED ")]
+    assert len(saved) == 3
+    expert_gate_up = {
+        name
+        for name in processed(reference)
+        if ".layers.1.mlp.experts." in name and name.endswith(("gate", "up"))
+    }
+    assert len(expert_gate_up) == 8 and set(saved) <= expert_gate_up
+    resumed, resumed_path = run("run", 0)
+    resumed_names = processed(resumed)
+    # Layer 0 and layer-1 attention were committed; 3 expert solves are reused.
+    assert not [name for name in resumed_names if ".layers.0." in name or ".self_attn." in name]
+    assert sorted(name for name in resumed_names if name in expert_gate_up) == sorted(
+        expert_gate_up - set(saved)
+    )
+    assert_identical_tensors(
+        load_file(baseline_path / "model.safetensors"),
+        load_file(resumed_path / "model.safetensors"),
+    )
+
+
+def test_module_result_misses_when_hessian_changes(tmp_path, monkeypatch):
+    import shutil
+
+    from gptqmodel.looper.gptq_processor import GPTQProcessor
+    from gptqmodel.quantization.gptq import GPTQ
+
+    native, calibration = _tiny_native(tmp_path, "qwen3_moe")
+    config = CheckpointConfig(tmp_path / "checkpoints", interval="subset:1", module_results=True)
+
+    class Crash(Exception):
+        pass
+
+    saved = []
+    save_result = CheckpointExtension.save_result
+
+    def crash_after_three(extension, key, state):
+        # The run "dies" after its third layer-1 expert result: the solves
+        # still draining afterwards never reach the store.
+        if len(saved) == 3:
+            return
+        save_result(extension, key, state)
+        if state["stat"]["layer"] == 1 and ".experts." in state["stat"]["module"]:
+            saved.append(state["stat"]["module"])
+            if len(saved) == 3:
+                raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "save_result", crash_after_three)
+        with pytest.raises(Crash):
+            _quantize_tiny(tmp_path, native, calibration, "qwen3_moe", "interrupted", config)
+    shutil.copytree(tmp_path / "checkpoints", tmp_path / "tampered")
+
+    processed = []
+    process = GPTQProcessor.process
+
+    def record(processor, module, *args, **kwargs):
+        if ".layers.1.mlp.experts." in module.full_name and module.name.endswith(("gate", "up")):
+            processed.append(module.full_name)
+        return process(processor, module, *args, **kwargs)
+
+    monkeypatch.setattr(GPTQProcessor, "process", record)
+    _quantize_tiny(tmp_path, native, calibration, "qwen3_moe", "control", config)
+    assert len(processed) == 5
+
+    # Another calibration batch scale reaches only the layer-1 expert Hessians.
+    add_batch = GPTQ.add_batch
+
+    def scaled(task, inp, out, batch_index=None):
+        if ".layers.1.mlp.experts." in task._named_module.full_name:
+            inp = inp * 1.5
+        return add_batch(task, inp, out, batch_index=batch_index)
+
+    monkeypatch.setattr(GPTQ, "add_batch", scaled)
+    processed.clear()
+    _quantize_tiny(
+        tmp_path,
+        native,
+        calibration,
+        "qwen3_moe",
+        "tampered",
+        replace(config, path=tmp_path / "tampered"),
+    )
+    assert len(processed) == 8
+
+
+@pytest.mark.parametrize("interval", ["layer:1", "subset:1"])
+def test_checkpoint_plan_steps(tmp_path, monkeypatch, interval):
+    from gptqmodel.looper.extension import LoopStep
+
+    native, calibration = _tiny_native(tmp_path, "llama")
+    plans = []
+    prepare = CheckpointExtension.prepare
+
+    def record(extension, plan, identity):
+        plans.append(plan.steps)
+        return prepare(extension, plan, identity)
+
+    monkeypatch.setattr(CheckpointExtension, "prepare", record)
+    _quantize_tiny(
+        tmp_path, native, calibration, "llama", "plan", CheckpointConfig(tmp_path / "ckpt", interval=interval)
+    )
+    expected = []
+    for index in range(2):
+        name = f"model.layers.{index}"
+        if interval == "subset:1":
+            # q/k/v, o, gate/up and down run as four subsets.
+            expected += [LoopStep("subset", index, f"{name}:subset{group}") for group in range(4)]
+        expected.append(LoopStep("layer", index, name))
+    assert plans == [tuple(expected)]
+
+
+@pytest.mark.parametrize(
+    ("family", "device", "lm_head"),
+    [pytest.param(family, "cpu", False, id=f"{family}-cpu") for family in ("llama", "qwen3_moe")]
+    + [pytest.param("llama", "cpu", True, id="llama-cpu-lm_head")]
+    + [
+        pytest.param(
+            family,
+            "cuda:0",
+            False,
+            id=f"{family}-cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires cuda:0"),
+        )
+        for family in ("llama", "qwen3_moe")
+    ],
+)
+def test_spilled_layer_inputs_are_bit_identical_and_resume(tmp_path, monkeypatch, family, device, lm_head):
+    """``CalibrationConfig.spill_path`` moves layer inputs to disk, never the result."""
+    import gc
+
+    from gptqmodel.looper import input_cache
+    from gptqmodel.looper.extension import LoopStep
+
+    native, calibration = _tiny_native(tmp_path, family)
+    quantize = functools.partial(_quantize_tiny, tmp_path, native, calibration, family, device=device, lm_head=lm_head)
+    baseline = quantize("baseline", None)
+
+    spill = tmp_path / "spill"
+    spilled_passes = []
+    finalize = input_cache.DiskBackedLayerOutputWriter.finalize
+
+    def record(writer):
+        sequence = finalize(writer)
+        spilled_passes.append(
+            (writer.layer_index, {sequence.batch_placement(index)[1] for index in range(len(sequence))})
+        )
+        return sequence
+
+    monkeypatch.setattr(input_cache.DiskBackedLayerOutputWriter, "finalize", record)
+    spilled = quantize("spilled", None, spill_path=spill)
+    # The capture (stored on CPU) and layer 0's replay (stored on the layer
+    # device), which is everything layer 1 reads, went to disk; with lm_head
+    # so did layer 1's replay, which the head reads through its norm hook.
+    assert spilled_passes == [
+        (0, {torch.device("cpu")}),
+        (0, {torch.device(device)}),
+    ] + ([(1, {torch.device(device)})] if lm_head else [])
+    assert_identical_tensors(baseline, spilled)
+    gc.collect()
+    assert list(spill.iterdir()) == []
+
+    if lm_head:
+        return  # checkpoints reject lm_head quantization
+
+    # Spill composes with subset resume: stop after layer 1's first subset.
+    checkpoint = CheckpointConfig(tmp_path / "checkpoints", interval="subset:1")
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step == LoopStep("subset", 1, "model.layers.1:subset1"):
+            signal.raise_signal(signal.SIGTERM)
+        original(extension, boundary)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            quantize("interrupted", checkpoint, spill_path=spill)
+    resumed = quantize("resumed", checkpoint, spill_path=spill)
+    assert_identical_tensors(baseline, resumed)
+
+
+def test_checkpoint_preserves_calibration_shuffle_across_ambient_rng_states(tmp_path, monkeypatch):
+    import random
+
+    native, samples = _tiny_native(tmp_path, "llama")
+    calibration = CalibrationConfig(dataset=samples, sort="shuffle", min_length=1, batch_size=1)
+    resume = CheckpointConfig(tmp_path / "shuffle-checkpoint")
+
+    def quantize(name, seed, checkpoint):
+        random.seed(seed)
+        model = GPTQModel.load(str(native), quantize_config=QuantizeConfig(
+            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
+            offload_to_disk_path=str(tmp_path / f"offload-{name}"),
+        ), backend=BACKEND.TORCH)
+        model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
+        model.save(tmp_path / name)
+        return load_file(tmp_path / name / "model.safetensors")
+
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            extension.request_stop()
+        return original(extension, boundary)
+
+    rng_state = random.getstate()
+    try:
+        expected = quantize("uninterrupted", 123, CheckpointConfig(tmp_path / "fresh-checkpoint"))
+        with monkeypatch.context() as patch:
+            patch.setattr(CheckpointExtension, "on_boundary", stop)
+            with pytest.raises(CheckpointStopped):
+                quantize("interrupted", 123, resume)
+        actual = quantize("resumed", 999, resume)
+    finally:
+        random.setstate(rng_state)
+
+    assert_identical_tensors(expected, actual)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA auto batch sizing")
+def test_checkpoint_reuses_resolved_auto_batch_size_when_cuda_memory_changes(tmp_path, monkeypatch):
+    from gptqmodel.models.base import BaseQModel
+
+    native, samples = _tiny_native(tmp_path, "llama")
+    checkpoint = CheckpointConfig(tmp_path / "auto-checkpoints")
+    calibration = CalibrationConfig(dataset=samples, batch_size="auto", min_length=1)
+    original_estimator = BaseQModel._auto_calibration_batch_size
+    estimator_inputs = []
+
+    def quantize(label, free, state):
+        def estimate(model, config):
+            with monkeypatch.context() as patch:
+                patch.setattr(torch.cuda, "mem_get_info", lambda index: (free, 24 * 2**30))
+                estimator_inputs.append(free)
+                return original_estimator(model, config)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
+            qcfg = QuantizeConfig(
+                bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=True,
+                offload_to_disk_path=str(tmp_path / f"offload-{label}"),
+            )
+            model = GPTQModel.load(str(native), quantize_config=qcfg, backend=BACKEND.TORCH)
+            model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=state)
+            model.save(tmp_path / label)
+        return load_file(tmp_path / label / "model.safetensors")
+
+    original_boundary = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            extension.request_stop()
+        return original_boundary(extension, boundary)
+
+    expected = quantize("full-auto", 16384, CheckpointConfig(tmp_path / "full-auto-checkpoints"))
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            quantize("interrupted-auto", 16384, checkpoint)
+    actual = quantize("resumed-auto", 2**30, checkpoint)
+
+    assert estimator_inputs == [16384, 16384]
+    assert_identical_tensors(expected, actual)

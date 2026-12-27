@@ -16,19 +16,23 @@ pre-existing runtime warning only inspects ``nn.Linear``/``nn.Conv1d``/
 ``nn.Conv2d``, which is exactly how Gemma-4 MoE's ``Gemma4TextExperts``
 parameter stayed undeclared and unquantized without a warning.
 
-Types whose config is only available through remote code (and therefore needs
-network access) are skipped with a precise reason. The focused model tests in
-``test_issue_4174_model_trees.py`` cover those layouts with local fixtures.
+Each config is read through the definition's own ``loader.load_config`` from a
+minimal ``config.json`` (``model_type`` plus the released geometry fields a
+default config lacks), so it goes through the same package-selected config
+dispatch as ``GPTQModel.load``. A type that cannot be built fails the test;
+nothing is turned into a skip (issue #6553).
 """
 
 from __future__ import annotations
 
-from importlib import metadata
+import json
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 import transformers
-from packaging.version import InvalidVersion, Version
 from torch import nn
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
@@ -39,8 +43,226 @@ from gptqmodel.models.definitions.kimi_linear import (
     is_kimi_k3_config,
 )
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
+from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_key,
+    checkpoint_leaf_candidates,
+    moe_router_checkpoint_candidates,
+)
+
+
+# Model types whose default config is dispatched by ``auto.py`` to a definition
+# other than their ``MODEL_MAP`` entry (a plain ``kimi_linear`` config has no
+# AttnRes fields, so it selects ``KimiLinearNativeQModel``; see ``_definition_for``).
+_DEFAULT_CONFIG_DEFINITIONS = {"kimi_linear": KimiLinearNativeQModel}
+
+
+# Released-checkpoint geometry that the config class's defaults leave unset or
+# inconsistent. Each payload is merged into a minimal ``config.json`` and read by
+# the definition's own loader, exactly like a checkpoint on disk. Values mirror
+# the released configs; layer counts are kept small and include every layer kind.
+_HYBRID_CONV_LAYERS = ["conv", "full_attention", "conv", "full_attention"]
+_ROPE_DEFAULT = {"rope_type": "default", "rope_theta": 10000.0}
+CONFIG_PAYLOADS = {
+    "xlnet": {"attn_type": "uni"},
+    "reformer": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0},
+    "xlm": {"causal": True},
+    **{family: {"architectures": [arch]} for family, arch in json.loads(
+        (Path(__file__).parent / "fixtures" / "standalone_decoder_architectures.json").read_text()
+    ).items()},
+    **{family: {"is_decoder": True, "add_cross_attention": True} for family in (
+        "megatron-bert", "roberta-prelayernorm", "xlm-roberta-xl", "rembert", "roc_bert", "xmod",
+        "bert", "bert-generation", "camembert", "data2vec-text", "electra", "ernie", "roberta", "roformer", "xlm-roberta",
+    )},
+    "big_bird": {"is_decoder": True, "attention_type": "original_full", "add_cross_attention": True},
+    # Per-layer-type RoPE (NoPE on full-attention layers), as in North-Micro.
+    "cohere_compass": {
+        "text_config": {
+            "num_hidden_layers": 4,
+            "layer_types": ["sliding_attention"] * 3 + ["full_attention"],
+            "rope_parameters": {"full_attention": None, "sliding_attention": dict(_ROPE_DEFAULT)},
+        }
+    },
+    "dbrx": {
+        "n_layers": 2,
+        "attn_config": {"rope_theta": 500000.0, "kv_n_heads": 8, "clip_qkv": 8.0},
+        "ffn_config": {"moe_num_experts": 4, "moe_top_k": 2, "ffn_hidden_size": 1024},
+    },
+    "deepseek_ocr2": {
+        "text_config": {
+            "num_hidden_layers": 3,
+            "first_k_dense_replace": 1,
+            "num_experts_per_tok": 6,
+            "mlp_layer_types": ["dense", "sparse", "sparse"],
+        }
+    },
+    "step3p5": {
+        "num_hidden_layers": 4,
+        "layer_types": [
+            "full_attention",
+            "sliding_attention",
+            "sliding_attention",
+            "full_attention",
+        ],
+        "sliding_window": 512,
+        "moe_layers_enum": "1,2,3",
+    },
+    "step5": {
+        "vocab_size": 64,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_hidden_layers": 4,
+        "num_nextn_predict_layers": 0,
+        "num_attention_heads": 4,
+        "num_attention_groups": 2,
+        "head_dim": 8,
+        "moe_num_experts": 3,
+        "moe_top_k": 2,
+        "moe_intermediate_size": 16,
+        "share_expert_dim": 16,
+        "max_position_embeddings": 128,
+        "sliding_window": 4,
+        "layer_types": [
+            "sliding_attention",
+            "full_attention",
+            "sliding_attention",
+            "full_attention",
+        ],
+        "moe_layer_list": [2, 3],
+        "moe_layers_enum": "2,3",
+        "rope_theta": 10000.0,
+        "partial_rotary_factors": 1.0,
+        "rope_scaling": {
+            "rope_type": "llama3",
+            "factor": 2.0,
+            "original_max_position_embeddings": 64,
+            "low_freq_factor": 1.0,
+            "high_freq_factor": 8.0,
+        },
+        "yarn_only_types": ["full_attention"],
+        "swiglu_limits": 7.0,
+        "swiglu_limits_shared": 7.0,
+        "sparse_config": {
+            "enabled": True,
+            "proxy_dim": 16,
+            "sparse_indexer_rope_dim": 8,
+            "sparse_indexer_num_heads": 2,
+            "sparse_indexer_num_k_heads": 1,
+            "num_provider_groups": 2,
+            "topk": 2,
+            "region_block_size": 8,
+            "apply_to_layer_types": ["full_attention"],
+        },
+    },
+    "step5_vl": {
+        "text_config": {
+            "model_type": "step5",
+            "vocab_size": 64,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_hidden_layers": 4,
+            "num_nextn_predict_layers": 0,
+            "num_attention_heads": 4,
+            "num_attention_groups": 2,
+            "head_dim": 8,
+            "moe_num_experts": 3,
+            "moe_top_k": 2,
+            "moe_intermediate_size": 16,
+            "share_expert_dim": 16,
+            "max_position_embeddings": 128,
+            "sliding_window": 4,
+            "layer_types": [
+                "sliding_attention",
+                "full_attention",
+                "sliding_attention",
+                "full_attention",
+            ],
+            "moe_layer_list": [2, 3],
+            "moe_layers_enum": "2,3",
+            "rope_theta": 10000.0,
+            "partial_rotary_factors": 1.0,
+            "swiglu_limits": 7.0,
+            "swiglu_limits_shared": 7.0,
+            "sparse_config": {
+                "enabled": True,
+                "proxy_dim": 16,
+                "sparse_indexer_rope_dim": 8,
+                "sparse_indexer_num_heads": 2,
+                "sparse_indexer_num_k_heads": 1,
+                "num_provider_groups": 2,
+                "topk": 2,
+                "region_block_size": 8,
+                "apply_to_layer_types": ["full_attention"],
+            },
+        },
+        "vision_config": {
+            "width": 16,
+            "layers": 1,
+            "heads": 2,
+            "num_channels": 3,
+            "image_size": 16,
+            "patch_size": 4,
+            "mlp_ratio": 2.0,
+            "use_cls_token": False,
+            "use_ln_pre": True,
+            "use_ln_post": False,
+            "use_abs_posemb": True,
+            "use_rope2d": True,
+            "ls_init_value": 0.1,
+        },
+        "image_token_id": 60,
+        "image_token_len": 4,
+        "patch_token_len": 1,
+        "projector_bias": False,
+        "vision_select_layer": -1,
+    },
+    "diffusion_gemma": {
+        "text_config": {"num_hidden_layers": 4, "num_experts": 8, "top_k_experts": 2, "moe_intermediate_size": 256}
+    },
+    "dots1": {
+        "num_hidden_layers": 3,
+        "first_k_dense_replace": 1,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+        "n_shared_experts": 1,
+    },
+    "hunyuan_v1_dense": {"num_hidden_layers": 2, "head_dim": 128},
+    "hunyuan_v1_moe": {"num_hidden_layers": 2, "head_dim": 128, "num_experts": 8, "moe_topk": 2},
+    "hunyuan_vl": {"text_config": {"num_hidden_layers": 2, "head_dim": 128}},
+    # LFM2 defaults to all-attention layers; released checkpoints interleave
+    # short-conv layers, whose leaves must be covered too.
+    "lfm2": {"num_hidden_layers": 4, "layer_types": _HYBRID_CONV_LAYERS},
+    "lfm2_moe": {"num_hidden_layers": 4, "num_dense_layers": 1, "layer_types": _HYBRID_CONV_LAYERS},
+    "lfm2_vl": {"text_config": {"num_hidden_layers": 4, "layer_types": _HYBRID_CONV_LAYERS}},
+    "qwen3_omni_moe": {
+        "thinker_config": {"text_config": {"num_hidden_layers": 2}},
+        "talker_config": {
+            "spatial_merge_size": 2,
+            "text_config": {"num_hidden_layers": 1, "shared_expert_intermediate_size": 768},
+        },
+    },
+}
+
+
+def _auto_config(model_type, tmp_path=None):
+    """Read a minimal config.json through the definition's own config loader."""
+    definition = _DEFAULT_CONFIG_DEFINITIONS.get(model_type) or MODEL_MAP.get(model_type)
+    loader = getattr(definition, "loader", None)
+    if not isinstance(loader, LocalModelLoader):
+        return transformers.AutoConfig.for_model(model_type)
+    payload = {"model_type": model_type, **CONFIG_PAYLOADS.get(model_type, {})}
+    if tmp_path is None:
+        with tempfile.TemporaryDirectory() as directory:
+            return _load_payload(loader, Path(directory), payload)
+    return _load_payload(loader, tmp_path, payload)
+
+
+def _load_payload(loader, directory, payload):
+    (directory / "config.json").write_text(json.dumps(payload))
+    return loader.load_config(str(directory))
 
 
 # Models whose default config does not exercise every declared layout branch.
@@ -61,33 +283,81 @@ def _gemma4_moe(config):
     text_config.moe_intermediate_size = 256
 
 
+def _nemotron_h_latent(config):
+    # `moe_latent_size` adds `fc1_latent_proj`/`fc2_latent_proj` to every MoE
+    # mixer; the default config omits that layout branch.
+    config.moe_latent_size = 64
+
+
+def _qwen4_exp_text_config():
+    from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
+
+    return Qwen4ExpTextConfig(
+        vocab_size=64,
+        hidden_size=16,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=4,
+        moe_intermediate_size=8,
+        shared_expert_intermediate_size=8,
+        num_experts=3,
+        num_experts_per_tok=2,
+        max_position_embeddings=32,
+        layer_types=["linear_attention", "indexed_attention"],
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        linear_key_head_dim=4,
+        linear_value_head_dim=4,
+        linear_conv_kernel_dim=2,
+        hc_count=2,
+        hc_lowrank=4,
+        # A non-empty PLE layer set exercises `ple.*`, which is optional.
+        ple_layer_ids=[1],
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+        indexer_n_heads=2,
+        indexer_kv_heads=1,
+        indexer_head_dim=4,
+        indexer_budget=8,
+        indexer_compress_ratio=2,
+    )
+
+
+def _qwen4_exp_text(config):
+    # The auto config's derived `ple_embed_dim`/cache fields are stale after
+    # shrinking the model, so return a fresh tiny config instead of mutating.
+    return _qwen4_exp_text_config()
+
+
+def _qwen4_exp(config):
+    from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import (
+        Qwen4ExpConfig,
+        Qwen4ExpVisionConfig,
+    )
+
+    # The outer auto config has no default `text_config`/`vision_config`.
+    return Qwen4ExpConfig(
+        text_config=_qwen4_exp_text_config(),
+        vision_config=Qwen4ExpVisionConfig(
+            depth=1,
+            hidden_size=16,
+            num_heads=2,
+            intermediate_size=16,
+        ),
+    )
+
+
 CONFIG_OVERRIDES = {
     "gemma4": _gemma4_moe,
     "gemma4_text": _gemma4_moe,
     "llama4": _llama4_mixed_layers,
     "llama4_text": _llama4_mixed_layers,
+    "nemotron_h": _nemotron_h_latent,
+    "qwen4_exp": _qwen4_exp,
+    "qwen4_exp_text": _qwen4_exp_text,
 }
-
-# Local-config models this issue fixes. A construction failure here is a
-# regression, not an environment limitation.
-REQUIRED_MODELS = frozenset(
-    {
-        "falcon_h1",
-        "gemma4",
-        "gemma4_text",
-        "hrm_text",
-        "jamba",
-        "kimi_linear",
-        "llama4",
-        "llama4_text",
-        "nemotron_h",
-        "phi3",
-        "phimoe",
-        "voxtral",
-        "zamba",
-        "zamba2",
-    }
-)
 
 # Explicit, reviewed exemptions. Each entry must name the reason and the
 # tracking location; never add a model merely to make the sweep green.
@@ -95,18 +365,21 @@ KNOWN_UNDECLARED = {
     "mllama": "cross-attention intentionally stays in the source dtype (issue #4174 known TODO)",
     "mllama_text_model": "cross-attention intentionally stays in the source dtype (issue #4174 known TODO)",
     "unlimited_ocr": "no decoder layers resolve; definition is owned outside issue #4174",
-    "granitemoehybrid": "mamba.conv1d is checkpoint-owned but the definition is owned outside issue #4174",
+    "dbrx": "load-only definition with no module_tree; quantize the defused dbrx_converted checkpoint",
 }
 
-_DEFUSER_SPLITS_GATE_UP = Version("0.0.31")
-
-
-def _defuser_version():
-    try:
-        return Version(metadata.version("defuser"))
-    except (metadata.PackageNotFoundError, InvalidVersion):
-        return None
-
+# Single leaves that stay in the source dtype without a module_tree tag. Unlike
+# KNOWN_UNDECLARED, the rest of the model is still checked, and an entry that is
+# no longer undeclared fails, so the list can only shrink.
+_LFM2_SHORT_CONV = (
+    "depthwise short-conv kernel stays in the source dtype; tagging it changes the "
+    "pinned AWQ plan, so it waits for a post-7.14 definition change (issue #6553)"
+)
+KNOWN_UNDECLARED_LEAVES = {
+    "lfm2": {"conv.conv": _LFM2_SHORT_CONV},
+    "lfm2_moe": {"conv.conv": _LFM2_SHORT_CONV},
+    "lfm2_vl": {"conv.conv": _LFM2_SHORT_CONV},
+}
 
 def _definition_for(model_type, config):
     definition = MODEL_MAP[model_type]
@@ -115,15 +388,17 @@ def _definition_for(model_type, config):
     return definition
 
 
-def _build_meta_model(model_type):
-    config = transformers.AutoConfig.for_model(model_type)
+def _build_meta_model(model_type, tmp_path=None):
+    config = _auto_config(model_type, tmp_path)
     override = CONFIG_OVERRIDES.get(model_type)
     if override is not None:
-        override(config)
+        replacement = override(config)
+        if replacement is not None:
+            config = replacement
 
     definition = _definition_for(model_type, config)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -143,7 +418,10 @@ def _is_fused_expert_parameter(path: str, module: nn.Module) -> bool:
 
     if "expert" in path.lower() or "expert" in type(module).__name__.lower():
         return False
-    expert_names = {"gate_up_proj", "down_proj", "up_proj", "gate_proj", "w1", "w2", "w3"}
+    expert_names = {
+        "gate_up_proj", "down_proj", "up_proj", "gate_proj", "w1", "w2", "w3",
+        "gate_up", "down", "up", "gate",
+    }
     return any(
         param.dim() >= 3 and name.rsplit(".", 1)[-1] in expert_names
         for name, param in module.named_parameters(recurse=False)
@@ -164,14 +442,38 @@ def _leaf_paths(layer: nn.Module):
 def _declared(plan: ModulePlan, path: str) -> bool:
     """Return whether ``path`` is declared, including a tagged ancestor subtree."""
 
-    if plan.find(path) is not None:
-        return True
-    parts = path.split(".")
-    for end in range(len(parts) - 1, 0, -1):
-        spec = plan.find(".".join(parts[:end]))
-        if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
+    candidates = {path, canonicalize_checkpoint_key(path)}
+    for candidate in tuple(candidates):
+        candidates.update(_attention_container_variants(candidate))
+    for resolve in (attention_checkpoint_key_candidates, checkpoint_leaf_candidates,
+                    moe_router_checkpoint_candidates):
+        for candidate in tuple(candidates):
+            candidates.update(resolve(candidate))
+    for candidate in candidates:
+        if plan.find(candidate) is not None:
             return True
+        parts = candidate.split(".")
+        for end in range(len(parts) - 1, 0, -1):
+            spec = plan.find(".".join(parts[:end]))
+            if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
+                return True
     return False
+
+
+def _attention_container_variants(path: str):
+    """Return the same path under every documented attention container."""
+
+    containers = ("attention", "attn", "self_attention", "self_attn")
+    parts = path.split(".")
+    for index, part in enumerate(parts):
+        if part not in containers:
+            continue
+        return {
+            ".".join((*parts[:index], alias, *parts[index + 1 :]))
+            for alias in containers
+            if alias != part
+        }
+    return set()
 
 
 def _undeclared_leaves(definition, layers):
@@ -184,26 +486,11 @@ def _undeclared_leaves(definition, layers):
     return undeclared
 
 
-def _gate_up_is_defuser_gated(model_type, undeclared) -> bool:
-    if model_type != "glm4v":
-        return False
-    installed = _defuser_version()
-    if installed is not None and installed >= _DEFUSER_SPLITS_GATE_UP:
-        return False
-    return any(path.endswith(".gate_up_proj") for path in undeclared)
-
-
 @pytest.mark.parametrize("model_type", sorted(set(MODEL_MAP) & set(CONFIG_MAPPING)))
-def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type):
-    try:
-        definition, _, layers = _build_meta_model(model_type)
-    except Exception as exc:  # noqa: BLE001 - report offline/unbuildable configs
-        if model_type in REQUIRED_MODELS:
-            raise
-        pytest.skip(
-            f"{model_type}: config/model is not constructible offline "
-            f"({type(exc).__name__}: {exc})"
-        )
+def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type, tmp_path):
+    # A construction failure is a test failure: a blanket skip here hid 29
+    # model types from this check (issue #6553).
+    definition, _, layers = _build_meta_model(model_type, tmp_path)
 
     if not layers:
         reason = KNOWN_UNDECLARED.get(model_type)
@@ -215,6 +502,10 @@ def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type):
         )
 
     undeclared = _undeclared_leaves(definition, layers)
+    allowed = KNOWN_UNDECLARED_LEAVES.get(model_type, {})
+    stale = sorted(set(allowed) - set(undeclared))
+    assert not stale, f"{model_type}: remove KNOWN_UNDECLARED_LEAVES entries that are now declared: {stale}"
+    undeclared = {path: count for path, count in undeclared.items() if path not in allowed}
     if not undeclared:
         return
 
@@ -224,13 +515,48 @@ def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type):
     reason = KNOWN_UNDECLARED.get(model_type)
     if reason is not None:
         pytest.xfail(f"{model_type}: {reason}: {summary}")
-    if _gate_up_is_defuser_gated(model_type, undeclared):
-        pytest.xfail(
-            f"{model_type}: installed defuser {_defuser_version()} does not split "
-            f"the fused gate_up_proj; >= {_DEFUSER_SPLITS_GATE_UP} is required: {summary}"
-        )
-
     pytest.fail(
         f"{model_type}: {len(undeclared)} decoder leaf(s) are neither declared "
         f"nor tagged :!/:? and stay in the source dtype: {summary}"
     )
+
+
+@pytest.mark.parametrize("backbone", ["llama", "qwen2", "qwen3_5_text", "qwen3_5", "qwen3_5_moe", "gemma4_text", "gemma4"])
+def test_jev_decoder_plan_owns_backbone_leaves(backbone):
+    from gptqmodel.models.ports.jev import JevConfig
+
+    composite = backbone in {"qwen3_5", "qwen3_5_moe", "gemma4"}
+    routed = backbone in {"qwen3_5_moe", "gemma4_text", "gemma4"}
+    text = {
+        "num_hidden_layers": 2, "hidden_size": 64, "intermediate_size": 128,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16,
+    }
+    if backbone.startswith("qwen3"):
+        text["layer_types"] = ["linear_attention", "full_attention"]
+    if backbone.startswith("gemma"):
+        text.update(layer_types=["sliding_attention", "full_attention"], hidden_size_per_layer_input=0,
+                    num_kv_shared_layers=0, num_global_key_value_heads=2, enable_moe_block=True, top_k_experts=2)
+    if routed:
+        text.update(num_experts=4, moe_intermediate_size=16, num_experts_per_tok=2)
+    config = JevConfig(text_config={"model_type": backbone, **({"text_config": text} if composite else text)})
+    definition = MODEL_MAP["jev"]
+    with torch.device("meta"):
+        model = definition.loader.build(config)
+    _convert_model_with_defuser(definition, model, cleanup_original=False)
+    quantize_config = SimpleNamespace(method="gptq", dynamic=None)
+    tree = definition._resolve_effective_module_tree(model, quantize_config)
+    plan = ModulePlan.from_tree(tree)
+    with definition._module_tree_context(tree):
+        roots = definition.extract_layers_node()
+        assert roots == ["model.language_model.layers" if composite else "model.layers"]
+        planned = {name for block in definition.simple_layer_modules(config, quantize_config) for name in block}
+    layers, _ = get_layers_with_prefixes(model, roots)
+    assert len(layers) == 2
+    assert definition.get_num_experts(config) == (4 if routed else 0)
+    for layer in layers:
+        leaves = set(_leaf_paths(layer))
+        assert not {name for name in leaves if not _declared(plan, name)}
+        if routed:
+            prefix = "mlp.experts" if backbone == "qwen3_5_moe" else "experts"
+            expected = {f"{prefix}.{i}.{proj}" for i in range(4) for proj in ("gate", "up", "down")}
+            assert expected <= leaves & planned

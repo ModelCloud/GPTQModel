@@ -9,24 +9,30 @@ import copy
 import csv
 import json
 import os
-import re
 import shutil
-from contextlib import nullcontext
+import stat
+import tempfile
+import uuid
 from os.path import isfile, join
 from typing import Any, Dict, List, Optional, Union
 
 import pcre
 import torch
-from safetensors import safe_open
-from safetensors.torch import save_file
-from transformers import AutoConfig, PreTrainedTokenizerFast, ProcessorMixin
-from transformers.dynamic_module_utils import custom_object_save
-from transformers.models.auto.tokenization_auto import get_tokenizer_config
 
-from .._quant_methods import REFUSED_HF_QUANT_METHODS
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+from .._quant_methods import (
+    REFUSED_HF_QUANT_METHODS,
+    SINQ_EXPORT_QUANT_METHOD,
+    refused_hf_load_remedy,
+)
 from ..adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora
 from ..adapter.peft import LoraConfig
-from ..nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear
+from ..nn_modules.qlinear import (
+    BaseQuantLinear,
+    GPTQQuantLinear,
+    checkpoint_qzeros_layout,
+)
 from ..nn_modules.qlinear._fused_train_state import QZEROS_FORMAT_BUFFER
 from ..quantization.config import (
     FORMAT,
@@ -34,8 +40,10 @@ from ..quantization.config import (
     META_FIELD_ACT_GROUP_AWARE,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
+    META_FIELD_EXPORT_ID,
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
+    META_FIELD_JOINTQ_ENABLED,
     META_FIELD_MSE,
     META_FIELD_QUANTIZER,
     META_FIELD_STATIC_GROUPS,
@@ -55,27 +63,32 @@ from ..utils.checkpoint_paths import (
     validate_relative_checkpoint_path,
 )
 from ..utils.checkpoint_state import checkpoint_serialization
-from ..utils.exl3_error_ledger import write_exl3_error_ledger
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
 from ..utils.hf import (
-    _normalize_legacy_tied_weights_keys,
-    ensure_qwen_drive_registered,
     get_hf_config_dtype,
-    normalize_hf_config_compat,
+    is_package_native_config_type,
+    load_model_config,
+    resolve_trust_remote_code,
     sanitize_generation_config_file,
-    sanitize_model_config,
-    suspend_hf_weight_init,
 )
+from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
 from ..utils.model import (
+    FUSED_PROJECTION_UNITS,
+    MODALITY,
     OffloadTensorRef,
     TensorSource,
     _atomic_shard_path,
+    _checkpoint_tensor_keys,
+    _converted_safetensors_names,
+    _existing_shard_matches,
+    _physical_shard_identity,
     _validate_offload_sources_outside_save_dir,
     convert_loaded_qzeros_for_format_change,
     copy_py_files,
     find_modules,
     get_model_files_size,
+    get_module,
     get_module_by_name,
     get_state_dict_for_save,
     load_checkpoint_in_model_then_tie_weights,
@@ -83,10 +96,27 @@ from ..utils.model import (
     resolve_resave_format_conversion,
     streaming_state_dict_to_shards,
 )
-from ..utils.structure import alias_all_from_turtle_if_meta, alias_from_turtle_for_submodule
+from ..utils.model_dequant import (
+    VPTQ_WEIGHT_SHAPES_FILE,
+    _correct_gptq_v1_qzeros,
+    _correct_legacy_int3_qzeros,
+    _revert_gptq_v1_qzeros_correction,
+)
+from ..utils.remote_code import custom_object_save
+from ..utils.safe import safetensors_save_file as save_file
+from ..utils.sharding import parse_max_shard_size as _parse_max_shard_size
+from ..utils.tied_weights import (
+    lm_head_is_tied,
+    retie_tied_weights,
+    word_embeddings_tied,
+)
 from ..utils.torch import torch_empty_cache
 from ..version import __version__
-from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE, EXPERT_INDEX_PLACEHOLDER
+from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whole shard
+from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
+from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE
+from .ports.native.auto import get_tokenizer_config
+from .ports.runtime import DecisionConfig, TokenizersBackend, is_processor
 
 
 log = setup_logger()
@@ -105,6 +135,84 @@ PROCESS_USED_MEMORY = "(v)ram"
 EORA_DEFAULT_FILE = "eora.safetensors"
 
 
+_QUANTIZED_TENSOR_SUFFIXES = (
+    "qweight",
+    "qzeros",
+    "scales",
+    "g_idx",
+    "qscale",
+    "qzero",
+    "weight_scale_inv",
+    "weight_scale",
+    "weight_bias",
+    "weight_scb",
+    "suh",
+    "svh",
+    "s_group",
+    "s_channel",
+    "theta",
+    "channel_scales",
+    "BH",
+    "pre_scale",
+)
+
+
+def _export_shell_key_converter(qmodel, model):
+    """Return the checkpoint-to-runtime key converter for the export shell.
+
+    The shell is built from config, so it carries the runtime (Transformers)
+    module names while the checkpoint may use a legacy layout (for example the
+    Transformers 4.x ``language_model.model.layers.*`` keys of a Gemma-3 VL
+    checkpoint). The checkpoint loader matches tensor names verbatim, so the fill has to
+    convert them the same way the native loader does (issue #4802).
+    """
+
+    from .loader import _checkpoint_key_converter
+
+    return _checkpoint_key_converter(type(qmodel), model, to_runtime=True)
+
+
+def _validate_export_shell_quantized_slots(model, checkpoint, key_converter=None):
+    """Fail closed when the export shell has no slot for checkpoint quant tensors.
+
+    The shell is rebuilt from config and filled from the checkpoint. A
+    quantized checkpoint tensor without a destination module means the
+    shell's module tree does not match the checkpoint (the fused-expert MoE
+    case before #4589). The checkpoint loader would ignore it and ``save()`` would
+    publish a checkpoint missing that payload, so raise instead of writing.
+
+    ``key_converter`` maps checkpoint names to the shell's runtime names. It is
+    required for legacy layouts: a Gemma-3 VL checkpoint stores
+    ``language_model.model.layers.*`` while the shell exposes
+    ``model.language_model.layers.*`` (issue #4802).
+    """
+
+    checkpoint_keys = _checkpoint_tensor_keys(checkpoint, verify_shards=True)
+    if checkpoint_keys is None:
+        return
+    if callable(key_converter):
+        checkpoint_keys = {name for key in checkpoint_keys for name in _converted_safetensors_names(key, key_converter)}
+
+    shell_keys = set(model.state_dict().keys())
+    dropped = sorted(
+        key
+        for key in checkpoint_keys
+        if key.rsplit(".", 1)[-1] in _QUANTIZED_TENSOR_SUFFIXES
+        and key not in shell_keys
+    )
+    if not dropped:
+        return
+
+    examples = ", ".join(dropped[:8])
+    raise ValueError(
+        "Refusing to re-save a quantized checkpoint whose export shell has no "
+        f"module for {len(dropped)} quantized tensor(s): {examples}. "
+        "The rebuilt module tree does not match the checkpoint (for fused-expert "
+        "MoE this means the expert shell was not defused). Saving would silently "
+        "drop those tensors and write an unusable checkpoint."
+    )
+
+
 def _convert_checkpoint_state_dict_keys(state_dict: Dict[str, Any], key_converter) -> Dict[str, Any]:
     converted_state_dict = {}
     for name, tensor in state_dict.items():
@@ -116,13 +224,10 @@ def _convert_checkpoint_state_dict_keys(state_dict: Dict[str, Any], key_converte
         converted_state_dict[converted_name] = tensor
     return converted_state_dict
 
-# disable gptqmodel split_by layer feature (until sglang pr is merged since our dir struct is not compatible)
-# SUPPORTED_SPLIT_BY = {None, "layer"}
-SUPPORTED_SPLIT_BY = {None}
-_MAX_SHARD_SIZE_RE = pcre.compile(
-    r"\s*(\d+)\s*([KMGTP]?i?B?)\s*",
-    flags=pcre.Flag.CASELESS,
-)
+# split_by="layer" is supported, but SGLang currently cannot load the layout
+# (one sub-directory per decoder layer). GPT-QModel loads it; re-save with
+# split_by=None for SGLang deployments.
+SUPPORTED_SPLIT_BY = {None, "layer"}
 
 
 def _parse_split_by(value: Optional[str]) -> Optional[str]:
@@ -137,35 +242,6 @@ def _parse_split_by(value: Optional[str]) -> Optional[str]:
     if normalized not in SUPPORTED_SPLIT_BY:
         raise ValueError(f"Unsupported split_by value: {value}. Supported values: None, 'layer'.")
     return normalized
-
-
-def _parse_max_shard_size(value: Optional[Union[int, str]]) -> Optional[int]:
-    """Resolve a ``max_shard_size`` argument to bytes.
-
-    Module level so every export path -- including formats that publish their
-    own packed state -- honours the same shard limit. Units follow Hugging
-    Face's convention: ``KB``/``MB``/``GB`` are decimal and
-    ``KiB``/``MiB``/``GiB`` are binary. A bare ``K``/``M``/``G`` keeps the
-    historical binary meaning so existing callers do not change size.
-    """
-
-    if value is None:
-        return None
-    if isinstance(value, int):
-        return value
-    match = _MAX_SHARD_SIZE_RE.fullmatch(value)
-    if not match:
-        raise ValueError(f"Invalid max_shard_size value: {value}")
-    base = int(match.group(1))
-    suffix = match.group(2).upper()
-    if suffix.startswith("I"):
-        raise ValueError(f"Invalid max_shard_size value: {value}")
-    exponent = {"K": 1, "M": 2, "G": 3, "T": 4, "P": 5}.get(suffix[:1], 0)
-    if exponent == 0:
-        return base
-    binary = suffix.endswith("IB") or not suffix.endswith("B")
-    multiplier = (1024 if binary else 1000) ** exponent
-    return base * multiplier
 
 
 def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
@@ -210,13 +286,60 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
     for key, value in source.items():
         if key in _CONFIG_MERGE_SKIP_KEYS:
             continue
+        if key == "rope_scaling" and isinstance(saved.get("rope_parameters"), dict):
+            continue
         if key not in saved:
             saved[key] = value
         elif isinstance(saved[key], dict) and isinstance(value, dict):
             _merge_missing_config_fields(saved[key], value)
 
 
-_PER_EXPERT_MODULE_PATTERN = re.compile(r"(?:^|\.)experts\.\d+\.")
+_PER_EXPERT_MODULE_PATTERN = pcre.compile(r"(?:^|\.)experts\.\d+\.")
+
+_FUSED_GATE_UP = "gate_up_proj"
+_RELEASED_GATE_UP_LEAVES = FUSED_PROJECTION_UNITS[_FUSED_GATE_UP]
+_CANONICAL_GATE_UP_LEAVES = tuple(
+    canonicalize_checkpoint_leaf(f"mlp.{leaf}").rsplit(".", 1)[-1]
+    for leaf in _RELEASED_GATE_UP_LEAVES
+)
+
+
+def _defuser_split_gate_up_class_names() -> frozenset:
+    """Return Defuser's dense fused gate/up module classes.
+
+    Defuser owns the list of model classes whose HF definition declares one
+    fused ``gate_up_proj`` and which it rewrites into ``gate_proj``/``up_proj``.
+    Reading that registry keeps this check tied to the conversion that produced
+    the defused layout instead of a model list in the writer.
+    """
+
+    from gptqmodel_torch.defusing.modeling.model_patches import _STANDARD_SPLIT_GATE_UP_CLASSES
+
+    return frozenset(path.rsplit(".", 1)[-1] for path in _STANDARD_SPLIT_GATE_UP_CLASSES)
+
+
+def _defused_dense_gate_up_modules(
+    model: Optional[torch.nn.Module],
+) -> List[tuple[str, tuple[str, ...]]]:
+    """Return defused dense MLP parents and their live split projection names."""
+
+    if model is None:
+        return []
+    split_classes = _defuser_split_gate_up_class_names()
+    parents = []
+    for name, module in model.named_modules():
+        if getattr(module, _FUSED_GATE_UP, None) is not None:
+            continue
+        if not (
+            getattr(module, "_defuser_split_gate_up_runtime", False)
+            or type(module).__name__ in split_classes
+        ):
+            continue
+        for leaves in (_CANONICAL_GATE_UP_LEAVES, _RELEASED_GATE_UP_LEAVES):
+            if all(leaf in module._modules and module._modules[leaf] is not None for leaf in leaves):
+                parents.append((name, leaves))
+                break
+    return parents
 
 
 def _has_per_expert_quantized_modules(model: Optional[torch.nn.Module]) -> bool:
@@ -256,6 +379,18 @@ def hf_compat_warnings(
         )
     if (
         getattr(quantize_config, "method", None) == METHOD.AWQ
+        and bool(getattr(quantize_config, "dynamic", None))
+    ):
+        warnings.append(
+            "This AWQ checkpoint carries `dynamic` per-module overrides "
+            "(`bits`/`group_size`). Transformers' AWQ loader builds every module "
+            "from the global `bits` and `group_size`, so the overrides are "
+            "ignored: on CPU the checkpoint loads with silently wrong logits and "
+            "on CUDA the Marlin pack raises a qzeros shape error. Load this "
+            "checkpoint with `GPTQModel.load` to honor the overrides."
+        )
+    if (
+        getattr(quantize_config, "method", None) == METHOD.AWQ
         and getattr(quantize_config, "bits", None) == 8
     ):
         warnings.append(
@@ -270,9 +405,17 @@ def hf_compat_warnings(
             "Packed GGUF checkpoints are not readable by `transformers`' "
             "`GgufHfQuantizer`, which owns `quant_method: \"gguf\"` and expects a "
             "`.gguf` file. This checkpoint publishes "
-            f"`quant_method: \"{GGUF_EXPORT_QUANT_METHOD}\"` so an HF loader "
-            "refuses it instead of random-initializing every linear layer. Load "
-            "it with `GPTQModel.load` or vLLM."
+            f"`quant_method: \"{GGUF_EXPORT_QUANT_METHOD}\"` so it never "
+            "collides with that name. Load it with `GPTQModel.load`."
+        )
+    if getattr(quantize_config, "method", None) == METHOD.SINQ:
+        warnings.append(
+            "SINQ checkpoints use GPT-QModel's native GPTQ-shaped layout plus a "
+            f"`sinq_scale` tensor and publish `quant_method: \"{SINQ_EXPORT_QUANT_METHOD}\"`. "
+            "Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name "
+            "and expects the official `W_q`/`meta` layout, so plain Transformers "
+            "cannot read this checkpoint and random-initializes every linear "
+            "layer. Load it with `GPTQModel.load`."
         )
     method = getattr(quantize_config, "method", None)
     method_name = getattr(method, "value", method)
@@ -281,20 +424,35 @@ def hf_compat_warnings(
             f"`quant_method: \"{method_name}\"` is a GPT-QModel-only layout that "
             "`transformers` cannot read: `AutoModelForCausalLM.from_pretrained` "
             "only warns `Unknown quantization type` and then random-initializes "
-            "every linear layer. Importing `gptqmodel` installs a refusing "
-            "quantizer, so plain HF raises instead. Load this checkpoint with "
-            "`GPTQModel.load` or vLLM."
+            "every linear layer. GPT-QModel never patches `transformers`, so "
+            "load this checkpoint with "
+            f"{refused_hf_load_remedy(method_name)}."
         )
     if _has_per_expert_quantized_modules(model):
         warnings.append(
             "This checkpoint stores per-expert quantized weights "
             "(`experts.<n>.*.qweight`). Transformers 5 builds fused 3-D expert "
-            "tensors and Optimum's GPTQ loader only replaces `nn.Linear`, so "
-            "`AutoModelForCausalLM.from_pretrained` reports every expert tensor "
+            "tensors and its built-in GPTQ/AWQ loaders only replace `nn.Linear`, "
+            "so those loaders report every expert tensor "
             "as MISSING/UNEXPECTED and silently random-initializes the experts "
             "(garbage output, no error). Load this checkpoint with "
-            "`GPTQModel.load`, or import `gptqmodel` before Transformers so its "
-            "native loading bridge is installed."
+            "`GPTQModel.load`."
+        )
+    defused_gate_up = _defused_dense_gate_up_modules(model)
+    if defused_gate_up:
+        example, shard_suffixes = defused_gate_up[0]
+        split_names = ", ".join(
+            f"`{example}.{suffix}.*`" for suffix in shard_suffixes
+        )
+        warnings.append(
+            f"This checkpoint stores {len(defused_gate_up)} defused dense MLP "
+            f"projection(s) ({split_names}) instead of the single "
+            f"`{example}.{_FUSED_GATE_UP}` module the Transformers model declares. "
+            "`AutoModelForCausalLM.from_pretrained` reports the split tensors as "
+            "UNEXPECTED and the fused projection as MISSING, so it "
+            "random-initializes the projection and returns garbage (or fails on "
+            "the uninitialized packed payload). Load this checkpoint with "
+            "`GPTQModel.load`."
         )
     return warnings
 
@@ -310,27 +468,354 @@ def _quantization_config_for_model_config(
     return payload
 
 
+def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
+    """Record every per-module block-size fallback in ``dynamic``.
+
+    A GGUF K-quant/IQ row whose input width does not divide the type's block
+    is packed with llama.cpp's block-32 fallback type. The saved config must
+    state that type per module: a reload that only saw the requested type
+    would re-create the padded row the fallback exists to avoid. Prepend
+    anchored rules so each fallback wins for its own module, while the
+    original rules still apply to other modules.
+    """
+
+    if getattr(quantize_config, "method", None) != METHOD.GGUF:
+        return
+    model = getattr(owner, "model", None)
+    if not isinstance(model, torch.nn.Module):
+        return
+
+    from ..nn_modules.qlinear.gguf import (
+        _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
+        _GGUF_TYPE_INFO,
+        GGUFTorchLinear,
+    )
+    from ..quantization.config import (
+        FORMAT_FIELD_CHECKPOINT,
+        FORMAT_FIELD_CODE,
+        _normalize_gguf_config,
+        clone_weight_only_config_for_module,
+    )
+
+    overrides: Dict[str, Any] = {}
+    for name, module in model.named_modules():
+        if not isinstance(module, GGUFTorchLinear):
+            continue
+        resolved_cfg = quantize_config.resolve_module_config(name)
+        resolved = clone_weight_only_config_for_module(
+            quantize_config, name, resolved_cfg=resolved_cfg
+        )
+        if resolved is None:
+            continue
+        resolved_qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(
+            resolved.runtime_bits.to_string()
+        )
+        actual_qtype = str(module.gguf_tensor_qtype)
+        if resolved_qtype == actual_qtype:
+            continue
+        info = _GGUF_TYPE_INFO.get(actual_qtype)
+        if info is None:
+            continue
+        # Record the same width-less `format` token the config serializer
+        # writes for a dynamic rule, so the payload round-trips unchanged.
+        width, public_format, _ = _normalize_gguf_config(
+            int(info["bits"]), actual_qtype.lower()
+        )
+        override = dict(resolved_cfg.overrides)
+        override.pop(FORMAT_FIELD_CHECKPOINT, None)
+        override["bits"] = width
+        override[FORMAT_FIELD_CODE] = public_format
+        overrides[f"^{pcre.escape(name)}$"] = override
+    if not overrides:
+        return
+    quantize_config.dynamic = {
+        **overrides,
+        **{
+            pattern: rule
+            for pattern, rule in (quantize_config.dynamic or {}).items()
+            if pattern not in overrides
+        },
+    }
+
+
+def _awq_dense_base_modules(owner: Any, model: torch.nn.Module) -> List[str]:
+    """Return definition-declared base modules that AWQ left dense.
+
+    A definition's ``get_base_modules()`` is its inventory of non-decoder
+    modules: embeddings, norms and multimodal towers. AWQ only quantizes the
+    decoder tree, but HF, vLLM and SGLang learn that a module stayed dense
+    solely from ``modules_to_not_convert``. Publish the containers that still
+    own a dense ``nn.Linear`` and contain no quantized layer (#6192).
+    """
+
+    get_base_modules = getattr(owner, "get_base_modules", None)
+    if not callable(get_base_modules):
+        return []
+    try:
+        base_modules = get_base_modules(model)
+    except Exception as exc:
+        log.debug("AWQ export: cannot resolve definition base modules: %s", exc)
+        return []
+
+    dense_modules: List[str] = []
+    for name in base_modules:
+        module = get_module(model, name)
+        if not isinstance(module, torch.nn.Module):
+            continue
+        children = tuple(module.modules())
+        if any(isinstance(child, BaseQuantLinear) for child in children):
+            continue
+        if any(isinstance(child, torch.nn.Linear) for child in children):
+            dense_modules.append(name)
+    return dense_modules
+
+
+def _definition_dense_decoder_linears(
+    owner: Any,
+    model: torch.nn.Module,
+) -> List[str]:
+    """Return block-resident ``nn.Linear`` modules the definition keeps dense.
+
+    A definition marks a non-quantized leaf with ``:!``. Optimum only
+    understands an explicit inclusion list and otherwise builds a quantized
+    layer for every ``nn.Linear`` inside ``block_name_to_quantize``, so a
+    declared dense linear in a decoder block (LFM3's ``self_attn.g_proj``)
+    needs the same explicit list as a dynamic ``-:`` exclusion.
+    """
+
+    extract_layers = getattr(owner, "extract_layers_node", None)
+    module_plan = getattr(owner, "module_plan", None)
+    if not callable(extract_layers) or not callable(module_plan):
+        return []
+    try:
+        plan = module_plan()
+    except RuntimeError:
+        # Partial writer doubles and models built before plan compilation keep
+        # the historical payload.
+        return []
+
+    prefixes = extract_layers()
+    if isinstance(prefixes, str):
+        prefixes = [prefixes]
+    prefixes = [prefix for prefix in prefixes or () if isinstance(prefix, str) and prefix]
+    if not prefixes:
+        return []
+
+    dense: List[str] = []
+    for name in find_modules(model, layers=[torch.nn.Linear]):
+        for prefix in prefixes:
+            if not name.startswith(f"{prefix}."):
+                continue
+            relative = name[len(prefix) + 1:]
+            layer_key, separator, remainder = relative.partition(".")
+            if separator and layer_key.isdigit():
+                relative = remainder
+            spec = plan.find(relative)
+            if spec is not None and not spec.quantize:
+                dense.append(name)
+            break
+    return dense
+
+
 def _gptq_explicit_quantized_modules(
     quantize_config: Any,
     model: torch.nn.Module,
+    owner: Any = None,
 ) -> Optional[List[List[str]]]:
-    """Return full module names Optimum must quantize for a GPTQ `-:` checkpoint.
+    """Return full module names Optimum must quantize for a GPTQ checkpoint.
 
     Optimum builds an uninitialized quantized layer for every module it decides
     to quantize and matches ``modules_in_block_to_quantize`` entries with
-    ``name.endswith``. A GPTQ checkpoint that relies on dynamic ``-:``
-    exclusions carries no exclusion list, so plain HF loads silently build
-    Marlin layers for the excluded modules. Declaring the exact quantized set
-    is the only lossless bridge. Optimum expects a list of groups and flattens
-    it with ``sum(..., [])``, so the names are wrapped in one group. ``None``
-    keeps the historical payload for checkpoints without exclusions.
+    ``name.endswith``. A GPTQ checkpoint whose exclusions come from dynamic
+    ``-:`` rules or from definition ``:!`` leaves carries no exclusion list,
+    so plain HF loads silently build Marlin layers for the excluded modules.
+    Declaring the exact quantized set is the only lossless bridge. Optimum
+    expects a list of groups and flattens it with ``sum(..., [])``, so the
+    names are wrapped in one group. ``None`` keeps the historical payload for
+    checkpoints without exclusions.
     """
 
-    if getattr(quantize_config, "method", None) != METHOD.GPTQ:
+    if getattr(quantize_config, "method", None) not in (
+        METHOD.GPTQ,
+        METHOD.ADMMQ,
+        METHOD.OSTQUANT,
+    ):
         return None
-    if not quantize_config.has_dynamic_exclusions():
+    if (
+        not quantize_config.has_dynamic_exclusions()
+        and not _definition_dense_decoder_linears(owner, model)
+    ):
         return None
     return [sorted(find_modules(model, layers=[BaseQuantLinear]))]
+
+
+def _checkpoint_module_key(name: str, key_converter: Any) -> str:
+    """Apply a checkpoint key converter to a module path.
+
+    ``checkpoint_key_for_save`` hooks operate on parameter keys. Appending a
+    synthetic leaf lets the same published-name mapping drive Optimum's
+    ``modules_in_block_to_quantize`` module list.
+    """
+
+    if not callable(key_converter):
+        return name
+    suffix = ".weight"
+    original = f"{name}{suffix}"
+    converted = key_converter(original)
+    if converted != original:
+        return converted[: -len(suffix)] if converted.endswith(suffix) else converted
+    return key_converter(name)
+
+
+def _gptq_block_name_to_quantize(
+    owner: Any,
+    model: torch.nn.Module,
+    quantize_config: Any,
+) -> Optional[str]:
+    """Return the decoder-block path Optimum should quantize for this model.
+
+    Optimum guesses the block container from a short hard-coded list when the
+    checkpoint does not declare ``block_name_to_quantize``. GPT-QModel already
+    knows the exact path from the definition's ``module_tree``; a plain HF
+    load needs it for architectures outside that list, such as SmolVLM2's
+    ``model.text_model.layers``.
+
+    A definition may declare more than one layout variant. The HF field holds
+    one path, so only a candidate that exists in the materialized model is
+    returned, and only when exactly one does.
+    """
+
+    if getattr(quantize_config, "method", None) not in (
+        METHOD.GPTQ,
+        METHOD.ADMMQ,
+        METHOD.OSTQUANT,
+    ):
+        return None
+    extract = getattr(owner, "extract_layers_node", None)
+    if not callable(extract):
+        return None
+    paths = extract()
+    if isinstance(paths, str):
+        paths = [paths]
+
+    candidates: List[str] = []
+    for path in paths or []:
+        if not isinstance(path, str) or not path or path in candidates:
+            continue
+        try:
+            model.get_submodule(path)
+        except AttributeError:
+            continue
+        candidates.append(path)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _definition_remote_code_export(
+        payload: Optional[Dict[str, Any]],
+) -> tuple[bool, bool]:
+    """Return whether a package definition owns ``payload`` and keeps remote metadata.
+
+    ``local_model_loader_for_config`` is the loader's own definition-selection
+    predicate: when it returns a loader, checkpoint ``auto_map`` and checkpoint
+    Python cannot replace the package implementation. A text definition's
+    export therefore carries no checkpoint Python. Multimodal/processor-bearing
+    ports keep the released metadata so their config and processor stay
+    self-describing outside GPT-QModel (issue #6134).
+    """
+
+    if not isinstance(payload, dict):
+        return False, False
+
+    from .auto import MODEL_MAP_CASEFOLD
+    from .local import local_model_loader_for_config
+
+    if local_model_loader_for_config(payload) is None:
+        return False, False
+
+    definition = MODEL_MAP_CASEFOLD.get(str(payload.get("model_type") or "").lower())
+    if definition is None:
+        return True, False
+
+    modalities = getattr(definition, "modality", ()) or ()
+    if not isinstance(modalities, (list, tuple)):
+        modalities = (modalities,)
+    self_describing = bool(
+        getattr(definition, "require_load_processor", False)
+    ) or any(
+        modality != MODALITY.TEXT for modality in modalities
+    )
+    return True, self_describing
+
+
+def _remote_code_export_preserved(
+        payload: Optional[Dict[str, Any]],
+        *,
+        trust_remote_code: bool,
+) -> bool:
+    """Whether a saved checkpoint must carry its source ``auto_map`` and `.py` files.
+
+    A package definition owns its config even when installed Transformers also
+    registers the type, so checkpoint Python is never needed; only a
+    multimodal/processor-bearing port keeps its released metadata. A type with
+    no package definition keeps the historical trust-controlled behavior.
+    """
+
+    definition_owned, self_describing = _definition_remote_code_export(payload)
+    if definition_owned:
+        # A package definition owns the export even when installed
+        # Transformers also registers the type: keeping the source `auto_map`
+        # would shadow the package implementation with checkpoint Python.
+        return self_describing
+    return bool(trust_remote_code)
+
+
+def _preserve_remote_code_config(
+        saved_config: Dict[str, Any],
+        source_config: Optional[Dict[str, Any]],
+        model: torch.nn.Module,
+        *,
+        trust_remote_code: bool,
+) -> bool:
+    """Apply the remote-code export rule to a serialized config.
+
+    A package-registered config type resolves through GPT-QModel's own config
+    registry, so an inherited ``auto_map`` would point at checkpoint Python
+    that the writer does not copy. A definition-owned text type is package
+    native for the same reason. A package-owned multimodal/processor-bearing
+    port may serve a type outside that registry; its export must keep the
+    released ``auto_map`` and architecture name (the runtime class can be an
+    internal subclass such as MiniCPMO26).
+
+    Returns whether checkpoint Python must be copied for this export.
+    """
+
+    saved_model_type = saved_config.get("model_type")
+    if saved_model_type is None and source_config is not None:
+        saved_model_type = source_config.get("model_type")
+    native_config_type = is_package_native_config_type(saved_model_type)
+    preserve_remote_code = _remote_code_export_preserved(
+        source_config if source_config is not None else saved_config,
+        trust_remote_code=trust_remote_code,
+    )
+
+    if preserve_remote_code:
+        if source_config is not None:
+            source_auto_map = source_config.get("auto_map")
+            if isinstance(source_auto_map, dict) and source_auto_map:
+                saved_config["auto_map"] = source_auto_map
+            source_architectures = source_config.get("architectures")
+            if (
+                not native_config_type
+                and model.__class__.__module__.startswith("gptqmodel.models.ports.")
+                and isinstance(source_architectures, list)
+                and source_architectures
+                and all(isinstance(name, str) for name in source_architectures)
+            ):
+                saved_config["architectures"] = source_architectures
+    else:
+        saved_config.pop("auto_map", None)
+
+    return preserve_remote_code
 
 
 def _save_model_configs_without_weights(
@@ -338,7 +823,9 @@ def _save_model_configs_without_weights(
         save_dir: str,
         source_model_dir: Optional[str] = None,
         trust_remote_code: bool = False,
-) -> None:
+        *,
+        export_config=None,
+) -> bool:
     """Serialize HF model metadata without invoking weight-file cleanup.
 
     ``PreTrainedModel.save_pretrained(state_dict={})`` is not a config-only
@@ -349,7 +836,7 @@ def _save_model_configs_without_weights(
     """
 
     os.makedirs(save_dir, exist_ok=True)
-    config = model.config
+    config = model.config if export_config is None else export_config
 
     dtype = getattr(model, "dtype", None)
     if dtype is not None:
@@ -362,17 +849,9 @@ def _save_model_configs_without_weights(
 
     # Read the source config before serializing: an in-place export overwrites
     # ``config.json`` and would otherwise lose the fields we are trying to keep.
-    source_config: Optional[Dict[str, Any]] = None
-    if source_model_dir is not None:
-        source_config_path = os.path.join(source_model_dir, "config.json")
-        if os.path.isfile(source_config_path):
-            with open(source_config_path, "r", encoding="utf-8") as handle:
-                source_config = json.load(handle)
-            if not isinstance(source_config, dict):
-                raise ValueError("Model config.json must contain a JSON object.")
+    source_config = _read_source_config(source_model_dir)
 
-    config.save_pretrained(save_dir)
-    saved_config_path = os.path.join(save_dir, "config.json")
+    config.save(save_dir)
 
     # Some remote model configurations contain runtime-significant extension
     # fields that their registered Transformers config class does not declare.
@@ -381,34 +860,131 @@ def _save_model_configs_without_weights(
     # including ones nested in sub-configs such as ``text_config``, while
     # allowing the live serialized config—including the new
     # quantization_config—to override every field it knows about.
-    saved_config: Optional[Dict[str, Any]] = None
+    saved_config = _read_json_object(os.path.join(save_dir, "config.json"))
     if source_config is not None:
-        with open(saved_config_path, "r", encoding="utf-8") as handle:
-            saved_config = json.load(handle)
-        if not isinstance(saved_config, dict):
-            raise ValueError("Model config.json must contain a JSON object.")
         _merge_missing_config_fields(saved_config, source_config)
 
-    # A natively supported model loaded with the `trust_remote_code` override is
-    # saved without its `.py` files. Keeping the source `auto_map` would then
-    # point at files that are not in the export and make
-    # `AutoConfig.from_pretrained(out, trust_remote_code=True)` fail with a
-    # missing `configuration_*.py`. Drop it whenever remote code is not copied.
-    if not trust_remote_code:
-        if saved_config is None:
-            with open(saved_config_path, "r", encoding="utf-8") as handle:
-                saved_config = json.load(handle)
-            if not isinstance(saved_config, dict):
-                raise ValueError("Model config.json must contain a JSON object.")
-        saved_config.pop("auto_map", None)
+    preserve_remote_code = _preserve_remote_code_config(
+        saved_config,
+        source_config,
+        model,
+        trust_remote_code=trust_remote_code,
+    )
 
-    if saved_config is not None:
-        with open(saved_config_path, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(saved_config, indent=2, sort_keys=True) + "\n")
+    _write_config_json(save_dir, saved_config, sort_keys=True)
 
-    can_generate = getattr(model, "can_generate", None)
+    if (
+        preserve_remote_code
+        and source_model_dir is not None
+        and "auto_map" in saved_config
+        and os.path.realpath(source_model_dir) != os.path.realpath(save_dir)
+    ):
+        copy_py_files(src=source_model_dir, dst=save_dir)
+
+    _save_live_generation_config(model, save_dir, require_can_generate=True)
+
+    return preserve_remote_code
+
+
+def _read_json_object(path: str) -> Dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"Model {os.path.basename(path)} must contain a JSON object.")
+    return data
+
+
+def _read_source_config(model_dir: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Return the source checkpoint's ``config.json``, or None when absent."""
+    if model_dir is None:
+        return None
+    path = os.path.join(model_dir, "config.json")
+    return _read_json_object(path) if os.path.isfile(path) else None
+
+
+def _write_config_json(save_dir: str, config: Dict[str, Any], *, sort_keys: bool = False) -> None:
+    # Each caller keeps its historical key order so saved bytes do not change.
+    with open(os.path.join(save_dir, "config.json"), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(config, indent=2, sort_keys=sort_keys) + "\n")
+
+
+def _stamp_quantizer_meta(quantize_config, meta_quantizer: Optional[str]) -> None:
+    """Write the GPT-QModel tooling fingerprint and URI into the config meta."""
+    quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
+    if meta_quantizer:
+        if len(meta_quantizer.split(":")) == 2:
+            quantizers.append(meta_quantizer.replace(" ", ""))
+        else:
+            log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
+    quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
+    quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
+
+
+def _solver_meta(config, *fields: str) -> Optional[Dict[str, Any]]:
+    """Return the save-only ``meta`` payload for a GPTAQ/FOEM solver config."""
+    if config is None:
+        return None
+    device = config.device if isinstance(config.device, str) else str(config.device)
+    return {**{field: getattr(config, field) for field in fields}, "device": device}
+
+
+def _jointq_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
+# Save-only config fields, in their historical write order. `meta` is
+# serialized in insertion order, so the table order is part of the checkpoint
+# contract.
+_SAVE_META_FIELDS = (
+    (META_FIELD_DAMP_PERCENT, lambda cfg: getattr(cfg, "damp_percent", None)),
+    (META_FIELD_DAMP_AUTO_INCREMENT, lambda cfg: getattr(cfg, "damp_auto_increment", None)),
+    (META_FIELD_STATIC_GROUPS, lambda cfg: getattr(cfg, "static_groups", None)),
+    (META_FIELD_TRUE_SEQUENTIAL, lambda cfg: cfg.true_sequential),
+    (META_FIELD_MSE, lambda cfg: getattr(getattr(cfg, "mse", None), "norm", None)),
+    (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
+    (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
+    (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
+    (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
+)
+
+
+def _stamp_save_meta(quantize_config) -> None:
+    """Write the save-only config fields into ``meta`` in one ordered pass."""
+    for key, getter in _SAVE_META_FIELDS:
+        quantize_config.meta_set(key=key, value=getter(quantize_config))
+
+
+def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
+    method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    return method, resolve_quant_format(quantize_config.format, method)
+
+
+def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
+    if owner.tokenizer:
+        owner.tokenizer.save(save_dir)
+    # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
+    # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
+    # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
+    # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
+    if hasattr(owner, "processor") and is_processor(owner.processor):
+        owner.processor.save(save_dir)
+
+
+def _save_live_generation_config(model, save_dir: str, *, require_can_generate: bool) -> None:
+    """Serialize live generation parameters and decision labels/calibration.
+
+    ``require_can_generate=True`` (config-only export) saves only when the model
+    has a callable ``can_generate`` that returns True. Otherwise a missing
+    ``can_generate`` does not block the save; only a False result does.
+    """
+    decision_config = getattr(model, "decision_config", None)
+    if isinstance(decision_config, DecisionConfig):
+        decision_config.save(save_dir)
     generation_config = getattr(model, "generation_config", None)
-    if callable(can_generate) and can_generate() and generation_config is not None:
+    if generation_config is None:
+        return
+    can_generate = getattr(model, "can_generate", None)
+    if can_generate() if callable(can_generate) else not require_can_generate:
         _save_generation_config(generation_config, save_dir)
 
 
@@ -421,15 +997,19 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
     that strict check instead of flipping ``do_sample`` on.
     """
     try:
-        generation_config.save_pretrained(save_dir)
+        generation_config.save(save_dir)
         return
     except ValueError as exc:
         if "Fix these issues to save the configuration." not in str(exc):
             raise
+        strict_error = exc
 
     to_json_file = getattr(generation_config, "to_json_file", None)
     if not callable(to_json_file):
-        raise
+        # No fallback serializer: propagate the strict-serialization error
+        # instead of a bare `raise` (which has no active exception here and
+        # would surface as `RuntimeError: No active exception to reraise`).
+        raise strict_error
     to_json_file(
         os.path.join(save_dir, "generation_config.json"),
         use_diff=True,
@@ -440,7 +1020,7 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
 def _quantized_module_types(model: torch.nn.Module) -> tuple[type, ...]:
     """Return the module classes in `model` that own a packed quantization payload.
 
-    LazyTurtle's save-time materialization resolves tensors by checkpoint name.
+    CheckpointSource's save-time materialization resolves tensors by checkpoint name.
     A quantized module stores its packed codes in a buffer whose leaf name can
     match the source checkpoint tensor (`weight`), so aliasing it from the
     source would replace the packed payload with the original dense weight.
@@ -461,19 +1041,19 @@ def _quantized_module_types(model: torch.nn.Module) -> tuple[type, ...]:
     )
 
 
-def _materialize_remaining_meta_params_from_turtle(
+def _materialize_remaining_meta_params_from_source(
     model: torch.nn.Module,
-    turtle_model,
+    checkpoint_source,
     *,
     skip_module_types: tuple[type, ...] = (),
 ) -> int:
-    """Best-effort fallback for meta params that survive normal turtle sync."""
+    """Best-effort fallback for meta params that survive normal checkpoint-source sync."""
 
     if (
-            turtle_model is None
-            or not hasattr(turtle_model, "_resolve_checkpoint_tensor_source")
-            or not hasattr(turtle_model, "_weight_map")
-            or not hasattr(turtle_model, "model_local_path")
+            checkpoint_source is None
+            or not hasattr(checkpoint_source, "resolve_tensor_source")
+            or not hasattr(checkpoint_source, "weight_map")
+            or not hasattr(checkpoint_source, "root")
     ):
         return 0
 
@@ -487,10 +1067,10 @@ def _materialize_remaining_meta_params_from_turtle(
         module_path, leaf = full_name.rsplit(".", 1)
         if skip_module_types and isinstance(model.get_submodule(module_path), skip_module_types):
             continue
-        resolved_name, expert_index, split_index, split_dim = turtle_model._resolve_checkpoint_tensor_source(module_path, leaf)
+        resolved_name, expert_index, split_index, split_dim = checkpoint_source.resolve_tensor_source(module_path, leaf)
         if resolved_name is None:
             continue
-        shard = turtle_model._weight_map.get(resolved_name)
+        shard = checkpoint_source.weight_map.get(resolved_name)
         if shard is None:
             continue
         pending_by_shard.setdefault(shard, []).append(
@@ -498,7 +1078,7 @@ def _materialize_remaining_meta_params_from_turtle(
         )
 
     for shard, entries in pending_by_shard.items():
-        shard_path = os.path.join(turtle_model.model_local_path, shard)
+        shard_path = os.path.join(checkpoint_source.root, shard)
         unique_names = {name for name, _module_path, _leaf, _param, _expert_index, _split_index, _split_dim in entries}
 
         try:
@@ -534,13 +1114,13 @@ def _materialize_remaining_meta_params_from_turtle(
     return restored
 
 
-def _materialize_meta_layers_from_turtle(
+def _materialize_meta_layers_from_source(
     model: torch.nn.Module,
-    turtle_model,
+    checkpoint_source,
     *,
     skip_module_types: tuple[type, ...] = (),
 ) -> int:
-    if turtle_model is None or not hasattr(turtle_model, "materialize_submodule"):
+    if checkpoint_source is None or not hasattr(checkpoint_source, "materialize_submodule"):
         return 0
 
     layer_paths = set()
@@ -557,9 +1137,9 @@ def _materialize_meta_layers_from_turtle(
     for path in sorted(layer_paths):
         try:
             submodule = model.get_submodule(path)
-            alias_from_turtle_for_submodule(
+            materialize_submodule_from_source(
                 target_model=model,
-                turtle_model=turtle_model,
+                checkpoint_source=checkpoint_source,
                 target_submodule=submodule,
                 device=torch.device("cpu"),
                 non_blocking=False,
@@ -567,19 +1147,19 @@ def _materialize_meta_layers_from_turtle(
             )
             materialized += 1
         except Exception as exc:
-            log.warn("Model save: failed to materialize meta layer `%s` from turtle: %s", path, exc)
+            log.warn("Model save: failed to materialize meta layer `%s` from the checkpoint source: %s", path, exc)
 
     return materialized
 
 
-def _checkpoint_prefixes_for_replacement(prefix: str, turtle_model) -> set[str]:
+def _checkpoint_prefixes_for_replacement(prefix: str, checkpoint_source) -> set[str]:
     prefixes = {prefix}
-    resolver = getattr(turtle_model, "_resolve_checkpoint_module_path", None)
+    resolver = getattr(checkpoint_source, "resolve_module_path", None)
     if callable(resolver):
         resolved = resolver(prefix)
         if resolved:
             prefixes.add(resolved)
-    tensor_resolver = getattr(turtle_model, "_resolve_checkpoint_tensor_source", None)
+    tensor_resolver = getattr(checkpoint_source, "resolve_tensor_source", None)
     if callable(tensor_resolver):
         for leaf in ("weight", "bias"):
             try:
@@ -673,31 +1253,37 @@ def _module_name(model, target_module) -> Optional[str]:
 
 def _save_module_replacement_safetensors(
     model,
-    turtle_model,
+    checkpoint_source,
     replacement_prefixes: List[str],
     *,
     save_dir: str,
     metadata: Dict[str, str],
+    lm_head_name: Optional[str] = None,
 ) -> tuple[List[str], Dict[str, str], int, List[str]]:
     """Rewrite only checkpoint shards containing replaced modules."""
-    if turtle_model is None or not hasattr(turtle_model, "_weight_map") or not hasattr(turtle_model, "model_local_path"):
-        raise ValueError("Module replacement save requires a LazyTurtle checkpoint source.")
+    if checkpoint_source is None or not hasattr(checkpoint_source, "weight_map") or not hasattr(checkpoint_source, "root"):
+        raise ValueError("Module replacement save requires a checkpoint source.")
     prefixes = sorted({prefix for prefix in replacement_prefixes if isinstance(prefix, str) and prefix})
     if not prefixes:
         raise ValueError("Module replacement save requires at least one module prefix.")
 
     config = getattr(model, "config", None)
-    tie_word_embeddings = bool(getattr(config, "tie_word_embeddings", False))
-    if not tie_word_embeddings:
-        source_config_path = os.path.join(turtle_model.model_local_path, "config.json")
+    # The loaded model's snapshot already resolved tying from the decoder config
+    # and the checkpoint (#4799); the config.json flag is only a fallback.
+    input_prefix = _module_name(model, model.get_input_embeddings()) if hasattr(model, "get_input_embeddings") else None
+    output_prefix = _module_name(model, model.get_output_embeddings()) if hasattr(model, "get_output_embeddings") else None
+    resolved_tie = lm_head_is_tied(model, lm_head_name or output_prefix or "lm_head")
+    tie_word_embeddings = word_embeddings_tied(config)
+    if resolved_tie is not None:
+        tie_word_embeddings = resolved_tie
+    elif not tie_word_embeddings:
+        source_config_path = os.path.join(checkpoint_source.root, "config.json")
         if os.path.exists(source_config_path):
             try:
                 with open(source_config_path, "r", encoding="utf-8") as handle:
                     tie_word_embeddings = bool(json.load(handle).get("tie_word_embeddings", False))
             except (OSError, TypeError, ValueError):
                 pass
-    input_prefix = _module_name(model, model.get_input_embeddings()) if hasattr(model, "get_input_embeddings") else None
-    output_prefix = _module_name(model, model.get_output_embeddings()) if hasattr(model, "get_output_embeddings") else None
 
     # Untying happens before endpoint quantization. If only the input endpoint
     # was requested, the cloned output head must still be serialized because
@@ -711,42 +1297,26 @@ def _save_module_replacement_safetensors(
     ):
         prefixes = sorted({*prefixes, output_prefix})
 
-    index_name = getattr(turtle_model, "_index_filename", "model.safetensors.index.json")
-    index_path = os.path.join(save_dir, index_name) if index_name else None
-    existing_weight_map = {}
-    if index_path and os.path.exists(index_path):
-        with open(index_path, "r", encoding="utf-8") as handle:
-            existing_weight_map = json.load(handle).get("weight_map", {})
-
     drop_by_shard: Dict[str, set[str]] = {}
     replacements_by_shard: Dict[str, Dict[str, torch.Tensor]] = {}
     removed_tensor_names: List[str] = []
     matched_shards_by_prefix: Dict[str, List[str]] = {}
     for prefix in prefixes:
-        checkpoint_prefixes = _checkpoint_prefixes_for_replacement(prefix, turtle_model)
-        runtime_prefix = {prefix}
+        checkpoint_prefixes = _checkpoint_prefixes_for_replacement(prefix, checkpoint_source)
         matched_shards = []
-        for tensor_name, shard_name in turtle_model._weight_map.items():
+        for tensor_name, shard_name in checkpoint_source.weight_map.items():
             if _tensor_matches_prefixes(tensor_name, checkpoint_prefixes):
                 drop_by_shard.setdefault(shard_name, set()).add(tensor_name)
                 if tensor_name not in removed_tensor_names:
                     removed_tensor_names.append(tensor_name)
                 if shard_name not in matched_shards:
                     matched_shards.append(shard_name)
-        for tensor_name, shard_name in existing_weight_map.items():
-            if not _tensor_matches_prefixes(tensor_name, runtime_prefix):
-                continue
-            drop_by_shard.setdefault(shard_name, set()).add(tensor_name)
-            if tensor_name not in removed_tensor_names:
-                removed_tensor_names.append(tensor_name)
-            if shard_name not in matched_shards:
-                matched_shards.append(shard_name)
         matched_shards_by_prefix[prefix] = matched_shards
 
     tied_input_shards = list(matched_shards_by_prefix.get(input_prefix, [])) if input_prefix else []
     if tie_word_embeddings and input_prefix and not tied_input_shards:
-        input_checkpoint_prefixes = _checkpoint_prefixes_for_replacement(input_prefix, turtle_model)
-        for tensor_name, shard_name in turtle_model._weight_map.items():
+        input_checkpoint_prefixes = _checkpoint_prefixes_for_replacement(input_prefix, checkpoint_source)
+        for tensor_name, shard_name in checkpoint_source.weight_map.items():
             if _tensor_matches_prefixes(tensor_name, input_checkpoint_prefixes) and shard_name not in tied_input_shards:
                 tied_input_shards.append(shard_name)
 
@@ -769,49 +1339,62 @@ def _save_module_replacement_safetensors(
         with checkpoint_serialization():
             module_state = module.state_dict()
         for relative_name, tensor in module_state.items():
-            replacements[f"{prefix}.{relative_name}" if relative_name else prefix] = tensor.detach().cpu()
+            replacements[f"{prefix}.{relative_name}" if relative_name else prefix] = to_cpu(tensor.detach())
 
     rewritten_files = []
     tensor_to_filename = {}
     total_size_bytes = 0
     runtime_prefixes = set(prefixes)
-    for shard_name, dropped_names in drop_by_shard.items():
-        if not shard_name.endswith(".safetensors"):
-            raise NotImplementedError("Module replacement save currently supports safetensors checkpoints only.")
-        # `shard_name` comes from the checkpoint's `weight_map`. Reject an
-        # absolute or `..` entry before it is joined to the source or output
-        # directory: the write must never leave `save_dir`.
-        source_path = resolve_checkpoint_path(
-            turtle_model.model_local_path,
-            shard_name,
-            kind="checkpoint weight_map shard",
-            follow_symlinks=False,
-        )
-        target_path = resolve_checkpoint_path(
-            save_dir, shard_name, kind="checkpoint weight_map shard"
-        )
-        os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        read_path = target_path if os.path.exists(target_path) else source_path
-        tensors = {}
-        with safe_open(read_path, framework="pt", device="cpu") as handler:
-            for tensor_name in handler.keys():
-                if tensor_name in dropped_names or _tensor_matches_prefixes(tensor_name, runtime_prefixes):
-                    if tensor_name not in removed_tensor_names:
-                        removed_tensor_names.append(tensor_name)
-                    continue
-                tensors[tensor_name] = handler.get_tensor(tensor_name)
+    os.makedirs(save_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".gptqmodel-module-replacement-stage-", dir=save_dir) as stage:
+        for shard_name, dropped_names in drop_by_shard.items():
+            if not shard_name.endswith(".safetensors"):
+                raise NotImplementedError("Module replacement save currently supports safetensors checkpoints only.")
+            # `shard_name` comes from the checkpoint's `weight_map`. Reject an
+            # absolute or `..` entry before it is joined to the source or output
+            # directory: the write must never leave `save_dir`.
+            source_path = resolve_checkpoint_path(
+                checkpoint_source.root,
+                shard_name,
+                kind="checkpoint weight_map shard",
+                follow_symlinks=False,
+            )
+            staged_path = resolve_checkpoint_path(
+                stage, shard_name, kind="checkpoint weight_map shard"
+            )
+            os.makedirs(os.path.dirname(staged_path), exist_ok=True)
+            tensors = {}
+            with safe_open(source_path, framework="pt", device="cpu") as handler:
+                for tensor_name in handler.keys():
+                    if tensor_name in dropped_names or _tensor_matches_prefixes(tensor_name, runtime_prefixes):
+                        if tensor_name not in removed_tensor_names:
+                            removed_tensor_names.append(tensor_name)
+                        continue
+                    tensors[tensor_name] = handler.get_tensor(tensor_name)
+                    tensor_to_filename[tensor_name] = shard_name
+            for tensor_name, tensor in replacements_by_shard.get(shard_name, {}).items():
+                tensors[tensor_name] = tensor
                 tensor_to_filename[tensor_name] = shard_name
-        for tensor_name, tensor in replacements_by_shard.get(shard_name, {}).items():
-            tensors[tensor_name] = tensor
-            tensor_to_filename[tensor_name] = shard_name
-        with _atomic_shard_path(target_path) as temporary:
-            save_file(tensors, temporary, metadata=metadata)
-        rewritten_files.append(shard_name)
-        total_size_bytes += os.path.getsize(target_path)
+            save_file(tensors, staged_path, metadata=metadata)
+            rewritten_files.append(shard_name)
+            total_size_bytes += os.path.getsize(staged_path)
+        _publish_staged_checkpoint(
+            stage,
+            save_dir,
+            ".gptqmodel-module-replacement-no-index.json",
+            remove_index=False,
+        )
     return rewritten_files, tensor_to_filename, total_size_bytes, removed_tensor_names
 
 
-def _copy_missing_checkpoint_files(source_dir: str, save_dir: str) -> List[str]:
+def _copy_missing_checkpoint_files(
+        source_dir: str,
+        save_dir: str,
+        *,
+        include_python: bool = True,
+        replace_files: frozenset[str] = frozenset(),
+        skip_files: frozenset[str] = frozenset(),
+) -> List[str]:
     source_root = os.path.realpath(source_dir)
     save_root = os.path.realpath(save_dir)
     if source_root == save_root:
@@ -822,43 +1405,91 @@ def _copy_missing_checkpoint_files(source_dir: str, save_dir: str) -> List[str]:
     for root, dirnames, filenames in os.walk(source_root):
         dirnames.sort()
         relative_root = os.path.relpath(root, source_root)
-        target_root = save_root if relative_root == "." else os.path.join(save_root, relative_root)
         for filename in sorted(filenames):
-            target_path = os.path.join(target_root, filename)
-            if os.path.exists(target_path):
+            if not include_python and filename.endswith(".py"):
+                continue
+            relative_path = os.path.normpath(os.path.join(relative_root, filename))
+            if relative_path in skip_files:
+                continue
+            target_path = resolve_checkpoint_path(save_root, relative_path, kind="module replacement output file")
+            if os.path.exists(target_path) and relative_path not in replace_files:
                 continue
             source_path = os.path.join(root, filename)
             assert_auxiliary_copy_allowed(source_root, source_path, kind="module replacement auxiliary file")
-            os.makedirs(target_root, exist_ok=True)
-            shutil.copy2(source_path, target_path)
-            copied.append(os.path.relpath(target_path, save_root))
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            if relative_path in replace_files:
+                with _atomic_shard_path(target_path) as temporary:
+                    shutil.copy2(source_path, temporary)
+            else:
+                shutil.copy2(source_path, target_path)
+            copied.append(relative_path)
     return copied
 
 
-def _cleanup_saved_weight_files(
-    save_dir: str,
-    expected_files: List[str],
-    model_base_name: str,
-    model_save_name: str,
-) -> None:
-    expected = set(expected_files)
+def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]:
+    """Copy non-weight checkpoint files declared by the model definition.
+
+    ``checkpoint_auxiliary_files`` lists paths relative to the selected source
+    checkpoint directory (for example a speaker dictionary consumed by
+    ``generate()``). The source is untrusted, so validate each relative path
+    and reject symlinks that resolve outside the checkpoint tree before
+    ``shutil.copy2`` follows them. A declared file the source does not ship is
+    skipped: the writer cannot invent it, and older checkpoints legitimately
+    omit optional assets. The skip is logged unless the definition sets
+    ``warn_missing_checkpoint_auxiliary_files = False``.
+    """
+    source_dir = getattr(owner, "model_local_path", None)
+    declared = getattr(owner, "checkpoint_auxiliary_files", ())
+    warn_missing = getattr(owner, "warn_missing_checkpoint_auxiliary_files", True)
+    if not source_dir or not declared:
+        return []
+    copied = []
+    for relative in declared:
+        relative = validate_relative_checkpoint_path(
+            relative, kind="checkpoint auxiliary file"
+        )
+        source_path = os.path.join(source_dir, relative)
+        if not os.path.isfile(source_path):
+            if warn_missing:
+                log.warn(
+                    f"Model: declared checkpoint auxiliary file `{relative}` is missing "
+                    f"from `{source_dir}`; the saved checkpoint will not contain it."
+                )
+            continue
+        assert_auxiliary_copy_allowed(
+            source_dir, source_path, kind="checkpoint auxiliary file"
+        )
+        target_path = os.path.join(save_dir, relative)
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        shutil.copy2(source_path, target_path)
+        copied.append(relative)
+    return copied
+
+
+def _remove_weight_files(save_dir: str, base_name: str, *, keep=()) -> None:
+    """Remove ``<base>.safetensors``, its index and its shards unless kept."""
+    keep = set(keep)
+    single_name = base_name + ".safetensors"
     shard_pattern = pcre.compile(
-        rf"{pcre.escape(model_base_name)}-\d{{5}}-of-\d{{5}}\.safetensors"
+        rf"{pcre.escape(base_name)}-\d{{5}}-of-\d{{5}}\.safetensors"
     )
 
     for filename in os.listdir(save_dir):
         full_filename = join(save_dir, filename)
-        if not isfile(full_filename):
+        if filename in keep or not isfile(full_filename):
             continue
-        if filename == model_save_name and filename not in expected:
-            os.remove(full_filename)
-            continue
-        if filename == model_save_name + ".index.json" and filename not in expected:
-            os.remove(full_filename)
-            continue
-        if shard_pattern.fullmatch(filename) and filename not in expected:
+        if filename in (single_name, single_name + ".index.json") or shard_pattern.fullmatch(filename):
             os.remove(full_filename)
 
+
+def _retire_superseded_weight_shards(save_dir: str, previous_shards, expected_files) -> None:
+    for shard in sorted(set(previous_shards).difference(expected_files)):
+        try:
+            path = resolve_checkpoint_path(save_dir, shard, kind="previous checkpoint shard")
+        except CheckpointPathError:
+            continue
+        if isfile(path):
+            os.remove(path)
 
 
 def _read_safetensors_weight_map(model_local_path: str) -> Optional[Dict[str, str]]:
@@ -878,24 +1509,6 @@ def _read_safetensors_weight_map(model_local_path: str) -> Optional[Dict[str, st
         for name, filename in weight_map.items()
         if isinstance(filename, str) and filename.endswith(".safetensors")
     }
-
-
-def _resolve_out_of_model_source_files(
-    model_local_path: str,
-    source_files: Optional[List[str]] = None,
-) -> List[str]:
-    if source_files:
-        return sorted(dict.fromkeys(source_files))
-
-    weight_map = _read_safetensors_weight_map(model_local_path)
-    if weight_map is not None:
-        return sorted(set(weight_map.values()))
-
-    return sorted(
-        filename
-        for filename in os.listdir(model_local_path)
-        if filename.endswith(".safetensors") and isfile(join(model_local_path, filename))
-    )
 
 
 def _load_native_w4a_for_save(model: torch.nn.Module, checkpoint: str, *, activation_mode: str) -> None:
@@ -938,7 +1551,7 @@ def _load_native_w4a_for_save(model: torch.nn.Module, checkpoint: str, *, activa
         if result.unexpected_keys:
             raise ValueError(f"Unrecognized native W4A tensors: {result.unexpected_keys}")
         seen.update(values)
-    model.tie_weights()
+    retie_tied_weights(model)
     # A tied tensor can legitimately be omitted from safetensors. Every other
     # parameter/buffer must have been loaded, including the calibration bits.
     state = model.state_dict()
@@ -962,7 +1575,6 @@ def _load_tensors_by_selectors(
     tensors: Dict[str, torch.Tensor] = {}
     suffixes = suffixes or []
     tensor_name_set = set(tensor_names or [])
-    source_file_names = _resolve_out_of_model_source_files(model_local_path, source_files)
 
     def selected(name: str) -> bool:
         return (
@@ -971,16 +1583,35 @@ def _load_tensors_by_selectors(
             or any(name.endswith(suffix) for suffix in suffixes)
         )
 
+    weight_map = None if source_files else _read_safetensors_weight_map(model_local_path)
+    indexed_names: Dict[str, List[str]] = {}
+    if weight_map is not None:
+        for name, shard in weight_map.items():
+            if selected(name):
+                indexed_names.setdefault(shard, []).append(name)
+        source_file_names = sorted(indexed_names)
+    elif source_files:
+        source_file_names = sorted(set(source_files))
+    else:
+        source_file_names = sorted(
+            name for name in os.listdir(model_local_path)
+            if name.endswith(".safetensors") and isfile(join(model_local_path, name))
+        )
+
     for source_file_name in source_file_names:
         source_tensor_path = os.path.join(model_local_path, source_file_name)
         if not os.path.exists(source_tensor_path):
             continue
         try:
             with safe_open(source_tensor_path, framework="pt", device="cpu") as f:
-                for tensor_name in f.keys():
-                    if selected(tensor_name):
-                        if tensor_name not in tensors:
-                            tensors[tensor_name] = f.get_tensor(tensor_name)
+                names = (
+                    indexed_names[source_file_name]
+                    if weight_map is not None
+                    else (name for name in f.keys() if selected(name))
+                )
+                for name in names:
+                    if name not in tensors:
+                        tensors[name] = f.get_tensor(name)
         except Exception as exc:
             log.warn(
                 f"Model: Failed to read tensors from {source_file_name} while scanning "
@@ -988,12 +1619,7 @@ def _load_tensors_by_selectors(
             )
     # Prefixes absent from the index stay optional, but tensors the index declares
     # must not be silently dropped when their shard is missing or unreadable.
-    weight_map = None if source_files else _read_safetensors_weight_map(model_local_path)
-    missing = sorted(
-        name
-        for name in weight_map or {}
-        if selected(name) and name not in tensors
-    )
+    missing = sorted(name for names in indexed_names.values() for name in names if name not in tensors)
     if missing:
         shards = sorted({weight_map[name] for name in missing})
         raise ValueError(
@@ -1050,114 +1676,28 @@ def _merge_selected_tensors_into_state_dict(
         )
 
 
-def _validated_save_state_overlay(owner):
-    """Return one validated out-of-tree model overlay contract, if attached."""
-
-    provider = getattr(owner, "save_state_overlay", None)
-    if not callable(provider):
-        return None
-    contract = provider()
-    if contract is None:
-        return None
-    if not isinstance(contract, dict):
-        raise TypeError("save-state overlay contract must be a dictionary")
-    overlay_model = contract.get("model")
-    prefixes = contract.get("replace_prefixes")
-    if not isinstance(overlay_model, torch.nn.Module):
-        raise TypeError("save-state overlay has no torch module")
-    if (
-        not isinstance(prefixes, (list, tuple))
-        or not prefixes
-        or any(not isinstance(prefix, str) or not prefix for prefix in prefixes)
-        or len(set(prefixes)) != len(prefixes)
-    ):
-        raise ValueError("save-state overlay prefixes must be unique non-empty strings")
-    normalized = tuple(
-        prefix if prefix.endswith(".") else f"{prefix}." for prefix in prefixes
-    )
-    return contract, overlay_model, normalized
-
-
-def _validated_save_state_overlay_suffixes(contract):
-    expected_suffixes = contract.get("expected_suffixes")
-    if expected_suffixes is None:
-        return None
-    if (
-        not isinstance(expected_suffixes, (list, tuple))
-        or not expected_suffixes
-        or any(
-            not isinstance(suffix, str) or not suffix
-            for suffix in expected_suffixes
-        )
-        or len(set(expected_suffixes)) != len(expected_suffixes)
-    ):
-        raise ValueError(
-            "save-state overlay expected suffixes must be unique non-empty strings"
-        )
-    return set(expected_suffixes)
-
-
-def _validated_save_state_overlay_removals(contract):
-    """Return source-checkpoint prefixes superseded under different names."""
-
-    prefixes = contract.get("remove_prefixes")
-    if prefixes is None:
-        return (), None
-    if (
-        not isinstance(prefixes, (list, tuple))
-        or not prefixes
-        or any(not isinstance(prefix, str) or not prefix for prefix in prefixes)
-        or len(set(prefixes)) != len(prefixes)
-    ):
-        raise ValueError(
-            "save-state overlay removal prefixes must be unique non-empty strings"
-        )
-    normalized = tuple(
-        prefix if prefix.endswith(".") else f"{prefix}." for prefix in prefixes
-    )
-    expected_suffixes = contract.get("remove_expected_suffixes")
-    if (
-        not isinstance(expected_suffixes, (list, tuple))
-        or not expected_suffixes
-        or any(
-            not isinstance(suffix, str) or not suffix
-            for suffix in expected_suffixes
-        )
-        or len(set(expected_suffixes)) != len(expected_suffixes)
-    ):
-        raise ValueError(
-            "save-state overlay removal suffixes must be unique non-empty strings"
-        )
-    return normalized, set(expected_suffixes)
-
-
-def _validate_exllamav3_publication_modules(
-    owner,
-    validated_overlay=None,
-) -> int:
+def _validate_exllamav3_publication_modules(owner) -> int:
     """Fail before META sync if a completed EXL3 result is still native.
 
     Recovery controllers may defer packed-module installation while they
-    advance through activation boundaries.  Every module represented in the
-    authoritative EXL3 error ledger must be present as an EXL3 module in the
-    publication tree (or its declared save-state overlay) before the generic
-    saver is allowed to materialize remaining META tensors.  Otherwise a
-    native source weight can be reconstructed accidentally, defeating bounded
-    recovery and potentially exhausting host memory on large MoE models.
+    advance through activation boundaries.  Every module named by an EXL3
+    quant-log row (``exl3_module``) must be present as an EXL3 module in the
+    publication tree before the generic saver is allowed to materialize
+    remaining META tensors.  Otherwise a native source weight can be
+    reconstructed accidentally, defeating bounded recovery and potentially
+    exhausting host memory on large MoE models.
     """
 
-    records = [
-        entry.get("exl3_error_ledger_record")
+    modules = [
+        entry["exl3_module"]
         for entry in (getattr(owner, "quant_log", None) or ())
-        if isinstance(entry, dict)
-        and isinstance(entry.get("exl3_error_ledger_record"), dict)
+        if isinstance(entry, dict) and "exl3_module" in entry
     ]
-    if not records:
+    if not modules:
         return 0
-    modules = [record.get("module") for record in records]
     if any(not isinstance(module, str) or not module for module in modules):
         raise RuntimeError(
-            "EXL3 publication ledger contains a missing module identity"
+            "EXL3 quant log contains a missing module identity"
         )
     expected = set(modules)
     actual = {
@@ -1165,14 +1705,6 @@ def _validate_exllamav3_publication_modules(
         for name, module in owner.model.named_modules()
         if getattr(module, "QUANT_TYPE", None) == "exl3"
     }
-    validated = validated_overlay or _validated_save_state_overlay(owner)
-    if validated is not None:
-        _contract, overlay_model, _normalized = validated
-        actual.update(
-            name
-            for name, module in overlay_model.named_modules()
-            if getattr(module, "QUANT_TYPE", None) == "exl3"
-        )
     missing = sorted(expected - actual)
     if missing:
         raise RuntimeError(
@@ -1195,9 +1727,9 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
     retain all other source entries byte-for-byte under their original names.
     """
 
-    checkpoint_source = getattr(owner, "turtle_model", None)
-    weight_map = getattr(checkpoint_source, "_weight_map", None)
-    source_root = getattr(checkpoint_source, "model_local_path", None)
+    checkpoint_source = getattr(owner, "checkpoint_source", None)
+    weight_map = getattr(checkpoint_source, "weight_map", None)
+    source_root = getattr(checkpoint_source, "root", None)
     if not isinstance(weight_map, dict) or not weight_map:
         return None
     if not isinstance(source_root, str) or not source_root:
@@ -1212,17 +1744,6 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
         "exllamav3_checkpoint_module_candidates",
         None,
     )
-    fused_replacements = getattr(owner, "exllamav3_checkpoint_replaced_tensors", None)
-    replaced_fused_names = None
-    if callable(fused_replacements):
-        replaced_fused_names = fused_replacements(tensor_storage)
-        if (
-            not isinstance(replaced_fused_names, (set, frozenset))
-            or not replaced_fused_names
-            or not all(isinstance(name, str) for name in replaced_fused_names)
-            or not replaced_fused_names.issubset(weight_map)
-        ):
-            raise RuntimeError("EXL3 fused checkpoint replacement set is invalid")
     for module_name, entry in tensor_storage.items():
         if not isinstance(module_name, str) or not module_name:
             return None
@@ -1236,8 +1757,6 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
         ):
             return None
         quant_names.update(names)
-        if replaced_fused_names is not None:
-            continue
         if callable(source_candidates):
             candidates = source_candidates(module_name)
             if (
@@ -1269,13 +1788,6 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
             return None
         replaced_source_modules.add(matches[0])
 
-    if replaced_fused_names is not None:
-        return {
-            "checkpoint_source": checkpoint_source,
-            "quant_names": frozenset(quant_names),
-            "replaced_source_names": frozenset(replaced_fused_names),
-        }
-
     # Conversion-based architectures are eligible only when the publication
     # module identities themselves are also source-checkpoint identities. This
     # makes passthrough exact and keeps the fallback behavior for architectures
@@ -1284,8 +1796,7 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
     # weight tensor.  Native FP8 checkpoints commonly keep auxiliary tensors
     # such as ``weight_scale_inv`` under the same prefix; preserving those
     # after replacing the weight leaks stale source state into the published
-    # tensor namespace.  Match the complete authoritative source prefix, just
-    # like the ordinary save-state overlay path does.
+    # tensor namespace.  Match the complete authoritative source prefix.
     replaced_source_names = set()
     for name in weight_map:
         owner_name = name
@@ -1345,12 +1856,83 @@ def _is_safe_relative_checkpoint_shard(shard_name: str) -> bool:
     return True
 
 
+def _exllamav3_owned_native_source_names(
+    model,
+    checkpoint_source,
+    names,
+) -> Optional[set]:
+    """Return the subset of native source names the loaded model owns (#5029).
+
+    The source index describes the whole on-disk checkpoint, which can contain
+    entries the model never instantiated: layers above a reduced
+    ``num_hidden_layers`` and MTP / next-token heads are the common cases. An
+    exact passthrough that republishes them writes dense state the model does
+    not have, inflating the saved checkpoint and the reload peak.
+
+    An entry is owned when its owning module exists in the loaded model (the
+    model's own state covers that module, possibly under an aliased spelling),
+    or when a runtime parameter/buffer resolves to it through the checkpoint
+    source's runtime -> checkpoint alias chain. ``None`` means ownership cannot
+    be determined, which callers must treat as "keep every entry".
+    """
+
+    candidate_names = {str(name) for name in names}
+    if not candidate_names:
+        return set()
+
+    named_modules = getattr(model, "named_modules", None)
+    named_parameters = getattr(model, "named_parameters", None)
+    if not callable(named_modules) or not callable(named_parameters):
+        return None
+
+    try:
+        module_paths = set()
+        runtime_names = set()
+        for module_name, module in named_modules():
+            module_paths.add(module_name)
+            non_persistent = getattr(module, "_non_persistent_buffers_set", ())
+            for buffer_name, _buffer in module.named_buffers(recurse=False):
+                if buffer_name in non_persistent:
+                    continue
+                runtime_names.add(
+                    f"{module_name}.{buffer_name}" if module_name else buffer_name
+                )
+        runtime_names.update(name for name, _parameter in named_parameters())
+    except Exception:
+        log.debug(
+            "Model save: could not enumerate the loaded model's owned tensors",
+            exc_info=True,
+        )
+        return None
+
+    owned = {
+        name
+        for name in candidate_names
+        if name.rpartition(".")[0] in module_paths
+    }
+    remaining = candidate_names - owned
+    if remaining:
+        # A converted or renamed checkpoint spells the same tensor differently.
+        # Resolve every runtime name through the source's alias chain so an
+        # owned tensor is never dropped just because its runtime spelling
+        # differs from the checkpoint key.
+        alias_resolver = getattr(checkpoint_source, "checkpoint_source_aliases", None)
+        if callable(alias_resolver):
+            for runtime_name in runtime_names:
+                for candidate in alias_resolver(runtime_name):
+                    if candidate in remaining:
+                        owned.add(candidate)
+                        remaining.discard(candidate)
+                if not remaining:
+                    break
+    return owned
+
+
 def _build_exllamav3_checkpoint_passthrough_state_dict(
     owner,
     plan,
     *,
     offload_root=None,
-    validated_overlay=None,
 ) -> Dict[str, TensorSource]:
     """Build packed EXL3 state plus exact, zero-copy native source entries."""
 
@@ -1359,12 +1941,6 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
         owner.model,
         offload_root=offload_root,
         include_names=quant_names,
-    )
-    _apply_save_state_overlay(
-        owner,
-        state_dict,
-        validated_overlay=validated_overlay,
-        require_source_removals=False,
     )
     actual_quant_names = set(state_dict)
     if actual_quant_names != quant_names:
@@ -1377,10 +1953,31 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
         )
 
     checkpoint_source = plan["checkpoint_source"]
-    source_root = os.path.realpath(checkpoint_source.model_local_path)
-    weight_map = checkpoint_source._weight_map
+    source_root = os.path.realpath(checkpoint_source.root)
+    weight_map = checkpoint_source.weight_map
     replaced = set(plan["replaced_source_names"])
     native_names = set(weight_map) - replaced
+    owned_native_names = _exllamav3_owned_native_source_names(
+        owner.model,
+        checkpoint_source,
+        native_names,
+    )
+    if owned_native_names is None:
+        log.info(
+            "Model save: checkpoint ownership is unknown; preserving all %s "
+            "native source tensors.",
+            len(native_names),
+        )
+    else:
+        skipped_native_names = sorted(native_names - owned_native_names)
+        native_names = owned_native_names
+        if skipped_native_names:
+            log.info(
+                "Model save: skipped %s native source tensor(s) the loaded model "
+                "does not own: %s",
+                len(skipped_native_names),
+                skipped_native_names[:8],
+            )
     by_shard: Dict[str, List[str]] = {}
     for name in native_names:
         shard_name = weight_map.get(name)
@@ -1445,155 +2042,6 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
         len(state_dict),
     )
     return combined
-
-
-def _build_exllamav3_tensor_storage_for_save(
-    owner,
-    validated_overlay=None,
-) -> Dict[str, Dict[str, Any]]:
-    """Include EXL3 modules supplied by a disjoint save-state overlay.
-
-    DeepSeek V4 quantizes its MTP body through an attached model rather than
-    placing those modules in the target model tree. The tensor payload overlay
-    already replaces the native MTP prefixes during save; its EXL3 metadata
-    must be assembled from the same exact prefix contract before config files
-    are written.
-    """
-
-    storage = build_exllamav3_tensor_storage(owner.model)
-    validated = validated_overlay or _validated_save_state_overlay(owner)
-    if validated is None:
-        return storage
-    contract, overlay_model, normalized = validated
-    overlay_storage = build_exllamav3_tensor_storage(overlay_model)
-    expected_modules = {prefix[:-1] for prefix in normalized}
-    selected = {
-        name: entry
-        for name, entry in overlay_storage.items()
-        if name in expected_modules
-    }
-    if set(selected) != expected_modules:
-        missing = sorted(expected_modules - set(selected))
-        raise ValueError(
-            "save-state overlay has no EXL3 tensor-storage metadata for "
-            + ", ".join(missing)
-        )
-    expected_suffixes = _validated_save_state_overlay_suffixes(contract)
-    if expected_suffixes is not None:
-        for module, entry in selected.items():
-            stored_tensors = entry.get("stored_tensors") if isinstance(entry, dict) else None
-            prefix = f"{module}."
-            actual_names = set(stored_tensors) if isinstance(stored_tensors, dict) else set()
-            expected_names = {f"{prefix}{suffix}" for suffix in expected_suffixes}
-            actual_suffixes = {name[len(prefix):] for name in actual_names if name.startswith(prefix)}
-            if actual_names != expected_names or actual_suffixes != expected_suffixes:
-                raise ValueError(
-                    f"save-state overlay tensor-storage contract differs for {module}: "
-                    f"actual={sorted(actual_suffixes)} "
-                    f"expected={sorted(expected_suffixes)}"
-                )
-    for module in expected_modules:
-        storage.pop(module, None)
-    collisions = set(selected).intersection(storage)
-    if collisions:
-        raise ValueError(
-            "save-state overlay tensor-storage collides outside replacement prefixes: "
-            + ", ".join(sorted(collisions))
-        )
-    storage.update(selected)
-    return storage
-
-
-def _apply_save_state_overlay(
-    owner,
-    state_dict: Dict[str, TensorSource],
-    validated_overlay=None,
-    *,
-    require_source_removals: bool = True,
-) -> None:
-    """Replace complete tensor prefixes from an attached quantization model."""
-
-    validated = validated_overlay or _validated_save_state_overlay(owner)
-    if validated is None:
-        return
-    contract, overlay_model, normalized = validated
-    overlay = get_state_dict_for_save(
-        overlay_model,
-        offload_root=contract.get("offload_root"),
-        include_prefixes=normalized,
-    )
-    selected = {
-        name: source
-        for name, source in overlay.items()
-        if any(name.startswith(prefix) for prefix in normalized)
-    }
-    missing = [
-        prefix
-        for prefix in normalized
-        if not any(name.startswith(prefix) for name in selected)
-    ]
-    if missing:
-        raise ValueError(
-            "save-state overlay has no replacement tensors for " + ", ".join(missing)
-        )
-    expected_suffixes = _validated_save_state_overlay_suffixes(contract)
-    if expected_suffixes is not None:
-        for prefix in normalized:
-            actual_suffixes = {
-                name[len(prefix) :]
-                for name in selected
-                if name.startswith(prefix)
-            }
-            if actual_suffixes != expected_suffixes:
-                raise ValueError(
-                    f"save-state overlay tensor contract differs for {prefix}: "
-                    f"actual={sorted(actual_suffixes)} "
-                    f"expected={sorted(expected_suffixes)}"
-                )
-    removal_prefixes, removal_suffixes = _validated_save_state_overlay_removals(
-        contract
-    )
-    removed_native = [
-        name
-        for name in state_dict
-        if any(name.startswith(prefix) for prefix in removal_prefixes)
-    ]
-    if require_source_removals:
-        for prefix in removal_prefixes:
-            actual_suffixes = {
-                name[len(prefix) :]
-                for name in removed_native
-                if name.startswith(prefix)
-            }
-            if actual_suffixes != removal_suffixes:
-                raise ValueError(
-                    f"save-state overlay source-removal contract differs for {prefix}: "
-                    f"actual={sorted(actual_suffixes)} "
-                    f"expected={sorted(removal_suffixes)}"
-                )
-    stale = set(removed_native)
-    stale.update(
-        name
-        for name in state_dict
-        if any(name.startswith(prefix) for prefix in normalized)
-    )
-    for name in stale:
-        del state_dict[name]
-    collisions = set(selected).intersection(state_dict)
-    if collisions:
-        raise ValueError(
-            "save-state overlay collides outside replacement prefixes: "
-            + ", ".join(sorted(collisions))
-        )
-    state_dict.update(selected)
-    log.info(
-        "Model: Replaced %s tensor prefixes (%s source tensors, including %s "
-        "checkpoint aliases -> %s overlay tensors)",
-        len(normalized),
-        len(stale),
-        len(removed_native),
-        len(selected),
-    )
 
 
 def _normalize_out_of_model_tensors_entries(
@@ -1680,16 +2128,8 @@ def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
     if not os.path.isdir(legacy_dir):
         return
 
-    for cleanup_base_name, cleanup_save_name in {
-        ("layer", "layer.safetensors"),
-        ("model", "model.safetensors"),
-    }:
-        _cleanup_saved_weight_files(
-            save_dir=legacy_dir,
-            expected_files=[],
-            model_base_name=cleanup_base_name,
-            model_save_name=cleanup_save_name,
-        )
+    for cleanup_base_name in ("layer", "model"):
+        _remove_weight_files(legacy_dir, cleanup_base_name)
 
     try:
         if not os.listdir(legacy_dir):
@@ -1698,20 +2138,125 @@ def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
         pass
 
 
+def _authenticate_checkpoint_generation(save_dir, weight_map, state_dict, metadata):
+    """Authenticate a complete previous generation before retaining its identity."""
+    if not weight_map:
+        filename = "model.safetensors"
+        path = join(save_dir, filename)
+        if _physical_shard_identity(path) is None:
+            return None, {}
+        try:
+            with safe_open(path) as archive:
+                weight_map = dict.fromkeys(archive.keys(), filename)
+        except (OSError, ValueError):
+            return None, {}
+    if weight_map.keys() != state_dict.keys():
+        return None, {}
+    try:
+        config = _read_json_object(join(save_dir, "quantize_config.json"))
+    except (OSError, ValueError):
+        return None, {}
+    meta = config.get("meta")
+    export_id = meta.get(META_FIELD_EXPORT_ID) if isinstance(meta, dict) else None
+    if not isinstance(export_id, str) or not export_id:
+        return None, {}
+
+    expected_metadata = {**metadata, META_FIELD_EXPORT_ID: export_id}
+    by_shard: Dict[str, list[TensorSource]] = {}
+    try:
+        for name, entry in state_dict.items():
+            path = resolve_checkpoint_path(save_dir, weight_map[name], kind="checkpoint shard name")
+            by_shard.setdefault(path, []).append(entry)
+    except CheckpointPathError:
+        return None, {}
+    authenticated = {}
+    for path, entries in by_shard.items():
+        identity = _physical_shard_identity(path)
+        if identity is None or not _existing_shard_matches(path, entries, expected_metadata):
+            return None, {}
+        if _physical_shard_identity(path) != identity:
+            return None, {}
+        authenticated[path] = (tuple(entry.name for entry in entries), identity)
+    return export_id, authenticated
+
+
+def _publish_staged_checkpoint(staging_dir: str, save_dir: str, index_name: str, *, remove_index: bool) -> None:
+    """Install complete staged files and restore the previous files on a publication error."""
+    files = [
+        os.path.relpath(join(root, name), staging_dir)
+        for root, _, names in os.walk(staging_dir)
+        for name in names
+    ]
+    files.sort(key=lambda name: (name == index_name, name))
+    if remove_index and os.path.isfile(join(save_dir, index_name)):
+        files.append(index_name)
+
+    rollback_dir = tempfile.mkdtemp(prefix=".gptqmodel-rollback-", dir=save_dir)
+    saved = {}
+    applied = []
+    try:
+        for position, name in enumerate(files):
+            target = join(save_dir, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                backup = join(rollback_dir, str(position))
+                try:
+                    os.link(target, backup, follow_symlinks=False)
+                except OSError:
+                    shutil.copy2(target, backup, follow_symlinks=False)
+                saved[target] = backup
+                source = join(staging_dir, name)
+                if not os.path.islink(target) and os.path.isfile(source):
+                    os.chmod(source, stat.S_IMODE(os.stat(target).st_mode))
+
+        for name in files:
+            target = join(save_dir, name)
+            if remove_index and name == index_name:
+                os.unlink(target)
+            else:
+                os.replace(join(staging_dir, name), target)
+            applied.append(target)
+    except BaseException:
+        try:
+            for target in reversed(applied):
+                if target in saved:
+                    os.replace(saved[target], target)
+                else:
+                    os.unlink(target)
+        except OSError as exc:
+            raise RuntimeError(f"Checkpoint recovery files remain in {rollback_dir}") from exc
+        shutil.rmtree(rollback_dir)
+        raise
+    shutil.rmtree(rollback_dir)
+
+
 def _stream_state_dict_to_layer_dirs(
     state_dict: Dict[str, Any],
     save_dir: str,
     model_base_name: str,
-    model_save_name: str,
     metadata: Dict[str, str],
     max_shard_size: Optional[int],
     layer_prefixes: List[str],
     model,
+    *,
+    retire_old_shards: bool = True,
+    staging_dir: Optional[str] = None,
+    authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> tuple[List[str], Dict[str, str], int]:
     grouped_state_dict: Dict[str, Dict[str, Any]] = {}
     layer_groups: Dict[str, bool] = {}
     for tensor_name, tensor_source in state_dict.items():
         group_name, is_layer_group = _resolve_layer_split_group(tensor_name, layer_prefixes)
+        if group_name:
+            try:
+                validate_relative_checkpoint_path(
+                    group_name, kind="split_by='layer' group name"
+                )
+            except CheckpointPathError as exc:
+                raise CheckpointPathError(
+                    f"Unsafe split_by='layer' group derived from checkpoint tensor "
+                    f"{tensor_name!r}: {exc}"
+                ) from exc
         group = grouped_state_dict.setdefault(group_name, {})
         group[tensor_name] = tensor_source
         layer_groups[group_name] = is_layer_group
@@ -1720,9 +2265,8 @@ def _stream_state_dict_to_layer_dirs(
     tensor_to_filename: Dict[str, str] = {}
     total_size = 0
     root_expected_files: List[str] = []
-    cleanup_specs = {(model_base_name, model_save_name)}
-    if model_base_name != "model" or model_save_name != "model.safetensors":
-        cleanup_specs.add(("model", "model.safetensors"))
+    model_save_name = model_base_name + ".safetensors"
+    cleanup_base_names = {model_base_name, "model"}
 
     for group_dir_name, group_state_dict in grouped_state_dict.items():
         is_layer_group = layer_groups.get(group_dir_name, False)
@@ -1733,21 +2277,33 @@ def _stream_state_dict_to_layer_dirs(
             group_model_base_name = model_base_name
             group_model_save_name = model_save_name
             relative_prefix = f"{group_dir_name}/"
-            group_cleanup_specs = cleanup_specs
+            group_cleanup_base_names = cleanup_base_names
         elif is_leaf_group and group_dir_name:
             group_dir = save_dir
             group_model_base_name = group_dir_name
             group_model_save_name = f"{group_dir_name}.safetensors"
             relative_prefix = ""
-            group_cleanup_specs = {(group_model_base_name, group_model_save_name)}
+            group_cleanup_base_names = {group_model_base_name}
         else:
             group_dir = save_dir if not group_dir_name else join(save_dir, group_dir_name)
             group_model_base_name = model_base_name
             group_model_save_name = model_save_name
             relative_prefix = "" if not group_dir_name else f"{group_dir_name}/"
-            group_cleanup_specs = cleanup_specs
+            group_cleanup_base_names = cleanup_base_names
 
-        os.makedirs(group_dir, exist_ok=True)
+        if staging_dir is None:
+            os.makedirs(group_dir, exist_ok=True)
+            staged_group = None
+        elif relative_prefix:
+            # The group name came from a checkpoint tensor. Re-resolve it at the
+            # write boundary so staging cannot be redirected through a symlink.
+            staged_group = resolve_checkpoint_path(
+                staging_dir,
+                group_dir_name,
+                kind="split_by='layer' staged group path",
+            )
+        else:
+            staged_group = staging_dir
 
         group_expected_files, group_tensor_to_filename, group_total_size = streaming_state_dict_to_shards(
             group_state_dict,
@@ -1756,26 +2312,19 @@ def _stream_state_dict_to_layer_dirs(
             single_file_name=group_model_save_name,
             metadata=metadata,
             max_shard_size=max_shard_size,
+            staging_dir=staged_group,
+            authenticated_shards=authenticated_shards,
         )
         total_size += group_total_size
 
-        for cleanup_base_name, cleanup_save_name in group_cleanup_specs:
-            _cleanup_saved_weight_files(
-                save_dir=group_dir,
-                expected_files=group_expected_files,
-                model_base_name=cleanup_base_name,
-                model_save_name=cleanup_save_name,
-            )
+        if retire_old_shards:
+            for cleanup_base_name in group_cleanup_base_names:
+                _remove_weight_files(group_dir, cleanup_base_name, keep=group_expected_files)
 
-        if is_leaf_group and group_dir_name:
-            _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
-        elif group_dir_name:
-            _cleanup_saved_weight_files(
-                save_dir=save_dir,
-                expected_files=[],
-                model_base_name=group_dir_name,
-                model_save_name=f"{group_dir_name}.safetensors",
-            )
+            if is_leaf_group and group_dir_name:
+                _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
+            elif group_dir_name:
+                _remove_weight_files(save_dir, group_dir_name)
 
         if not group_dir_name and not is_leaf_group:
             root_expected_files.extend(group_expected_files)
@@ -1788,13 +2337,9 @@ def _stream_state_dict_to_layer_dirs(
             relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
             tensor_to_filename[tensor_name] = relative_filename
 
-    for cleanup_base_name, cleanup_save_name in cleanup_specs:
-        _cleanup_saved_weight_files(
-            save_dir=save_dir,
-            expected_files=root_expected_files,
-            model_base_name=cleanup_base_name,
-            model_save_name=cleanup_save_name,
-        )
+    if retire_old_shards:
+        for cleanup_base_name in cleanup_base_names:
+            _remove_weight_files(save_dir, cleanup_base_name, keep=root_expected_files)
 
     return expected_files, tensor_to_filename, total_size
 
@@ -1826,23 +2371,53 @@ def _export_shell_device(qcfg) -> Optional[DEVICE]:
     return None
 
 
+def _correct_legacy_int3_shell_qzeros(model: torch.nn.Module) -> int:
+    """Rewrite a re-save shell's raw pre-7.0 INT3 v1 qzeros.
+
+    ``get_model_with_quantize`` fills the export shell from the original
+    checkpoint. For a pre-7.0 GPT-QModel INT3 checkpoint those raw words use
+    the swapped per-word constants, so serializing them under the current
+    producer tag would corrupt the next load (#6375). The shell normally keeps
+    the v1 layout; if a load path already applied the canonical v1 -> v2 shift,
+    undo it, apply the legacy correction, then restore the logical words.
+    """
+
+    corrected = 0
+    for module in model.modules():
+        if (
+            not isinstance(module, GPTQQuantLinear)
+            or getattr(module, "bits", None) != 3
+            or getattr(module, "pack_dtype", None) != torch.int32
+        ):
+            continue
+        if module.qzero_format() == 1:
+            module.qzeros.data.copy_(_correct_legacy_int3_qzeros(module.qzeros.data))
+        else:
+            raw = _revert_gptq_v1_qzeros_correction(module.qzeros.data, 3)
+            module.qzeros.data.copy_(
+                _correct_gptq_v1_qzeros(_correct_legacy_int3_qzeros(raw), 3)
+            )
+        corrected += 1
+    return corrected
+
+
 def ModelWriter(cls):
-    def save_pretrained(
-            self,
-            save_dir: str,
-            **kwargs,
-    ):
-        log.warn("You are using save_pretrained, which will re-direct to save_quantized.")
-        self.save_quantized(save_dir=save_dir, **kwargs)
-
-    cls.save_pretrained = save_pretrained
-
     def _eora_save(self, save_dir: str, model_save_dir: str = None):
         assert isinstance(self.quantize_config.adapter, Lora)
 
         assert hasattr(self, 'lora_results')
 
-        # save lora tensors
+        # `save()` accepts a `pathlib.Path` for the model and `eora_path`
+        # directories; the PEFT config stores the base path as JSON text.
+        save_dir = os.fspath(save_dir)
+        if model_save_dir is not None:
+            model_save_dir = os.fspath(model_save_dir)
+
+        # Save the generated adapter tensors. Keep them on the model after the
+        # export: a quantized model may be saved more than once, and
+        # `_eora_generate()` also exports before a later `save()`. Deleting the
+        # only copy after the first export left every later save without its
+        # adapter (#5354).
         if self.lora_results:  # TODO REFRACTOR
             weights = {}
             target_modules = set()
@@ -1890,17 +2465,15 @@ def ModelWriter(cls):
                                   target_modules=list(target_modules),
                                   rank_pattern=rank_pattern,
                                   alpha_pattern=alpha_pattern)
-            lora_cfg.save_pretrained(save_dir=save_dir)
+            lora_cfg.save(dst=save_dir)
 
             log.info(f"Adapter: Saving EoRA weights to -> `{save_dir}`")
 
             save_file(tensors=weights, filename=weight_file_path, metadata={"format": "pt"})
 
-            del self.lora_results  # TODO REFRACTOR
-
     cls.eora_save = _eora_save
 
-    def save_quantized_embeddings(
+    def _save_module_replacements(
             self,
             save_dir: str,
             safetensors_metadata: Optional[Dict[str, str]] = None,
@@ -1918,21 +2491,35 @@ def ModelWriter(cls):
         if not prefixes:
             raise ValueError("Module replacement save requires quantized module replacement prefixes.")
         _validate_nf12_payload_ownership(self, prefixes=prefixes)
-        checkpoint_source = self.turtle_model or getattr(self, "_module_replacement_source", None)
-        if checkpoint_source is None or not hasattr(checkpoint_source, "_weight_map") or not hasattr(checkpoint_source, "model_local_path"):
-            raise ValueError("Module replacement save requires a LazyTurtle checkpoint source.")
+        checkpoint_source = self.checkpoint_source or getattr(self, "_module_replacement_source", None)
+        if checkpoint_source is None or not hasattr(checkpoint_source, "weight_map") or not hasattr(checkpoint_source, "root"):
+            raise ValueError("Module replacement save requires a checkpoint source.")
+
+        source_config = _read_source_config(getattr(checkpoint_source, "root", None))
+        preserve_remote_code = _remote_code_export_preserved(
+            source_config,
+            trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+        )
+
+        source_root = os.path.realpath(checkpoint_source.root)
+        save_root = os.path.realpath(save_dir)
+        if source_root != save_root and os.path.commonpath((source_root, save_root)) == source_root:
+            raise ValueError("Module replacement save destination must not be nested inside its checkpoint source.")
+        source_files = frozenset(checkpoint_source.weight_map.values())
+        index_name = getattr(checkpoint_source, "index_filename", None) or "model.safetensors.index.json"
+        source_index = os.path.join(source_root, index_name)
+        index = _read_json_object(source_index) if os.path.exists(source_index) else None
+        conventional_files = frozenset({
+            "model.safetensors", "pytorch_model.safetensors",
+            "model.safetensors.index.json", "pytorch_model.safetensors.index.json",
+        })
+        selected_files = source_files | ({index_name} if index is not None else set())
+        if any(os.path.lexists(os.path.join(save_root, name)) for name in conventional_files - selected_files):
+            raise ValueError("Module replacement save destination contains another checkpoint layout.")
 
         os.makedirs(save_dir, exist_ok=True)
-        _copy_missing_checkpoint_files(checkpoint_source.model_local_path, save_dir)
 
-        quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
-        if meta_quantizer:
-            if len(meta_quantizer.split(":")) == 2:
-                quantizers.append(meta_quantizer.replace(" ", ""))
-            else:
-                log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
-        self.quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
-        self.quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
+        _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
 
         metadata = {} if safetensors_metadata is None else {str(k): str(v) for k, v in safetensors_metadata.items()}
         metadata["format"] = "pt"
@@ -1942,55 +2529,96 @@ def ModelWriter(cls):
             prefixes,
             save_dir=save_dir,
             metadata=metadata,
+            lm_head_name=self.lm_head,
         )
-        index_name = getattr(checkpoint_source, "_index_filename", "model.safetensors.index.json")
-        index_path = join(save_dir, index_name) if index_name else None
-        if index_path and os.path.exists(index_path):
-            with open(index_path, "r", encoding="utf-8") as handle:
-                index = json.load(handle)
+        _copy_missing_checkpoint_files(
+            source_root, save_dir, include_python=preserve_remote_code,
+            replace_files=source_files,
+            skip_files=frozenset(rewritten_files) | {index_name} | (conventional_files - selected_files),
+        )
+        if index is not None:
+            index_path = join(save_dir, index_name)
             weight_map = index.setdefault("weight_map", {})
             for tensor_name in removed_names:
                 weight_map.pop(tensor_name, None)
             weight_map.update(tensor_to_filename)
-            index.setdefault("metadata", {})["total_size"] = sum(
-                os.path.getsize(os.path.join(save_dir, filename))
-                for filename in set(weight_map.values())
-                if os.path.exists(os.path.join(save_dir, filename))
-            )
-            with open(index_path, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+            from datashoal import SafeTensors
+
+            shard_headers = {}
+            total_payload_bytes = 0
+            for name, filename in weight_map.items():
+                if filename not in shard_headers:
+                    path = resolve_checkpoint_path(save_dir, filename, kind="checkpoint weight_map shard")
+                    shard_headers[filename] = SafeTensors.wire.layout(path).wire.header()
+                start, end = shard_headers[filename][name]["data_offsets"]
+                total_payload_bytes += end - start
+            index.setdefault("metadata", {})["total_size"] = total_payload_bytes
+            with _atomic_shard_path(index_path) as temporary:
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
         elif len(rewritten_files) > 1:
             log.warn("Module replacement save: no safetensors index found in `%s`; updated shards only.", save_dir)
 
         serialized_config = copy.deepcopy(self.quantize_config)
-        serialized_config.save_pretrained(save_dir)
-        quant_config_path = os.path.join(save_dir, "quantize_config.json")
-        with open(quant_config_path, "r", encoding="utf-8") as handle:
-            quantization_config = json.load(handle)
-        config_path = os.path.join(save_dir, "config.json")
-        with open(config_path, "r", encoding="utf-8") as handle:
-            model_config = json.load(handle)
-        model_config["quantization_config"] = quantization_config
+        # A module-replacement save can pack an endpoint the source checkpoint
+        # declared dense. `requantize(embed_quant_mode=OUTPUT/BOTH)` replaces
+        # `lm_head` with a quantized module but leaves the source `lm_head`
+        # flag untouched, so the saved checkpoint used to claim a dense head
+        # while shipping `lm_head.qweight` (#6244). Derive the flag from the
+        # module that is actually serialized: vLLM keys its `ParallelLMHead`
+        # method off it, and `hf_compat_warnings` below keys the HF hazard off
+        # the same flag.
+        get_output_embeddings = getattr(self, "get_output_embeddings", None)
+        output_head = get_output_embeddings() if callable(get_output_embeddings) else None
+        if isinstance(output_head, BaseQuantLinear):
+            serialized_config.lm_head = True
+        _, runtime_format = _quant_runtime_format(serialized_config)
+        for compat_warning in hf_compat_warnings(
+            serialized_config,
+            runtime_format,
+            model=getattr(self, "model", None),
+        ):
+            log.warn(f"Model: {compat_warning}")
+        serialized_config.save(save_dir)
+        model_config = source_config if source_config is not None else _read_json_object(join(save_dir, "config.json"))
+        model_config["quantization_config"] = _read_json_object(
+            os.path.join(save_dir, "quantize_config.json")
+        )
         runtime_config = getattr(self.model, "config", None)
         if runtime_config is not None and hasattr(runtime_config, "tie_word_embeddings"):
-            model_config["tie_word_embeddings"] = bool(runtime_config.tie_word_embeddings)
-        if not getattr(self, "trust_remote_code", False):
-            # The `.py` files are not copied below, so an inherited `auto_map`
-            # would point at missing files and break AutoConfig loading.
-            model_config.pop("auto_map", None)
-        with open(config_path, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(model_config, indent=2) + "\n")
+            tie_word_embeddings = bool(runtime_config.tie_word_embeddings)
+            # The wrapper flag can claim a tie while the checkpoint stores a
+            # distinct head (#4799). A packed head cannot be tied to the input
+            # embedding, and the loader resolves that pair as untied, so
+            # recording `true` would make the saved checkpoint unloadable.
+            resolved_tie = lm_head_is_tied(self.model, self.lm_head)
+            if resolved_tie is not None:
+                tie_word_embeddings = resolved_tie
+            if isinstance(output_head, BaseQuantLinear):
+                tie_word_embeddings = False
+            model_config["tie_word_embeddings"] = tie_word_embeddings
+        # `_copy_missing_checkpoint_files` copied the source checkpoint `.py`
+        # files only when the export keeps remote-code metadata.
+        _preserve_remote_code_config(
+            model_config,
+            source_config,
+            self.model,
+            trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+        )
+        _write_config_json(save_dir, model_config)
 
-        if self.trust_remote_code:
-            copy_py_files(save_dir, model_id_or_path=self.model_local_path)
-        if self.tokenizer:
-            self.tokenizer.save_pretrained(save_dir)
-        if hasattr(self, "processor") and isinstance(self.processor, ProcessorMixin):
-            self.processor.save_pretrained(save_dir)
+        if preserve_remote_code:
+            copy_py_files(src=self.model_local_path, dst=save_dir)
+        _save_tokenizer_and_processor(self, save_dir)
+        # Generation settings are part of the save contract. The auxiliary-file
+        # copy above only reproduces what the source checkpoint already had, so
+        # edits made on the live model (``max_new_tokens`` and friends) would be
+        # dropped unless the live config is serialized here (#5387).
+        _save_live_generation_config(self.model, save_dir, require_can_generate=False)
 
-    cls.save_quantized_embeddings = save_quantized_embeddings
+    cls._save_module_replacements = _save_module_replacements
 
-    def save_quantized(
+    def _save_quantized(
             self,
             save_dir: str,
             safetensors_metadata: Optional[Dict[str, str]] = None,
@@ -2002,6 +2630,10 @@ def ModelWriter(cls):
         """save quantized model and configs to local disk"""
         if not self.quantized:
             raise ValueError("Save aborted as model is not quantized. Please call `quantize()` first.")
+        if getattr(self, "_quantized_no_module", False):
+            raise ValueError("Save aborted: `quantize()` ran but quantized no module. Check the `dynamic` exclusions.")
+
+        split_by_mode = _parse_split_by(split_by)
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
             # Block float is a pre-quantized storage format: the modules already
@@ -2015,7 +2647,7 @@ def ModelWriter(cls):
 
             tokenizer = getattr(self, "tokenizer", None)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
-            if not hasattr(tokenizer, "save_pretrained"):
+            if not hasattr(tokenizer, "save"):
                 tokenizer = None
             # Honour the same shard limit and header metadata the generic path
             # uses. Ignoring them silently changed the published layout and
@@ -2029,6 +2661,7 @@ def ModelWriter(cls):
                 embed_bits=int(getattr(self.quantize_config, "embed_bits", 8) or 8),
                 tokenizer=tokenizer,
                 safetensors_metadata=header_metadata,
+                layer_prefixes=self.extract_layers_node() if split_by_mode == "layer" else None,
                 max_shard_bytes=(
                     DEFAULT_MAX_SHARD_BYTES if shard_bytes is None else shard_bytes
                 ),
@@ -2036,18 +2669,19 @@ def ModelWriter(cls):
             # Generation settings are part of the save contract. This early
             # return would otherwise drop ``generation_config.json`` and change
             # stopping behaviour on reload.
-            generation_config = getattr(self.model, "generation_config", None)
-            can_generate = getattr(self.model, "can_generate", None)
-            if generation_config is not None and (
-                not callable(can_generate) or can_generate()
-            ):
-                _save_generation_config(generation_config, save_dir)
+            _save_live_generation_config(self.model, save_dir, require_can_generate=False)
             log.info(
                 f"Saved tt-blockfloat checkpoint to {save_dir}: "
                 f"{info['layers']} packed modules, {info['payload_bytes'] / (1 << 20):.2f} MiB "
                 f"in {info['shards']} shard(s)"
             )
             return info
+
+        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
+            log.warn("Sharding is not supported for this quant. Disabling sharding.")
+            max_shard_size = None
+        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
+        metadata_dict = _normalize_metadata(safetensors_metadata)
 
         (
             copy_tensor_files,
@@ -2064,116 +2698,38 @@ def ModelWriter(cls):
                 self.model_local_path, out_of_model_state_dict,
             )
 
-        os.makedirs(save_dir, exist_ok=True)
-
-        if self.quant_log:
-            write_exl3_error_ledger(
-                save_dir,
-                (
-                    entry["exl3_error_ledger_record"]
-                    for entry in self.quant_log
-                    if isinstance(entry.get("exl3_error_ledger_record"), dict)
-                ),
-            )
-            with open(os.path.join(save_dir, "quant_log.csv"), mode='w', newline='') as file:
-                w = csv.writer(file)
-                w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
-                            QUANT_LOG_LOSS_KIND, QUANT_LOG_NSAMPLES, QUANT_LOG_DAMP, PROCESS_LOG_TIME])
-                w.writerows([[entry.get(PROCESS_LOG_LAYER), entry.get(PROCESS_LOG_MODULE), entry.get(QUANT_LOG_LOSS),
-                              entry.get(QUANT_LOG_LOSS_KIND), entry.get(QUANT_LOG_NSAMPLES), entry.get(QUANT_LOG_DAMP),
-                              entry.get(PROCESS_LOG_TIME)] for entry in self.quant_log])
-
         pre_quantized_size_mb = get_model_files_size(self.model_local_path)
         pre_quantized_size_gb = pre_quantized_size_mb / 1024
 
-        quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
-        if meta_quantizer:
-            if len(meta_quantizer.split(":")) == 2:
-                quantizers.append(meta_quantizer.replace(" ",""))
-            else:
-                log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
-
         # write gptqmodel tooling fingerprint to config
-        self.quantize_config.meta_set_versionable(
-            key=META_FIELD_QUANTIZER,
-            value=quantizers
-        )
+        _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
 
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_URI,
-            value=META_VALUE_URI,
-        )
-
-        # meta: write config fields to meta if they doe not participate in inference
-        gptaq_cfg = getattr(self.quantize_config, "gptaq", None)
-
-        foem_cfg = getattr(self.quantize_config, "foem", None)
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_DAMP_PERCENT,
-            value=getattr(self.quantize_config, "damp_percent", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_DAMP_AUTO_INCREMENT,
-            value=getattr(self.quantize_config, "damp_auto_increment", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_STATIC_GROUPS,
-            value=getattr(self.quantize_config, "static_groups", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_TRUE_SEQUENTIAL,
-            value=self.quantize_config.true_sequential
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_MSE,
-            value=getattr(getattr(self.quantize_config, "mse", None), "norm", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_GPTAQ_ENABLED,
-            value=None if gptaq_cfg is None else {
-                "alpha": gptaq_cfg.alpha,
-                "device": (
-                    gptaq_cfg.device
-                    if isinstance(gptaq_cfg.device, str)
-                    else str(gptaq_cfg.device)
-                ),
-            }
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_FOEM_ENABLED,
-            value=None if foem_cfg is None else {
-                "alpha": foem_cfg.alpha,
-                "beta": foem_cfg.beta,
-                "device": (
-                    foem_cfg.device
-                    if isinstance(foem_cfg.device, str)
-                    else str(foem_cfg.device)
-                ),
-            }
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_ACT_GROUP_AWARE,
-            value=getattr(self.quantize_config, "act_group_aware", None)
-        )
+        _stamp_save_meta(self.quantize_config)
 
         # The config, quantize_config and model may be edited in place in save_quantized.
-        sanitize_model_config(self.model.config)
         config = copy.deepcopy(self.model.config)
+        # A wrapper flag can claim a tie while the checkpoint (and the live
+        # model) stores a distinct head. A packed head cannot share the input
+        # embedding, and the loader resolves that pair as untied, so persist
+        # the resolved decision or the saved checkpoint cannot be reloaded
+        # (#4799, #9666).
+        resolved_tie = lm_head_is_tied(self.model, self.lm_head)
+        if resolved_tie is not None:
+            config.tie_word_embeddings = resolved_tie
+        output_embeddings = self.get_output_embeddings() if callable(
+            getattr(self, "get_output_embeddings", None)
+        ) else None
+        if isinstance(output_embeddings, BaseQuantLinear):
+            config.tie_word_embeddings = False
 
         quantize_config = copy.deepcopy(self.quantize_config)
+        _record_gguf_block_fallbacks(self, quantize_config)
 
-        save_state_overlay = _validated_save_state_overlay(self)
-        quant_method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
-        runtime_format = resolve_quant_format(quantize_config.format, quant_method)
+        quant_method, runtime_format = _quant_runtime_format(quantize_config)
+
+        uses_export_id = quant_method == METHOD.GPTQ and runtime_format in (
+            FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
+        )
 
         # Fail before writing any config when a loaded checkpoint's format was
         # changed to a layout that cannot be converted exactly.
@@ -2195,14 +2751,8 @@ def ModelWriter(cls):
             log.warn(f"Model: {compat_warning}")
 
         if runtime_format == FORMAT.EXL3:
-            _validate_exllamav3_publication_modules(
-                self,
-                validated_overlay=save_state_overlay,
-            )
-            tensor_storage = _build_exllamav3_tensor_storage_for_save(
-                self,
-                validated_overlay=save_state_overlay,
-            )
+            _validate_exllamav3_publication_modules(self)
+            tensor_storage = build_exllamav3_tensor_storage(self.model)
             quantize_config.tensor_storage = tensor_storage
             self.quantize_config.tensor_storage = copy.deepcopy(tensor_storage)
             checkpoint_passthrough_plan = _exllamav3_checkpoint_passthrough_plan(
@@ -2215,99 +2765,35 @@ def ModelWriter(cls):
         # wrong logits after ``save()``.
         model_for_save = self.model
         if self.load_quantized_model and runtime_format != FORMAT.EXL3:
+            # The writer mixin is also used outside ``BaseQModel`` (tests and
+            # external integrators drive it directly). ``_checkpoint_repo_path``
+            # is recorded by the wrapper constructor, so fall back to the
+            # selected checkpoint path instead of requiring that attribute.
             model_for_save = self.get_model_with_quantize(
                 qcfg=quantize_config,
-                model_id_or_path=self.model_local_path,
+                src=getattr(
+                    self,
+                    "_checkpoint_repo_path",
+                    getattr(self, "model_local_path", None),
+                ),
             )
+            live_generation_config = getattr(self.model, "generation_config", None)
+            if live_generation_config is not None:
+                # The save-time shell derives its generation config from the
+                # model config. Preserve the live checkpoint settings instead.
+                model_for_save.generation_config = copy.deepcopy(live_generation_config)
 
-        # --- start config save block ---
-        # Keep the Transformers config small. EXL3's per-tensor storage map can
-        # be tens of megabytes and already has an authoritative home in
-        # quantize_config.json. Embedding a second copy in config.json exceeds
-        # Hub's config renderer limit and makes ordinary AutoConfig loading
-        # needlessly expensive. vLLM/GPTQModel load the complete EXL3 manifest
-        # from the external quantization config filename.
-        config.quantization_config = _quantization_config_for_model_config(
-            quantize_config,
-            runtime_format,
-        )
-        explicit_quantized_modules = _gptq_explicit_quantized_modules(
-            quantize_config, model_for_save
-        )
-        if explicit_quantized_modules is not None:
-            # Optimum quantizes exactly this set; without it, dynamic `-:`
-            # exclusions load as uninitialized Marlin layers in plain HF.
-            config.quantization_config["modules_in_block_to_quantize"] = (
-                explicit_quantized_modules
-            )
-        model_for_save.config = config
-
-        def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
-            removed: Dict[str, Any] = {}
-            for attr in ("attn_implementation", "_attn_implementation"):
-                if hasattr(target, attr):
-                    removed[attr] = getattr(target, attr)
-                    # Avoid AttributeError: property '_attn_implementation' of 'Qwen2Config' object has no deleter
-                    try:
-                        delattr(target, attr)
-                    except Exception:
-                        pass
-            return removed
-
-        generation_config = getattr(model_for_save, "generation_config", None)
-        removed_config_attention_attrs: Dict[str, Any] = {}
-        removed_generation_attention_attrs: Dict[str, Any] = {}
-
-        try:
-            removed_config_attention_attrs = strip_attention_impl_fields(model_for_save.config)
-            if generation_config is not None:
-                removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
-            _normalize_legacy_tied_weights_keys(model_for_save)
-
-            # Save model metadata directly. Calling model.save_pretrained with
-            # an empty state_dict deletes resumable shards in recent
-            # Transformers releases because they are absent from the supplied
-            # (empty) checkpoint.
-            _save_model_configs_without_weights(
-                model_for_save,
-                save_dir,
-                self.model_local_path,
-                trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
-            )
-        finally:
-            for attr, value in removed_config_attention_attrs.items():
-                setattr(model_for_save.config, attr, value)
-            if generation_config is not None:
-                for attr, value in removed_generation_attention_attrs.items():
-                    setattr(generation_config, attr, value)
-
-        gen_config_path = os.path.join(save_dir, "generation_config.json")
-        if sanitize_generation_config_file(gen_config_path):
-            log.info("Model: Sanitized `generation_config.json` before packaging.")
-
-        # Save `quantize_config.json`
-        prepare_quantize_config_for_save = getattr(self, "prepare_quantize_config_for_save", None)
-        if callable(prepare_quantize_config_for_save):
-            prepare_quantize_config_for_save(quantize_config)
-        quantize_config.save_pretrained(save_dir)
-
-        if quantize_config.dynamic:
-            # Transformers sorts nested keys, but dynamic rules use first-match order.
-            quant_config_path = os.path.join(save_dir, "quantize_config.json")
-            with open(quant_config_path, "r", encoding="utf-8") as handle:
-                saved_quant_config = json.load(handle)
-            config_path = os.path.join(save_dir, "config.json")
-            with open(config_path, "r", encoding="utf-8") as handle:
-                saved_config = json.load(handle)
-            saved_config["quantization_config"]["dynamic"] = (
-                saved_quant_config["dynamic"]
-            )
-            with open(config_path, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(saved_config, indent=2) + "\n")
-
-        log.info("Model: Saved quantized config metadata to `%s`.", save_dir)
-
-        # --- end config save block ---
+        # AWQ leaves the definition's non-decoder towers dense, and external
+        # AWQ loaders only skip modules named in `modules_to_not_convert`.
+        # Add the definition-owned dense containers before config.json and
+        # quantize_config.json are written (#6192).
+        if getattr(quantize_config, "method", None) == METHOD.AWQ:
+            dense_modules = _awq_dense_base_modules(self, model_for_save)
+            if dense_modules:
+                declared = list(quantize_config.modules_to_not_convert or [])
+                quantize_config.modules_to_not_convert = list(
+                    dict.fromkeys([*declared, *dense_modules])
+                )
 
         offload_root = self.quantize_config.offload_to_disk_path if getattr(self.quantize_config, "offload_to_disk", False) else None
 
@@ -2322,38 +2808,31 @@ def ModelWriter(cls):
             # every module with a `QUANT_TYPE` to `get_state_dict_for_save`,
             # which restores it from the offload bundle the quantizer wrote.
             quantized_module_types = _quantized_module_types(model_for_save)
-            suspend_staging = getattr(
-                self.turtle_model, "suspend_active_source_staging", None
+            materialize_all_meta_from_source(
+                shell_model=model_for_save,
+                checkpoint_source=self.checkpoint_source,
+                skip_module_types=quantized_module_types,
             )
-            direct_source_scope = (
-                suspend_staging() if callable(suspend_staging) else nullcontext()
+            materialized_layers = _materialize_meta_layers_from_source(
+                model_for_save,
+                self.checkpoint_source,
+                skip_module_types=quantized_module_types,
             )
-            with direct_source_scope:
-                alias_all_from_turtle_if_meta(
-                    shell_model=model_for_save,
-                    turtle_model=self.turtle_model,
-                    skip_module_types=quantized_module_types,
+            if materialized_layers:
+                log.info(
+                    "Model save: materialized %s meta layer modules from checkpoint source.",
+                    materialized_layers,
                 )
-                materialized_layers = _materialize_meta_layers_from_turtle(
-                    model_for_save,
-                    self.turtle_model,
-                    skip_module_types=quantized_module_types,
+            restored_meta = _materialize_remaining_meta_params_from_source(
+                model_for_save,
+                self.checkpoint_source,
+                skip_module_types=quantized_module_types,
+            )
+            if restored_meta:
+                log.info(
+                    "Model save: materialized %s remaining meta params from checkpoint source.",
+                    restored_meta,
                 )
-                if materialized_layers:
-                    log.info(
-                        "Model save: materialized %s meta layer modules from turtle source.",
-                        materialized_layers,
-                    )
-                restored_meta = _materialize_remaining_meta_params_from_turtle(
-                    model_for_save,
-                    self.turtle_model,
-                    skip_module_types=quantized_module_types,
-                )
-                if restored_meta:
-                    log.info(
-                        "Model save: materialized %s remaining meta params from turtle source.",
-                        restored_meta,
-                    )
         elif checkpoint_passthrough_plan is not None:
             log.info(
                 "Model save: exact native checkpoint passthrough enabled; "
@@ -2365,82 +2844,274 @@ def ModelWriter(cls):
                 self,
                 checkpoint_passthrough_plan,
                 offload_root=offload_root,
-                validated_overlay=save_state_overlay,
             )
+            # Definition-declared auxiliary tensors remain part of the
+            # export even when their runtime owners were never instantiated.
+            # Native passthrough and packed owners retain source authority.
+            for name, source in out_of_model_state_dict.items():
+                if name not in checkpoint_passthrough_plan["replaced_source_names"]:
+                    state_dict.setdefault(name, source)
         else:
             state_dict = get_state_dict_for_save(model_for_save, offload_root=offload_root)
-        if checkpoint_passthrough_plan is None:
             state_dict.update(out_of_model_state_dict)
-            out_of_model_state_dict.clear()
-            _apply_save_state_overlay(
-                self,
-                state_dict,
-                validated_overlay=save_state_overlay,
-            )
+        out_of_model_state_dict.clear()
         checkpoint_key_for_save = getattr(self, "checkpoint_key_for_save", None)
         if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
             state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
 
-        # The layer split path writes into several subdirectories, so guard
-        # references against the export root before any group can be written.
+        # Protect the export root before writing metadata or any split group.
         _validate_nf12_payload_ownership(self)
-        _validate_offload_sources_outside_save_dir(state_dict, save_dir)
+        _validate_offload_sources_outside_save_dir(
+            state_dict,
+            save_dir,
+            models=(self.model, model_for_save),
+            offload_root=offload_root,
+        )
 
         model_base_name = "model"
         model_save_name = model_base_name + ".safetensors"
 
-        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
-            log.warn("Sharding is not supported for this quant. Disabling sharding.")
-            max_shard_size = None
-
-        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
-        metadata_dict = _normalize_metadata(safetensors_metadata)
         metadata_dict["format"] = "pt"
-        split_by_mode = _parse_split_by(split_by)
-
+        if quant_method == METHOD.NVFP4:
+            metadata_dict.update(
+                quant_method=METHOD.NVFP4.value,
+                nvfp4_bits=str(quantize_config.bits),
+                nvfp4_block_size=str(quantize_config.block_size),
+            )
+        elif quant_method == METHOD.FTQ:
+            metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
+        elif quant_method == METHOD.CPTC:
+            metadata_dict.update(
+                quant_method=METHOD.CPTC.value,
+                cptc_bits=str(quantize_config.bits),
+                cptc_depth=str(quantize_config.trellis_depth),
+                cptc_table_q=str(quantize_config.table_q),
+                cptc_codebook_format=quantize_config.codebook.format,
+                cptc_block_size=str(quantize_config.block_size),
+            )
+            if quantize_config.yaqa:
+                metadata_dict["cptc_layout"] = "yaqa"
         if split_by_mode == "layer":
-            expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
-                state_dict,
-                save_dir=save_dir,
-                model_base_name="layer",
-                model_save_name="layer.safetensors",
-                metadata=metadata_dict,
-                max_shard_size=max_shard_size_bytes,
-                layer_prefixes=self.extract_layers_node(),
-                model=model_for_save,
-            )
-        else:
-            expected_files, tensor_to_filename, total_size_bytes = streaming_state_dict_to_shards(
-                state_dict,
-                save_dir=save_dir,
-                model_base_name=model_base_name,
-                single_file_name=model_save_name,
-                metadata=metadata_dict,
-                max_shard_size=max_shard_size_bytes,
-            )
-            _cleanup_saved_weight_files(
-                save_dir=save_dir,
-                expected_files=expected_files,
-                model_base_name=model_base_name,
-                model_save_name=model_save_name,
+            log.warn(
+                "Model: split_by='layer' writes one sub-directory per decoder layer. "
+                "SGLang currently has a loading bug with this layout and cannot load it "
+                "directly; bypass it by loading with GPT-QModel, or re-save with "
+                "split_by=None for SGLang deployments."
             )
 
+        previous_map = _read_safetensors_weight_map(save_dir)
+        previous_shards = set(previous_map.values()) if previous_map else set()
+        authenticated_shards = {}
+        if uses_export_id:
+            export_id, authenticated_shards = _authenticate_checkpoint_generation(
+                save_dir, previous_map, state_dict, metadata_dict,
+            )
+            if export_id is None:
+                export_id = uuid.uuid4().hex
+            quantize_config.meta_set(META_FIELD_EXPORT_ID, export_id)
+            metadata_dict[META_FIELD_EXPORT_ID] = export_id
+
+        os.makedirs(save_dir, exist_ok=True)
+        index_save_name = model_save_name + ".index.json"
+        with tempfile.TemporaryDirectory(prefix=".gptqmodel-stage-", dir=save_dir) as stage:
+            if split_by_mode == "layer":
+                expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
+                    state_dict,
+                    save_dir=save_dir,
+                    model_base_name="layer",
+                    metadata=metadata_dict,
+                    max_shard_size=max_shard_size_bytes,
+                    layer_prefixes=self.extract_layers_node(),
+                    model=model_for_save,
+                    retire_old_shards=False,
+                    staging_dir=stage,
+                    authenticated_shards=authenticated_shards,
+                )
+            else:
+                expected_files, tensor_to_filename, total_size_bytes = streaming_state_dict_to_shards(
+                    state_dict,
+                    save_dir=save_dir,
+                    model_base_name=model_base_name,
+                    single_file_name=model_save_name,
+                    metadata=metadata_dict,
+                    max_shard_size=max_shard_size_bytes,
+                    staging_dir=stage,
+                    authenticated_shards=authenticated_shards,
+                )
+
+            if self.quant_log:
+                with open(os.path.join(stage, "quant_log.csv"), mode='w', newline='') as file:
+                    w = csv.writer(file)
+                    w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
+                                QUANT_LOG_LOSS_KIND, QUANT_LOG_NSAMPLES, QUANT_LOG_DAMP, PROCESS_LOG_TIME])
+                    w.writerows([[entry.get(PROCESS_LOG_LAYER), entry.get(PROCESS_LOG_MODULE), entry.get(QUANT_LOG_LOSS),
+                                  entry.get(QUANT_LOG_LOSS_KIND), entry.get(QUANT_LOG_NSAMPLES), entry.get(QUANT_LOG_DAMP),
+                                  entry.get(PROCESS_LOG_TIME)] for entry in self.quant_log])
+
+            # --- start config save block ---
+            # Keep the Transformers config small. EXL3's per-tensor storage map can
+            # be tens of megabytes and already has an authoritative home in
+            # quantize_config.json. Embedding a second copy in config.json exceeds
+            # Hub's config renderer limit and makes ordinary AutoConfig loading
+            # needlessly expensive. vLLM/GPTQModel load the complete EXL3 manifest
+            # from the external quantization config filename.
+            config.quantization_config = _quantization_config_for_model_config(
+                quantize_config,
+                runtime_format,
+            )
+            # Optimum's HF loader guesses the decoder container from a short list
+            # unless the checkpoint names it. A loaded checkpoint's explicit value
+            # wins so a re-save never rewrites it.
+            source_quantization_config = getattr(
+                getattr(self.model, "config", None), "quantization_config", None
+            )
+            if isinstance(source_quantization_config, dict):
+                existing_block_name = source_quantization_config.get("block_name_to_quantize")
+            else:
+                existing_block_name = getattr(
+                    source_quantization_config, "block_name_to_quantize", None
+                )
+            block_name = (
+                existing_block_name
+                if isinstance(existing_block_name, str) and existing_block_name
+                else _gptq_block_name_to_quantize(self, model_for_save, quantize_config)
+            )
+            if block_name:
+                config.quantization_config["block_name_to_quantize"] = block_name
+            explicit_quantized_modules = _gptq_explicit_quantized_modules(
+                quantize_config, model_for_save, owner=self
+            )
+            if explicit_quantized_modules is not None:
+                # Optimum quantizes exactly this set; without it, dynamic `-:` and
+                # definition `:!` exclusions load as uninitialized Marlin layers in
+                # plain HF.
+                if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
+                    explicit_quantized_modules = [
+                        sorted(
+                            _checkpoint_module_key(name, checkpoint_key_for_save)
+                            for name in group
+                        )
+                        for group in explicit_quantized_modules
+                    ]
+                config.quantization_config["modules_in_block_to_quantize"] = (
+                    explicit_quantized_modules
+                )
+            def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
+                removed: Dict[str, Any] = {}
+                for attr in ("attn_implementation", "_attn_implementation"):
+                    if hasattr(target, attr):
+                        removed[attr] = getattr(target, attr)
+                        try:
+                            delattr(target, attr)
+                        except AttributeError:
+                            # Some config properties, including Qwen2's
+                            # attention implementation, have no deleter.
+                            continue
+                return removed
+
+            generation_config = getattr(model_for_save, "generation_config", None)
+            removed_config_attention_attrs: Dict[str, Any] = {}
+            removed_generation_attention_attrs: Dict[str, Any] = {}
+            preserve_remote_code = False
+
+            try:
+                removed_config_attention_attrs = strip_attention_impl_fields(config)
+                if generation_config is not None:
+                    removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
+
+                # Save model metadata directly. Calling model.save_pretrained with
+                # an empty state_dict deletes resumable shards in recent
+                # Transformers releases because they are absent from the supplied
+                # (empty) checkpoint.
+                preserve_remote_code = _save_model_configs_without_weights(
+                    model_for_save,
+                    stage,
+                    self.model_local_path,
+                    trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+                    export_config=config,
+                )
+            finally:
+                for attr, value in removed_config_attention_attrs.items():
+                    setattr(config, attr, value)
+                if generation_config is not None:
+                    for attr, value in removed_generation_attention_attrs.items():
+                        setattr(generation_config, attr, value)
+
+            gen_config_path = os.path.join(stage, "generation_config.json")
+            if sanitize_generation_config_file(gen_config_path):
+                log.info("Model: Sanitized `generation_config.json` before packaging.")
+
+            # Save `quantize_config.json`
+            prepare_quantize_config_for_save = getattr(self, "prepare_quantize_config_for_save", None)
+            if callable(prepare_quantize_config_for_save):
+                prepare_quantize_config_for_save(quantize_config)
+            # `-:` exclusions may be regexes. vLLM/SGLang consume
+            # `modules_to_not_convert` as plain substrings, so resolve them to the
+            # modules this checkpoint actually left dense (#6190).
+            resolve_excluded_modules = getattr(quantize_config, "resolve_excluded_modules", None)
+            if callable(resolve_excluded_modules):
+                resolve_excluded_modules(model_for_save)
+            quantize_config.save(stage)
+
+            if quantize_config.dynamic:
+                # Transformers sorts nested keys, but dynamic rules use first-match order.
+                saved_quant_config = _read_json_object(os.path.join(stage, "quantize_config.json"))
+                saved_config = _read_json_object(os.path.join(stage, "config.json"))
+                saved_config["quantization_config"]["dynamic"] = (
+                    saved_quant_config["dynamic"]
+                )
+                excluded = saved_quant_config.get("modules_to_not_convert")
+                if excluded:
+                    saved_config["quantization_config"]["modules_to_not_convert"] = excluded
+                else:
+                    saved_config["quantization_config"].pop("modules_to_not_convert", None)
+                _write_config_json(stage, saved_config)
+
+            # --- end config save block ---
+
+            if quant_method == METHOD.VPTQ:
+                from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+                # Key the exact output dimensions by the packed names the decoder reads.
+                shapes = {}
+                for name, module in model_for_save.named_modules():
+                    if isinstance(module, VPTQLinear):
+                        indices_key = f"{name}.indices"
+                        if callable(checkpoint_key_for_save):
+                            indices_key = checkpoint_key_for_save(indices_key)
+                        shape = [module.out_features, module.in_features]
+                        shapes[indices_key.removesuffix(".indices")] = (
+                            {"shape": shape, "transpose": True}
+                            if getattr(module, "dense_weight_transposed", False)
+                            else shape
+                        )
+                with _atomic_shard_path(join(stage, VPTQ_WEIGHT_SHAPES_FILE)) as temporary:
+                    with open(temporary, "w", encoding="utf-8") as handle:
+                        handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
+
+            needs_index = split_by_mode == "layer" or len(expected_files) > 1
+            if needs_index:
+                index = {
+                    "metadata": {"total_size": total_size_bytes},
+                    "weight_map": tensor_to_filename,
+                }
+                with open(join(stage, index_save_name), "w", encoding="utf-8") as f:
+                    f.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+            _publish_staged_checkpoint(stage, save_dir, index_save_name, remove_index=not needs_index)
+
+        log.info("Model: Saved quantized config metadata to `%s`.", save_dir)
         total_size_mb = total_size_bytes / (1024 * 1024)
+        _remove_weight_files(save_dir, model_base_name, keep=[*expected_files, index_save_name])
+        _retire_superseded_weight_shards(save_dir, previous_shards, expected_files)
 
-        if split_by_mode == "layer" or len(expected_files) > 1:
-            index = {
-                "metadata": {"total_size": total_size_bytes},
-                "weight_map": tensor_to_filename,
-            }
-            index_save_name = model_save_name + ".index.json"
-            index_save_path = join(save_dir, index_save_name)
-            with open(index_save_path, "w", encoding="utf-8") as f:
-                content = json.dumps(index, indent=2, sort_keys=True) + "\n"
-                f.write(content)
-        else:
-            index_save_path = join(save_dir, model_save_name + ".index.json")
-            if os.path.exists(index_save_path):
-                os.remove(index_save_path)
+        # A stale legacy export in the output directory would shadow the
+        # canonical files written above on the next load.
+        # Only the exact AutoGPTQ name this config resolves to is removed
+        # (#5723); exports for other bit/group layouts keep their files.
+        legacy_bits = getattr(self.quantize_config, "bits", None)
+        legacy_group_size = getattr(self.quantize_config, "group_size", None)
+        if legacy_bits is not None and legacy_group_size is not None:
+            _remove_weight_files(save_dir, f"gptq_model-{legacy_bits}bit-{legacy_group_size}g")
 
         state_dict.clear()
 
@@ -2458,6 +3129,9 @@ def ModelWriter(cls):
                 )
                 continue
 
+            assert_auxiliary_copy_allowed(
+                self.model_local_path, original_tensor_path, kind="out_of_model_tensors file"
+            )
             target_tensor_path = os.path.join(save_dir, tensor_file_name)
             shutil.copy2(original_tensor_path, target_tensor_path)
             log.info(
@@ -2474,23 +3148,15 @@ def ModelWriter(cls):
             log.info(f"Quantized model size: {total_size_mb:.2f}MB, {total_size_gb:.2f}GB")
             log.info(f"Size difference: {size_diff_mb:.2f}MB, {size_diff_gb:.2f}GB - {percent_diff:.2f}%")
 
-        # need to copy .py files for model/tokenizers not yet merged to HF transformers
-        if self.trust_remote_code:
-            copy_py_files(save_dir, model_id_or_path=self.model_local_path)
+        # Copy .py files only when the export actually keeps remote-code
+        # metadata: a definition-owned config loads from package code, and its
+        # source `auto_map` was dropped above.
+        if preserve_remote_code:
+            copy_py_files(src=self.model_local_path, dst=save_dir)
 
-        if self.tokenizer:
-            self.tokenizer.save_pretrained(save_dir)
+        _save_tokenizer_and_processor(self, save_dir)
 
-        # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
-        # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
-        # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
-        # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
-        if hasattr(self, "processor") and isinstance(self.processor, ProcessorMixin):
-            self.processor.save_pretrained(save_dir)
-
-        copy_checkpoint_auxiliary_files_for_save = getattr(self, "copy_checkpoint_auxiliary_files_for_save", None)
-        if callable(copy_checkpoint_auxiliary_files_for_save):
-            copy_checkpoint_auxiliary_files_for_save(save_dir)
+        _copy_declared_checkpoint_auxiliary_files(self, save_dir)
 
         if self.tokenizer:
             # Use source model's tokenizer_class for cross-version compatibility
@@ -2501,7 +3167,7 @@ def ModelWriter(cls):
             if source_tokenizer_class:
                 # fix https://github.com/huggingface/transformers/issues/35832
                 # if source tokenizer_class lacks "Fast" suffix but tokenizer is actually fast, add it
-                if (not source_tokenizer_class.endswith("Fast")) and isinstance(self.tokenizer.tokenizer, PreTrainedTokenizerFast):
+                if (not source_tokenizer_class.endswith("Fast")) and isinstance(self.tokenizer.tokenizer, TokenizersBackend):
                     source_tokenizer_class = source_tokenizer_class + "Fast"
 
                 saved_tokenizer_config = get_tokenizer_config(save_dir)
@@ -2511,9 +3177,9 @@ def ModelWriter(cls):
                         json.dump(saved_tokenizer_config, f, indent=2, ensure_ascii=False)
 
 
-    cls.save_quantized = save_quantized
+    cls._save_quantized = _save_quantized
 
-    def get_model_with_quantize(self, qcfg, model_id_or_path):
+    def get_model_with_quantize(self, qcfg, src):
 
         # Re-saving a loaded quantized model rebuilds the shell here. transformers'
         # ``from_config`` wraps construction in ``local_torch_dtype``, a
@@ -2521,66 +3187,57 @@ def ModelWriter(cls):
         # save-side build races concurrent loads (issue #4204, regression of #4129).
         from .loader import model_load_lock
 
-        ensure_qwen_drive_registered(model_id_or_path)
-        config = AutoConfig.from_pretrained(
-            model_id_or_path,
-            trust_remote_code=self.trust_remote_code,
+        selection = getattr(self, "_checkpoint_selection", None)
+        if selection is not None:
+            # Reopen the same checkpoint the load selected. Prefer the
+            # materialized directory: a save must not resolve a moving Hub
+            # branch again, and a local read cannot drift from the weights.
+            if selection.local_path is not None:
+                src = selection.local_path
+                config_load_kwargs = dict(selection.local_kwargs)
+            else:
+                src = selection.source
+                config_load_kwargs = dict(selection.hub_kwargs)
+        else:
+            config_load_kwargs = dict(getattr(self, "_config_load_kwargs", {}) or {})
+        trust_remote_code = resolve_trust_remote_code(
+            src, trust_remote_code=self.trust_remote_code, **config_load_kwargs
         )
-        normalize_hf_config_compat(config, trust_remote_code=self.trust_remote_code)
+        config = load_model_config(
+            src,
+            trust_remote_code=trust_remote_code,
+            **config_load_kwargs,
+        )
         model_dtype = get_hf_config_dtype(config)
 
-        with model_load_lock(), suspend_hf_weight_init():
-            model = self.loader.from_config(
-                config, dtype=model_dtype
+        with model_load_lock():
+            # Only transformers' ``local_torch_dtype`` window mutates the
+            # process-global default dtype, and that window holds the writer
+            # itself (#5304); compiled forwards may overlap the rest of the
+            # shell rebuild (#5268).
+            model = self.loader.build(
+                config, dtype=model_dtype, trust_remote_code=trust_remote_code
             )
 
-            modules = find_modules(model)
-            ignore_modules = [self.lm_head] + self.get_base_modules(model)
-            external_inclusions = qcfg.external_module_inclusions()
+            # Re-saving a loaded quantized checkpoint must rebuild the shell the
+            # loader built: the same per-expert MoE linears (issue #4589) and the
+            # same quantized slots, including `dynamic`-quantized embedding
+            # endpoints (#5207).
+            from .loader import (
+                _canonicalize_checkpoint_dynamic,
+                _canonicalize_external_checkpoint_filters,
+                _defuse_export_shell,
+                _select_export_shell_modules,
+            )
 
-            for name in list(modules.keys()):
-                # allow loading of quantized lm_head
-                if qcfg.lm_head and name == self.lm_head:
-                    continue
-
-                declared = {
-                    item.split(":", 1)[0]
-                    for sublist in self.simple_layer_modules(config, qcfg)
-                    for item in sublist
-                }
-                layer_prefix = next(
-                    (f"{prefix}." for prefix in self.extract_layers_node() if name.startswith(f"{prefix}.")),
-                    None,
-                )
-                relative = name[len(layer_prefix):] if layer_prefix is not None else None
-                if relative is not None:
-                    layer_index, separator, remainder = relative.partition(".")
-                    relative = remainder if separator and layer_index.isdigit() else relative
-                relative_match = relative is not None and any(
-                    relative == leaf or (relative.startswith(f"{leaf}.") and EXPERT_INDEX_PLACEHOLDER in leaf)
-                    for leaf in declared
-                )
-                inclusion_match = (
-                    external_inclusions is None
-                    or relative is None
-                    or any(
-                        relative.endswith(entry) or name.endswith(entry)
-                        for entry in external_inclusions
-                    )
-                )
-                if any(
-                        name == ignore_module or name.startswith(f"{ignore_module}.")
-                        for ignore_module in ignore_modules
-                ) or not relative_match or not inclusion_match:
-                    # log non-lm-head quantizerd modules only
-                    if name is not self.lm_head:
-                        log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
-                    continue
-
-                if not self.should_quantize_module(model, name, modules[name], qcfg):
-                    log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
+            _defuse_export_shell(type(self), model)
+            _canonicalize_external_checkpoint_filters(self, model, qcfg, self.checkpoint_file_name)
+            if qcfg.method == METHOD.GPTQ:
+                _canonicalize_checkpoint_dynamic(self, model, qcfg, self.checkpoint_file_name)
+            modules = _select_export_shell_modules(
+                self, model, qcfg, config, checkpoint_dir=src,
+                checkpoint=self.checkpoint_file_name,
+            )
 
             make_quant(
                 model,
@@ -2597,22 +3254,36 @@ def ModelWriter(cls):
                 bias_dtype=model_dtype,
             )
 
+        # A definition may reattach runtime modules that ``make_quant`` did not
+        # replace (for example DiffusionGemma's tied decoder leaves). The
+        # checkpoint fill below runs the same unmaterialized-parameter guard as
+        # the loader, so apply the hook before it, exactly like the load path
+        # (#5514, #5716).
+        model = type(self).after_make_quant(model)
+
+        # The export shell starts with zero-filled buffers, so its live qzeros
+        # layout must be declared before the checkpoint words land. accelerate
+        # refills every key a shard omits from these buffers; without the
+        # declaration a stale v1 placeholder would relabel the shard's v2 words
+        # and convert them again (issue #4166). The native W4A load assigns the
+        # raw words directly and needs the same declaration: otherwise the shell
+        # labels them with its own (target) format and a re-save shifts every
+        # zero point by one (issue #4323).
+        source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
+        if source_format is None:
+            source_format = resolve_quant_format(qcfg.format, qcfg.method)
+        # Prime every GPTQ qzero checkpoint layout, not only the continuous
+        # gptq/gptq_v2 pair. Planar gptq_p (5/6/7-bit) also stores logical
+        # v2 words; leaving the shell's placeholder v1 label makes the save
+        # hook apply the v1->v2 shift a second time and changes every zero
+        # point (#9613).
+        qzeros_layout = checkpoint_qzeros_layout(source_format)
+        if qzeros_layout is not None:
+            for module in model.modules():
+                if isinstance(module, GPTQQuantLinear):
+                    module._checkpoint_format_on_disk = source_format
+                    module.qzero_format(format=qzeros_layout)
         if qcfg.activation_mode in {"w4afp8", "w4a_nvfp4"}:
-            # The native W4A load assigns the raw checkpoint words directly.
-            # Declare the source layout first, exactly as the non-W4A branch
-            # does: otherwise the export shell labels the source words with its
-            # own (target) format and a re-save shifts every zero point by one
-            # (issue #4323).
-            source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
-            if source_format is None:
-                source_format = resolve_quant_format(qcfg.format, qcfg.method)
-            if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
-                for module in model.modules():
-                    if isinstance(module, GPTQQuantLinear):
-                        module._checkpoint_format_on_disk = source_format
-                        module.qzero_format(
-                            format=1 if source_format == FORMAT.GPTQ else 2
-                        )
             _load_native_w4a_for_save(model, self.checkpoint_file_name, activation_mode=qcfg.activation_mode)
             # Validate a requested layout change, but do not apply the v1/v2
             # shift here: ``_load_from_state_dict`` already normalized the live
@@ -2621,47 +3292,47 @@ def ModelWriter(cls):
             # ``convert_loaded_qzeros_for_format_change`` would shift a second
             # time.
             resolve_resave_format_conversion(qcfg)
-            target_format = resolve_quant_format(qcfg.format, qcfg.method)
-            for module in model.modules():
-                if isinstance(module, GPTQQuantLinear):
-                    module._checkpoint_format_on_disk = target_format
         else:
-            # The export shell starts with zero-filled buffers, so its live
-            # qzeros layout must be declared before the checkpoint words land.
-            # accelerate refills every key a shard omits from these buffers;
-            # without the declaration a stale v1 placeholder would relabel the
-            # shard's v2 words and convert them again (issue #4166).
-            source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
-            if source_format is None:
-                source_format = resolve_quant_format(qcfg.format, qcfg.method)
-            if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
-                for module in model.modules():
-                    if isinstance(module, GPTQQuantLinear):
-                        module._checkpoint_format_on_disk = source_format
-                        module.qzero_format(
-                            format=1 if source_format == FORMAT.GPTQ else 2
-                        )
+            shell_key_converter = _export_shell_key_converter(self, model)
             load_checkpoint_in_model_then_tie_weights(
                 model,
+                # The checkpoint may use a legacy layout; fill the shell under
+                # its runtime names (issue #4802).
+                key_converter=shell_key_converter,
                 # Do not cast the export shell. Each quantized module
                 # allocates its buffers in the checkpoint's storage dtype
                 # (packed FP8 weight, FP16 GPTQ scales, FP32 QQQ
-                # ``s_channel``), and accelerate's ``dtype=None`` path copies a
+                # ``s_channel``), and the loader's ``dtype=None`` path copies a
                 # checkpoint tensor into that existing dtype. Passing the model
                 # dtype narrowed every packed/scale buffer to bf16/fp16, so an
                 # FP8 re-save was no longer loadable and GPTQ/QQQ re-saves were
                 # lossy (issue #4303).
                 dtype=None,
                 checkpoint=self.checkpoint_file_name,
-                # Load each tensor exactly once. With ``device_map=None``
-                # accelerate 1.15 calls ``set_model_state_dict`` once per
-                # checkpoint file, so the whole module ``load_state_dict``
-                # runs for every shard and a partial shard is completed from
-                # the module's own buffers.
-                device_map={"": "cpu"},
-                # offload_state_dict=True,
-                # offload_buffers=True,
+                # The shell allocates non-quantized buffers (for example a
+                # quantized module's bias) in the model dtype. When a legacy
+                # checkpoint stores one at another dtype, restore the
+                # checkpoint value instead of republishing the narrowed shell
+                # slot (issue #4379).
+                restore_checkpoint_buffer_dtypes=True,
+                # Load each tensor exactly once through an explicit placement
+                # (an in-place load would run the whole module
+                # ``load_state_dict`` path once per shard).
+                placement=Placement.single("cpu"),
             )
+            _validate_export_shell_quantized_slots(
+                model, self.checkpoint_file_name, key_converter=shell_key_converter,
+            )
+            legacy_int3_producer = getattr(qcfg, "_legacy_int3_qzero_producer", None)
+            if legacy_int3_producer is not None:
+                corrected = _correct_legacy_int3_shell_qzeros(model)
+                if corrected:
+                    log.info(
+                        "Model: rewrote pre-7.0 INT3 qzeros from GPT-QModel %s to "
+                        "the canonical v1 layout on %s modules (#6375).",
+                        legacy_int3_producer,
+                        corrected,
+                    )
             resave_conversion = resolve_resave_format_conversion(qcfg)
             if resave_conversion is not None:
                 source_format, target_format = resave_conversion
@@ -2674,12 +3345,12 @@ def ModelWriter(cls):
                     target_format,
                     converted,
                 )
-            # The rebuilt shell now carries the target layout; do not convert
-            # again if its state dict is serialized directly.
-            target_format = resolve_quant_format(qcfg.format, qcfg.method)
-            for module in model.modules():
-                if isinstance(module, GPTQQuantLinear):
-                    module._checkpoint_format_on_disk = target_format
+        # The rebuilt shell now carries the target layout; do not convert again
+        # if its state dict is serialized directly.
+        target_format = resolve_quant_format(qcfg.format, qcfg.method)
+        for module in model.modules():
+            if isinstance(module, GPTQQuantLinear):
+                module._checkpoint_format_on_disk = target_format
         torch_empty_cache()
         return model
 

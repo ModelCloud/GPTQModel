@@ -13,14 +13,19 @@ import logging  # noqa: E402
 import tempfile  # noqa: E402
 import unittest  # noqa: E402
 
-from transformers import AutoTokenizer  # noqa: E402
-
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    CalibrationConfig,
+    GPTQModel,
+    QuantizeConfig,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 from tests.eval import evaluate, format_eval_result_table, get_eval_task_metrics  # noqa: E402
 
 
@@ -68,9 +73,11 @@ class TestBits(unittest.TestCase):
         cls.backends = [BACKEND.MARLIN]
 
     def test_bits(self):
+        if not requires_nvidia_cuda():
+            self.skipTest("Triton/Marlin kernels are CUDA-only")
         # quantize
         model_id = "/monster/data/model/Qwen2.5-0.5B-Instruct"
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
         calibration_dataset = ["gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
 
         for quant_backend in self.pack_backends:
@@ -98,12 +105,12 @@ class TestBits(unittest.TestCase):
             model_id,
             quantize_config=quantize_config,
         )
-        model.quantize(calibration_dataset, backend=quant_backend)
+        model.quantize(CalibrationConfig(dataset=calibration_dataset), backend=quant_backend)
         with tempfile.TemporaryDirectory() as tmp_dir:
             model.save(
                 tmp_dir,
             )
-            tokenizer.save_pretrained(tmp_dir)
+            tokenizer.save(dst=tmp_dir)
 
             del model
 
@@ -120,7 +127,7 @@ class TestBits(unittest.TestCase):
             f'bits: {quantize_config.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
-            device_map="auto",
+            placement="accel",
             backend=inference_backend,
         )
         results = evaluate(

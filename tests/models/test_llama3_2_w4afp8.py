@@ -15,6 +15,7 @@ from w4a_gb10_memory import require_w4a_test_headroom
 from gptqmodel import BACKEND
 from gptqmodel.nn_modules.qlinear.w4a_activation import pack_activation
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
+from gptqmodel.quantization.config import ActivationConfig
 
 
 class TestLlama3_2_W4AFP8(ModelTest):
@@ -62,7 +63,10 @@ class TestLlama3_2_W4AFP8(ModelTest):
             path = Path(self.SAVE_PATH)
             self.assertTrue((path / "model.safetensors").is_file())
             config = json.loads((path / "quantize_config.json").read_text())
-            self.assertEqual(config["activation"]["version"], 3)
+            self.assertEqual(
+                config["activation"],
+                ActivationConfig(mode=self.ACTIVATION).to_dict(),
+            )
             with safe_open(path / "model.safetensors", framework="pt") as saved:
                 self.assertEqual(sum(key.endswith(".qweight") for key in saved.keys()), 112)
             return

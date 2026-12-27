@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -31,6 +32,17 @@ def test_guard_preserves_timeout_diagnostics(tmp_path):
             timeout=1,
         )
     assert (tmp_path / "timeout.stdout.log").read_bytes() == b"started\n"
+
+
+def test_driver_imports_installed_kernels_package(tmp_path):
+    driver = Path(__file__).with_name("checkpoint_quantization_driver.py")
+    result = run_guarded_driver(
+        [sys.executable, str(driver), "--help"],
+        tmp_path=tmp_path,
+        mode="driver-help",
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr.decode()[:4000]
 
 
 def test_exact_comparison_rejects_changed_signed_zero():

@@ -1,0 +1,65 @@
+--- a/lfm3/configuration_lfm3.py
++++ b/lfm3/configuration_lfm3.py
+@@ -15,13 +15,17 @@
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase
+ from ...runtime import auto_docstring
++
++from gptqmodel_torch.lfm_config import lfm3_default_rope_parameters, lfm3_layer_types
++
++from ...configuration import ModelingConfig
++from ..liquid_config import LiquidDecoderConfig
+ 
+ 
+ @auto_docstring(checkpoint="LiquidAI/LFM3-1.7B")
+ @strict
+-class Lfm3Config(ConfigBase):
++class Lfm3Config(LiquidDecoderConfig, ModelingConfig):
+     r"""
+     conv_bias (`bool`, *optional*, defaults to `False`):
+         Whether to use bias in the conv layers.
+@@ -47,14 +51,19 @@
+     """
+ 
+     model_type = "lfm3"
+-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
++    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
+     default_theta = 1000000.0
+ 
+     vocab_size: int = 128_000
+     hidden_size: int = 2048
++    final_logit_softcapping: float | None = None
++    output_multiplier: float = 1.0
+     intermediate_size: int = 7680
+     num_hidden_layers: int = 24
+     num_attention_heads: int = 16
++    num_attention_heads_per_layer: list[int] | None = None
++    gating: bool | str = False
++    block_auto_adjust_ff_dim: bool = False
+     num_key_value_heads: int = 4
+     max_position_embeddings: int = 128_000
+     initializer_range: float = 0.02
+@@ -79,19 +88,9 @@
+ 
+     def __post_init__(self, **kwargs):
+         if self.rope_parameters is None:
+-            self.rope_parameters = {
+-                "sliding_attention": {"rope_type": "default", "rope_theta": 10_000.0},
+-                "full_attention": {
+-                    "rope_type": "proportional",
+-                    "rope_theta": 1_000_000.0,
+-                    "partial_rotary_factor": 0.5,
+-                },
+-            }
++            self.rope_parameters = lfm3_default_rope_parameters()
+         if self.layer_types is None:
+-            self.layer_types = [
+-                "full_attention" if i % 4 == 2 else "sliding_attention" if i % 4 == 0 and i > 0 else "conv"
+-                for i in range(self.num_hidden_layers)
+-            ]
++            self.layer_types = lfm3_layer_types(self.layers_hidden)
+ 
+         super().__post_init__(**kwargs)
+ 

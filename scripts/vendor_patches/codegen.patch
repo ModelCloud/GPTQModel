@@ -1,0 +1,64 @@
+--- a/codegen/configuration_codegen.py
++++ b/codegen/configuration_codegen.py
+@@ -17,13 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase
+ from ...runtime import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="Salesforce/codegen-2B-mono")
+ @strict
+-class CodeGenConfig(ConfigBase):
++class CodeGenConfig(ModelingConfig):
+     r"""
+     n_ctx (`int`, *optional*, defaults to 2048):
+         Unused. Kept for backward compatibility with existing checkpoints.
+@@ -55,17 +56,17 @@
+         "num_hidden_layers": "n_layer",
+     }
+     base_model_tp_plan = {
+-        "wte": "embedding_rowwise",
+-        "h.*.attn.qkv_proj": "colwise",
+-        "h.*.attn.out_proj": "rowwise",
++        "token_embedding": "embedding_rowwise",
++        "h.*.attn.qkv": "colwise",
++        "h.*.attn.out": "rowwise",
+         "h.*.mlp.fc_in": "colwise",
+         "h.*.mlp.fc_out": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "wte": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "drop": (["inputs_embeds"], ["hidden_states"]),
+         "h": (["hidden_states", "attention_mask"], ["hidden_states"]),
+-        "ln_f": (["hidden_states"], ["hidden_states"]),
++        "final_layernorm": (["hidden_states"], ["hidden_states"]),
+     }
+ 
+     vocab_size: int = 50400
+--- a/codegen/tokenization_codegen.py
++++ b/codegen/tokenization_codegen.py
+@@ -23,7 +23,8 @@
+ from tokenizers.models import BPE
+ 
+ from ...runtime import TokenizersBackend
+-from ...runtime import is_torch_available, logging
++from ...runtime import is_torch_available
++from ...runtime import logging
+ 
+ 
+ if TYPE_CHECKING:
+@@ -104,6 +105,9 @@
+         return_token_type_ids: bool = False,
+         **kwargs,
+     ):
++        # ``model_input_names`` is a class-level list; copy it so one instance
++        # cannot leak ``token_type_ids`` (or duplicates) into every other one.
++        self.model_input_names = list(self.model_input_names)
+         self.return_token_type_ids = return_token_type_ids
+         if self.return_token_type_ids:
+             self.model_input_names.append("token_type_ids")

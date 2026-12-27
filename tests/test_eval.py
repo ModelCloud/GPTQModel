@@ -7,6 +7,13 @@ import os
 import tempfile
 
 import pytest
+
+# Evaluation runs through the optional Evalution package (tests/eval.py).
+from tests.eval_stack import require_eval_stack
+
+
+require_eval_stack()
+
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
 

@@ -1,0 +1,17 @@
+# Frozen Mistral Large 4 observations
+
+Reference GPT-QModel 8.0.0 at ba2d8c384ae8381aaa4b5e92c275582935612ef9. Transformers 5.26.0 installed. See versions.json. CPU FP32 eval, inference mode, deterministic algorithms, one intra-op and one inter-op thread. Seed 813 for construction and synthetic inputs. Learned frequency and position scales include nonzero perturbations. The saved tensors are authoritative. Independent fresh processes loaded config.json and the full canonical weights.safetensors strictly. All 44 output tensors, processor data and 129 original-format tensors repeated exactly. No trained weights, GPU execution or FP8 accuracy baseline. original.safetensors is the equivalent publisher naming layout, with split experts and synthetic FP32 storage. Compare conversion both ways exactly by name, shape, dtype and value. SHA256SUMS covers all other files.
+
+## Cases
+
+inputs.safetensors supplies all named inputs. Each path starts fresh. expected.safetensors uses text or image as the input ID key. Only image includes pixels and sizes as pixel_values and image_sizes. Forward passes omit the attention mask unless specified.
+
+* cached and plain are full prompt logits with use_cache true and false respectively. cached.step is the logits for next alone with the populated cache. plain.step is the entire concatenated prompt and next with images retained where applicable. Numbered suffixes on cached and cached.step are the layer's stored keys, values and compressed indexer states immediately after that call. Only listed states exist. Length changes from seven to eight. Zero width is significant.
+* feature0 and feature1 are cached image prompt pooled features in order. Providing the same pixels and sizes with text IDs must raise ValueError for mismatched placeholder count. offset uses text with explicit positions 4 through 10. padding uses padded IDs with mask one wherever ID differs from zero. Both disable caching.
+* tokens records each independent greedy generation including prompt, all-one mask, three new tokens, suppress token 10. Without suppression a generated placeholder can invalidate uncached image replay. extra.safetensors sample uses text, same suppression and mask, cached sampling with seed 723 reset immediately before generation, temperature 0.8, top-k 5 and four new tokens. Use the recorded runtime for exact sampled IDs.
+* extra.safetensors chunk contains the final three text logits from a cached four-token prefix followed by a three-token chunk. shared_mask uses padded with one shared row of five ones and no cache.
+* processed is the default image processor pixel_values for uint8 CHW rgb. processor.json records placeholder strings and image-token counts for height-width pairs using a synthetic WordLevel vocabulary containing unknown, image, break and end symbols in that order.
+
+## Acceptance fixed before rewrite
+
+Require exact keys, shapes, dtypes, integer tokens, counts, strings, error class, cache ownership and lengths. Require all finite. Pixel values must be exact on this unresized input. For logits, image features, cache keys, values and compressed indexer states require elementwise absolute error at most 1e-5 plus 1e-5 times absolute reference. This matches the FP32 parity bound for short stacks and allows reduction-order rounding. It cannot waive a different token, selected route on a prescribed tie, or state layout. Compare each path to its own frozen result.

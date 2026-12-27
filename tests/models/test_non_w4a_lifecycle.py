@@ -12,7 +12,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper import gptq_processor
 from gptqmodel.models import writer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -55,6 +55,7 @@ CASES = [
     ("gptq", torch.bfloat16, "cuda"),
     ("gptq_act_order", torch.bfloat16, "cuda"),
     ("gptq_asym", torch.bfloat16, "cuda"),
+    ("gptq_rotation", torch.bfloat16, "cpu"),
     ("gptq_rotation", torch.bfloat16, "cuda"),
     ("awq", torch.float16, "cuda"),
     ("awq", torch.bfloat16, "cuda"),
@@ -104,7 +105,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
             assert not any("w4a" in candidate.value for candidate in candidates)
 
     wrapper = GPTQModel.load(str(source), qcfg, dtype=dtype)
-    assert (wrapper.turtle_model is not None) == lazy
+    assert (wrapper.checkpoint_source is not None) == lazy
     materialized = []
     materialize = wrapper.shell_module_materialize
 
@@ -114,7 +115,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
 
     monkeypatch.setattr(wrapper, "shell_module_materialize", record_materialize)
     calibration = ["a fox runs under the moon " * 3, "the moon a fox " * 5]
-    wrapper.quantize(None if method == "rtn" else calibration, batch_size=1, backend=backend)
+    wrapper.quantize(CalibrationConfig(dataset=None if method == "rtn" else calibration, batch_size=1), backend=backend)
     if lazy:
         assert materialized
         if method != "rtn":  # RTN materializes weights without StageInputsCapture.
@@ -147,6 +148,15 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
     assert len(set(seen)) == 14
     assert torch.isfinite(logits).all()
     assert not hasattr(loaded.model, "_w4a_stream_mode")
+    if lane == "gptq_rotation":
+        # Exercise the embedded config fallback used by single-config exports.
+        (saved / "quantize_config.json").unlink()
+        loaded = GPTQModel.load(str(saved), backend=backend, device=device, dtype=dtype)
+        assert loaded.quantize_config.model_rotation == "hadamard"
+        assert loaded.model.model.layers[0].mlp.down.online_full_had
+        with torch.inference_mode():
+            restored_logits = loaded.model(input_ids=ids, use_cache=False).logits
+        torch.testing.assert_close(restored_logits, logits, rtol=0, atol=0)
     loaded.save(str(exported))
     original_state = load_file(str(saved / "model.safetensors"))
     exported_state = load_file(str(exported / "model.safetensors"))

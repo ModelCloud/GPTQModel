@@ -1,23 +1,29 @@
 ---
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-device-families
-description: Keep NVIDIA and AMD support explicit when editing GPTQModel device selection, model loading, placement, hardware checks, or quant-linear SUPPORTS declarations.
+description: Keep NVIDIA and AMD support explicit when editing GPT-QModel device selection, model loading, placement, hardware checks, or quant-linear SUPPORTS declarations.
 ---
 
 # Explicit GPU families
 
-GPTQModel's support-family enum is the hardware contract. PyTorch's device
-namespace is the execution API. Keep those concepts separate.
+## At a glance
+
+Choose kernels using explicit hardware families, not Torch's spelling of a
+device. Preserve the concrete ordinal for placement. The family resolver is
+in `gptqmodel/models/_const.py`; use `gptqmodel/utils/importer.py` for
+selection and `gptqmodel/utils/torch.py` at the Torch boundary.
 
 | Context | NVIDIA | AMD ROCm |
 | --- | --- | --- |
-| GPTQModel support family | `DEVICE.CUDA` | `DEVICE.ROCM` |
+| GPT-QModel support family | `DEVICE.CUDA` | `DEVICE.ROCM` |
 | Torch runtime device | `torch.device("cuda:N")` | `torch.device("cuda:N")` under HIP |
 | Runtime identification | CUDA build, no HIP | `torch.version.hip is not None` / centralized `IS_ROCM` |
 
 `torch.cuda.is_available()`, `tensor.is_cuda`, and `device.type == "cuda"`
 identify the runtime API, not NVIDIA hardware. Do not use them alone to choose
 an NVIDIA kernel. Fold the HIP distinction into the family resolver and use
-explicit families in GPTQModel logic.
+explicit families in GPT-QModel logic.
 
 ## Declarations and selection
 
@@ -29,11 +35,11 @@ explicit families in GPTQModel logic.
 - Preserve `DEVICE.ROCM` in family-valued configuration such as
   `quantize_config.device`. Do not store `DEVICE.CUDA` just to satisfy a Torch
   API that rejects the string `"rocm"`.
-- Use `models._const.normalize_device()` for a family-only decision. On HIP it
+- Use `gptqmodel.models._const.normalize_device()` for a family-only decision. On HIP it
   maps runtime `"cuda"`, `"cuda:N"`, ordinal and Torch-device inputs to ROCm.
   For backward compatibility it also normalizes a `DEVICE.CUDA` *request* on
   HIP; new AMD-facing callers should request `DEVICE.ROCM` explicitly.
-- Use the selector helpers in `utils/importer.py` when a concrete device or a
+- Use the selector helpers in `gptqmodel/utils/importer.py` when a concrete device or a
   device map is needed. Preserve ordinals for placement, capability checks and
   validation-cache keys. Do not replace `cuda:3` with a family and reconstruct
   it later as device 0. Never infer a family with `DEVICE(tensor.device.type)`.
@@ -51,7 +57,7 @@ explicit families in GPTQModel logic.
 
 ## Torch boundaries and mixed GPU systems
 
-Use `utils.torch.as_torch_device()` when passing a family enum to Torch tensor
+Use `gptqmodel.utils.torch.as_torch_device()` when passing a family enum to Torch tensor
 creation, moves, streams, or other execution APIs. It maps `DEVICE.ROCM` to the
 HIP runtime's `cuda` spelling and leaves families indexless so the current
 device context remains effective. Explicit Torch devices retain their ordinal.
@@ -95,8 +101,45 @@ and the role-only embedding kernel. Exercise HIP aliases, explicit ROCm,
 NVIDIA behavior, concrete ordinals, and architecture rejection where relevant.
 Mocks establish dispatch behavior; they do not establish kernel correctness.
 
+In parametrized tests, check the concrete backend before constructing its
+fixture. Use [`requires_nvidia_cuda()`](../../../tests/accelerator_gates.py)
+for NVIDIA-only cases and keep portable cases active on HIP. For AVX512-BF16
+classes, check `cls.cached_validate_once()` before `cls(**kwargs)` and skip
+that case with the reported hardware reason on unsupported CPUs. Keep ATen
+controls running. Let unexpected construction and execution errors fail.
+
+Validate an explicit placement against the instantiated model before reading a
+checkpoint. Every rule must name a module, parameter or buffer, and every tensor
+must resolve to exactly one target. An unmatched rule is a typo, not an implicit
+fallback to the root rule; `WeightLoader.load` must raise before it moves any
+weight.
+
+Resolve placement with the same specificity in every consumer: a tensor rule
+outranks its module and the root rule during both load and dispatch, and a
+module whose own tensors resolve to different targets must raise instead of
+collapsing onto one device. When a placed model is moved with `.to()`, retarget
+every resident execution hook to the device the tensors actually landed on, and
+refuse the move before mutating anything when a hook keeps weights off the
+execution device (`cpu>` / `disk>`).
+
 For newly enabled inference paths, follow
 `../gptqmodel-torch-oracle-numerics/SKILL.md`, run on actual target hardware,
 and report exact hardware/runtime and any remaining gaps. Preserve packed
 weight storage across repeated forwards and validate supported activation
 dtypes against an independent oracle.
+
+### Float64 work on MPS
+
+MPS cannot hold float64 tensors. Moving the input to CPU before widening
+also changes where later operations must find their operands. Run the
+consumer on real MPS with the same stored values as a CPU control. Check
+the returned device and dtype before moving anything back for comparison.
+
+- For the [AWQ code bound](../../../tests/test_awq_scale_bound_skip.py),
+  drive the decode-dtype product recheck after the host quotient. With
+  FP16 scales `[8192, 9360]` and maximum code 7, expect bounds `[7, 6]`.
+  Multiplying the host bound by the original MPS scales fails here.
+- For the [EoRA eigensolve](../../../tests/test_eora.py), include retained
+  and discarded modes. Follow the scaling matrices and column indices into
+  the device-side product. Compare the reconstructed `B @ A` to the CPU
+  result within tolerance. Individual factors can differ by sign.

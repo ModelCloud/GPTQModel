@@ -340,6 +340,45 @@ def test_safe_move_to_uses_direct_path_when_supported(monkeypatch):
     assert moved is not src
 
 
+def test_safe_move_to_staged_preserves_autograd(monkeypatch):
+    monkeypatch.setattr(p2p, "can_transfer_directly", lambda *args, **kwargs: False)
+
+    def fake_stage(tensor, device, *, dtype=None):
+        return tensor.detach().to(device=device, dtype=dtype)
+
+    monkeypatch.setattr(p2p, "_stage_through_host", fake_stage)
+
+    src = torch.tensor([1.0, 2.0], requires_grad=True)
+    moved = p2p.safe_move_to(src, "cpu", dtype=torch.float64)
+
+    assert moved.dtype == torch.float64
+    assert moved.requires_grad
+    assert moved.grad_fn is not None
+    moved.sum().backward()
+    torch.testing.assert_close(src.grad, torch.ones_like(src))
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA/HIP devices")
+@pytest.mark.parametrize("src_index,dst_index", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("dtype", [None, torch.float16])
+def test_safe_move_to_staged_preserves_autograd_on_device(src_index, dst_index, dtype):
+    status = p2p.PeerStatus(
+        devices=(0, 1),
+        pairs={(src_index, dst_index): p2p.STATE_UNSUPPORTED},
+    )
+    src = torch.tensor([[1.0, 0.27]], device=f"cuda:{src_index}", requires_grad=True)
+
+    moved = p2p.safe_move_to(src, f"cuda:{dst_index}", dtype=dtype, status=status)
+
+    assert moved.device == torch.device("cuda", dst_index)
+    assert moved.dtype == (src.dtype if dtype is None else dtype)
+    assert moved.requires_grad
+    assert moved.grad_fn is not None
+    assert torch.equal(moved.detach().cpu(), src.detach().cpu().to(moved.dtype))
+    moved.sum().backward()
+    torch.testing.assert_close(src.grad, torch.ones_like(src))
+
+
 @pytest.mark.parametrize("device", [DEVICE.CUDA, DEVICE.ROCM])
 def test_safe_moves_with_family_enum_use_current_device(monkeypatch, device):
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
@@ -783,19 +822,6 @@ def test_host_staged_probe_orders_the_two_legs(monkeypatch):
     assert kinds == ["copy", "sync", "copy"], events
     assert events[1][1] == 0
     assert events[2] == ("copy", "cuda:1", "cpu")
-
-
-def test_device_map_targets_are_normalized():
-    """String, integer and torch.device map targets must all be honoured."""
-    device_map = {"a": "cuda:0", "b": 1, "c": torch.device("cuda", 1), "d": "cpu", "e": None}
-    assert p2p.accelerator_devices_from_device_map(device_map) == [
-        torch.device("cuda:0"),
-        torch.device("cuda:1"),
-    ]
-    assert p2p.accelerator_devices_from_device_map({"a": 0, "b": 1}) == [
-        torch.device("cuda:0"),
-        torch.device("cuda:1"),
-    ]
 
 
 def test_p2p_auto_validates_the_runtime_peer_copy_without_probe(monkeypatch):

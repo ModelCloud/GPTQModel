@@ -3,16 +3,34 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
+
+
+_STARCODER2_DENSE_EXPORT_REPLACEMENTS = (
+    (".mlp.up.", ".mlp.c_fc."),
+    (".mlp.down.", ".mlp.c_proj."),
+)
 
 
 class Starcoder2QModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
     shared_input_verified_model_types = frozenset({"starcoder2"})
 
     fusable = FusableConfig("starcoder2").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     pre_lm_head_norm_module = "model.norm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish StarCoder2 checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _STARCODER2_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "model",
@@ -20,10 +38,10 @@ class Starcoder2QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            # ``c_proj`` consumes the GELU of ``c_fc``, so folding a scale into
-            # ``c_fc`` would not preserve the MLP output.
-            "mlp": ("c_fc:0:nosrc", "c_proj:1"),
+            # ``down`` consumes the GELU of ``up``, so folding a scale into
+            # ``up`` would not preserve the MLP output.
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]

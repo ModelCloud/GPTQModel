@@ -7,58 +7,47 @@
 
 from __future__ import annotations
 
+import json
 import numbers
 import os
 import random
+import sys
 from collections.abc import Mapping
+from functools import partial
+from itertools import islice
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import torch
+from datashoal import Dataset as RowStream
+from datashoal.hf_compat import Dataset as HFDataset
+from datashoal.hf_compat import IterableDataset as HFIterableDataset
 
 from .attn_mask import normalize_seq_mask
 from .data import collate_data
 from .logger import setup_logger
 
 
-_HF_DATASET_TYPES: Optional[tuple] = None
-_HF_DATASET_ATTRS = ("HFDataset", "HFIterableDataset")
+def __getattr__(name):
+    # ``tokenicer`` is optional on the owned tokenizer path: import its chat
+    # template compiler only when a caller (or test) asks for it.
+    if name == "Template":
+        from tokenicer.chat_template import Template
+
+        globals()["Template"] = Template
+        return Template
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _hf_dataset_types() -> tuple:
-    """Return the HF ``datasets`` classes, or ``()`` when it is not installed.
-
-    Resolved on first use: importing ``datasets`` drags in ``pyarrow`` and
-    ``pandas`` (about 0.4 s of process startup) and the classes are only needed
-    to recognise HF dataset objects handed in as calibration input.
-    """
-
-    global _HF_DATASET_TYPES
-    if _HF_DATASET_TYPES is None:
-        try:
-            from datasets import Dataset, IterableDataset
-        except Exception:  # pragma: no cover - optional dependency
-            _HF_DATASET_TYPES = ()
-        else:
-            _HF_DATASET_TYPES = (Dataset, IterableDataset)
-    return _HF_DATASET_TYPES
+    """Recognize DataShoal rows and any HF dataset already supplied by the caller."""
+    types = (RowStream, HFDataset, HFIterableDataset)
+    module = sys.modules.get("datasets")
+    if module is not None:
+        types += tuple(cls for name in ("Dataset", "IterableDataset")
+                       if isinstance(cls := getattr(module, name, None), type))
+    return types
 
 
-def __getattr__(name: str):
-    """Keep ``HFDataset``/``HFIterableDataset`` importable without eager import."""
-
-    # Answer unknown names (the import system probes `__path__` on every
-    # submodule import) before touching the optional dependency.
-    if name not in _HF_DATASET_ATTRS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-    types = _hf_dataset_types()
-    if not types:
-        return None
-    return types[0] if name == "HFDataset" else types[1]
-
-
-# `HFDataset`/`HFIterableDataset` are forward references resolved lazily by
-# `__getattr__` above, so annotating does not import the optional dependency.
 CalibrationInputType = Union[
     List[Dict[str, Union[List[int], torch.LongTensor]]],
     List[str],
@@ -67,6 +56,56 @@ CalibrationInputType = Union[
     "HFDataset",  # type: ignore[type-arg]  # noqa: F821
     "HFIterableDataset",  # type: ignore[type-arg]  # noqa: F821
 ]
+
+
+#: Sentinel accepted by ``CalibrationConfig.batch_size``.
+AUTO_BATCH_SIZE = "auto"
+
+#: Auto batching never picks more rows than this in one forward. Measured on a
+#: 0.5B model: 1 -> 8 -> 16 -> 32 rows took 180s -> 46s -> 36s -> 38s, so the
+#: curve is flat past 16 while activation memory keeps growing.
+AUTO_BATCH_MAX_ROWS = 16
+
+#: Activation bytes per token per layer, measured rather than derived: a 0.5B
+#: model (24 layers, hidden 896, bf16) held ~30 MB per 260-token row, i.e.
+#: 260 * 896 * 24 * 2 bytes * ~2.7. A factor of 3 keeps some headroom.
+AUTO_BATCH_ACTIVATION_FACTOR = 3
+
+#: Only this share of the free device memory may go to calibration activations.
+AUTO_BATCH_MEMORY_SHARE = 0.25
+
+
+def auto_batch_size(
+    *,
+    rows: int,
+    tokens_per_row: int,
+    hidden_size: int,
+    num_layers: int,
+    dtype_bytes: int,
+    free_bytes: Optional[int],
+    max_rows: int = AUTO_BATCH_MAX_ROWS,
+) -> int:
+    """Largest power-of-two batch that fits, never below 1.
+
+    ``free_bytes=None`` (no CUDA) keeps the conservative single row: on a device
+    we cannot measure, guessing a batch is how a calibration run turns into an
+    OOM halfway through.
+    """
+
+    if rows <= 0:
+        return 1
+    limit = min(int(rows), max(1, int(max_rows)))
+    if free_bytes is None:
+        return 1
+
+    per_row = max(1, int(tokens_per_row)) * max(1, int(hidden_size)) * max(1, int(num_layers))
+    per_row *= max(1, int(dtype_bytes)) * AUTO_BATCH_ACTIVATION_FACTOR
+    budget = max(0, int(free_bytes)) * AUTO_BATCH_MEMORY_SHARE
+
+    batch = 1
+    while batch * 2 <= limit and batch * 2 * per_row <= budget:
+        batch *= 2
+    return batch
 
 
 def batched(iterable, batch_size: int, process_func=None):
@@ -136,6 +175,428 @@ def _iter_calibration_rows(dataset):
 
 _CALIBRATION_COLUMNS = ("input_ids", "attention_mask", "text", "messages")
 
+# Extra chat-template inputs a `messages` row may carry. The standard HF layout
+# keeps the tool schemas in `tools` (and RAG templates read `documents`); a
+# columnar mapping must carry them into every row like a plain row does (#4858).
+_TEMPLATE_INPUT_COLUMNS = ("tools", "documents")
+
+# Calibration input kinds a model definition may declare. The default is the
+# token/text path every existing definition uses; `tensor_kwargs` is the opt-in
+# path for models whose forward takes named tensors (Decision Transformer).
+CALIBRATION_INPUT_TOKEN_IDS = "token_ids"
+CALIBRATION_INPUT_TENSOR_KWARGS = "tensor_kwargs"
+_CALIBRATION_INPUT_KINDS = (CALIBRATION_INPUT_TOKEN_IDS, CALIBRATION_INPUT_TENSOR_KWARGS)
+
+
+def calibration_input_kind(qmodel) -> str:
+    """Return the calibration input kind declared by a model definition.
+
+    Only a definition that opts in with ``calibration_inputs = "tensor_kwargs"``
+    changes behavior; every other model keeps the token-id path.
+    """
+
+    kind = getattr(qmodel, "calibration_inputs", CALIBRATION_INPUT_TOKEN_IDS)
+    if kind not in _CALIBRATION_INPUT_KINDS:
+        raise ValueError(
+            f"Unsupported `calibration_inputs` {kind!r} on {type(qmodel).__name__}. "
+            f"Expected one of {_CALIBRATION_INPUT_KINDS}."
+        )
+    return kind
+
+
+def _is_tensor_kwargs_row(value: Any) -> bool:
+    """Return whether ``value`` is a non-empty mapping of tensor values."""
+
+    return (
+        isinstance(value, Mapping)
+        and len(value) > 0
+        and all(torch.is_tensor(item) for item in value.values())
+    )
+
+
+def _prepare_tensor_kwargs_dataset(
+    raw_examples: List[Any],
+    *,
+    calibration_dataset_concat_size: Optional[int],
+    batch_size: int,
+    log,
+) -> List[Dict[str, torch.Tensor]]:
+    """Validate tensor-only calibration rows and return them as batches.
+
+    Each row already carries the model's own batch dimension, so it is one
+    calibration batch. Token-level policies (minimum length, concatenation,
+    length sorting, pad collation) do not apply to named tensors.
+    """
+
+    if calibration_dataset_concat_size:
+        raise ValueError(
+            "Quantize: `CalibrationConfig.concat_size` is token-based and cannot be used "
+            "with a model that declares `calibration_inputs = 'tensor_kwargs'`."
+        )
+
+    batches: List[Dict[str, torch.Tensor]] = []
+    for idx, example in enumerate(raw_examples):
+        if not _is_tensor_kwargs_row(example):
+            if not isinstance(example, Mapping) or len(example) == 0:
+                raise ValueError(
+                    "Quantize: tensor calibration example at index "
+                    f"{idx} must be a non-empty mapping of named tensors, got "
+                    f"{type(example).__name__}."
+                )
+            invalid = [
+                key for key, item in example.items() if not torch.is_tensor(item)
+            ]
+            raise ValueError(
+                f"Quantize: tensor calibration example at index {idx} must hold only "
+                f"torch tensors; keys {invalid} are not tensors."
+            )
+
+        batch: Dict[str, torch.Tensor] = {}
+        for key, value in example.items():
+            if value.ndim == 0:
+                raise ValueError(
+                    f"Quantize: tensor calibration example at index {idx} key `{key}` "
+                    "must be at least 1-D (include the batch dimension)."
+                )
+            batch[key] = value.detach()
+        batches.append(batch)
+
+    if not batches:
+        raise ValueError("Quantize: calibration dataset is empty.")
+
+    if batch_size != 1:
+        log.info(
+            "Calibration: tensor-kwargs rows are passed through one row per batch; "
+            "`batch_size=%s` is ignored.",
+            batch_size,
+        )
+
+    return batches
+
+
+def _column_entries(value: Any) -> Optional[List[Any]]:
+    """Return a column's per-row entries as a Python list, else ``None``.
+
+    ``Dataset.with_format("numpy")[:]`` stores a ragged token column as a 1-D
+    ``ndarray(dtype=object)`` whose elements are arrays, and a pandas
+    ``Series`` is not a ``Sequence`` and does not index positionally through
+    ``[]``. Both hold one entry per calibration row, so resolve their entries
+    here instead of classifying them by ``ndim`` or ``isinstance`` alone.
+
+    ``None`` means the value is not a container of rows (a string, a scalar, a
+    0-D array, ...). A 1-D numeric array/tensor is returned as its scalar
+    entries; the caller decides whether those scalars make one token row or a
+    column of rows.
+    """
+
+    if isinstance(value, (str, bytes, bytearray)):
+        return None
+    ndim = getattr(value, "ndim", None)
+    if ndim is not None:
+        if ndim == 0:
+            return None
+        if ndim >= 2:
+            # Row-major 2-D array/tensor: one entry per row.
+            return [value[index] for index in range(len(value))]
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if ndim == 1:
+        # A 1-D ``ndarray``/``Series``: ``tolist()`` unwraps an object column
+        # element-wise without converting the elements themselves.
+        tolist = getattr(value, "tolist", None)
+        if callable(tolist):
+            entries = tolist()
+            if isinstance(entries, list):
+                return entries
+    if isinstance(value, Sequence):
+        # ``datasets.arrow_dataset.Column`` is a ``Sequence`` without
+        # ``ndim``/``tolist``.
+        return list(value)
+    return None
+
+
+def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
+    """Pin a row collection's float 0/1 attention masks to integers.
+
+    A ``Dataset`` is columnar, so the 0/1-versus-additive convention can be
+    decided from the whole column exactly as ``_columnar_mapping_examples``
+    does for a dict or a ``DataFrame`` (#5368). Splitting into rows first loses
+    that context and an all-padding row is read as an all-zero additive mask
+    that attends everything (#5134, #5506). Pinning the column to ``int64``
+    keeps the per-row normalizer on the 0/1 branch. Positive floating-point
+    entries stay attended even when they are smaller than one.
+
+    Rows without an explicit attention mask do not affect the convention.
+    Collections without a binary 0/1 sentinel are returned unchanged.
+    """
+
+    masks: List[torch.Tensor | None] = []
+    has_float_mask = False
+    for row in rows:
+        mask = row.get("attention_mask") if isinstance(row, Mapping) else None
+        if mask is not None:
+            try:
+                mask = torch.as_tensor(mask)
+            except (TypeError, ValueError):
+                return rows
+            has_float_mask = has_float_mask or mask.is_floating_point()
+        masks.append(mask)
+    if not has_float_mask or not _columnar_attention_mask_is_binary(masks):
+        return rows
+    pinned = []
+    for row, mask in zip(rows, masks):
+        pinned.append(
+            row if mask is None else {**row, "attention_mask": mask.gt(0).to(torch.int64)}
+        )
+    return pinned
+
+
+def _hf_dataset_rows(dataset: Any) -> Optional[List[Any]]:
+    """Return an HF dataset's rows as python mappings, or ``None`` if not HF.
+
+    A caller often leaves a display format on the dataset for another pipeline
+    step. Iteration then yields one-row ``pandas.DataFrame`` or
+    ``pyarrow.Table`` objects instead of the documented python rows, and every
+    row was rejected purely because of that format (issue #4882). Clearing the
+    format keeps the same rows, so the rejection depends on the content only.
+
+    """
+
+    hf_dataset_types = _hf_dataset_types()
+    if not hf_dataset_types or not isinstance(dataset, hf_dataset_types):
+        return None
+    reset_format = getattr(dataset, "with_format", None)
+    return list(reset_format(None) if callable(reset_format) else dataset)
+
+
+def _frame_columns(dataset: Any) -> Optional[Mapping[str, Any]]:
+    """Return a DataFrame-like input as a columnar mapping, else ``None``.
+
+    A ``pandas.DataFrame`` is not a ``Mapping``, so iterating it yields its
+    column *labels*: a text-only frame calibrated on the literal string
+    ``"text"``, and an ``input_ids`` frame failed with a misleading
+    minimum-length error. A table that stores one entry per row per column is
+    therefore converted to the columnar mapping the rest of this module
+    understands. ``None`` means the object is not table-like, so the existing
+    handling applies unchanged.
+    """
+
+    if isinstance(dataset, Mapping):
+        return None
+    if getattr(dataset, "columns", None) is None:
+        return None
+    to_dict = getattr(dataset, "to_dict", None)
+    if callable(to_dict):
+        # pandas spells the orientation as a positional argument or ``orient=``;
+        # Polars uses ``as_series=False``. A `to_dict` that understands none of
+        # them is not a row-wise table, so let the iterable handling take it.
+        for args, kwargs in (
+            (("list",), {}),
+            ((), {"orient": "list"}),
+            ((), {"as_series": False}),
+        ):
+            try:
+                mapped = to_dict(*args, **kwargs)
+            except TypeError:
+                continue
+            if isinstance(mapped, Mapping):
+                break
+        else:
+            return None
+    else:
+        # ``pyarrow.Table`` (what ``Dataset.with_format("arrow")[:]`` returns)
+        # has ``columns`` but no ``to_dict``, so it used to fall through to the
+        # iterable handling, where iteration yields one ``ChunkedArray`` per
+        # column and every row is rejected.
+        to_pydict = getattr(dataset, "to_pydict", None)
+        if not callable(to_pydict):
+            return None
+        try:
+            mapped = to_pydict()
+        except Exception:
+            return None
+        if not isinstance(mapped, Mapping):
+            return None
+
+    columns: Dict[str, Any] = {}
+    for name, value in mapped.items():
+        if callable(getattr(value, "to_list", None)):
+            value = value.to_list()
+        if not isinstance(value, (list, tuple)):
+            # A column that is not a per-row sequence means this is not a
+            # row-wise table after all.
+            return None
+        columns[name] = value
+    return columns
+
+
+def _unwrap_object_array(value: Any) -> Any:
+    """Return an object-dtype ``ndarray`` as a Python list.
+
+    ``torch.as_tensor`` refuses ``dtype=object`` arrays even when every element
+    is an integer token id, which is exactly what a NumPy-formatted HF dataset
+    yields per row. Unwrapping the elements lets the existing integer/dtype
+    checks classify them; anything else (nested arrays, strings) keeps failing
+    with the same structural error as before.
+    """
+
+    if getattr(getattr(value, "dtype", None), "kind", None) != "O":
+        return value
+    tolist = getattr(value, "tolist", None)
+    if not callable(tolist):
+        return value
+    return tolist()
+
+
+def _is_single_tool_definition(value: Any) -> bool:
+    """Return True for one tool schema rather than a list of them.
+
+    The marker keys below belong to a tool definition, not to a parameters
+    schema (`{"type": "object", ...}`), so a parameters object is not mistaken
+    for a tool.
+    """
+
+    return isinstance(value, Mapping) and (
+        "function" in value or value.get("type") == "function"
+    )
+
+
+_JSON_SCHEMA_NULL_KEYS = frozenset({"default", "const"})
+
+# Maps keyed by user-chosen names. Arrow unifies the struct schema across rows,
+# so a name that only one row declares appears in the others with a ``None``
+# value. A property literally named ``default``/``const`` is padding there, not
+# a JSON-Schema value keyword.
+_SCHEMA_NAME_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"}
+)
+
+
+def _normalize_template_input_value(value: Any, *, parent_key: Optional[str] = None) -> Any:
+    """Return a ``tools``/``documents`` value a chat template can render.
+
+    Function-calling datasets on the Hub store these columns in two layouts
+    that ``apply_chat_template`` cannot consume verbatim (#4934):
+
+    * a JSON string, because Arrow cannot hold a different struct schema per
+      row. The template rejects the string with ``ValueError``, and the row is
+      then rendered without the schema -- the #4858 symptom;
+    * a list of dicts read from an Arrow ``Dataset``. Arrow unifies the struct
+      schema across rows, so every row's schema gains the other rows'
+      parameter names with a ``None`` value, e.g.
+      ``"properties": {"city": {...}, "tz": null}``. The rendered tool block
+      then silently differs from what inference sends.
+
+    Decode a JSON string and drop dict entries whose value is ``None``, except
+    for the JSON-Schema value keywords ``default`` and ``const``. Those are
+    legitimate explicit ``null`` values (for example the ``"default": null``
+    that Pydantic emits for an optional parameter), while Arrow's padding only
+    injects ``None`` into name-keyed maps such as ``properties``/``$defs``. A
+    ``None`` element inside a list is a legitimate JSON value and is kept as
+    well. The walk copies every container, so the caller's rows are never
+    mutated.
+    """
+
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            value = bytes(value).decode("utf-8")
+        except UnicodeDecodeError:  # pragma: no cover - non-UTF-8 binary column
+            return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return value
+        try:
+            decoded = json.loads(text)
+        except (TypeError, ValueError):
+            return value
+        # Only a container is a schema or a document list. A document whose
+        # text happens to read as a JSON scalar stays text.
+        if not isinstance(decoded, (Mapping, list, tuple)):
+            return value
+        return _normalize_template_input_value(decoded, parent_key=parent_key)
+    # An object-dtype ndarray (`dataset.with_format("numpy")[:]`) holds one
+    # entry per row; unwrap it so the walk sees python containers.
+    value = _unwrap_object_array(value)
+    if isinstance(value, Mapping):
+        return {
+            key: _normalize_template_input_value(item, parent_key=key)
+            for key, item in value.items()
+            if item is not None
+            or (
+                key in _JSON_SCHEMA_NULL_KEYS
+                and parent_key not in _SCHEMA_NAME_MAPS
+            )
+        }
+    if isinstance(value, (list, tuple)):
+        return [_normalize_template_input_value(item) for item in value]
+    return value
+
+
+def _normalize_template_input_payload(value: Any, *, key: str) -> Any:
+    """Normalize a template input and present `tools` as the list templates take.
+
+    `apply_chat_template(tools=...)` iterates its argument, so a one-tool
+    dataset whose column holds a single schema object (the layout a JSON-string
+    round trip yields) is rejected outright. `documents` is passed through.
+    """
+
+    normalized = _normalize_template_input_value(value)
+    if key == "tools" and _is_single_tool_definition(normalized):
+        return [normalized]
+    return normalized
+
+
+def _normalize_chat_messages(value: Any, *, strip_argument_nulls: bool = True) -> Any:
+    """Return a conversation a chat template renders like the plain Python rows.
+
+    The `messages` column of the same function-calling rows #4934 normalized
+    keeps Arrow's unified struct schema (#5082). Arrow stores one struct type
+    per column, so every turn gains a ``None`` value for each key another turn
+    uses -- ``tool_calls`` on user/tool/plain-assistant turns, ``name`` or
+    ``tool_call_id`` where only some rows carry them -- and every tool call's
+    ``arguments`` gains the other rows' argument names. The template then sees
+    a different conversation than the plain Python rows do:
+
+    * Qwen2.5/Qwen3 render ``{"city": "Paris", "query": null}`` instead of
+      ``{"city": "Paris"}``, so every tool-call row is calibrated on tokens
+      inference never emits;
+    * Llama-3.x tests ``'tool_calls' in message``, so the injected
+      ``tool_calls: None`` turns a user turn into a tool call and the template
+      raises ``TypeError: object of type 'NoneType' has no len()``.
+
+    Drop dict entries whose value is ``None``, recursively. Two values are not
+    Arrow padding and are kept:
+
+    * ``content: None`` is how an OpenAI-style tool-call turn spells "no text",
+      and templates such as DeepSeek-R1 test it with ``message.content is
+      none``;
+    * ``arguments`` stored as a JSON string is inserted verbatim by raw-text
+      templates (DeepSeek-R1 writes it into a ``json`` block), so it stays a
+      string rather than being decoded into a mapping.
+
+    A ``None`` element inside a list is a legitimate JSON value and is kept as
+    well. The render path only strips argument nulls when it identifies
+    Arrow-style struct padding. The walk copies the contents without
+    mutating the caller's rows.
+    """
+
+    # An object-dtype ndarray (`dataset.with_format("numpy")[:]`) holds one
+    # entry per row; unwrap it so the walk sees python containers.
+    value = _unwrap_object_array(value)
+    if isinstance(value, Mapping):
+        return {
+            key: (
+                _to_python_containers(item) if key == "arguments" and not strip_argument_nulls
+                else _normalize_chat_messages(item, strip_argument_nulls=strip_argument_nulls)
+            )
+            for key, item in value.items()
+            if item is not None or key == "content"
+        }
+    if isinstance(value, (list, tuple)):
+        return [_normalize_chat_messages(item, strip_argument_nulls=strip_argument_nulls) for item in value]
+    return value
+
 
 def _is_batched_column(value: Any) -> bool:
     """Return True when ``value`` holds one entry per calibration row."""
@@ -143,20 +604,37 @@ def _is_batched_column(value: Any) -> bool:
     if isinstance(value, (str, bytes, bytearray)):
         return False
     ndim = getattr(value, "ndim", None)
-    if ndim is not None:
-        return ndim >= 2
-    if isinstance(value, Sequence):
-        if len(value) == 0:
-            return False
-        first = value[0]
-        first_ndim = getattr(first, "ndim", None)
-        if first_ndim is not None:
-            return first_ndim >= 1
-        # A nested sequence is a column of rows; a sequence of scalars is one
-        # token row. This also covers ``datasets.arrow_dataset.Column``, which
-        # is a ``Sequence`` but exposes neither ``ndim`` nor a ``list`` type.
-        return isinstance(first, Sequence) and not isinstance(first, (str, bytes, bytearray))
-    return False
+    if ndim is not None and ndim >= 2:
+        return True
+    entries = _column_entries(value)
+    if not entries:
+        return False
+    first = entries[0]
+    first_ndim = getattr(first, "ndim", None)
+    if first_ndim is not None:
+        # A 1-D object column of arrays/lists is a column of rows; a column of
+        # 0-D scalars is one token row.
+        return first_ndim >= 1
+    # A nested sequence is a column of rows; a sequence of scalars is one token
+    # row. This also covers ``datasets.arrow_dataset.Column``.
+    return isinstance(first, Sequence) and not isinstance(first, (str, bytes, bytearray))
+
+
+def _is_conversation_entry(value: Any) -> bool:
+    """Return True when a ``messages`` column entry is itself a conversation.
+
+    A single row stores one conversation as a list of role mappings, so its
+    entries start with a mapping. A column stores one conversation per row, so
+    its entries start with a container: a list/tuple, or the ``ndarray``/
+    ``Series`` row that ``with_format("numpy"|"pandas")[:]`` produces (#4936).
+    """
+
+    if isinstance(value, (str, bytes, bytearray, Mapping)) or torch.is_tensor(value):
+        return False
+    ndim = getattr(value, "ndim", None)
+    if ndim is not None and ndim >= 1:
+        return True
+    return isinstance(value, Sequence)
 
 
 def _is_columnar_mapping(mapping: Mapping) -> bool:
@@ -171,13 +649,12 @@ def _is_columnar_mapping(mapping: Mapping) -> bool:
     if "input_ids" in mapping:
         return _is_batched_column(mapping["input_ids"])
     if "text" in mapping:
-        value = mapping["text"]
-        return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+        return _column_entries(mapping["text"]) is not None
     if "messages" in mapping:
-        value = mapping["messages"]
-        if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        entries = _column_entries(mapping["messages"])
+        if not entries:
             return False
-        return len(value) > 0 and isinstance(value[0], (list, tuple))
+        return _is_conversation_entry(entries[0])
     return False
 
 
@@ -217,17 +694,133 @@ def _is_dataset_split_mapping(mapping: Mapping) -> bool:
     return all(isinstance(value, hf_dataset_types) for value in mapping.values())
 
 
-def _columnar_mapping_examples(mapping: Mapping) -> List[Dict[str, Any]]:
-    """Split a columnar calibration mapping into one mapping per row."""
+def _to_python_containers(value: Any) -> Any:
+    """Return ``value`` with NumPy/pandas containers unwrapped to Python ones.
 
-    primary = next(name for name in _CALIBRATION_COLUMNS if name in mapping)
-    row_count = len(mapping[primary])
+    A ``Dataset.with_format("numpy")[:]`` row stores ``messages``/``tools`` as
+    ``ndarray`` objects (a 1-D object array of conversations, or a 2-D object
+    array of turns when every conversation has the same length) and pandas
+    stores them as a ``Series`` of arrays. A chat template needs plain lists of
+    dicts: handed an ``ndarray`` it renders the template's default system turn
+    and silently drops the conversation (#4936). Copy the row into plain
+    ``list``/``dict``/``str``/number containers so every input shape renders
+    identically.
 
-    for name in _CALIBRATION_COLUMNS:
-        if name not in mapping or mapping[name] is None:
+    Torch tensors are returned unchanged: the token-id path consumes them and
+    converting them to lists would change how they are classified. The copy is
+    recursive and never mutates the caller's dataset.
+    """
+
+    if torch.is_tensor(value) or isinstance(value, (str, bytes, bytearray)):
+        return value
+    if isinstance(value, Mapping):
+        return {key: _to_python_containers(item) for key, item in value.items()}
+
+    # A NumPy structured array (record array) or one of its ``np.void`` rows
+    # stores the columns by name; ``tolist()`` would turn each row into a bare
+    # tuple and lose the column names.
+    dtype_names = getattr(getattr(value, "dtype", None), "names", None)
+    if dtype_names:
+        if getattr(value, "ndim", 0) == 0:
+            return {
+                name: _to_python_containers(item)
+                for name, item in zip(dtype_names, value.tolist())
+            }
+        return [_to_python_containers(row) for row in value]
+
+    # A pandas ``DataFrame`` row (iterating a pandas-formatted dataset) maps
+    # column names to one-element lists; keep it columnar so the caller's
+    # row/column logic sees the same shape as ``to_dict``.
+    if getattr(value, "columns", None) is not None:
+        to_dict = getattr(value, "to_dict", None)
+        if callable(to_dict):
+            try:
+                mapped = to_dict("list")
+            except TypeError:
+                mapped = None
+            if isinstance(mapped, Mapping):
+                return {key: _to_python_containers(item) for key, item in mapped.items()}
+
+    # ``ndarray`` and pandas ``Series`` expose ``tolist``; a 0-D scalar's
+    # ``tolist()`` returns a Python scalar. A Series of arrays keeps the arrays
+    # in its list, hence the recursion.
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        try:
+            listed = tolist()
+        except Exception:  # pragma: no cover - defensive
+            listed = None
+        if isinstance(listed, list):
+            return [_to_python_containers(item) for item in listed]
+        if listed is not None and not isinstance(listed, (tuple, Mapping)):
+            return listed
+
+    if isinstance(value, tuple):
+        return tuple(_to_python_containers(item) for item in value)
+    if isinstance(value, list):
+        return [_to_python_containers(item) for item in value]
+
+    # A ``pyarrow`` scalar (e.g. from a table that was not routed through
+    # ``_frame_columns``) converts itself with ``as_py``.
+    as_py = getattr(value, "as_py", None)
+    if callable(as_py):
+        try:
+            return _to_python_containers(as_py())
+        except Exception:  # pragma: no cover - defensive
+            return value
+    return value
+
+
+def _columnar_attention_mask_is_binary(column) -> bool:
+    """Return whether a columnar attention mask uses the 0/1 convention.
+
+    A floating-point all-zero row on its own is read as an additive mask that
+    attends everything (#5134). Inside a column whose other rows carry ``1``,
+    the column is plainly a 0/1 mask, so an all-zero row means "all padding".
+    The convention has to be decided from the whole column before the split;
+    deciding it per row made a padded row fully attended (#5368).
+    """
+
+    saw_one = False
+    for entry in column:
+        if entry is None:
             continue
         try:
-            column_length = len(mapping[name])
+            values = torch.as_tensor(entry)
+        except (TypeError, ValueError):
+            return False
+        if values.dtype == torch.bool or values.is_complex():
+            return False
+        if values.is_floating_point() and not bool(torch.isfinite(values).all()):
+            return False
+        if bool((values < 0).any()) or bool((values > 1).any()):
+            return False
+        saw_one = saw_one or bool((values == 1).any())
+    return saw_one
+
+
+def _columnar_mapping_examples(mapping: Mapping) -> List[Dict[str, Any]]:
+    """Split a columnar calibration mapping into one mapping per row.
+
+    Object-dtype NumPy columns and pandas ``Series`` columns are indexed through
+    ``_column_entries`` so each row receives one element, not the whole column.
+    ``tools``/``documents`` travel with the row so the chat template sees the
+    same schema a plain row would pass (#4858, #4936).
+    """
+
+    primary = next(name for name in _CALIBRATION_COLUMNS if mapping.get(name) is not None)
+
+    columns: Dict[str, Any] = {}
+    for name in (*_CALIBRATION_COLUMNS, *_TEMPLATE_INPUT_COLUMNS):
+        if name not in mapping or mapping[name] is None:
+            continue
+        entries = _column_entries(mapping[name])
+        columns[name] = mapping[name] if entries is None else entries
+
+    row_count = len(columns[primary])
+    for name, column in columns.items():
+        try:
+            column_length = len(column)
         except TypeError:
             continue
         if column_length != row_count:
@@ -236,16 +829,10 @@ def _columnar_mapping_examples(mapping: Mapping) -> List[Dict[str, Any]]:
                 f"expected {row_count} (same as `{primary}`)."
             )
 
-    examples: List[Dict[str, Any]] = []
-    for row_index in range(row_count):
-        examples.append(
-            {
-                name: (None if mapping[name] is None else mapping[name][row_index])
-                for name in _CALIBRATION_COLUMNS
-                if name in mapping
-            }
-        )
-    return examples
+    return [
+        {name: column[row_index] for name, column in columns.items()}
+        for row_index in range(row_count)
+    ]
 
 
 def _is_integer_scalar(value: Any) -> bool:
@@ -275,6 +862,230 @@ def _is_integer_sequence(value: Any) -> bool:
     return _is_integer_scalar(value)
 
 
+def _saved_graph_encode_ids(tokenizer, text, add_special_tokens):
+    try:
+        from gptqmodel_torch.tokenization.saved_graph_encode import calibration_encode_ids
+    except ImportError:
+        return None
+    return calibration_encode_ids(tokenizer, text, add_special_tokens)
+
+
+def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
+    encode_ids = getattr(tokenizer, "_encode_calibration_ids", None)
+    ids = encode_ids(text, add_special_tokens) if callable(encode_ids) else None
+    if ids is None:
+        ids = _saved_graph_encode_ids(tokenizer, text, add_special_tokens)
+    if ids is not None:
+        tokenizer._eventual_warn_about_too_long_sequence(ids, max_length=None, verbose=True)
+        input_ids = torch.tensor([ids], dtype=torch.long)
+        return {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
+    return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
+
+
+def _message_template(tokenizer):
+    """Resolve the tokenizer's chat formatter, or ``(None, None)``.
+
+    Prefers the model's native ``apply_template`` when calibration rows carry
+    ``messages``, but only when the tokenizer has an actual template to use.
+    Some HF tokenizers expose ``apply_chat_template()`` while leaving
+    ``chat_template=None``, which raises at runtime.
+    """
+
+    if tokenizer is None:
+        return None, None
+
+    apply_fn = getattr(tokenizer, "apply_template", None)
+    if callable(apply_fn):
+        return apply_fn, "apply_template"
+
+    apply_chat_fn = getattr(tokenizer, "apply_chat_template", None)
+    if callable(apply_chat_fn):
+        chat_template = getattr(tokenizer, "chat_template", None)
+        if chat_template is None:
+            get_chat_template = getattr(tokenizer, "get_chat_template", None)
+            if callable(get_chat_template):
+                try:
+                    chat_template = get_chat_template(None, None)
+                except Exception:
+                    chat_template = None
+        if chat_template is not None:
+            from gptqmodel_torch.tokenization import render_chat
+
+            template_class = getattr(sys.modules[__name__], "Template")
+            return partial(render_chat, tokenizer, compile_template=template_class), "apply_chat_template"
+
+    return None, None
+
+
+def _render_chat_row(apply_fn, template_name, messages_value, row=None):
+    """Render one ``messages`` row with a resolved chat template.
+
+    Arrow unifies the ``messages`` struct schema across rows and turns, so a
+    user turn carries ``tool_calls: None`` and every tool call's ``arguments``
+    mapping gains the other rows' argument names (#5082). The row's
+    ``tools``/``documents`` are passed through as well: dropping them rendered
+    the row as if no tools were declared, so the schema block the model sees at
+    inference never reached the Hessian (#4858).
+
+    Returns ``(out, rejected_exc, template_inputs)``. ``rejected_exc`` is the
+    exception a template raised for the row's ``tools``/``documents`` before
+    succeeding without them, so the caller can warn once. Mirrors
+    ``prepare_calibration_dataset``'s rendering so the auto batch estimator and
+    the tokenization path agree (#5568).
+    """
+
+    # Arrow's unified message structs insert the tool-call slot on
+    # non-assistant turns too. Keep an explicit null inside a plain tool
+    # argument map when the conversation carries no such padding.
+    strip_argument_nulls = isinstance(messages_value, (list, tuple)) and any(
+        isinstance(message, Mapping)
+        and message.get("role") != "assistant"
+        and "tool_calls" in message
+        and message["tool_calls"] is None
+        for message in messages_value
+    )
+    messages_value = _normalize_chat_messages(messages_value, strip_argument_nulls=strip_argument_nulls)
+    template_inputs = {}
+    if isinstance(row, Mapping):
+        for key in _TEMPLATE_INPUT_COLUMNS:
+            value = row.get(key)
+            if value is not None:
+                template_inputs[key] = _normalize_template_input_payload(value, key=key)
+    try:
+        if template_name == "apply_chat_template":
+            out = apply_fn(
+                messages_value, tokenize=False, add_generation_prompt=False, **template_inputs
+            )
+        else:
+            out = apply_fn(messages_value, tokenize=False, **template_inputs)
+    except TypeError:
+        out = apply_fn(messages_value)
+    except Exception as exc:
+        if not template_inputs:
+            raise
+        out = apply_fn(messages_value)
+        return out, exc, template_inputs
+    return out, None, template_inputs
+
+
+def _messages_char_count(row) -> int:
+    """Cheap size proxy for one ``messages`` row: characters of its text parts."""
+
+    messages = row.get("messages") if isinstance(row, Mapping) else row
+    if not isinstance(messages, (list, tuple)):
+        return 0
+
+    total = 0
+    for message in messages:
+        if not isinstance(message, Mapping):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, (list, tuple)):
+            for part in content:
+                if isinstance(part, str):
+                    total += len(part)
+                elif isinstance(part, Mapping):
+                    text = part.get("text")
+                    if isinstance(text, str):
+                        total += len(text)
+    return total
+
+
+def _chat_calibration_row_tokens(qmodel, row) -> int:
+    """Token length of one ``messages`` calibration row, or 0 when unmeasurable.
+
+    Renders the row through the same chat-template path
+    ``prepare_calibration_dataset`` uses and counts the tokens, so the
+    ``batch_size="auto"`` estimator sees chat rows instead of the 512 default
+    (#5568). Never raises: an unrenderable row keeps the default.
+    """
+
+    tokenizer = getattr(qmodel, "tokenizer", None)
+    if tokenizer is None or not isinstance(row, Mapping):
+        return 0
+
+    apply_fn, template_name = _message_template(tokenizer)
+    if apply_fn is None:
+        return 0
+
+    try:
+        out, _, _ = _render_chat_row(apply_fn, template_name, row.get("messages"), row)
+        if out is None:
+            return 0
+        if isinstance(out, str):
+            # The rendered template already carries its own special tokens;
+            # preparation tokenizes it with ``add_special_tokens=False``. Use
+            # the same setting so the estimate matches the prepared row.
+            return len(tokenizer(out, add_special_tokens=False)["input_ids"])
+        if hasattr(out, "get"):
+            ids = out.get("input_ids")
+            if ids is not None:
+                return len(ids)
+        if isinstance(out, (list, tuple)):
+            return len(out)
+    except Exception:
+        return 0
+    return 0
+
+
+def _calibration_attention_span(row_mask, *, strip_edges=False):
+    first = None
+    last = None
+    attended = 0
+    for index, keep in enumerate(row_mask):
+        if keep:
+            if first is None:
+                first = index
+            last = index
+            attended += 1
+    if first is None:
+        return 0, 0
+    if strip_edges or attended == last - first + 1:
+        return first, last + 1
+    return 0, len(row_mask)
+
+
+def calibration_masked_input_width(ids, mask):
+    """Measure token rows after removing the usual contiguous edge padding."""
+
+    try:
+        ids = torch.as_tensor(ids)
+        mask = torch.as_tensor(mask)
+        if ids.ndim == 1:
+            ids = ids.unsqueeze(0)
+        if mask.ndim == 1:
+            mask = mask.unsqueeze(0)
+        seq_len = ids.shape[-1] if mask.ndim > 2 else None
+        keep = normalize_seq_mask(mask, seq_len=seq_len)
+    except (TypeError, ValueError, RuntimeError, IndexError):
+        return None
+    if keep is None or ids.ndim != 2 or keep.shape != ids.shape:
+        return None
+    return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
+
+
+def calibration_position_budget(model_config: Any) -> tuple[int | None, str | None]:
+    """Find the first valid model context limit used by token-row preparation."""
+    def read_config(config):
+        for name in ("max_position_embeddings", "max_sequence_length", "max_seq_len", "n_positions", "seq_length"):
+            try:
+                limit = int(getattr(config, name, None))
+            except Exception:
+                continue
+            if limit > 0:
+                return limit, name
+        return None, None
+
+    limit, name = read_config(model_config)
+    if limit is None:
+        get_text_config = getattr(model_config, "get_text_config", None)
+        if callable(get_text_config):
+            return read_config(get_text_config())
+    return limit, name
+
+
 def prepare_calibration_dataset(
     qmodel,
     calibration_dataset: CalibrationInputType,
@@ -284,6 +1095,8 @@ def prepare_calibration_dataset(
     calibration_data_min_length: int = 10,
     calibration_concat_separator: Optional[str] = None,
     logger=None,
+    *,
+    calibration_shuffle_seed: Optional[int] = None,
 ):
     """Normalize, validate, and batch calibration samples for quantization.
 
@@ -295,11 +1108,18 @@ def prepare_calibration_dataset(
 
     tokenizer = getattr(qmodel, "tokenizer", None)
     support_batch_quantize = getattr(qmodel, "support_batch_quantize", True)
+    # Only a definition that opts into tensor kwargs changes the row handling
+    # below; every text model keeps the token-id path unchanged.
+    tensor_kwargs_inputs = calibration_input_kind(qmodel) == CALIBRATION_INPUT_TENSOR_KWARGS
 
     hf_dataset_types: tuple = _hf_dataset_types()
 
     if isinstance(calibration_dataset, str):
         raise ValueError("Quantize: calibration dataset must be iterable, not a single string.")
+
+    frame_columns = _frame_columns(calibration_dataset)
+    if frame_columns is not None:
+        calibration_dataset = frame_columns
 
     if isinstance(calibration_dataset, Mapping):
         if len(calibration_dataset) == 0:
@@ -314,13 +1134,16 @@ def prepare_calibration_dataset(
             )
         elif any(name in calibration_dataset for name in ("input_ids", "text", "messages")):
             raw_examples = [calibration_dataset]
+        elif tensor_kwargs_inputs and _is_tensor_kwargs_row(calibration_dataset):
+            # A bare mapping of named tensors is one tensor-kwargs example.
+            raw_examples = [calibration_dataset]
         else:
             raise ValueError(
                 "Quantize: calibration dataset mapping must provide `input_ids`, `text`, "
                 f"or `messages` columns, got keys={list(calibration_dataset.keys())}."
             )
     elif hf_dataset_types and isinstance(calibration_dataset, hf_dataset_types):
-        raw_examples = list(calibration_dataset)
+        raw_examples = _hf_dataset_rows(calibration_dataset)
     elif isinstance(calibration_dataset, list):
         raw_examples = calibration_dataset
     elif isinstance(calibration_dataset, Sequence) and not isinstance(calibration_dataset, (bytes, bytearray)):
@@ -337,9 +1160,26 @@ def prepare_calibration_dataset(
             "Expected `asc`, `desc`, `shuffle`, or None."
         )
 
+    if tensor_kwargs_inputs:
+        # Named-tensor rows already carry the model's batch dimension and have no
+        # token length, so the token-level normalization below does not apply.
+        return _prepare_tensor_kwargs_dataset(
+            raw_examples,
+            calibration_dataset_concat_size=calibration_dataset_concat_size,
+            batch_size=batch_size,
+            log=log,
+        )
+
+    # A numpy/pandas-formatted row keeps ``messages``/``tools`` in ``ndarray``/
+    # ``Series`` objects that a chat template cannot render as a conversation
+    # (#4936). Unwrap them once, for every input shape, before templating.
+    raw_examples = _pin_binary_attention_masks([_to_python_containers(example) for example in raw_examples])
+
     message_examples = 0
     message_template_name = None
+    dropped_template_inputs = False
     message_text_fallback_examples = 0
+    ignored_source_examples = 0
 
     def _require_tokenizer(reason: str) -> None:
         if tokenizer is None:
@@ -350,46 +1190,17 @@ def prepare_calibration_dataset(
     message_template_checked = False
 
     def _get_message_template():
-        # Prefer the model's native chat formatter when calibration rows carry
-        # `messages`, but only when the tokenizer has an actual template to use.
-        # Some HF tokenizers expose `apply_chat_template()` while leaving
-        # `chat_template=None`, which raises at runtime.
         nonlocal message_apply_fn, message_apply_name, message_template_checked
         if message_template_checked:
             return message_apply_fn, message_apply_name
 
         message_template_checked = True
-
-        if tokenizer is None:
-            return None, None
-
-        apply_fn = getattr(tokenizer, "apply_template", None)
-        if callable(apply_fn):
-            message_apply_fn = apply_fn
-            message_apply_name = "apply_template"
-            return message_apply_fn, message_apply_name
-
-        apply_chat_fn = getattr(tokenizer, "apply_chat_template", None)
-        if callable(apply_chat_fn):
-            chat_template = getattr(tokenizer, "chat_template", None)
-            if chat_template is None:
-                get_chat_template = getattr(tokenizer, "get_chat_template", None)
-                if callable(get_chat_template):
-                    try:
-                        chat_template = get_chat_template(None, None)
-                    except Exception:
-                        chat_template = None
-
-            if chat_template is not None:
-                message_apply_fn = apply_chat_fn
-                message_apply_name = "apply_chat_template"
-                return message_apply_fn, message_apply_name
-
-        return None, None
+        message_apply_fn, message_apply_name = _message_template(tokenizer)
+        return message_apply_fn, message_apply_name
 
     def _to_2d_long_tensor(value: Any, name: str, idx: int) -> torch.Tensor:
         try:
-            tensor = torch.as_tensor(value)
+            tensor = torch.as_tensor(_unwrap_object_array(value))
         except Exception as exc:  # pragma: no cover - defensive
             raise ValueError(f"Quantize: failed to convert `{name}` to tensor for calibration item {idx}.") from exc
 
@@ -418,7 +1229,7 @@ def prepare_calibration_dataset(
 
     def _normalize_attention_mask(mask_value: Any, ids_tensor: torch.Tensor, idx: int) -> torch.Tensor:
         try:
-            mask_tensor = torch.as_tensor(mask_value)
+            mask_tensor = torch.as_tensor(_unwrap_object_array(mask_value))
         except Exception as exc:  # pragma: no cover - defensive
             raise ValueError(
                 f"Quantize: failed to convert `attention_mask` to tensor for calibration item {idx}."
@@ -431,22 +1242,14 @@ def prepare_calibration_dataset(
         if mask_tensor.ndim == 1:
             mask_tensor = mask_tensor.unsqueeze(0)
 
-        # An additive/extended mask encodes "attend" as 0 (or a positive bias)
-        # and "masked" as a negative bias. When such a mask is all zeros there
-        # is no padding at all, but ``normalize_seq_mask`` reads 0 as "drop" for
-        # a 0/1 mask and would erase every token. Resolve it here first so only
-        # genuinely masked positions are dropped. A 2-D integer 0/1 mask keeps
-        # the usual meaning: an all-zero row is all padding.
-        if (
-            mask_tensor.dtype != torch.bool
-            and mask_tensor.numel() > 0
-            and torch.count_nonzero(mask_tensor).item() == 0
-            and (mask_tensor.is_floating_point() or mask_tensor.ndim >= 3)
-        ):
-            mask_tensor = torch.ones_like(mask_tensor)
-
+        # ``normalize_seq_mask`` owns the additive-versus-0/1 inference,
+        # including the all-zero unpadded extended mask (#5134), so the
+        # layer-replay and user-calibration paths share one rule. Only
+        # decoder replay accepts a rank-2 prefix-count mask, so leave the
+        # rank-2 user mask width intact for the shape check.
+        seq_len = ids_tensor.shape[-1] if mask_tensor.ndim > 2 else None
         try:
-            keep_mask = normalize_seq_mask(mask_tensor, seq_len=ids_tensor.shape[-1])
+            keep_mask = normalize_seq_mask(mask_tensor, seq_len=seq_len)
         except ValueError as exc:
             raise ValueError(
                 f"Quantize: failed to normalize `attention_mask` for calibration item {idx}: {exc}"
@@ -454,13 +1257,10 @@ def prepare_calibration_dataset(
 
         mask_tensor = keep_mask.to(dtype=torch.long)
         if mask_tensor.shape != ids_tensor.shape:
-            if mask_tensor.numel() == ids_tensor.numel():
-                mask_tensor = mask_tensor.reshape(ids_tensor.shape)
-            else:
-                raise ValueError(
-                    f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
-                    f"{tuple(ids_tensor.shape)} for calibration item {idx}."
-                )
+            raise ValueError(
+                f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
+                f"{tuple(ids_tensor.shape)} for calibration item {idx}."
+            )
         return mask_tensor
 
     def _pack_ids(ids_value: Any, mask_value: Any, idx: int) -> Dict[str, torch.Tensor]:
@@ -490,34 +1290,34 @@ def prepare_calibration_dataset(
         text_value: Any, idx: int, *, add_special_tokens: bool = True
     ) -> Dict[str, torch.Tensor]:
         _require_tokenizer("calibration data contains raw text")
-        tokenized = tokenizer(  # type: ignore[call-arg]
-            text_value,
-            add_special_tokens=add_special_tokens,
-            return_tensors="pt",
-        )
+        tokenized = tokenize_calibration_text(tokenizer, text_value, add_special_tokens=add_special_tokens)
         input_ids = tokenized["input_ids"]
         attention_mask = tokenized.get("attention_mask")
         return _pack_ids(input_ids, attention_mask, idx)
 
-    def _tokenize_messages_value(messages_value: Any, idx: int) -> Dict[str, torch.Tensor]:
-        nonlocal message_examples, message_template_name
+    def _tokenize_messages_value(
+        messages_value: Any, idx: int, row: Any = None
+    ) -> Dict[str, torch.Tensor]:
+        nonlocal message_examples, message_template_name, dropped_template_inputs
         _require_tokenizer("calibration data uses the `messages` feature")
         apply_fn, template_name = _get_message_template()
         if apply_fn is None:
             raise ValueError(
                 "tokenizer must expose `apply_template` or `apply_chat_template` to handle `messages` calibration data."
             )
-        try:
-            if template_name == "apply_chat_template":
-                templated = apply_fn(messages_value, tokenize=False, add_generation_prompt=False)
-            else:
-                templated = apply_fn(messages_value, tokenize=False)
-        except TypeError:
-            templated = apply_fn(messages_value)
+        templated, rejected_exc, template_inputs = _render_chat_row(
+            apply_fn, template_name, messages_value, row
+        )
+        if rejected_exc is not None and not dropped_template_inputs:
+            dropped_template_inputs = True
+            log.warn(
+                "Quantize: this tokenizer's chat template rejected the calibration row's "
+                f"{sorted(template_inputs)}; rendering without them: "
+                f"{type(rejected_exc).__name__}: {rejected_exc}"
+            )
 
         if templated is None:
             raise ValueError(f"tokenizer.apply_template returned None for calibration item {idx}.")
-
         message_examples += 1
         message_template_name = template_name
 
@@ -556,10 +1356,22 @@ def prepare_calibration_dataset(
         # builtin dict. Accept every mapping so the AutoGPTQ-style
         # `[tokenizer(text), ...]` calibration input reaches the input_ids path.
         if isinstance(example, Mapping):
-            if "messages" in example:
+            # Explicit token ids win over every source column. A row carrying
+            # `input_ids` next to `text` or `messages` is the normal output of
+            # `Dataset.map(tokenizer, truncation=True, ...)` and of
+            # `dataset[:]` / `list(dataset)`, so re-tokenizing from the source
+            # silently discarded the caller's truncation, special-token, and
+            # chat choices and fed documents far past the requested length
+            # (#4635 for `text`, #4670 for `messages`).
+            if example.get("input_ids") is not None:
+                if example.get("messages") is not None or example.get("text") is not None:
+                    ignored_source_examples += 1
+                processed_examples.append(_pack_ids(example["input_ids"], example.get("attention_mask"), idx))
+                continue
+            if example.get("messages") is not None:
                 apply_fn, _ = _get_message_template()
                 if apply_fn is None:
-                    if "text" in example:
+                    if example.get("text") is not None:
                         message_text_fallback_examples += 1
                         processed_examples.append(_tokenize_text_value(example["text"], idx))
                         continue
@@ -567,13 +1379,10 @@ def prepare_calibration_dataset(
                         "tokenizer must expose `apply_template` or `apply_chat_template`, or calibration data must "
                         "provide `text` when using `messages`."
                     )
-                processed_examples.append(_tokenize_messages_value(example["messages"], idx))
+                processed_examples.append(_tokenize_messages_value(example["messages"], idx, example))
                 continue
-            if "text" in example:
+            if example.get("text") is not None:
                 processed_examples.append(_tokenize_text_value(example["text"], idx))
-                continue
-            if "input_ids" in example:
-                processed_examples.append(_pack_ids(example["input_ids"], example.get("attention_mask"), idx))
                 continue
             raise ValueError(
                 f"Quantize: unsupported calibration example structure at index {idx}: keys={list(example.keys())}"
@@ -613,43 +1422,10 @@ def prepare_calibration_dataset(
     new_calibration_dataset = []
     too_short_calibration_data_count = 0
 
-    max_positions = None
-    max_positions_source = None
+    model_config = getattr(getattr(qmodel, "model", None), "config", None)
+    max_positions, max_positions_source = calibration_position_budget(model_config)
     trimmed_row_count = 0
     longest_trimmed_row = 0
-
-    def _maybe_resolve_length(value, source_name):
-        nonlocal max_positions, max_positions_source
-        try:
-            if value is None:
-                return False
-            limit = int(value)
-        except Exception:
-            return False
-        if limit <= 0:
-            return False
-        if max_positions is None or limit < max_positions:
-            max_positions = limit
-            max_positions_source = source_name
-        return True
-
-    model_config = getattr(getattr(qmodel, "model", None), "config", None)
-    if model_config is not None:
-        primary_names = ("max_position_embeddings",)
-        fallback_names = (
-            "max_sequence_length",
-            "max_seq_len",
-            "n_positions",
-            "seq_length",
-        )
-
-        for attr_name in primary_names:
-            if _maybe_resolve_length(getattr(model_config, attr_name, None), attr_name):
-                break
-        if max_positions is None:
-            for attr_name in fallback_names:
-                if _maybe_resolve_length(getattr(model_config, attr_name, None), attr_name):
-                    break
 
     padding_side = getattr(tokenizer, "padding_side", "right") if tokenizer is not None else "right"
     if padding_side not in ("left", "right"):
@@ -666,8 +1442,22 @@ def prepare_calibration_dataset(
             f"Unsupported tokenizer.truncation_side `{truncation_side}`. Expected `left` or `right`."
         )
 
+    # Concatenation packs real tokens into windows of exactly this width, so a
+    # window can only fit the model's position budget when the width does. The
+    # per-row position trim below is then unnecessary: it used to cut a long
+    # document to the budget *before* windowing, discarding everything past it
+    # even though every resulting window was far below the budget (#4892).
+    concat_mode = bool(calibration_dataset_concat_size)
+    if concat_mode and max_positions is not None and calibration_dataset_concat_size > max_positions:
+        raise ValueError(
+            f"Quantize: CalibrationConfig.concat_size={calibration_dataset_concat_size} exceeds "
+            f"{max_positions_source}={max_positions}, so a packed window could never fit the model's "
+            "position budget. Lower `CalibrationConfig.concat_size`."
+        )
+
     dropped_padded_row_count = 0
     too_short_row_count = 0
+    too_short_window_count = 0
 
     for example_index, example in enumerate(calibration_dataset):
         input_ids = _convert_tensor_to_list(example["input_ids"])
@@ -681,7 +1471,6 @@ def prepare_calibration_dataset(
                 f"rows but {len(attention_mask)} attention_mask rows."
             )
 
-        rows_changed = False
         prepared_rows = []
 
         for row_index, (row_ids, row_mask) in enumerate(zip(input_ids, attention_mask)):
@@ -691,7 +1480,6 @@ def prepare_calibration_dataset(
                 # through the minimum-length filter below so one blank line in
                 # the calibration data cannot abort the whole run.
                 too_short_row_count += 1
-                rows_changed = True
                 continue
             if len(row_ids) != len(row_mask):
                 raise ValueError(
@@ -700,20 +1488,17 @@ def prepare_calibration_dataset(
                 )
 
             row_len = len(row_ids)
-            if max_positions is not None and row_len > max_positions:
+            over_budget = not concat_mode and max_positions is not None and row_len > max_positions
+            # Edge padding does not spend the position budget. Keep interior
+            # positions in the caller's mask.
+            start, stop = _calibration_attention_span(row_mask, strip_edges=over_budget)
+            if start != 0 or stop != row_len:
+                row_ids = row_ids[start:stop]
+                row_mask = row_mask[start:stop]
+
+            if over_budget:
                 trimmed_row_count += 1
                 longest_trimmed_row = max(longest_trimmed_row, row_len)
-                rows_changed = True
-
-                # Padding is not part of the sample. Strip it before spending the
-                # position budget: slicing a left-padded row by width keeps the
-                # leading pads and drops real tokens, and a row whose padding
-                # alone fills the budget would come out as pure padding with an
-                # all-zero mask.
-                real_positions = [pos for pos, keep in enumerate(row_mask) if keep]
-                row_ids = [row_ids[pos] for pos in real_positions]
-                row_mask = [row_mask[pos] for pos in real_positions]
-
                 if truncation_side == "left":
                     row_ids = row_ids[-max_positions:]
                     row_mask = row_mask[-max_positions:]
@@ -726,65 +1511,42 @@ def prepare_calibration_dataset(
             # row needed trimming.
             if not any(row_mask):
                 dropped_padded_row_count += 1
-                rows_changed = True
                 continue
 
             # The minimum-length filter is per row and measures real tokens from
             # the attention mask, not the padded width. Otherwise a long first
             # row hides later rows that are mostly padding.
-            if sum(1 for keep in row_mask if keep) <= calibration_data_min_length:
+            #
+            # Concatenation skips it: packing exists to combine short samples
+            # into full windows, and filtering first discarded almost the whole
+            # corpus on a dataset of short utterances (#4892). The filter is
+            # applied to the packed windows instead.
+            if not concat_mode and sum(1 for keep in row_mask if keep) <= calibration_data_min_length:
                 too_short_row_count += 1
-                rows_changed = True
                 continue
 
             prepared_rows.append((row_ids, row_mask))
 
-        if rows_changed:
-            if not prepared_rows:
-                too_short_calibration_data_count += 1
-                continue
-
-            # Stripping or dropping rows can leave an item ragged. The batched
-            # path and the concatenation path consume rows one at a time, but
-            # the non-batched path stacks an item into a single tensor, so only
-            # that path needs the item made rectangular again.
-            widths = {len(row_ids) for row_ids, _ in prepared_rows}
-            if not support_batch_quantize and len(widths) > 1:
-                row_width = max(widths)
-                pad_token_id = getattr(tokenizer, "pad_token_id", 0) or 0
-                padded_rows = []
-                for row_ids, row_mask in prepared_rows:
-                    pad_len = row_width - len(row_ids)
-                    if pad_len <= 0:
-                        padded_rows.append((row_ids, row_mask))
-                    elif padding_side == "left":
-                        padded_rows.append(([pad_token_id] * pad_len + row_ids, [0] * pad_len + row_mask))
-                    else:
-                        padded_rows.append((row_ids + [pad_token_id] * pad_len, row_mask + [0] * pad_len))
-                prepared_rows = padded_rows
-
-            input_ids = [row_ids for row_ids, _ in prepared_rows]
-            attention_mask = [row_mask for _, row_mask in prepared_rows]
-
-        new_calibration_dataset.append(
-            {
-                "input_ids": input_ids,
-                "attention_mask": attention_mask,
-            }
+        if not prepared_rows:
+            too_short_calibration_data_count += 1
+            continue
+        new_calibration_dataset.extend(
+            {"input_ids": [row_ids], "attention_mask": [row_mask]}
+            for row_ids, row_mask in prepared_rows
         )
 
     if too_short_calibration_data_count > 0:
         log.warn(
             f"Quantize: {too_short_calibration_data_count} calibration items were removed because every row was "
             f"empty, all-padding, or <= {calibration_data_min_length} non-padding tokens. "
-            f"Use quantize(calibration_data_min_length={calibration_data_min_length}) to set a custom minimum length."
+            f"Use CalibrationConfig(min_length=...) to set a custom minimum length."
         )
 
     if too_short_row_count > 0:
         log.warn(
             f"Quantize: {too_short_row_count} calibration rows with <= {calibration_data_min_length} "
             "non-padding tokens were removed. "
-            f"Use quantize(calibration_data_min_length={calibration_data_min_length}) to set a custom minimum length."
+            f"Use CalibrationConfig(min_length=...) to set a custom minimum length."
         )
 
     if message_examples > 0 and message_template_name is not None:
@@ -792,6 +1554,12 @@ def prepare_calibration_dataset(
             "Calibration: tokenized %s `messages` examples via tokenizer.%s",
             message_examples,
             message_template_name,
+        )
+    if ignored_source_examples > 0:
+        log.info(
+            "Calibration: used the provided `input_ids` for %s examples that also carried `text`/`messages`; "
+            "the source column was not re-tokenized.",
+            ignored_source_examples,
         )
     if message_text_fallback_examples > 0:
         log.warn(
@@ -817,7 +1585,7 @@ def prepare_calibration_dataset(
         )
 
     if calibration_dataset_concat_size:
-        _require_tokenizer("`calibration_dataset_concat_size` is specified")
+        _require_tokenizer("`CalibrationConfig.concat_size` is specified")
         concatenated_data = []
         input_ids_buff = []
         attention_mask_buff = []
@@ -828,11 +1596,7 @@ def prepare_calibration_dataset(
             # The separator is inserted between already-tokenized documents, so
             # it must not contribute special tokens (a BOS here lands at every
             # document boundary).
-            new_line = tokenizer(  # type: ignore[call-arg]
-                separator,
-                add_special_tokens=False,
-                return_tensors="pt",
-            )
+            new_line = _tokenize_text_value(separator, -1, add_special_tokens=False)
             new_line_input_ids = _convert_tensor_to_list(new_line["input_ids"])[0]
             new_line_attention_mask = _convert_tensor_to_list(new_line["attention_mask"])[0]
         else:
@@ -840,14 +1604,41 @@ def prepare_calibration_dataset(
             new_line_attention_mask = []
         new_line_input_ids_len = len(new_line_input_ids)
 
+        pad_id = getattr(tokenizer, "pad_token_id", None)
+        if pad_id is None:
+            # A tokenizer without a pad token still needs a value for a short
+            # window's tail. EOS is the conventional safe fallback, then 0; the
+            # zero mask keeps these slots out of the Hessian.
+            pad_id = getattr(tokenizer, "eos_token_id", None)
+        if pad_id is None:
+            pad_id = 0
+
         def flush_buffer():
-            nonlocal input_ids_buff, attention_mask_buff, current_length
-            concatenated_data.append(
-                {
-                    "input_ids": [input_ids_buff],
-                    "attention_mask": [attention_mask_buff],
-                }
-            )
+            nonlocal input_ids_buff, attention_mask_buff, current_length, too_short_window_count
+            # Every emitted window is exactly `concat_size` tokens: a partial
+            # window is padded on the tokenizer's padding side with a zero
+            # attention mask. Early flushes used to emit short windows, while
+            # only the final tail was padded, so processors saw ragged rows.
+            # `min_length` is measured on the packed window here, not on the
+            # source rows: a full window carries `concat_size` real tokens, so
+            # only a near-empty partial window is dropped.
+            if sum(attention_mask_buff) <= calibration_data_min_length:
+                too_short_window_count += 1
+            else:
+                padding_length = calibration_dataset_concat_size - len(input_ids_buff)
+                if padding_length > 0:
+                    if padding_side == "left":
+                        input_ids_buff = ([pad_id] * padding_length) + input_ids_buff
+                        attention_mask_buff = ([0] * padding_length) + attention_mask_buff
+                    else:
+                        input_ids_buff.extend([pad_id] * padding_length)
+                        attention_mask_buff.extend([0] * padding_length)
+                concatenated_data.append(
+                    {
+                        "input_ids": [input_ids_buff],
+                        "attention_mask": [attention_mask_buff],
+                    }
+                )
             input_ids_buff = []
             attention_mask_buff = []
             current_length = 0
@@ -867,7 +1658,13 @@ def prepare_calibration_dataset(
             while position < row_length:
                 if input_ids_buff:
                     if new_line_input_ids_len:
-                        if current_length + new_line_input_ids_len > calibration_dataset_concat_size:
+                        # The separator belongs between two documents in the
+                        # same window, so it must leave room for at least one
+                        # token of the next document. Otherwise close the window
+                        # and start the next document in a fresh one; a
+                        # separator that exactly fills the window would be
+                        # attended trailing filler with no following document.
+                        if current_length + new_line_input_ids_len >= calibration_dataset_concat_size:
                             flush_buffer()
                             continue
                         input_ids_buff.extend(new_line_input_ids)
@@ -894,28 +1691,23 @@ def prepare_calibration_dataset(
                     flush_buffer()
 
         if input_ids_buff:
-            padding_length = calibration_dataset_concat_size - len(input_ids_buff)
-            if padding_length > 0:
-                pad_id = getattr(tokenizer, "pad_token_id", None)
-                if pad_id is None:
-                    # A tokenizer without a pad token still needs a value for
-                    # the final window's tail. EOS is the conventional safe
-                    # fallback, then 0; the zero mask keeps these slots out of
-                    # the Hessian.
-                    pad_id = getattr(tokenizer, "eos_token_id", None)
-                if pad_id is None:
-                    pad_id = 0
-                if padding_side == "left":
-                    input_ids_buff = ([pad_id] * padding_length) + input_ids_buff
-                    attention_mask_buff = ([0] * padding_length) + attention_mask_buff
-                else:
-                    input_ids_buff.extend([pad_id] * padding_length)
-                    attention_mask_buff.extend([0] * padding_length)
-            concatenated_data.append(
-                {
-                    "input_ids": [input_ids_buff],
-                    "attention_mask": [attention_mask_buff],
-                }
+            # The tail window never reached a full block; the shared flush drops
+            # it when it is too short and otherwise pads it like any other
+            # partial window.
+            flush_buffer()
+
+        if too_short_window_count > 0:
+            log.warn(
+                f"Quantize: {too_short_window_count} concatenated calibration windows with "
+                f"<= {calibration_data_min_length} non-padding tokens were removed. "
+                "`min_length` is applied to the packed windows when `concat_size` is set."
+            )
+
+        if not concatenated_data:
+            raise ValueError(
+                "Quantize: concatenation produced no calibration window with more than "
+                f"{calibration_data_min_length} non-padding tokens. "
+                "`CalibrationConfig.concat_size` must be larger than `min_length`."
             )
 
         new_calibration_dataset = concatenated_data
@@ -936,7 +1728,10 @@ def prepare_calibration_dataset(
     elif calibration_dataset_sort == "shuffle":
         log.info("Calibration: Sort by random shuffle")
         sorted_dataset = new_calibration_dataset[:]
-        random.shuffle(sorted_dataset)
+        if calibration_shuffle_seed is None:
+            random.shuffle(sorted_dataset)
+        else:
+            random.Random(calibration_shuffle_seed).shuffle(sorted_dataset)
     else:
         log.info("Calibration: Native order")
         sorted_dataset = new_calibration_dataset
@@ -1024,8 +1819,7 @@ def load_calibration_records(
     Resolution order mirrors ``tests/models/model_test.py`` so the TT path and the
     GPTQ path calibrate on the same records: an explicit ``source``, then
     ``$GPTQMODEL_CALIBRATION_PARQUET``, then the local ``nm-calibration`` parquet,
-    then the ``nm-calibration`` dataset repo. Parquet needs ``pyarrow``; the JSON
-    and JSONL forms do not.
+    then the ``nm-calibration`` dataset repo.
     """
 
     source = (
@@ -1033,6 +1827,15 @@ def load_calibration_records(
         or os.environ.get("GPTQMODEL_CALIBRATION_PARQUET")
         or "/monster/data/model/dataset/nm-calibration/llm.parquet"
     )
+
+    def collect_texts(records):
+        if isinstance(records, dict):
+            records = records.values()
+        texts = filter(None, map(_record_text, records))
+        result = list(islice(texts, rows) if rows > 0 else texts)
+        if not result:
+            raise ValueError(f"no calibration text found in {source}")
+        return result[:rows] if rows < 0 else result
 
     records: Any
     if os.path.isfile(source):
@@ -1046,21 +1849,16 @@ def load_calibration_records(
             import json
 
             with open(source) as handle:
-                records = [json.loads(line) for line in handle if line.strip()]
+                return collect_texts(json.loads(line) for line in handle if line.strip())
         elif source.endswith(".json"):
             import json
 
             with open(source) as handle:
                 records = json.load(handle)
         elif source.endswith(".parquet"):
-            try:
-                import pyarrow.parquet as pq
-            except ImportError as exc:  # pragma: no cover - depends on environment
-                raise ImportError(
-                    f"reading {source} needs pyarrow; install a numpy-compatible "
-                    "build or export the records as JSONL"
-                ) from exc
-            records = pq.read_table(source).to_pylist()
+            from datashoal import Parquet
+
+            records = Parquet.load(source).collect()
         else:
             raise ValueError(f"unsupported calibration file type: {source}")
     else:
@@ -1070,7 +1868,8 @@ def load_calibration_records(
                 "local file or a Hub dataset repo id instead"
             )
         # Treat it as a Hub dataset repo and fetch the JSON payload it ships.
-        from huggingface_hub import hf_hub_download, list_repo_files
+        from datashoal.hf_compat import hf_hub_download
+        from huggingface_hub import list_repo_files
 
         files = list(list_repo_files(source, repo_type="dataset"))
         preferred = [
@@ -1080,16 +1879,11 @@ def load_calibration_records(
         if not preferred:
             raise ValueError(f"{source} ships no JSON or parquet calibration file")
         local = hf_hub_download(
-            source, preferred[0], repo_type="dataset"
+            source, preferred[0], repo_type="dataset", local_files_only=False
         )
         return load_calibration_records(local, rows=rows)
 
-    if isinstance(records, dict):
-        records = list(records.values())
-    texts = [text for text in (_record_text(r) for r in records) if text]
-    if not texts:
-        raise ValueError(f"no calibration text found in {source}")
-    return texts[:rows] if rows else texts
+    return collect_texts(records)
 
 
 def iter_calibration_windows(

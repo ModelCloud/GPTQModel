@@ -16,9 +16,10 @@ import copy
 import hashlib
 import json
 import math
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+import pcre
 
 
 TASKS = {
@@ -35,8 +36,8 @@ def prepare_dated_view(checkpoint: Path, view: Path, baseline_result: Path) -> P
         raise ValueError("The dated view must be separate from the checkpoint.")
     baseline = json.loads(baseline_result.read_text())
     sample = baseline["tests"][0]["samples"][0]
-    match = re.search(r"Today Date: ([^\n]+)", sample["prompt"])
-    if match is None or not re.fullmatch(r"\d{1,2} [A-Z][a-z]{2} \d{4}", match.group(1)):
+    match = pcre.search(r"Today Date: ([^\n]+)", sample["prompt"])
+    if match is None or not pcre.fullmatch(r"\d{1,2} [A-Z][a-z]{2} \d{4}", match.group(1)):
         raise ValueError("The baseline prompt has no supported Llama date stamp.")
     date = match.group(1)
     template = (source / "chat_template.jinja").read_text()
@@ -193,8 +194,9 @@ def prepare_mlp_override_view(checkpoint: Path, view: Path,
 
 def verify_tokenizer(native: Path, checkpoint: Path, reference: Path) -> None:
     """Check the dense and two quantized lanes render identical input IDs."""
-    from tokenicer import Tokenicer
     from transformers import AutoTokenizer
+
+    from gptqmodel_torch.tokenization import Tokenicer
 
     paths = (native, checkpoint, reference)
     prompts = (
@@ -275,9 +277,8 @@ def evaluate_full_rows(checkpoint: Path, variant: str, task: str, output: Path,
                           "preflight": "matched_weights_tokenizer_and_engine"}), flush=True)
     elif batch_size is None:
         batch_size = 8
-    from datasets import load_dataset
-
     from gptqmodel import BACKEND
+    from gptqmodel.utils.dataset_loader import load_dataset
     from tests.eval import evaluate
 
     if variant == "w4a16":
@@ -311,7 +312,7 @@ def evaluate_full_rows(checkpoint: Path, variant: str, task: str, output: Path,
         output_path=str(output),
     )
     test = result["tests"][0]
-    expected_rows = len(load_dataset(dataset_path, dataset_name, split="test"))
+    expected_rows = len(load_dataset(dataset_path, dataset_name, local_only=False, split="test"))
     if len(test["samples"]) != expected_rows:
         raise AssertionError(f"{task} evaluated {len(test['samples'])}/{expected_rows} rows.")
     print(json.dumps({"variant": variant, "task": task, "rows": expected_rows,

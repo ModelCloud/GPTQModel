@@ -21,7 +21,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 import torch
 
 from ..looper.input_cache import InputCache
-from ..utils.looper_helpers import normalize_device_like
+from ..utils.inspect import bound_forward_argument
+from ..utils.looper_helpers import copy_capture_example, normalize_device_like
 from ..utils.model import get_module, move_to, nested_move_to
 from ..utils.torch import CPU
 
@@ -31,6 +32,26 @@ class LoopedLayerCaptureMixin:
 
     _looped_per_layer: Optional[Dict[int, Dict[str, List[Any]]]] = None
     _looped_input_caches: Optional[List[InputCache]] = None
+    looped_attention_masks_are_read_only = False
+    looped_capture_device: Optional[str] = None
+
+    def capture_looped_layer_invocation_inputs(
+        self,
+        module: torch.nn.Module,
+        args: tuple,
+        kwargs: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Return model-specific positional inputs to replay for one invocation.
+
+        The generic capture records ``hidden_states`` and keyword arguments. A
+        decoder that also passes tensors positionally (for example a residual
+        bank or per-loop messages) returns them here under the keyword names
+        its layer forward accepts. They are stored with the invocation and
+        handed back through ``prepare_layer_replay_kwargs``.
+        """
+
+        del module, args, kwargs
+        return {}
 
     def _materialize_looped_capture_model(self, layers, layer_names, device):
         """Materialize the complete recurrent model for one calibration pass.
@@ -56,6 +77,7 @@ class LoopedLayerCaptureMixin:
                 self.shell_direct_meta_materialize(
                     target_submodule=module,
                     device=device,
+                    module_path=module_name,
                 )
 
         for layer, layer_name in zip(layers, layer_names):
@@ -96,10 +118,30 @@ class LoopedLayerCaptureMixin:
             for layer in layers
         }
         handles = []
+        # Capture order is the cache order the replay stage uses. A definition
+        # may need it to key per-batch replay state that must not follow the
+        # (possibly interleaved) replay submission order.
+        self._looped_capture_batch_index = None
+        host_masks = {}
+
+        def capture_attention_mask(mask):
+            if mask is None:
+                return None
+            if mask.device.type == "cpu":
+                return mask.detach()
+            if mask.is_inference() and not self.looped_attention_masks_are_read_only:
+                return move_to(mask.detach(), device=CPU)
+
+            version = None if mask.is_inference() else mask._version
+            key = (id(mask), version)
+            if key not in host_masks:
+                # Keep the source alive until the batch ends so storage or
+                # interpreter identity cannot be recycled within the memo.
+                host_masks[key] = (mask, move_to(mask.detach(), device=CPU))
+            return host_masks[key][1]
 
         def make_hook(layer):
             def hook(module, args, kwargs):
-                del module
                 hidden_states = args[0] if args else kwargs.get("hidden_states")
                 if not torch.is_tensor(hidden_states):
                     raise TypeError(
@@ -111,13 +153,15 @@ class LoopedLayerCaptureMixin:
                     [move_to(hidden_states.detach(), device=CPU)]
                 )
 
-                attention_mask = kwargs.get("attention_mask")
-                bucket["attention_masks"].append(
-                    None
-                    if attention_mask is None
-                    else move_to(attention_mask.detach(), device=CPU)
+                # A looped family may pass its mask positionally; bind the
+                # layer's own signature instead of trusting kwargs alone.
+                attention_mask = bound_forward_argument(
+                    module, args, kwargs, "attention_mask"
                 )
-                position_ids = kwargs.get("position_ids")
+                bucket["attention_masks"].append(capture_attention_mask(attention_mask))
+                position_ids = bound_forward_argument(
+                    module, args, kwargs, "position_ids"
+                )
                 bucket["position_ids"].append(
                     None
                     if position_ids is None
@@ -128,8 +172,13 @@ class LoopedLayerCaptureMixin:
                 for key, value in kwargs.items():
                     if key in ("hidden_states", "attention_mask", "position_ids"):
                         continue
-                    if key in ("past_key_values", "past_key_value"):
+                    if key in ("cache", "past_key_values", "past_key_value"):
                         continue
+                    replay_kwargs[key] = nested_move_to(value, device=CPU)
+                extra_inputs = self.capture_looped_layer_invocation_inputs(
+                    module, args, kwargs
+                )
+                for key, value in extra_inputs.items():
                     replay_kwargs[key] = nested_move_to(value, device=CPU)
                 bucket["layer_input_kwargs"].append(replay_kwargs)
 
@@ -140,9 +189,14 @@ class LoopedLayerCaptureMixin:
                 layer.register_forward_pre_hook(make_hook(layer), with_kwargs=True)
             )
         try:
-            for example in calibration_data:
-                example = self.move_input_capture_example(example, device)
-                self.model(**example, use_cache=False)
+            for batch_index, example in enumerate(calibration_data):
+                example = self.move_input_capture_example(copy_capture_example(example), device)
+                self._looped_capture_batch_index = batch_index
+                try:
+                    self.model(**example, use_cache=False)
+                finally:
+                    self._looped_capture_batch_index = None
+                    host_masks.clear()
         finally:
             for handle in handles:
                 handle.remove()
@@ -166,7 +220,9 @@ class LoopedLayerCaptureMixin:
         if layer_names is None:
             layer_names = [None] * len(layers)
 
-        device = normalize_device_like(self.quantize_config.device) or torch.device("cpu")
+        device = normalize_device_like(self.looped_capture_device)
+        if device is None:
+            device = normalize_device_like(self.quantize_config.device) or torch.device("cpu")
         self._materialize_looped_capture_model(layers, layer_names, device)
         per_layer = self._capture_looped_layer_invocations(
             layers, layer_names, calibration_data, device
@@ -180,6 +236,10 @@ class LoopedLayerCaptureMixin:
 
         self._looped_per_layer = per_layer
         cache = InputCache([], [], [], [], src_inputs=[])
+        # Each processor captures its own calibration set. Keep this capture on
+        # its own cache: a later capture must not redirect this processor, and
+        # one processor's post-quant replay releases the lists it was served.
+        cache.looped_per_layer = per_layer
         # Seed the cache with the first layer's invocations so a caller that
         # reads it before `pre_quantize` still sees real inputs.
         first = next(iter(per_layer.values()))
@@ -198,19 +258,22 @@ class LoopedLayerCaptureMixin:
         self._looped_input_caches.append(cache)
         return cache
 
-    def pre_quantize(self, module: torch.nn.Module) -> torch.nn.Module:
-        """Point the shared cache at the invocations of the layer being quantized."""
+    def pre_quantize(
+        self,
+        module: torch.nn.Module,
+        module_path: Optional[str] = None,
+    ) -> torch.nn.Module:
+        """Point each capture's cache at its own invocations of the layer being quantized."""
 
-        per_layer = getattr(self, "_looped_per_layer", None)
-        bucket = per_layer.get(id(module)) if per_layer is not None else None
-        if bucket is not None:
-            for cache in getattr(self, "_looped_input_caches", ()) or ():
+        for cache in getattr(self, "_looped_input_caches", ()) or ():
+            bucket = cache.looped_per_layer.get(id(module))
+            if bucket is not None:
                 cache.layer_inputs = bucket["layer_inputs"]
                 cache.layer_input_kwargs = bucket["layer_input_kwargs"]
                 cache.position_ids = bucket["position_ids"]
                 cache.attention_masks = bucket["attention_masks"]
                 cache.src_inputs = []
-        return super().pre_quantize(module)
+        return super().pre_quantize(module, module_path=module_path)
 
     def after_quantize(self) -> None:
         """Release the looped calibration captures after the loop completes."""

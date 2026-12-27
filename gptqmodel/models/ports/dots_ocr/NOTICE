@@ -1,0 +1,24 @@
+NOTICES AND INFORMATION
+
+dots.ocr behavioral compatibility
+Upstream project: dots-studio/dots.ocr
+Upstream revision: c0111ce6bc07803dbc267932ffef0ae3a51dc951
+
+Upstream components whose published behavior this clean-room port follows:
+- configuration_dots
+- modeling_dots_ocr
+- modeling_dots_vision
+- checkpoint index
+- processor
+- tokenizer metadata
+
+Publisher attribution: Xingyin Information Technology (Shanghai) Co., Ltd.
+The upstream distribution carries MIT metadata plus a publisher agreement dated
+2025-08-08 and its NOTICE. No publisher code or model/tokenizer assets are
+shipped in this repository; model weights, tokenizer files and chat-template
+assets remain the user's responsibility to obtain under their own terms.
+
+Reference framework: Transformers 4.51.0, specifically Qwen2, Qwen2VL image
+processing and Qwen2.5 VL processor behavior (Apache-2.0). This port targets
+the GPT-QModel Transformers 5.26 ABI and was implemented from the public
+behavioral specification, not from publisher source code.

@@ -13,7 +13,7 @@ import torch
 from gptqmodel import FusableConfig, LlamaFusableConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.fusable import require_fusable_config
-from tests.module_tree.test_llama_fusion import _wrapper
+from tests.module_tree.test_fusable_config import _wrapper
 
 
 def _policy(config, layer=0, family="qkv", overrides=None):

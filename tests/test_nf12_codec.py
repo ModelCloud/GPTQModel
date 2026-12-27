@@ -83,6 +83,18 @@ def test_forced_exponent_base_roundtrips():
         assert torch.equal(decoded.view(torch.int16), weight.view(torch.int16))
 
 
+def test_automatic_base_matches_the_standalone_helper():
+    weight = _adversarial_bits(32, 128, seed=5)
+    packed, escapes, chosen = nf12_codec.encode(weight)
+
+    # Selection still matches the public helper, and the shared preparation
+    # packs the same bytes as the explicit-base path.
+    assert chosen == nf12_codec.choose_exp_base(weight)
+    explicit = nf12_codec.encode(weight, exp_base=chosen)
+    assert torch.equal(packed, explicit[0])
+    assert torch.equal(escapes, explicit[1])
+
+
 def test_bf16t_twin_roundtrips():
     weight = torch.randn(32, 128, dtype=torch.bfloat16)
     twin = nf12_codec.pack_bf16t(weight)
@@ -158,10 +170,9 @@ def test_module_saves_nf12_packed_and_retains_no_dense_cache():
 
 def test_accelerate_buffer_replacement_refreshes_cached_exponent_base():
     """A pre-load repr must not pin the placeholder exponent for inference."""
-    from accelerate.utils.modeling import set_module_tensor_to_device
-
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.quantization.nf12 import quantize_nf12_weight
+    from gptqmodel.weight_loader import set_module_tensor_to_device
 
     module = NF12Linear(bits=12, in_features=64, out_features=16)
     assert "exp_base=0" in repr(module)
@@ -239,6 +250,17 @@ def test_forward_on_meta_returns_metadata_output():
     assert "weight" not in linear.state_dict()
 
 
+def test_forward_on_meta_rejects_wrong_input_width():
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+
+    with torch.device("meta"):
+        linear = NF12Linear(bits=12, in_features=64, out_features=16, bias=False)
+    x = torch.zeros((2, 3, 63), dtype=torch.bfloat16, device="meta")
+
+    with pytest.raises(RuntimeError, match="expected input width"):
+        linear(x)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 def test_pack_and_reload_preserve_source_bias_precision(dtype):
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
@@ -272,7 +294,7 @@ def test_loader_resizes_data_dependent_escape_buffer(tmp_path):
 
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.utils.backend import BACKEND
-    from gptqmodel.utils.model import _prepare_variable_quant_buffers
+    from gptqmodel.utils.model import _checkpoint_tensor_headers, _prepare_variable_quant_buffers
 
     module = NF12Linear(
         bits=12,
@@ -295,7 +317,7 @@ def test_loader_resizes_data_dependent_escape_buffer(tmp_path):
     )
     model = torch.nn.Module()
     model.add_module("blk", module)
-    _prepare_variable_quant_buffers(model, str(checkpoint))
+    _prepare_variable_quant_buffers(model, _checkpoint_tensor_headers(str(checkpoint)))
     assert module.nf12_escapes.shape == (3, 8)
 
 
@@ -554,6 +576,28 @@ def test_linear_fallback_preserves_bf16_range_for_lossless_activation_under_auto
     assert "weight" not in linear.state_dict()
 
 
+@pytest.mark.parametrize("activation_dtype", [torch.bfloat16, torch.float32])
+def test_nf12_cpu_recomputes_nonfinite_reduction_before_final_rounding(activation_dtype):
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    weight = torch.zeros(16, 64, dtype=torch.bfloat16)
+    weight[:, 0] = torch.finfo(weight.dtype).max
+    weight[:, 1] = -torch.finfo(weight.dtype).max
+    # The tail is separated from the extreme terms by 34 binary digits,
+    # so even a reassociated FP64 reduction retains it exactly.
+    weight[:, 2] = 2.0 ** 95
+    module = NF12Linear(bits=12, in_features=64, out_features=16, bias=False).eval()
+    module.load_quant_result(quantize_nf12_weight(weight))
+    x = torch.ones(2, 64, dtype=activation_dtype)
+    x[0, :2] = 2.0
+    x[1, :2] = 0.0
+    expected = (x.double()[:, :2] @ weight.double()[:, :2].T) + x.double()[:, 2:3] * weight[0, 2].double()
+    with torch.inference_mode():
+        actual = module(x)
+        assert torch.equal(module.dequantize_weight(dtype=torch.float32), weight.float())
+    torch.testing.assert_close(actual, expected.to(x.dtype), rtol=0, atol=0)
+
 @pytest.mark.parametrize("device", _GPU_OR_CPU)
 def test_linear_fallback_keeps_float64_activation_precision(device, monkeypatch):
     """A float64 activation must not have its product rounded down to float32.
@@ -626,7 +670,7 @@ def test_linear_fallback_keeps_float64_multiply_wide_for_mixed_bias(device, monk
 
 
 def test_forward_on_meta_applies_the_adapter_exactly_once():
-    """`empty_linear_output` applies the adapter itself; do not apply it again.
+    """The metadata and zero-row branches each apply the adapter once.
 
     The meta and zero-row branches are separate; the zero-row case runs on a
     real device so it cannot be satisfied by the meta branch alone.
@@ -639,15 +683,22 @@ def test_forward_on_meta_applies_the_adapter_exactly_once():
 
     class CountingAdapter:
         def apply(self, x, out):
-            calls.append((out.shape, out.device.type))
+            calls.append(
+                (tuple(x.shape), tuple(out.shape), out.dtype, out.device.type)
+            )
             return out
 
     with torch.device("meta"):
         meta_linear = NF12Linear(bits=12, in_features=64, out_features=16, bias=False)
     meta_linear.adapter = CountingAdapter()
 
-    meta_linear(torch.zeros((2, 3, 64), dtype=torch.bfloat16, device="meta"))
-    assert len(calls) == 1, calls
+    meta_out = meta_linear(
+        torch.zeros((2, 3, 64), dtype=torch.bfloat16, device="meta")
+    )
+    assert meta_out.shape == (2, 3, 16)
+    assert meta_out.device.type == "meta"
+    assert meta_out.dtype == torch.bfloat16
+    assert calls == [((6, 64), (6, 16), torch.bfloat16, "meta")], calls
 
     calls.clear()
     linear = NF12Linear(bits=12, in_features=64, out_features=16, bias=False)
@@ -656,7 +707,56 @@ def test_forward_on_meta_applies_the_adapter_exactly_once():
 
     out = linear(torch.zeros((0, 64), dtype=torch.bfloat16))
     assert out.shape == (0, 16)
-    assert len(calls) == 1, calls
+    assert calls == [((0, 64), (0, 16), torch.bfloat16, "cpu")], calls
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["unbound", "bound"])
+def test_forward_on_meta_with_lora_preserves_adapter_state(bound):
+    from gptqmodel.adapter.adapter import Lora
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    dtype = torch.bfloat16
+    lora_a = torch.ones((64, 1), dtype=dtype) if bound else None
+    lora_b = torch.ones((1, 16), dtype=dtype) if bound else None
+    linear = NF12Linear(
+        bits=12, in_features=64, out_features=16,
+        adapter=Lora(rank=1, lora_A=lora_a, lora_B=lora_b),
+    )
+    if bound:
+        linear.load_quant_result(quantize_nf12_weight(torch.zeros((16, 64), dtype=dtype)))
+    projections = (linear.adapter.lora_A, linear.adapter.lora_B)
+
+    out = linear(torch.empty((2, 3, 64), device="meta", dtype=dtype))
+
+    assert out.shape == (2, 3, 16)
+    assert out.is_meta
+    assert out.dtype == dtype
+    assert linear.adapter.lora_A is projections[0]
+    assert linear.adapter.lora_B is projections[1]
+    assert linear.adapter._forward_dtype is None
+    if bound:
+        x = torch.ones((2, 3, 64), dtype=dtype)
+        torch.testing.assert_close(linear(x), torch.full((2, 3, 16), 64, dtype=dtype))
+
+
+@pytest.mark.parametrize(("in_features", "out_features"), [(0, 16), (64, 0)])
+def test_forward_on_meta_with_lora_accepts_zero_width(in_features, out_features):
+    from gptqmodel.adapter.adapter import Lora
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+
+    with torch.device("meta"):
+        linear = NF12Linear(
+            bits=12, in_features=in_features, out_features=out_features,
+            adapter=Lora(rank=1),
+        )
+        x = torch.empty((2, 3, in_features), dtype=torch.bfloat16)
+
+    out = linear(x)
+
+    assert out.shape == (2, 3, out_features)
+    assert out.is_meta
+    assert out.dtype == x.dtype
 
 
 def test_forward_on_meta_with_online_rotation_returns_metadata_output():
@@ -1000,3 +1100,60 @@ def test_nf12_module_preserves_leading_dimensions_on_hip():
         x = (torch.randn(shape, device="cuda") * 0.05).to(torch.bfloat16)
         got = layer(x)
         assert tuple(got.shape) == (*shape[:-1], n), shape
+
+
+def test_compiled_decode_matches_eager_with_escapes():
+    """A traced decode must reproduce escaped groups bit for bit.
+
+    The compiled path selects escaped groups with a static-shape gather instead
+    of ``bool(mask.any())`` / ``int(index.max())`` host reads. This pins the
+    exact values on a checkpoint that actually has escape rows.
+    """
+
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    torch.manual_seed(0)
+    weight = (torch.randn(64, 128) * torch.logspace(-4, 4, 128)).to(torch.bfloat16)
+    result = quantize_nf12_weight(weight)
+    assert result.escapes.shape[0] > 0
+
+    eager = nf12_codec.decode(
+        result.packed, result.escapes, result.exp_base, weight.shape[0], weight.shape[1]
+    )
+    assert torch.equal(eager, weight)
+
+    torch._dynamo.reset()
+    compiled = torch.compile(
+        lambda packed, escapes: nf12_codec.decode(
+            packed, escapes, result.exp_base, weight.shape[0], weight.shape[1]
+        ),
+        fullgraph=True,
+        backend="inductor",
+    )
+    got = compiled(result.packed, result.escapes)
+    assert torch.equal(got, eager)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_nf12_load_state_dict_resizes_only_the_variable_escape_table(assign):
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    weight = torch.ones((16, 64), dtype=torch.bfloat16)
+    empty = NF12Linear(bits=12, in_features=64, out_features=16)
+    empty.load_quant_result(quantize_nf12_weight(weight, exp_base=60))
+    assert empty.nf12_escapes.shape == (0, 8)
+
+    escaped_weight = weight.clone()
+    escaped_weight[0, :8] = 2.0**-60
+    escaped_weight[1, :8] = 2.0**60
+    escaped = NF12Linear(bits=12, in_features=64, out_features=16)
+    escaped.load_quant_result(quantize_nf12_weight(escaped_weight, exp_base=54))
+    assert escaped.nf12_escapes.shape[0] > 0
+
+    target = NF12Linear(bits=12, in_features=64, out_features=16)
+    for original, expected in [(empty, weight), (escaped, escaped_weight), (empty, weight)]:
+        target.load_state_dict(original.state_dict(), assign=assign)
+        target.post_init()
+        assert target.nf12_escapes.shape == original.nf12_escapes.shape
+        torch.testing.assert_close(target.dequantize_weight(), expected, rtol=0, atol=0)

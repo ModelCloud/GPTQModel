@@ -137,12 +137,12 @@ def test_awq_zero_point_convention_is_load_bearing(dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_awq_rejects_grouped_zeros(dtype):
-    """Only group_size=-1 is supported; anything else must raise, not mis-scale."""
+def test_awq_rejects_mismatched_group_metadata(dtype):
+    """A grouped group_size needs the matching number of scale/zero rows."""
     assert prewarm_allspark_extension(), "AllSpark CUDA extension failed to build"
     n, k = 256, 256
     _, _, scales, qweight, qzeros = _case(n, k, dtype, seed=5)
-    with pytest.raises(ValueError, match="group_size=-1"):
+    with pytest.raises(ValueError, match="group_size=128"):
         allspark_repack_awq(qweight, qzeros, scales, n, k, 128)
 
 
@@ -242,8 +242,11 @@ def test_awq_module_pack_boundaries_and_dtype_moves(dtype):
     scales = torch.ones(n, 1, device="cuda", dtype=dtype)
     zeros = torch.full((n, 1), 128, device="cuda", dtype=torch.int32)
     mod.pack(dense, scales, zeros)
-    # Reproduce the format's input-dtype add/divide before ties-to-even rounding.
-    codes = (weight.t() + 128).round().clamp(0, 255).to(torch.int32)
+    # Reproduce the packer's operand order and precision: the affine offset is
+    # formed and applied in FP32 (the checkpoint-stored scale is the grid), so
+    # an exact-half weight rounds on that grid rather than in the input dtype
+    # (#5605). Widen before the add; the input-dtype add would round twice.
+    codes = (weight.t().float() + 128.0).round().clamp(0, 255).to(torch.int32)
     shifts = torch.arange(4, device="cuda", dtype=torch.int64) * 8
     expected = (codes.long().reshape(k, n // 4, 4) << shifts).sum(-1).to(torch.int32)
     torch.testing.assert_close(mod.qweight, expected, rtol=0, atol=0)
@@ -360,12 +363,14 @@ def test_awq_module_export_keeps_checkpoint_layout(dtype):
         bits=8, group_size=-1, sym=False, desc_act=False,
         in_features=k, out_features=n, bias=True, dtype=dtype, register_buffers=True,
     ).cuda().to(dtype)
-    module.qweight = torch.nn.Parameter(qw, requires_grad=False)
-    module.qzeros = torch.nn.Parameter(qz, requires_grad=False)
-    module.scales = torch.nn.Parameter(scales, requires_grad=False)
-    module.bias = torch.nn.Parameter(
-        torch.randn(n, dtype=dtype, device="cuda") * 0.01, requires_grad=False
-    )
+    # A real checkpoint load installs these as buffers (``register_buffers=True``),
+    # not Parameters. Assigning Parameters here lets ``_kernel_bias`` cache the
+    # bias Parameter itself as ``_bias_value``, which adds a second parameter and
+    # an extra ``state_dict`` key that no loaded checkpoint has.
+    module.qweight = qw
+    module.qzeros = qz
+    module.scales = scales
+    module.bias = torch.randn(n, dtype=dtype, device="cuda") * 0.01
 
     pristine = {name: tuple(t.shape) for name, t in module.state_dict().items()}
     assert set(pristine) == {"qweight", "qzeros", "scales", "bias", "qzeros_format"}
@@ -391,3 +396,26 @@ def test_awq_module_export_keeps_checkpoint_layout(dtype):
     fresh.load_state_dict(checkpoint, strict=True)
     fresh.post_init()
     torch.testing.assert_close(fresh(x), baseline, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("bias_dtype", [None, torch.float16, torch.float32])
+def test_awq_wide_coefficients_preserve_zero_point_and_bias(bias_dtype):
+    from gptqmodel.utils.allspark import ALLSPARK_M_CUBLAS_THRESHOLD
+
+    assert prewarm_allspark_extension()
+    k, n = (512, 512) if bias_dtype is not None else (80, 272)
+    zeros = (torch.arange(n, device="cuda", dtype=torch.int32) % 200 + 10).view(1, n)
+    delta = torch.arange(k, device="cuda", dtype=torch.int32).view(k, 1) % 7 - 3
+    codes = zeros + delta
+    scales = torch.full((1, n), 32768.0, dtype=torch.float16, device="cuda")
+    bias = (torch.full((n,), -32768.0, dtype=bias_dtype, device="cuda")
+            if bias_dtype is not None else None)
+    qweight, qzeros = pack_awq(codes, zeros, 8)
+    packed, pscales, pzeros = allspark_repack_awq(qweight, qzeros, scales, n, k, -1)
+    x = torch.zeros((ALLSPARK_M_CUBLAS_THRESHOLD + 1, k), dtype=torch.float16, device="cuda")
+    x[:, 13] = 0.5  # delta = 3; the exact unrounded dot is 49152.
+    expected = x.double() @ ((codes - zeros).double() * scales.double())
+    if bias is not None:
+        expected += bias.double()
+    out = allspark_gemm(x, packed, pscales, n, b_qzeros=pzeros, bias=bias)
+    torch.testing.assert_close(out, expected.to(x.dtype), rtol=0, atol=0)

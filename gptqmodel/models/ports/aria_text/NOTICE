@@ -1,0 +1,4 @@
+The decoder architecture is described in the Aria paper and released model card:
+https://arxiv.org/abs/2410.05993
+https://huggingface.co/rhymes-ai/Aria
+GPT-QModel independently implements the decoder using its local components.

@@ -5,11 +5,11 @@ import copy
 import csv
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
 
+from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
     PROCESS_LOG_MODULE,
@@ -23,11 +23,6 @@ from gptqmodel.models.writer import (
     _save_model_configs_without_weights,
 )
 from gptqmodel.quantization.config import FORMAT, METHOD, EXL3Config
-from gptqmodel.utils.exl3_error_ledger import (
-    LEDGER_FILENAME,
-    LEDGER_MANIFEST_FILENAME,
-    build_projection_record,
-)
 
 
 class _DummyKernel:
@@ -70,7 +65,7 @@ class _DummyQuantizeConfig:
     def to_dict(self):
         return {"meta": dict(self._meta)}
 
-    def save_pretrained(self, _):  # pragma: no cover - not exercised in this test
+    def save(self, _):  # pragma: no cover - not exercised in this test
         return None
 
     def extract_adapter_rank_patterns(self):  # pragma: no cover - not exercised here
@@ -96,16 +91,14 @@ class _DummyGenerationConfig(_DummyConfig):
     pass
 
 
-class _DummyModel:
+class _DummyModel(torch.nn.Module):
     def __init__(self, tracker):
+        super().__init__()
         self.config = _DummyConfig()
         self.generation_config = _DummyGenerationConfig()
         self._tracker = tracker
 
-    def named_modules(self):
-        return iter(())
-
-    def save_pretrained(self, *_args, **_kwargs):
+    def save(self, *_args, **_kwargs):
         self._tracker["config_snapshot"] = dict(self.config.__dict__)
         self._tracker["generation_snapshot"] = dict(self.generation_config.__dict__)
         raise RuntimeError("stop after checks")
@@ -126,7 +119,7 @@ def _build_dummy_model_writer():
     instance.trust_remote_code = False
     instance.tokenizer = None
     instance.processor = None
-    instance.turtle_model = SimpleNamespace()
+    instance.checkpoint_source = None
     instance.lm_head = "lm_head"
     return instance
 
@@ -138,8 +131,8 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
 
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
 
-    def stop_after_checks(model, _save_dir, _source_model_dir, **_kwargs):
-        tracker["config_snapshot"] = dict(model.config.__dict__)
+    def stop_after_checks(model, _save_dir, _source_model_dir, *, export_config, **_kwargs):
+        tracker["config_snapshot"] = dict(export_config.__dict__)
         tracker["generation_snapshot"] = dict(model.generation_config.__dict__)
         raise RuntimeError("stop after checks")
 
@@ -149,7 +142,7 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     config_snapshot = tracker["config_snapshot"]
     generation_snapshot = tracker["generation_snapshot"]
@@ -161,48 +154,30 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
 
     assert writer.model.config.attn_implementation == "flash_attention_2"
     assert writer.model.config._attn_implementation == "flash_attention_2"
+    assert writer.model.generation_config.attn_implementation == "flash_attention_2"
+    assert writer.model.generation_config._attn_implementation == "flash_attention_2"
 
 
-def test_save_quantized_persists_exl3_ledger_and_unambiguous_csv(tmp_path, monkeypatch):
+def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypatch):
     tracker = {}
     writer = _build_dummy_model_writer()
+    writer.load_quantized_model = True
     writer.model = _DummyModel(tracker)
-    ledger_record = build_projection_record(
-        module_full_name="model.layers.0.mlp.experts.0.gate_proj",
-        layer_index=0,
-        bits=2,
-        codebook="mcg",
-        sample_count=1024,
-        duration_seconds=1.0,
-        encoded_bytes=128,
-        device_names=["cuda:0"],
-        quantizer_metrics={
-            "reported_metric_kind": "hessian_weighted_relative_error",
-            "reconstruction": {
-                "error_sum_sq": 1.0,
-                "reference_sum_sq": 10.0,
-                "element_count": 256,
-                "max_abs_error": 0.5,
-            },
-        },
-        provenance={"family_join": {"source_revision": "abc"}},
+    live_generation_config = GenerationConfig(
+        do_sample=True,
+        temperature=0.6,
+        top_p=0.9,
+        repetition_penalty=1.1,
+        eos_token_id=[151645, 151643],
     )
-    writer.quant_log = [
-        {
-            PROCESS_LOG_LAYER: 0,
-            PROCESS_LOG_MODULE: "gate_proj",
-            QUANT_LOG_LOSS: "0.1000000000",
-            QUANT_LOG_LOSS_KIND: "hessian_weighted_relative_error",
-            QUANT_LOG_NSAMPLES: "1024",
-            QUANT_LOG_DAMP: "0.02500",
-            PROCESS_LOG_TIME: "1.000",
-            "exl3_error_ledger_record": ledger_record,
-        }
-    ]
+    writer.model.generation_config = live_generation_config
+    shell = _DummyModel(tracker)
+    shell.generation_config = GenerationConfig()
+    writer.get_model_with_quantize = lambda **_kwargs: shell
+
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
 
     def stop_after_checks(model, _save_dir, _source_model_dir, **_kwargs):
-        tracker["config_snapshot"] = dict(model.config.__dict__)
         tracker["generation_snapshot"] = dict(model.generation_config.__dict__)
         raise RuntimeError("stop after checks")
 
@@ -212,15 +187,54 @@ def test_save_quantized_persists_exl3_ledger_and_unambiguous_csv(tmp_path, monke
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
-    manifest = json.loads((tmp_path / LEDGER_MANIFEST_FILENAME).read_text())
-    assert manifest["projection_records"] == 1
-    assert manifest["complete_family_records"] == 0
-    assert (tmp_path / LEDGER_FILENAME).is_file()
-    with (tmp_path / "quant_log.csv").open(newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    assert rows == [
+    saved = tracker["generation_snapshot"]
+    assert saved["do_sample"] is True
+    assert saved["temperature"] == 0.6
+    assert saved["top_p"] == 0.9
+    assert saved["repetition_penalty"] == 1.1
+    assert saved["eos_token_id"] == [151645, 151643]
+    assert writer.model.generation_config is live_generation_config
+
+
+def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monkeypatch):
+    tracker = {}
+    writer = _build_dummy_model_writer()
+    writer.model = _DummyModel(tracker)
+    writer.quant_log = [
+        {
+            PROCESS_LOG_LAYER: 0,
+            PROCESS_LOG_MODULE: "gate_proj",
+            QUANT_LOG_LOSS: "0.1000000000",
+            QUANT_LOG_LOSS_KIND: "hessian_weighted_relative_error",
+            QUANT_LOG_NSAMPLES: "1024",
+            QUANT_LOG_DAMP: "0.02500",
+            PROCESS_LOG_TIME: "1.000",
+            "exl3_module": "model.layers.0.mlp.experts.0.gate_proj",
+        }
+    ]
+    monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
+
+    staged = {}
+
+    def stop_after_checks(model, stage_dir, _source_model_dir, **_kwargs):
+        staged["names"] = sorted(path.name for path in Path(stage_dir).iterdir())
+        with (Path(stage_dir) / "quant_log.csv").open(newline="") as handle:
+            staged["rows"] = list(csv.DictReader(handle))
+        raise RuntimeError("stop after checks")
+
+    monkeypatch.setattr(
+        "gptqmodel.models.writer._save_model_configs_without_weights",
+        stop_after_checks,
+    )
+
+    with pytest.raises(RuntimeError, match="stop after checks"):
+        writer._save_quantized(save_dir=str(tmp_path))
+
+    # The removed EXL3 error ledger and its manifest are no longer written.
+    assert staged["names"] == ["quant_log.csv"]
+    assert staged["rows"] == [
         {
             PROCESS_LOG_LAYER: "0",
             PROCESS_LOG_MODULE: "gate_proj",
@@ -260,7 +274,7 @@ def test_exl3_config_payload_can_omit_external_tensor_storage():
 
 def test_config_only_save_preserves_existing_weight_shards(tmp_path):
     class Config:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             payload = {
                 "architectures": self.architectures,
                 "dtype": self.dtype,
@@ -268,7 +282,7 @@ def test_config_only_save_preserves_existing_weight_shards(tmp_path):
             (Path(save_dir) / "config.json").write_text(json.dumps(payload))
 
     class GenerationConfig:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             (Path(save_dir) / "generation_config.json").write_text(
                 json.dumps({"do_sample": False})
             )
@@ -282,7 +296,7 @@ def test_config_only_save_preserves_existing_weight_shards(tmp_path):
         def can_generate():
             return True
 
-        def save_pretrained(self, *_args, **_kwargs):
+        def save(self, *_args, **_kwargs):
             raise AssertionError("config-only save must not call model.save_pretrained")
 
     shard = tmp_path / "model-00011-of-00013.safetensors"

@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=84.2.1,<85"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gptqmodel-torch"
+dynamic = ["version"]
+description = "Standalone PyTorch quantization and inference for supported GPT-QModel checkpoints"
+requires-python = ">=3.11"
+license = "Apache-2.0 AND MIT AND LicenseRef-Apple-FastVLM"
+license-files = [
+    "LICENSE",
+    "third_party/fastvlm/*",
+    "third_party/llada2/NOTICE",
+    "third_party/openvla/*",
+    "third_party/tokenization/*",
+    "third_party/defusing/*",
+]
+dependencies = [
+    "torch>=2.15.0",
+    "datashoal==0.1.7",
+    "packaging>=26.3",
+    "pypcre>=0.9.2",
+    "logbar>=0.4.16",
+    "tqdm>=4.60",
+    "tokenicer>=0.1.14",
+    "tokenizers>=0.23.1,<0.24",
+]
+
+[project.optional-dependencies]
+# Retain the install spelling now that Tokenizers is a base dependency.
+engram = []
+fastvlm = ["timm>=1.0.22"]
+# The Gemma 3n composite builds its released MobileNetV5 image tower with timm.
+gemma3n = ["timm>=1.0.22"]
+moses = ["sacremoses>=0.2"]
+# Triton unit lower-triangular solve for the chunked gated delta rule on NVIDIA CUDA.
+triton = ["triton>=3.8.0; python_version < \"3.15\""]
+roformer = ["rjieba"]
+
+[project.urls]
+Homepage = "https://github.com/ModelCloud/GPTQModel"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["gptqmodel_torch", "gptqmodel_torch.*"]
+
+[tool.setuptools.package-data]
+# Sources compiled on demand by the standalone runtime.
+gptqmodel_torch = ["csrc/*.cu", "csrc/*.cuh", "csrc/*.h"]
+"gptqmodel_torch.linalg" = ["csrc/*.cu", "csrc/*.cuh", "csrc/*.h"]

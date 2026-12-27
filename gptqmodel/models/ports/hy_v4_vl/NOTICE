@@ -1,0 +1,6 @@
+HY4 is a Tencent model. This package-owned implementation uses the public
+architecture and model weight index of tencent/Hy4 at commit
+d5189e504c89ca3bcf58a2d1b58e5a9f2ecdbe3d. The Gated DSA, IndexCache, and
+independent Hyper-Connections designs are described in the checkpoint's model card:
+https://huggingface.co/tencent/Hy4/blob/d5189e504c89ca3bcf58a2d1b58e5a9f2ecdbe3d/README.md
+No Tencent trained weights are redistributed.

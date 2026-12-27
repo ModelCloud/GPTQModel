@@ -14,13 +14,30 @@ checkpoint owner and treat the other as disposable derived state.
 
 | Layout | Tensors | Registered | Serialized |
 | --- | --- | --- | --- |
-| GPTQ 8-bit checkpoint | `qweight` `(K/4, N)` int32, `scales` `(1, N)` | persistent parameter | yes |
-| AWQ 8-bit checkpoint | `qweight` `(K, N/4)`, `qzeros` `(1, N/4)` int32, `scales` `(1, N)` | persistent parameter | yes |
-| CUDA N32K16 kernel cache | `qweight_packed` `(N32, K)` uint8, `scales_packed` `(N32,)` | non-persistent buffer | no |
-| ROCm WMMA cache | `qweight_packed` `(N128, K)` uint8, `scales_packed`/`zeros_packed` `(N128,)` | non-persistent buffer | no |
+| GPTQ 8-bit checkpoint | `qweight` `(K/4, N)` int32, `scales` `(K/g, N)` (`(1, N)` for per-channel) | persistent parameter | yes |
+| AWQ 8-bit checkpoint | `qweight` `(K, N/4)`, `qzeros` `(K/g, N/4)` int32, `scales` `(K/g, N)` (`(1, N)` for per-channel) | persistent parameter | yes |
+| CUDA N32K16 kernel cache | `qweight_packed` `(N32, K)` uint8, `scales_packed` `(g, N32)` (`(N32,)` for per-channel) | non-persistent buffer | no |
+| ROCm WMMA cache | `qweight_packed` `(N128, K)` uint8, `scales_packed`/`zeros_packed` `(g, N128)` (`(N128,)` for per-channel) | non-persistent buffer | no |
 
 Both extension layouts are *derived*: they are reproducible from the checkpoint
 tensors, and the shape differs between the CUDA and RDNA4 kernels.
+
+## Grouped metadata
+
+For grouped checkpoints (`group_size` 32, 64, or 128) the checkpoint format
+stays `gptq` / `gemm`; only the existing group axis in `scales` and `qzeros`
+is populated. The derived kernel metadata is group-major on both backends:
+CUDA `scales_packed` / `zeros_packed` have shape `(groups, N32)` and ROCm
+`scales_packed` / `zeros_packed` have shape `(groups, N128)`. The per-channel
+(`group_size=-1` or `K`) alias keeps the original one-dimensional shape. The
+`group_size=-1` checkpoint bytes and the HIP source layout are unchanged.
+
+Above the cuBLAS M threshold, grouped weights use the same N32K16 restore
+kernel as per-channel weights (the grouped floor is M >= 2048 on the default
+policy).  A 64-K restore block spans at most two groups, so it caches their
+32-column scale/zero slots in shared memory and applies the affine grid after
+the smem transpose; this avoids a second dense-RHS pass.  Biased calls remain
+on the fused MMA epilogue.
 
 ## Current flow
 
@@ -121,3 +138,30 @@ stateDiagram-v2
 - Numerics follow the Torch-oracle contract for every changed path; the
   AllSpark oracles live in `tests/test_allspark_linear.py`,
   `tests/test_allspark_awq.py` and `tests/test_allspark_awq_cuda.py`.
+
+## CUDA FP16 reconstructed coefficients
+
+The CUDA W8A16 kernels reconstruct FP16 tensor-core operands. An extreme
+checkpoint scale can make an intermediate coefficient infinite even when
+its product with the input and the final output are finite. Both the packed
+MMA path and the cuBLAS prefill path previously returned their narrowed
+output directly.
+
+```mermaid
+flowchart TD
+    A["allspark_w8a16_gemm"] --> B["Packed MMA"]
+    A --> C["Unbiased cuBLAS prefill"]
+    B --> D["Fused store or f16_gemm_splitk_reduce_kernel"]
+    C --> E["repair_fp16_cublas_output on the same stream"]
+    D --> F{"FP16 reduction nonfinite"}
+    E --> F
+    F -->|yes| G["recover_fp16_decoded_coefficient checks the scale and recomputes"]
+    F -->|no| H["Store or keep the regular output"]
+    G --> H
+```
+
+The native MMA epilogues can recompute an exceptional result before storing
+it. The cuBLAS path follows its output with a check in the same stream. Both
+use the original byte code and optional AWQ zero point, include any supplied
+bias, and round the rebuilt result once. They allocate no expanded weights or
+extra workspace for correction. CUDA graphs record the same operations.

@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +14,7 @@ import tarfile
 import textwrap
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -22,6 +22,7 @@ import gptqmodel.nn_modules.qlinear.machete as machete_linear_module
 import gptqmodel.utils.machete as machete_utils
 from gptqmodel import extension as extension_api
 from gptqmodel.utils import cpp as cpp_module
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel.utils.marlin_scalar_type import scalar_types
 
 
@@ -242,6 +243,51 @@ def test_machete_post_init_discards_loaded_qzeros_for_symmetric_gptq(machete_ext
     assert module.has_zero_points is False
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(("bits", "bias"), [(4, 8), (8, 128)])
+def test_machete_post_init_rejects_symmetric_affine_overflow_before_mutation(
+    machete_extension_mocked, monkeypatch, dtype, bits, bias
+):
+    module = machete_linear_module.MacheteLinear(
+        bits=bits,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        in_features=128,
+        out_features=128,
+        bias=False,
+        dtype=dtype,
+    )
+    maximum = torch.tensor(torch.finfo(dtype).max, dtype=dtype)
+    scale = (maximum / bias).to(dtype)
+    while not bool(torch.isfinite(scale * bias)):
+        scale = torch.nextafter(scale, torch.zeros_like(scale))
+    overflow_scale = torch.nextafter(
+        scale, torch.tensor(float("inf"), dtype=dtype)
+    )
+    with torch.no_grad():
+        module.scales = torch.nn.Parameter(
+            torch.full_like(module.scales, overflow_scale.item(), dtype=dtype),
+            requires_grad=False,
+        )
+        module.qweight.zero_()
+        module.g_idx.copy_(torch.arange(module.in_features, dtype=torch.int32))
+        module.qzeros.zero_()
+
+    before = {name: value.clone() for name, value in module.state_dict().items()}
+    monkeypatch.setattr(
+        machete_linear_module,
+        "machete_prepack_B",
+        lambda weight, **_kwargs: weight.contiguous(),
+    )
+
+    with pytest.raises(ValueError, match="Scaled symmetric weight product"):
+        module.post_init()
+
+    for name, value in before.items():
+        assert torch.equal(module.state_dict()[name], value)
+
+
 def test_machete_validate_accepts_asymmetric_gptq(monkeypatch):
     monkeypatch.setattr(
         machete_linear_module.MacheteLinear,
@@ -286,15 +332,13 @@ def test_machete_post_init_transforms_loaded_qzeros_for_asymmetric_gptq(machete_
         module.scales.copy_(torch.rand_like(module.scales) + 0.25)
         module.qzeros.copy_(torch.randint(0, 16, module.qzeros.shape, dtype=torch.int32))
 
-    expected_qzeros = (
-        -1.0
-        * module.scales.detach().clone()
-        * machete_utils.unpack_quantized_values_into_int32(
-            module.qzeros.detach().clone(),
-            module.weight_type,
-            packed_dim=1,
-        ).to(module.scales.dtype)
-    ).contiguous()
+    # The runtime table keeps the logical zero point; the native mainloop
+    # subtracts it from the code before the scale multiply (#5800).
+    expected_qzeros = machete_utils.unpack_quantized_values_into_int32(
+        module.qzeros.detach().clone(),
+        module.weight_type,
+        packed_dim=1,
+    ).to(module.scales.dtype).contiguous()
 
     monkeypatch.setattr(
         machete_linear_module,
@@ -462,7 +506,7 @@ def test_ensure_cutlass_source_rejects_mismatched_configured_checkout(monkeypatc
     monkeypatch.setattr(machete_utils, "_machete_project_root", lambda: tmp_path / "project")
     monkeypatch.setenv("GPTQMODEL_CUTLASS_DIR", str(wrong_cutlass))
 
-    expected_version = re.escape(machete_utils._CUTLASS_VERSION)
+    expected_version = pcre.escape(machete_utils._CUTLASS_VERSION)
     with pytest.raises(RuntimeError, match=rf"CUTLASS v3\.5\.0.*requires v{expected_version}"):
         machete_utils._ensure_cutlass_source()
 
@@ -510,23 +554,25 @@ def test_cutlass_archive_rejects_unsafe_paths(member_name, tmp_path):
 def test_cutlass_offline_cache_miss_has_remediation(monkeypatch, tmp_path):
     monkeypatch.setattr(machete_utils, "_machete_project_root", lambda: tmp_path / "project")
     monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("GPTQMODEL_OFFLINE", "1")
     monkeypatch.delenv("GPTQMODEL_CUTLASS_DIR", raising=False)
     monkeypatch.setattr(
         machete_utils,
         "_download_cutlass_archive",
         lambda *_args, **_kwargs: pytest.fail("offline mode attempted a download"),
     )
-
-    with pytest.raises(RuntimeError, match=r"GPTQMODEL_OFFLINE=1.*GPTQMODEL_CUTLASS_DIR"):
-        machete_utils._ensure_cutlass_source()
+    configure_kernel(KernelConfig(machete_offline=True))
+    try:
+        with pytest.raises(RuntimeError, match=r"machete_offline=True.*GPTQMODEL_CUTLASS_DIR"):
+            machete_utils._ensure_cutlass_source()
+    finally:
+        configure_kernel(None)
 
 
 def test_cutlass_offline_uses_complete_extracted_cache_without_archive(monkeypatch, tmp_path):
     monkeypatch.setattr(machete_utils, "_machete_project_root", lambda: tmp_path / "project")
     monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("GPTQMODEL_OFFLINE", "1")
     monkeypatch.delenv("GPTQMODEL_CUTLASS_DIR", raising=False)
+    configure_kernel(KernelConfig(machete_offline=True))
     checkout = machete_utils._cutlass_cache_dir()
     _write_fake_cutlass_checkout(checkout, version=machete_utils._CUTLASS_VERSION)
     (checkout / machete_utils._CUTLASS_VERSION_MARKER).write_text(
@@ -539,7 +585,10 @@ def test_cutlass_offline_uses_complete_extracted_cache_without_archive(monkeypat
         encoding="utf-8",
     )
 
-    assert machete_utils._ensure_cutlass_source() == checkout.resolve()
+    try:
+        assert machete_utils._ensure_cutlass_source() == checkout.resolve()
+    finally:
+        configure_kernel(None)
 
 
 def test_ensure_cutlass_source_marks_matching_repo_local_checkout_without_redownload(monkeypatch, tmp_path):
@@ -817,8 +866,8 @@ def _dense_asymmetric_gptq_reference(
     reason="NVIDIA CUDA required (Machete has no HIP kernel)",
 )
 def test_machete_cuda_smoke_build_only_with_forced_arch_override(tmp_path):
-    if shutil.which("nvcc") is None:
-        pytest.skip("nvcc required")
+    if not cpp_module.cuda_toolkit_available():
+        pytest.skip("nvcc required (no CUDA toolkit resolvable for the JIT build)")
     if shutil.which("ninja") is None:
         # Torch's JIT extension builder shells out to ninja; without it the
         # build fails with a toolchain error rather than an unavailable kernel.

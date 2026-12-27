@@ -202,9 +202,11 @@ GPTQMODEL_RIPPLE_REF=/path/to/ripple/source OMP_NUM_THREADS=1 python -m pytest -
 ```
 
 For Transformers 4.57, omit `test_ricursive_support.py`: that older integration
-suite imports GPT-QModel's complete registry, which requires Transformers 5 for
-other model architectures. All standalone modeling suites, including the
-compatibility shim tests, run on both versions.
+suite is a test-only Transformers-parity check that imports GPT-QModel's
+complete registry; its framework-parity cases require Transformers 5 for other
+model architectures. The GPT-QModel runtime itself does not require Transformers.
+All standalone modeling suites, including the compatibility shim tests, run on
+both versions.
 
 ## Measured validation
 

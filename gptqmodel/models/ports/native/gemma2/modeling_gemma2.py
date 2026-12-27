@@ -1,0 +1,186 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Native PyTorch decoder and prediction heads for Gemma2."""
+
+import torch
+from torch import nn
+from ...runtime import GenerationMixin
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, can_return_tuple, deprecate_kwarg
+
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.qwen_delta import OffsetRMSNorm
+
+from ...rotary import RotaryEmbedding
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    slice_logits_to_keep,
+)
+from ..auto import NativeModelBase
+from ..decoder_forward import LayerTypeMaskDecoderForward
+from ..dense_attention import DenseGqaAttention
+from ..dense_mlp import ActivatedGatedMLP
+from .configuration_gemma2 import Gemma2Config
+from ...runtime import initialization as init
+
+
+class Gemma2TextScaledWordEmbedding(nn.Embedding):
+    def __init__(self, num_embeddings, embedding_dim, padding_idx, embed_scale=1.0):
+        super().__init__(num_embeddings, embedding_dim, padding_idx=padding_idx)
+        self.scalar_embed_scale = embed_scale
+        self.register_buffer("embed_scale", torch.tensor(embed_scale), persistent=False)
+
+    def forward(self, input_ids):
+        return super().forward(input_ids) * self.embed_scale.to(self.weight.dtype)
+
+
+class Gemma2RMSNorm(OffsetRMSNorm):
+    pass
+
+
+class Gemma2RotaryEmbedding(RotaryEmbedding):
+    pass
+
+
+class Gemma2Attention(DenseGqaAttention):
+    def __init__(self, config, layer_idx=None):
+        super().__init__(config, layer_idx)
+        self.scaling = config.query_pre_attn_scalar ** -0.5
+        self.layer_type = config.layer_types[layer_idx]
+        self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
+        self.attn_logit_softcapping = config.attn_logit_softcapping
+        self.is_causal = not config.use_bidirectional_attention
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
+        batch, length = hidden_states.shape[:2]
+        def project(linear):
+            return linear(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+
+        query, key = apply_rotary_pos_emb(project(self.q), project(self.k), *position_embeddings)
+        value = project(self.v)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
+                                  sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
+                                  dropout=self.attention_dropout if self.training else 0.0, **kwargs)
+        return self.out(context.reshape(batch, length, -1)), weights
+
+
+class Gemma2MLP(ActivatedGatedMLP):
+    def __init__(self, config):
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_activation, bias=False)
+        self.config = config
+
+
+class Gemma2DecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config, layer_idx=None):
+        super().__init__()
+        self.hidden_size = config.hidden_size
+        self.self_attn = Gemma2Attention(config, layer_idx)
+        self.mlp = Gemma2MLP(config)
+        self.input_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.pre_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
+                position_embeddings=None, **kwargs):
+        attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
+                                     attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
+        residual = hidden_states + self.post_attention_layernorm(attended)
+        return residual + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(residual)))
+
+
+class Gemma2ModelBase(NativeModelBase):
+    config_class = Gemma2Config
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["Gemma2DecoderLayer"]
+    _supports_flash_attn = _supports_flex_attn = True
+    _supports_sdpa = False
+    _supports_attention_backend = _can_compile_fullgraph = True
+    _can_record_outputs = {"hidden_states": Gemma2DecoderLayer, "attentions": Gemma2Attention}
+
+
+    @torch.no_grad()
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, Gemma2RMSNorm):
+            init.zeros_(module.weight)
+        elif isinstance(module, Gemma2TextScaledWordEmbedding):
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
+
+
+class Gemma2Model(Gemma2ModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.padding_idx = config.pad_token_id
+        self.vocab_size = config.vocab
+        self.token_embedding = Gemma2TextScaledWordEmbedding(
+            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+        )
+        self.layers = nn.ModuleList(Gemma2DecoderLayer(config, index) for index in range(config.layers_hidden))
+        self.norm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = Gemma2RotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    forward = LayerTypeMaskDecoderForward.forward
+
+
+class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _tp_plan = {"lm_head": "colwise_gather_output"}
+    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    _fsdp_plan = {"lm_head": "keep_full_weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Gemma2Model(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.post_init()
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
+                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
+        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
+        softcap = self.config.final_logit_softcapping
+        if softcap is not None:
+            logits = (logits / softcap).tanh() * softcap
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
+                                      attentions=output.attentions)
+
+
+class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2ModelBase):
+    def __init__(self, config):
+        Gemma2ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Gemma2Model(config)
+        self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
+        self.post_init()
+
+
+class Gemma2ForTokenClassification(GenericForTokenClassification, Gemma2ModelBase):
+    def __init__(self, config):
+        Gemma2ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Gemma2Model(config)
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.score = nn.Linear(config.hidden_size, self.num_labels, bias=config.token_classification_bias)
+        self.post_init()
+
+
+__all__ = ["Gemma2ModelBase", "Gemma2Model", "Gemma2ForCausalLM", "Gemma2ForSequenceClassification",
+           "Gemma2ForTokenClassification"]

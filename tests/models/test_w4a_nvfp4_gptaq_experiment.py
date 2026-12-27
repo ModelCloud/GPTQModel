@@ -18,12 +18,36 @@ import json
 import os
 from pathlib import Path
 
+import pytest
 from safetensors import safe_open
 from w4a_gb10_memory import require_w4a_test_headroom
 
-from gptqmodel.quantization.config import GPTAQConfig
+from gptqmodel.quantization.config import ActivationConfig, GPTAQConfig
 from tests.models.test_llama3_2_w4a_nvfp4 import TestLlama3_2_W4ANVFP4
 from tests.models.w4a_calibration_data import load_calibration_artifact
+
+
+def _w4a_scope_skip_reason() -> str | None:
+    """Return the wrapper-scope error, or None when the GB10 scope is active."""
+
+    try:
+        require_w4a_test_headroom(require_scope=True)
+    except (pytest.skip.Exception, RuntimeError) as exc:
+        # ``require_w4a_test_headroom`` turns a missing scope into
+        # ``pytest.skip``; at module import that raises ``Skipped``, which
+        # must be caught here or pytest reports a collection error instead
+        # of skipping the module.
+        return str(exc)
+    return None
+
+
+# Both this module's GPTAQ class and the imported acceptance class inherit the
+# same wrapper precondition, so skip the whole module when the scope is absent.
+_W4A_SCOPE_SKIP_REASON = _w4a_scope_skip_reason()
+pytestmark = pytest.mark.skipif(
+    _W4A_SCOPE_SKIP_REASON is not None,
+    reason=_W4A_SCOPE_SKIP_REASON or "",
+)
 
 
 def gptaq_alpha() -> float:
@@ -62,7 +86,10 @@ class TestLlama3_2_W4ANVFP4GPTAQ(TestLlama3_2_W4ANVFP4):
         config = json.loads((path / "quantize_config.json").read_text())
         self.assertEqual(config["quant_method"], "gptq")
         self.assertEqual(config["bits"], 4)
-        self.assertEqual(config["activation"]["version"], self.ACTIVATION_VERSION)
+        self.assertEqual(
+            config["activation"],
+            ActivationConfig.from_dict(self.ACTIVATION).to_dict(),
+        )
         meta = config.get("meta", {})
         self.assertIsNotNone(meta.get("gptaq"), "Saved metadata must record the GPTAQ objective.")
         self.assertEqual(meta["gptaq"]["alpha"], self.GPTAQ.alpha)

@@ -51,7 +51,7 @@ def test_quantize_config_round_trips_full_p2p_policy(as_dict):
 
 
 @pytest.mark.parametrize("as_dict", [False, True], ids=["config", "dict"])
-def test_quantize_config_p2p_survives_save_pretrained(tmp_path, as_dict):
+def test_quantize_config_p2p_survives_save(tmp_path, as_dict):
     policy = P2PConfig(
         mode="off",
         probe=True,
@@ -63,8 +63,8 @@ def test_quantize_config_p2p_survives_save_pretrained(tmp_path, as_dict):
     )
     cfg = QuantizeConfig(p2p=policy.to_dict() if as_dict else policy, offload_to_disk=False)
 
-    cfg.save_pretrained(tmp_path)
-    loaded = QuantizeConfig.from_pretrained(tmp_path)
+    cfg.save(tmp_path)
+    loaded = QuantizeConfig.load(tmp_path)
 
     assert isinstance(loaded.p2p, P2PConfig)
     assert loaded.p2p == policy

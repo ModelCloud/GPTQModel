@@ -90,6 +90,23 @@ def test_aten_out_features_must_be_divisible_by_16():
     assert ok, err
 
 
+def test_aten_does_not_advertise_auto_padding():
+    """A partial group must not select the CPU int4pack kernel.
+
+    ``SUPPORTS_AUTO_PADDING`` tells the shape-blind HF bridge that a grouped
+    kernel can build a layer whose ``in_features`` leaves a partial group, but
+    the CPU int4pack op rejects that shape. Declaring True made a plain-HF
+    AUTO load pick this kernel and crash during layer replacement instead of
+    falling back to ``TorchLinear`` (#6336).
+    """
+
+    assert TorchAtenLinear.SUPPORTS_AUTO_PADDING is False
+    ok, err = _validate(
+        TorchAtenLinear, group_size=32, in_features=48, out_features=64
+    )
+    assert not ok and isinstance(err, NotImplementedError)
+
+
 @pytest.mark.skipif(not _aten_available(), reason="ATen CPU int4pack ops are unavailable")
 def test_aten_group_size_equal_to_in_features_is_rejected():
     # ``group_size == in_features`` bypasses the declared group-size set, but

@@ -1,0 +1,9 @@
+WavTokenizer audio codec
+
+The decoder implements the inference architecture described by Shengpeng Ji et al.,
+WavTokenizer: an Efficient Acoustic Discrete Codec Tokenizer for Audio Language
+Modeling (ICLR 2025), https://arxiv.org/abs/2408.16532. Architecture and checkpoint
+layout were checked against the Swiss AI Initiative WavTokenizer model cards and
+the public Transformers v5.25.1 model interface. Numerical tests use Transformers
+as an external reference. The configurations, encoder and feature extractor are
+shared with GPT-QModel's existing Apertus port and retain their original notices.

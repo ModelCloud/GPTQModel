@@ -1,0 +1,83 @@
+--- a/longcat_flash/configuration_longcat_flash.py
++++ b/longcat_flash/configuration_longcat_flash.py
+@@ -17,15 +17,18 @@
+ """LongCat Flash model configuration"""
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from gptqmodel_torch.mla_config import LatentProjectionConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
+ 
+ 
+ @auto_docstring(checkpoint="meituan-longcat/LongCat-Flash-Chat")
+ @strict
+-class LongcatFlashConfig(ConfigBase):
++class LongcatFlashConfig(GroupedConfigMixin, ModelingConfig):
+     r"""
+     num_layers (`int`, *optional*, defaults to 28):
+         Number of decoder layers. Each holds two attention sublayers, so
+@@ -55,6 +58,8 @@
+     ```
+     """
+ 
++    config_groups = {"latent_projection": LatentProjectionConfig}
++    LatentProjectionConfig = LatentProjectionConfig
+     model_type = "longcat_flash"
+     attribute_map = {
+         "num_local_experts": "n_routed_experts",
+@@ -67,22 +72,24 @@
+         "layers.*.self_attn.*.q_b_proj": "colwise",
+         "layers.*.self_attn.*.kv_a_proj_with_mqa": "mla_kv_a_proj",
+         "layers.*.self_attn.*.kv_b_proj": "colwise",
+-        "layers.*.self_attn.*.o_proj": "rowwise",
+-        "layers.*.mlps.*.gate_proj": "colwise",
+-        "layers.*.mlps.*.up_proj": "colwise",
+-        "layers.*.mlps.*.down_proj": "rowwise",
++        "layers.*.self_attn.*.out": "rowwise",
++        "layers.*.mlps.*.gate": "colwise",
++        "layers.*.mlps.*.up": "colwise",
++        "layers.*.mlps.*.down": "rowwise",
+     }
+     base_model_ep_plan = {
+         "layers.*.mlp.experts": "ep_dispatch_experts",
+         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+ 
++    mlp_bias: bool | None = False
++    rope_interleave: bool | None = True
+     vocab_size: int = 131072
+     hidden_size: int = 6144
+     num_layers: int = 28
+@@ -99,6 +106,7 @@
+     tie_word_embeddings: bool = False
+     rope_parameters: RopeParameters | dict | None = None
+     attention_bias: bool = False
++    router_bias: bool = False
+     attention_dropout: float | int = 0.0
+     ffn_hidden_size: int = 12288
+     q_lora_rank: int = 1536
+@@ -114,6 +122,10 @@
+     zero_expert_num: int = 256
+     expert_ffn_hidden_size: int = 2048
+     routed_scaling_factor: float = 6.0
++
++    @property
++    def layers_paired(self):
++        return self.num_layers
+ 
+     @property
+     def num_hidden_layers(self) -> int:

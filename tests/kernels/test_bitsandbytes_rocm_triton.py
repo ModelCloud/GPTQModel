@@ -12,6 +12,10 @@ from __future__ import annotations
 import pytest
 import torch
 
+
+# Every case here exercises a Triton kernel module that imports Triton.
+pytest.importorskip("triton")
+
 from gptqmodel.nn_modules.qlinear import bitsandbytes_triton as bt
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 
@@ -278,10 +282,15 @@ def test_selected_gpu_module_matches_oracle_without_expanded_storage(dtype, quan
     assert cls is bnb_module.BitsAndBytesLinear
     torch.manual_seed(155)
     source = torch.nn.Linear(512, 128, bias=True).to(dtype).eval()
+    # The module snapshots the kernel policy at construction (#4585), so the
+    # Triton opt-in has to be part of that construction. Configuring it after
+    # ``cls(...)`` left ``self.kernel`` on the old snapshot and the Triton
+    # cases then asserted against a module that never took the path (#4764).
     module = cls(
         bits=bits, group_size=-1, sym=True, desc_act=False, in_features=512,
         out_features=128, bias=True, dtype=dtype, register_buffers=False,
         format=quant_type, block_size=64, compress_statistics=bits == 4,
+        kernel=KernelConfig(bitsandbytes_triton=True) if path == "triton" else None,
     )
     module.pack_original(source, None, None)
     module = module.cuda().eval()
@@ -290,7 +299,6 @@ def test_selected_gpu_module_matches_oracle_without_expanded_storage(dtype, quan
     if path == "vendor":
         monkeypatch.setattr(bnb_module, "_triton_backend", lambda: None)
     else:
-        configure_kernel(KernelConfig(bitsandbytes_triton=True))
         triton_matmul = bt.matmul_4bit
 
         def counted_matmul(*args, **kwargs):
@@ -342,3 +350,22 @@ def test_selected_gpu_module_matches_oracle_without_expanded_storage(dtype, quan
     # Includes the output and allocator-visible temporary tensors, not native
     # vendor workspaces outside the Torch allocator or the separate FP64 oracle.
     record_property("peak_extra_torch_bytes", peak_extra_bytes)
+
+
+@requires_gpu
+@pytest.mark.cuda
+def test_compressed_absmax_uses_one_device_expansion():
+    module = _packed_module(1024, 520, dtype=torch.float16, quant_type="nf4",
+                            blocksize=64, compress=True).cuda().eval()
+    state = module._refresh_quant_state()
+    nested = state.state2
+    codes = state.absmax.flatten().long()
+    indices = torch.arange(codes.numel(), device=codes.device) // nested.blocksize
+    expected = nested.code[codes] * nested.absmax[indices] + state.offset
+
+    bt._absmax_fp32(state)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        scales = bt._absmax_fp32(state)
+    torch.testing.assert_close(scales, expected, rtol=0, atol=0)
+    operators = {event.key for event in profile.key_averages()}
+    assert operators.isdisjoint({"aten::arange", "aten::index"})

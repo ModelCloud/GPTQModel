@@ -4,11 +4,17 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from ..base import BaseQModel
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class DeepSeekV32QModel(BaseQModel):
     """DeepSeek-V3.2 MLA/DSA model with dense and routed/shared-MoE layers."""
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
 
     require_trust_remote_code = False
 
@@ -41,20 +47,20 @@ class DeepSeekV32QModel(BaseQModel):
                 "q_b_proj:1:q:in=q_a",
                 "kv_b_proj:1:k:v:in=kv_a",
                 "indexer.wq_b:1",
-                "o_proj:2",
+                "out:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by the first three decoder layers.
-                "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "": ("gate:0:gate", "up:0:up", "down:1:down"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "experts:routed:expert_activation=experts.act_fn": {
-                    "#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                    "#": ("gate:0:gate", "up:0:up", "down:1:down"),
                 },
                 "shared_experts:shared": (
-                    "gate_proj:0:gate",
-                    "up_proj:0:up",
-                    "down_proj:1:down",
+                    "gate:0:gate",
+                    "up:0:up",
+                    "down:1:down",
                 ),
             },
         },

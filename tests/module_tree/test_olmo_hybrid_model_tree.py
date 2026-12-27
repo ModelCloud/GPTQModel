@@ -5,7 +5,7 @@
 
 OLMo Hybrid interleaves gated-DeltaNet ``linear_attn`` layers with full
 ``self_attn`` layers. The two decoder classes expose different checkpoint
-weights (the DeltaNet branch owns ``q/k/v/g/o_proj`` plus a depthwise ``conv1d``
+weights (the DeltaNet branch owns ``q/k/v/g/out`` plus a depthwise ``conv1d``
 and a gated output norm, and only the full-attention branch owns
 ``post_feedforward_layernorm``). These tests build the actual Transformers
 model on the ``meta`` device and check the compiled plan against every
@@ -14,18 +14,17 @@ checkpoint weight owner in both block shapes.
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
-import transformers
-from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.auto import NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -35,18 +34,18 @@ MODEL_TYPE = "olmo_hybrid"
 LAYERS_NODE = "model.layers"
 
 QUANTIZED_LEAVES = (
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "linear_attn.q_proj",
-    "linear_attn.k_proj",
-    "linear_attn.v_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "linear_attn.q",
+    "linear_attn.k",
+    "linear_attn.v",
     "linear_attn.g_proj",
-    "linear_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "linear_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 )
 
 DENSE_LEAVES = (
@@ -70,34 +69,34 @@ LINEAR_LAYER_OWNERS = {
     "linear_attn.b_proj",
     "linear_attn.conv1d",
     "linear_attn.g_proj",
-    "linear_attn.k_proj",
+    "linear_attn.k",
     "linear_attn.o_norm",
-    "linear_attn.o_proj",
-    "linear_attn.q_proj",
-    "linear_attn.v_proj",
-    "mlp.down_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
+    "linear_attn.out",
+    "linear_attn.q",
+    "linear_attn.v",
+    "mlp.down",
+    "mlp.gate",
+    "mlp.up",
     "post_attention_layernorm",
 }
 
 FULL_LAYER_OWNERS = {
-    "mlp.down_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
+    "mlp.down",
+    "mlp.gate",
+    "mlp.up",
     "post_attention_layernorm",
     "post_feedforward_layernorm",
     "self_attn.k_norm",
-    "self_attn.k_proj",
-    "self_attn.o_proj",
+    "self_attn.k",
+    "self_attn.out",
     "self_attn.q_norm",
-    "self_attn.q_proj",
-    "self_attn.v_proj",
+    "self_attn.q",
+    "self_attn.v",
 }
 
 
 def _tiny_config():
-    config = transformers.AutoConfig.for_model(MODEL_TYPE)
+    config = NativeConfig.build(MODEL_TYPE)
     config.vocab_size = 64
     config.hidden_size = 128
     config.intermediate_size = 256
@@ -140,8 +139,8 @@ def _weight_owners(layer) -> set[str]:
 def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -150,13 +149,10 @@ def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
 
 @pytest.fixture(scope="module")
 def hybrid_case():
-    if MODEL_TYPE not in CONFIG_MAPPING:
-        pytest.skip("Installed Transformers has no 'olmo_hybrid' implementation")
-
     config = _tiny_config()
     definition = MODEL_MAP[MODEL_TYPE]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -215,7 +211,7 @@ def test_every_quantizable_spec_resolves_on_the_real_model(hybrid_case):
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(hybrid_case):
     plan = hybrid_case.plan
     quantized_patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in hybrid_case.specs
     ]
 
@@ -267,17 +263,17 @@ def test_dense_leaves_are_declared_and_rejected_when_undeclared(hybrid_case):
 def test_hybrid_roles_resolve_for_both_token_mixers(hybrid_case):
     plan = hybrid_case.plan
     expected = {
-        "self_attn.q_proj": ("q",),
-        "self_attn.k_proj": ("k",),
-        "self_attn.v_proj": ("v",),
-        "self_attn.o_proj": ("o",),
-        "linear_attn.q_proj": ("q",),
-        "linear_attn.k_proj": ("k",),
-        "linear_attn.v_proj": ("v",),
-        "linear_attn.o_proj": ("o",),
-        "mlp.gate_proj": ("gate",),
-        "mlp.up_proj": ("up",),
-        "mlp.down_proj": ("down",),
+        "self_attn.q": ("q",),
+        "self_attn.k": ("k",),
+        "self_attn.v": ("v",),
+        "self_attn.out": ("o",),
+        "linear_attn.q": ("q",),
+        "linear_attn.k": ("k",),
+        "linear_attn.v": ("v",),
+        "linear_attn.out": ("o",),
+        "mlp.gate": ("gate",),
+        "mlp.up": ("up",),
+        "mlp.down": ("down",),
     }
     for path, roles in expected.items():
         assert plan.roles(path) == roles, path
@@ -293,7 +289,7 @@ def test_hybrid_roles_resolve_for_both_token_mixers(hybrid_case):
 
 
 def test_checkpoint_conversions_resolve_to_declared_dense_owners(hybrid_case):
-    from transformers.conversion_mapping import get_checkpoint_conversion_mapping
+    from gptqmodel.models.ports.runtime import get_checkpoint_conversion_mapping
 
     # The source checkpoint stores three convolutions; Transformers combines
     # them into conv1d. Audit ownership after the declared conversions rather

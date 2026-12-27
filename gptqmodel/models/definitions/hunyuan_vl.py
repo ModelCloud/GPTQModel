@@ -3,17 +3,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict
-
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
-
-from ...utils.calibration import batched_conversations
 from ...utils.looper_helpers import normalize_device_like
 from ...utils.model import MODALITY, move_to
 from ...utils.offload import offload_to_disk
 from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
+
+
+class HunYuanVLPilProcessor:
+    """Vendored Hunyuan-VL processor with the PIL image backend.
+
+    The definition has always calibrated with ``backend="pil"`` image
+    preprocessing; keep that while resolving every component to vendored code.
+    """
+
+    @classmethod
+    def load(cls, src, **kwargs):
+        from ..ports.native.auto import NativeProcessor
+        from ..ports.native.hunyuan_vl.image_processing_pil_hunyuan_vl import HunYuanVLImageProcessorPil
+
+        processor = NativeProcessor.load(src, **kwargs)
+        kwargs.pop("config", None)
+        kwargs.pop("tokenizer", None)
+        processor.image_processor = HunYuanVLImageProcessorPil.load(src, **kwargs)
+        return processor
 
 
 class HunYuanVLQModel(BaseQModel):
@@ -21,9 +36,16 @@ class HunYuanVLQModel(BaseQModel):
     fusable = FusableConfig("hunyuan_vl").merge(LlamaFusableConfig())
 
 
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.definitions.hunyuan_vl.HunYuanVLPilProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"processor_kwargs": {"padding": True}}
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
@@ -39,14 +61,14 @@ class HunYuanVLQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "query_layernorm:!",
-                "q_proj:0",
+                "q:0",
                 "key_layernorm:!",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "k:0",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
@@ -67,7 +89,7 @@ class HunYuanVLQModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         self._materialize_module(
-            language_model, "embed_tokens", "model.language_model.embed_tokens"
+            language_model, "token_embedding", "model.language_model.token_embedding"
         )
         self._materialize_module(language_model, "norm", "model.language_model.norm")
         self._materialize_module(
@@ -79,7 +101,7 @@ class HunYuanVLQModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         modules = (
-            (language_model, "embed_tokens"),
+            (language_model, "token_embedding"),
             (language_model, "norm"),
             (language_model, "rotary_emb"),
             (core_model, "vision_tower"),
@@ -97,41 +119,5 @@ class HunYuanVLQModel(BaseQModel):
         for parent, name in modules:
             setattr(parent, name, move_to(getattr(parent, name), device=CPU))
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(
-            self.model_local_path,
-            trust_remote_code=False,
-            backend="pil",
-        )
-
-    def prepare_dataset(
-        self,
-        calibration_dataset,
-        batch_size: int = 1,
-        **kwargs,
-    ) -> list[Dict[str, Any]]:
-        del kwargs
-        processor = self.load_processor()
-        calibration_data = []
-        for batch in batched_conversations(
-            calibration_dataset,
-            batch_size,
-            process_func=self.preprocess_dataset,
-        ):
-            inputs = processor.apply_chat_template(
-                batch,
-                add_generation_prompt=True,
-                tokenize=True,
-                return_dict=True,
-                return_tensors="pt",
-                processor_kwargs={"padding": True},
-            )
-            calibration_data.append(inputs)
-        del processor
-        return calibration_data
-
-
-__all__ = ["HunYuanVLQModel"]
+__all__ = ["HunYuanVLPilProcessor", "HunYuanVLQModel"]

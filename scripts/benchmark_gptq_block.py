@@ -5,13 +5,12 @@ the matching CUDA toolkit. Compilation happens before any measured trial.
 """
 
 import argparse
-import os
 import statistics
 import time
 
 import torch
 
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.gptq_cuda import block_update_available, gptq_block_update
 
@@ -46,7 +45,7 @@ def _block_run(native, inputs, bits):
     if native:
         column_group = torch.tensor(column_groups, device="cuda", dtype=torch.int32)
         gptq_block_update(
-            work, hinv, scale, zero, column_group,
+            work, hinv, scale, zero, column_group, None, None,
             quantized, errors, losses, (1 << bits) - 1,
         )
     else:
@@ -75,7 +74,7 @@ def _full_run(native, weight, inputs, group_size, bits):
     rows, columns = weight.shape
     layer = torch.nn.Linear(columns, rows, bias=False, device="cuda")
     layer.weight.data.copy_(weight)
-    cfg = QuantizeConfig(bits=bits, group_size=group_size, sym=True, act_group_aware=group_size > 0)
+    cfg = GPTQConfig(bits=bits, group_size=group_size, sym=True, act_group_aware=group_size > 0)
     task = GPTQ(layer, qcfg=cfg)
     task.quantizer.configure(perchannel=True)
     task.add_batch(inputs, None)

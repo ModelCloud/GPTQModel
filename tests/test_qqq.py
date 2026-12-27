@@ -11,7 +11,6 @@ import tempfile
 import unittest
 
 import torch
-from datasets import load_dataset
 from models.model_test import ModelTest
 from parameterized import parameterized
 from transformers import AutoTokenizer
@@ -19,6 +18,7 @@ from transformers import AutoTokenizer
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear
 from gptqmodel.quantization import FORMAT, METHOD, QUANT_CONFIG_FILENAME
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache
 
 
@@ -26,7 +26,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 from logbar import LogBar
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
 
 
 log = LogBar.shared()
@@ -69,7 +69,7 @@ class TestGroupSize(unittest.TestCase):
             self.pretrained_model_id,
             quantize_config=quantize_config,
         )
-        model.quantize(self.calibration_dataset, batch_size=1, calibration_concat_size=2048)
+        model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1, concat_size=2048))
 
         with tempfile.TemporaryDirectory() as tmp_dir_name:
             model.save(tmp_dir_name)

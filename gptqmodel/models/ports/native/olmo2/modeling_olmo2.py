@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""OLMo 2 decoder with post-normalized residual branches."""
+
+import torch
+from torch import nn
+from ...runtime import GenerationMixin
+from ...runtime import GenericForSequenceClassification
+
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
+from gptqmodel_torch.nn import rotate_half as rotate_half
+
+from ...rope_parameters import dynamic_rope_update
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..auto import NativeModelBase
+from ..causal_lm_forward import SlicedCausalLMForward528
+from ..decoder_forward import CausalMaskDecoderForward528, PostNormDecoderForward
+from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_attention import DenseGqaAttention
+from ..dense_mlp import DenseDecoderMLP
+from .configuration_olmo2 import Olmo2Config
+
+
+class Olmo2RotaryEmbedding(DecoderRotaryEmbedding):
+    @torch.no_grad()
+    @dynamic_rope_update
+    def forward(self, x, position_ids):
+        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
+        phase = torch.cat((angles, angles), dim=-1)
+        return phase.cos() * self.attention_scaling, phase.sin() * self.attention_scaling
+
+
+class Olmo2RMSNorm(LlamaRMSNorm):
+    def forward(self, hidden_states):
+        return rms_norm_with_float32_gain(hidden_states, self.weight, self.variance_epsilon)
+
+    def extra_repr(self):
+        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+
+
+class Olmo2Attention(DenseGqaAttention):
+    norm_class = Olmo2RMSNorm
+
+    def __init__(self, config, layer_idx=None):
+        super().__init__(config, layer_idx)
+        self.q_norm = self.norm_class(config.attention_heads * self.head_dim, config.rms_norm_eps)
+        self.k_norm = self.norm_class(config.key_value_heads * self.head_dim, config.rms_norm_eps)
+
+    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
+        batch, length, _ = hidden_states.shape
+        shape = (batch, length, -1, self.head_dim)
+        q = self.q_norm(self.q(hidden_states)).reshape(shape).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states)).reshape(shape).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
+        if position_embeddings is not None:
+            q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.attention_dropout if self.training else 0.0, **kwargs)
+        return self.out(context.reshape(batch, length, -1)), weights
+
+
+class Olmo2MLP(DenseDecoderMLP):
+    pass
+
+
+class Olmo2DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
+    attention_class = Olmo2Attention
+    norm_class = Olmo2RMSNorm
+    mlp_class = Olmo2MLP
+
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.hidden_size = config.hidden_size
+        self.self_attn = self.attention_class(config, layer_idx)
+        self.mlp = self.mlp_class(config)
+        self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
+        self.post_feedforward_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
+
+
+class Olmo2ModelBase(NativeModelBase):
+    config_class = Olmo2Config
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["Olmo2DecoderLayer"]
+    _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
+    _can_compile_fullgraph = _supports_attention_backend = True
+    _can_record_outputs = {"hidden_states": Olmo2DecoderLayer, "attentions": Olmo2Attention}
+
+
+class Olmo2Model(CausalMaskDecoderForward528, Olmo2ModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.padding_idx = config.pad_token_id
+        self.vocab_size = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(Olmo2DecoderLayer(config, i) for i in range(config.layers_hidden))
+        self.norm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = Olmo2RotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+
+class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2ModelBase, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _tp_plan = {"lm_head": "colwise_gather_output"}
+    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    _fsdp_plan = {"lm_head": "keep_full_weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Olmo2Model(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+
+class Olmo2ForSequenceClassification(GenericForSequenceClassification, Olmo2ModelBase):
+    def __init__(self, config):
+        Olmo2ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Olmo2Model(config)
+        self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
+        self.post_init()
+
+
+__all__ = ["Olmo2ForCausalLM", "Olmo2ForSequenceClassification", "Olmo2Model", "Olmo2ModelBase"]

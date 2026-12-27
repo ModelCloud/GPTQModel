@@ -1,0 +1,90 @@
+--- a/nemotron_h_omni/configuration_nemotron_h_omni.py
++++ b/nemotron_h_omni/configuration_nemotron_h_omni.py
+@@ -15,9 +15,9 @@
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring, logging
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
++from ..auto import NativeConfig
+ 
+ 
+ __all__ = ["NemotronH_Omni_Reasoning_V3_Config"]
+@@ -27,7 +27,7 @@
+ 
+ @auto_docstring(checkpoint="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16")
+ @strict
+-class NemotronH_Omni_Reasoning_V3_Config(ConfigBase):
++class NemotronH_Omni_Reasoning_V3_Config(ModelingConfig):
+     r"""
+     vision_config (`dict` or `RadioConfig`, *optional*):
+         Configuration for the RADIO vision encoder. Defaults to a default [`RadioConfig`].
+@@ -58,11 +58,11 @@
+     model_type = "nemotron_h_omni"
+     sub_configs_defaults = {
+         "vision_config": SubConfigSpec(
+-            config_class=AutoConfig, model_type="radio", init_kwargs={"video_temporal_patch_size": 2}
++            config_class=NativeConfig, model_type="radio", init_kwargs={"video_temporal_patch_size": 2}
+         ),
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="nemotron_h"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="nemotron_h"),
+         "audio_config": SubConfigSpec(
+-            config_class=AutoConfig,
++            config_class=NativeConfig,
+             model_type="parakeet_encoder",
+             init_kwargs={"attention_bias": False, "scale_input": False},
+             optional=True,
+--- a/nemotron_h_omni/image_processing_nemotron_h_omni.py
++++ b/nemotron_h_omni/image_processing_nemotron_h_omni.py
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class NemotronH_Omni_Reasoning_V3ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/nemotron_h_omni/processing_nemotron_h_omni.py
++++ b/nemotron_h_omni/processing_nemotron_h_omni.py
+@@ -23,9 +23,12 @@
+ from ...runtime import load_audio
+ from ...runtime import BatchFeature
+ from ...runtime import ImageInput
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+-from ...runtime import auto_docstring, is_torch_available
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ from ...runtime import VideoInput
+ 
+--- a/nemotron_h_omni/video_processing_nemotron_h_omni.py
++++ b/nemotron_h_omni/video_processing_nemotron_h_omni.py
+@@ -18,8 +18,10 @@
+ import math
+ 
+ from ...runtime import BatchFeature
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import auto_docstring, is_torch_available
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import group_videos_by_shape, reorder_videos
+ 

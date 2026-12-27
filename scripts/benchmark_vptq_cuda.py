@@ -164,6 +164,8 @@ def _benchmark_module(
         torch_forward = lambda: VPTQLinear.forward(module, x)
         from gptqmodel.utils.vptq_cuda import vptq_cuda_linear
 
+        bias = getattr(module, "bias", None)
+
         fused_forward = lambda: vptq_cuda_linear(
             x.contiguous(), module.indices, module.centroids.weight,
             module.res_centroids.weight if module.enable_residual else None,
@@ -172,7 +174,7 @@ def _benchmark_module(
             module.inverse_perm if module.enable_perm else None,
             module.weight_scale if module.enable_norm else None,
             module.weight_bias if module.enable_norm else None,
-            getattr(module, "bias", None),
+            bias,
             group_size=module.group_size, in_features=module.in_features,
             out_features=module.out_features, vector_len=module.vector_len,
             outlier_size=module.outlier_size,

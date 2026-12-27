@@ -35,7 +35,10 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
+from ...utils.torch import dynamo_is_compiling
 from . import BaseQuantLinear
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_epilogue_context, recover_nonfinite_cpu_linear
 
 
 #: Values per shared exponent. The hardware format fixes this; a checkpoint
@@ -68,10 +71,10 @@ def packed_code_bytes(numel: int, bits: int) -> int:
 
 
 #: Axes a block of 16 shared-exponent values may run along. ``"in"`` stores
-#: ``W [out, in]`` blocked along ``in_features`` (the historical layout, and the
-#: one the CUDA/HIP kernels read). ``"out"`` stores ``W^T [in, out]`` blocked
-#: along ``out_features``: the operand ``ttnn.linear(x, W^T)`` consumes, so a
-#: Tenstorrent upload is exact with no host-side re-quantization.
+#: ``W [out, in]`` blocked along ``in_features`` for the CUDA/HIP extension.
+#: ``"out"`` stores ``W^T [in, out]`` blocked along ``out_features``, the
+#: operand ``ttnn.linear(x, W^T)`` consumes. Its CUDA fast path reads that
+#: layout directly.
 BLOCK_AXES = ("in", "out")
 
 
@@ -104,25 +107,49 @@ class _BlockfloatStorage(nn.Module):
     """Codes plus exponents, with a dense view computed only when needed."""
 
     def _init_storage(
-        self, out_features: int, in_features: int, bits: int, block: int, block_axis: str = "in"
+        self, out_features: int, in_features: int, bits: int, block: int,
+        block_axis: str = "in", checkpoint_payload: Optional[dict] = None,
     ):
         codes_shape, exponents_shape = _buffer_shape(
             out_features, in_features, bits, block, block_axis
         )
         self.block_axis = block_axis
-        # Sized up front, not lazily: a plain ``load_state_dict`` rejects a
-        # size-0 buffer, and sizing from the geometry is what makes the
-        # checkpoint loadable without any bespoke reader.
-        self.register_buffer("codes", torch.zeros(codes_shape, dtype=torch.uint8))
-        self.register_buffer(
-            "code_shape",
-            # The stored matrix's shape: ``[out, in]`` for ``block_axis="in"``,
-            # ``[in, out]`` for ``"out"``.
-            torch.tensor(list(stored_shape(out_features, in_features, block_axis)), dtype=torch.int64),
+        checkpoint_payload = checkpoint_payload or {}
+
+        def register_storage(name, shape, dtype, default=None):
+            source = checkpoint_payload.get(name)
+            if (
+                isinstance(source, torch.Tensor)
+                and source.shape == shape
+                and source.dtype == dtype
+                and source.device.type == "cpu"
+                and source.is_contiguous()
+            ):
+                self.register_buffer(name, source)
+                return
+            # Legacy payloads still go through load_state_dict's usual
+            # shape checks and dtype conversion.
+            initial = torch.zeros(shape, dtype=dtype) if default is None else torch.tensor(default, dtype=dtype)
+            self.register_buffer(name, initial)
+
+        register_storage("codes", codes_shape, torch.uint8)
+        register_storage("exponents", exponents_shape, torch.int8)
+        # The stored matrix is [out, in] for input-axis blocks and
+        # [in, out] for output-axis blocks.
+        register_storage(
+            "code_shape", (2,), torch.int64, stored_shape(out_features, in_features, block_axis)
         )
-        self.register_buffer(
-            "exponents", torch.zeros(exponents_shape, dtype=torch.int8)
-        )
+        # ``_kernel_linear`` reads the cuBLAS execution policy off this storage
+        # owner. A ``BaseQuantLinear`` subclass has already resolved its own
+        # policy before storage is initialised; an embedding table is a plain
+        # ``nn.Module``, so it must snapshot the process policy here. Without
+        # this, a tied head sharing the table's codes reached
+        # ``self.kernel.blockfloat_cublas`` on an undefined attribute and failed
+        # before the native matmul.
+        if not hasattr(self, "kernel"):
+            from ...utils.kernel import snapshot_kernel_config
+
+            self.kernel = snapshot_kernel_config()
 
     def hip_dispatch(self, tensor: torch.Tensor) -> bool:
         """Whether the HIP kernels can serve ``tensor`` for this storage.
@@ -196,7 +223,11 @@ class _BlockfloatStorage(nn.Module):
 
         from ...utils.tt_blockfloat_quant import _pack_codes
 
-        codes = codes.to(torch.int64)
+        # Encoder output is already byte storage; widening it to int64 just to
+        # repack the nibbles allocated a full-size copy per install (#8979).
+        # Other dtypes keep the historical coercion.
+        if codes.dtype != torch.uint8:
+            codes = codes.to(torch.int64)
         expected_codes, expected_exponents = _buffer_shape(
             self.out_features, self.in_features, self.bits, self.block,
             getattr(self, "block_axis", "in"),
@@ -206,7 +237,12 @@ class _BlockfloatStorage(nn.Module):
                 f"{self.name}: exponent shape {tuple(exponents.shape)} does not "
                 f"match {tuple(expected_exponents)} (one exponent per {self.block} values)"
             )
-        packed = _pack_codes(codes, self.bits).contiguous()
+        packed = _pack_codes(codes, self.bits)
+        if packed.untyped_storage().data_ptr() == codes.untyped_storage().data_ptr():
+            # A one-byte format returns the input unchanged; keep the installed
+            # state independent of a caller-owned tensor.
+            packed = packed.clone()
+        packed = packed.contiguous()
         if tuple(packed.shape) != tuple(expected_codes):
             raise ValueError(
                 f"{self.name}: code shape {tuple(codes.shape)} does not match "
@@ -248,6 +284,20 @@ class _BlockfloatStorage(nn.Module):
 
         return self.dequantize()
 
+    def _dense_linear(
+        self, x: torch.Tensor, bias: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Decode only for this call and defer rounding until after bias."""
+        dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else x.dtype
+        weight = self.dequantize(dtype=dtype)
+        operand = x.to(dtype)
+        compute_bias = None if bias is None else bias.to(dtype)
+        with fp32_epilogue_context(x.device.type):
+            out = F.linear(operand, weight, compute_bias)
+            if x.device.type != "cpu" or dtype != torch.float32:
+                return out
+            return recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
+
     def _kernel_linear(self, x: torch.Tensor, bias: Optional[torch.Tensor] = None):
         """Run the block-float GEMM on this device, or return ``None``.
 
@@ -258,6 +308,11 @@ class _BlockfloatStorage(nn.Module):
 
         Returning ``None`` keeps every other device on the dense path.
         """
+
+        if self.block_axis == "out" and self.block == BLOCKFLOAT_BLOCK and x.device.type == "cuda":
+            from ...utils.tt_blockfloat_triton import linear_out_axis
+
+            return linear_out_axis(x, self.codes, self.exponents, self.bits, bias)
 
         from ...utils import tt_blockfloat_hip
 
@@ -298,6 +353,25 @@ class _BlockfloatStorage(nn.Module):
 class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
     """Linear over Tenstorrent block-float weights."""
 
+    # `codes`/`exponents` are the payload; `code_shape` is geometry the
+    # constructor already derives, so it stays optional.
+    CHECKPOINT_REQUIRED_BUFFERS = ("codes", "exponents")
+
+    # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=2,
+    # dynamo/aot_eager/inductor all reach it (the breaks are the
+    # `lru_cache`-wrapped quantize helpers on the cold path, which dynamo
+    # inlines). The native block-float CUDA kernel is a custom op without
+    # fake/meta support, so CUDA stays eager; the CPU dense decode is plain
+    # tensor math. No CUDA-graph capture: the dequantize path reads
+    # `code_shape` with `int()` (host sync).
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
+    SUPPORTS_COMPILE_EAGER_REASON = (
+        "static-cache generate() auto-compile stays off: the portable CPU "
+        "block-float decode has no measured static-cache win (#4984)."
+    )
+    SUPPORTS_GRAPH_CAPTURE = False
+
     SUPPORTS_BACKENDS = [BACKEND.TT_BLOCKFLOAT]
     SUPPORTS_METHODS = [METHOD.TT_BLOCKFLOAT]
     SUPPORTS_FORMATS = {FORMAT.TT_BLOCKFLOAT: 100}
@@ -326,6 +400,8 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         block: int = BLOCKFLOAT_BLOCK,
         pack_dtype: torch.dtype = torch.uint8,
         block_axis: str = "in",
+        bias_dtype: Optional[torch.dtype] = None,
+        checkpoint_payload: Optional[dict] = None,
         **kwargs,
     ):
         if block != BLOCKFLOAT_BLOCK:
@@ -343,18 +419,30 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
             name=name,
             register_buffers=False,
             dtype=dtype,
-            validate_kwargs={"pack_dtype": pack_dtype},
+            validate_kwargs={
+                "pack_dtype": pack_dtype,
+                # The storage check below validates N for output-axis blocks.
+                "in_features": in_features if block_axis == "in" else None,
+            },
             **kwargs,
         )
         self.block = block
         self.pack_dtype = pack_dtype
-        self._init_storage(out_features, in_features, bits, block, block_axis)
+        self._init_storage(out_features, in_features, bits, block, block_axis, checkpoint_payload)
         if bias:
-            # Bias is not quantized, so keep the precision of the model it came
-            # from. Narrowing to float16 here would overflow large finite
+            # Bias is not quantized, so keep the precision of the checkpoint it
+            # came from. The loader passes that dtype explicitly when the saved
+            # bias is wider than the weights (issue #5650); otherwise follow the
+            # model dtype. Narrowing to float16 here would overflow large finite
             # values and round ordinary ones even for a float32 checkpoint.
-            bias_dtype = dtype if isinstance(dtype, torch.dtype) else torch.float16
-            self.register_buffer("bias", torch.zeros(out_features, dtype=bias_dtype))
+            resolved_bias_dtype = (
+                bias_dtype
+                if isinstance(bias_dtype, torch.dtype)
+                else dtype if isinstance(dtype, torch.dtype) else torch.float16
+            )
+            self.register_buffer(
+                "bias", torch.zeros(out_features, dtype=resolved_bias_dtype)
+            )
         else:
             self.bias = None
 
@@ -381,7 +469,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         if getattr(linear, "bias", None) is not None:
             # Preserve the source dtype exactly: this buffer is dense state,
             # not a quantized payload, so there is nothing to gain by narrowing.
-            self.bias = linear.bias.detach().to(linear.bias.dtype).contiguous()
+            self.bias = linear.bias.detach().clone(memory_format=torch.contiguous_format)
         return self
 
     def load_codes_from(self, grid_weight: torch.Tensor) -> None:
@@ -409,23 +497,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         bias = self.bias
         out = self._kernel_linear(x, bias)
         if out is None:
-            # The dense fallback accumulates the block-float grid and the
-            # float32 bias in float32 and rounds once at the end.  Dequantising
-            # the weight to float16 first overflows the grid before the bias
-            # can cancel it, even when the final result is finite.
-            compute_dtype = (
-                torch.float32
-                if out_dtype in (torch.float16, torch.bfloat16)
-                else out_dtype
-            )
-            weight = self.dequantize(dtype=compute_dtype)
-            out = F.linear(
-                x.to(compute_dtype),
-                weight,
-                None if bias is None else bias.to(compute_dtype),
-            )
-            # Release the temporary before the activation leaves this scope.
-            del weight
+            out = self._dense_linear(x, bias)
 
         out = out.to(out_dtype)
         if self.adapter is not None:
@@ -442,6 +514,8 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
     from the shard headers (250.50 MiB codes + 15.66 MiB exponents).
     """
 
+    CHECKPOINT_REQUIRED_BUFFERS = ("codes", "exponents")
+
     def __init__(
         self,
         num_embeddings: int,
@@ -452,6 +526,7 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         name: str = None,
         dtype: Optional[torch.dtype] = None,
         block_axis: str = "in",
+        checkpoint_payload: Optional[dict] = None,
     ):
         super().__init__()
         self.name = name or type(self).__name__
@@ -477,7 +552,7 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         self.bits = bits
         self.block = block
         self.pack_dtype = torch.uint8
-        self._init_storage(num_embeddings, embedding_dim, bits, block, block_axis)
+        self._init_storage(num_embeddings, embedding_dim, bits, block, block_axis, checkpoint_payload)
 
     @property
     def output_dtype(self) -> torch.dtype:
@@ -537,6 +612,77 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         )
         return out.reshape(*shape, self.in_features)
 
+    def _embedding_row_stride(self) -> Optional[int]:
+        """Bytes per stored row, or ``None`` when a row is not byte-aligned.
+
+        The compact gather slices the packed stream at row boundaries, which is
+        only exact when one row occupies a whole number of bytes. Every width
+        here (2, 4, 8 bits) divides a byte, so the requirement reduces to the
+        row's bit length; the default 16-value block satisfies it for every
+        realistic geometry, and the whole-table path covers the rest.
+        """
+
+        if getattr(self, "block_axis", "in") != "in":
+            # ``block_axis="out"`` stores W^T, so a token id selects a column of
+            # the packed stream instead of a contiguous row slice.
+            return None
+        if (self.in_features * self.bits) % 8:
+            return None
+        return packed_code_bytes(self.in_features, self.bits)
+
+    def _gather_embedding_rows(self, input_ids: torch.Tensor) -> Optional[torch.Tensor]:
+        """Decode only the requested rows of the packed table, or ``None``.
+
+        A lookup table is read, not multiplied, so the dense table is never
+        built here: the compact code and exponent rows are gathered first and
+        decoded afterwards. One token then costs one row of scratch instead of
+        the whole vocabulary, and prefill costs its own rows. Past a query
+        wider than the table the whole-table decode reads each row once
+        instead of repeatedly, so that crossover keeps the dense path.
+        """
+
+        from ...utils.tt_blockfloat_quant import _unpack_codes, recompose_blockfloat
+
+        # ``F.embedding`` rejects non-integer ids; without this the cast below
+        # would truncate a float query instead of raising.
+        if input_ids.dtype not in (torch.int32, torch.int64):
+            return None
+        out_axis = getattr(self, "block_axis", "in") == "out"
+        if out_axis:
+            if self.codes.device.type != "cpu" or input_ids.device != self.codes.device or dynamo_is_compiling():
+                return None
+            if (self.out_features * self.bits) % 8:
+                return None
+            stride = packed_code_bytes(self.out_features, self.bits)
+        else:
+            stride = self._embedding_row_stride()
+            if stride is None:
+                return None
+        flat = input_ids.reshape(-1)
+        if flat.numel() > self.out_features:
+            return None
+        # An out-of-range id must keep ``F.embedding``'s IndexError. Declining
+        # here hands the query to the whole-table path, which raises it, rather
+        # than letting ``index_select`` wrap a negative id or depend on its own
+        # bounds check matching across Torch versions.
+        if int(flat.min()) < 0 or int(flat.max()) >= self.out_features:
+            return None
+        index = flat.to(torch.int64)
+        if out_axis:
+            per_byte = 8 // self.bits
+            words = self.codes.reshape(self.in_features, stride).index_select(1, index // per_byte)
+            shifts = (index % per_byte).to(torch.uint8) * self.bits
+            codes = (words >> shifts) & ((1 << self.bits) - 1)
+            exponents = self.exponents.index_select(1, index // self.block)
+            # Each gathered column now has one exponent for each code.
+            rows = recompose_blockfloat(codes, exponents, bits=self.bits, block=1).T.contiguous()
+        else:
+            packed = self.codes.reshape(self.out_features, stride).index_select(0, index)
+            codes = _unpack_codes(packed, self.bits, (index.numel(), self.in_features))
+            exponents = self.exponents.index_select(0, index)
+            rows = recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block)
+        return rows.reshape(*input_ids.shape, self.in_features).to(self.output_dtype)
+
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
         if input_ids.numel() == 0:
             # An empty gather still has a shape and a dtype to preserve; the
@@ -550,6 +696,9 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         kernel = self._kernel_embedding(input_ids)
         if kernel is not None:
             return kernel
+        gathered = self._gather_embedding_rows(input_ids)
+        if gathered is not None:
+            return gathered
         weight = self.dequantize(dtype=self.output_dtype)
         return F.embedding(input_ids, weight)
 
@@ -587,24 +736,53 @@ class TTBlockfloatTiedHead(nn.Module):
         kernel = embedding._kernel_linear(hidden_states)
         if kernel is not None:
             return kernel
-        # The tied head has no bias, but its shared weight has the same range
-        # problem: the grid can exceed float16 even when the float32 dot is
-        # exactly zero.  Accumulate in float32 and round the result once.
-        out_dtype = hidden_states.dtype
-        compute_dtype = (
-            torch.float32
-            if out_dtype in (torch.float16, torch.bfloat16)
-            else out_dtype
-        )
-        weight = embedding.dequantize(dtype=compute_dtype)
-        out = F.linear(hidden_states.to(compute_dtype), weight)
-        del weight
-        return out.to(out_dtype)
+        return embedding._dense_linear(hidden_states).to(hidden_states.dtype)
 
     def tie_weights(self) -> None:
         """No-op: the tie is the shared storage, not a parameter copy."""
 
         return None
+
+
+def output_head_path(model: nn.Module) -> Optional[str]:
+    """Return the registered path of the model's output projection.
+
+    BioGPT and GPT-NeoX Japanese expose their head through a read-only
+    ``lm_head`` property that aliases ``output_projection`` / ``embed_out``.
+    Writing to ``model.lm_head`` would register a shadowed module and leave the
+    real head in use, so resolve the registered module returned by
+    ``get_output_embeddings()`` (or the ``lm_head`` property) instead.
+    """
+
+    getter = getattr(model, "get_output_embeddings", None)
+    head = getter() if callable(getter) else None
+    if not isinstance(head, nn.Module):
+        head = getattr(model, "lm_head", None)
+    if not isinstance(head, nn.Module):
+        return None
+    return next((name for name, module in model.named_modules() if module is head), None)
+
+
+def _output_head_is_tied(model: nn.Module, head_path: Optional[str] = None) -> bool:
+    config = getattr(model, "config", None)
+    if config is None or not bool(getattr(config, "tie_word_embeddings", False)):
+        return False
+    head_path = head_path or output_head_path(model)
+    if head_path is None:
+        return False
+    from ...utils.tied_weights import lm_head_is_tied
+
+    verdict = lm_head_is_tied(model, head_path)
+    return True if verdict is None else bool(verdict)
+
+
+def tied_output_head_weight_names(model: nn.Module) -> set[str]:
+    """State-dict weight keys that duplicate a tied input embedding."""
+
+    if not _output_head_is_tied(model):
+        return set()
+    head_path = output_head_path(model)
+    return {f"{head_path}.weight"} if head_path is not None else set()
 
 
 def swap_blockfloat_modules(
@@ -616,6 +794,8 @@ def swap_blockfloat_modules(
     block: int = BLOCKFLOAT_BLOCK,
     quantized_prefixes: Optional[list] = None,
     block_axis: str = "in",
+    bias_dtypes: Optional[dict] = None,
+    checkpoint_state: Optional[dict] = None,
 ) -> dict:
     """Replace quantized modules on an already-built model with block-float ones.
 
@@ -623,11 +803,23 @@ def swap_blockfloat_modules(
     ``bits_per_layer``. Returns ``{prefix: [out_features, in_features]}`` for
     everything swapped. Used by the library loader and by the modeling file the
     checkpoint ships, so both produce the same object graph.
+
+    ``bias_dtypes`` maps a prefix to the dtype its checkpoint stores the bias
+    in. A checkpoint may keep a float32 bias alongside bfloat16 weights, and
+    sizing the fresh bias buffer at the weight dtype would narrow it during
+    ``load_state_dict`` (issue #5650). The activation dtype is unaffected.
+    When supplied, ``checkpoint_state`` lets compatible packed storage
+    become the fresh module's backing buffers.
     """
 
     bits_per_layer = dict(bits_per_layer or {})
+    bias_dtypes = dict(bias_dtypes or {})
     targets = list(quantized_prefixes or bits_per_layer)
 
+    tied = bool(getattr(model.config, "tie_word_embeddings", False))
+    get_input_embeddings = getattr(model, "get_input_embeddings", None)
+    input_embedding = get_input_embeddings() if tied and callable(get_input_embeddings) else None
+    packed_input_embedding = None
     restored = {}
     for prefix in targets:
         try:
@@ -636,6 +828,12 @@ def swap_blockfloat_modules(
             continue
         bits = int(bits_per_layer.get(prefix, default_bits))
         parent_name, _, attr = prefix.rpartition(".")
+        checkpoint_payload = None
+        if checkpoint_state is not None:
+            checkpoint_payload = {
+                name: checkpoint_state.get(f"{prefix}.{name}")
+                for name in ("codes", "exponents", "code_shape")
+            }
 
         if isinstance(module, nn.Embedding):
             replacement = TTBlockfloatEmbedding(
@@ -648,6 +846,7 @@ def swap_blockfloat_modules(
                 # not upcast the rest of the forward to float32.
                 dtype=module.weight.dtype,
                 block_axis=block_axis,
+                checkpoint_payload=checkpoint_payload,
             )
         elif isinstance(module, nn.Linear):
             replacement = TTBlockfloatLinear(
@@ -663,6 +862,8 @@ def swap_blockfloat_modules(
                 dtype=module.weight.dtype,
                 block=block,
                 block_axis=block_axis,
+                bias_dtype=bias_dtypes.get(prefix),
+                checkpoint_payload=checkpoint_payload,
             )
         else:
             continue
@@ -671,18 +872,22 @@ def swap_blockfloat_modules(
             setattr(model.get_submodule(parent_name), attr, replacement)
         else:
             setattr(model, attr, replacement)
+        if isinstance(replacement, TTBlockfloatEmbedding) and module is input_embedding:
+            packed_input_embedding = replacement
         restored[prefix] = [int(replacement.out_features), int(replacement.in_features)]
 
     # A tied head must follow the embedding it shares, or it keeps a stale dense
-    # copy of the table.
-    head = getattr(model, "lm_head", None)
-    embed_prefix = next(
-        (prefix for prefix in restored if prefix.endswith("embed_tokens")), None
-    )
-    if head is not None and embed_prefix is not None:
-        if getattr(model.config, "tie_word_embeddings", False):
-            embedding = model.get_submodule(embed_prefix)
-            model.lm_head = TTBlockfloatTiedHead(embedding, name="lm_head")
+    # copy of the table. Install it at the registered output-head path rather
+    # than assuming ``model.lm_head`` is a writable attribute: BioGPT and
+    # GPT-NeoX Japanese expose their head through a read-only ``lm_head``
+    # property, so assigning ``model.lm_head`` would only add a shadowed module.
+    head_path = output_head_path(model) if packed_input_embedding is not None else None
+    if head_path is not None and _output_head_is_tied(model, head_path):
+        head = model.get_submodule(head_path)
+        if head is not input_embedding and head is not packed_input_embedding:
+            parent_name, _, attr = head_path.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, attr, TTBlockfloatTiedHead(packed_input_embedding, name=head_path))
 
     return restored
 
@@ -693,7 +898,9 @@ __all__ = [
     "TTBlockfloatEmbedding",
     "TTBlockfloatLinear",
     "TTBlockfloatTiedHead",
+    "output_head_path",
     "packed_code_bytes",
     "stored_shape",
     "swap_blockfloat_modules",
+    "tied_output_head_weight_names",
 ]

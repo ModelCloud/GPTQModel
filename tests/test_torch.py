@@ -322,17 +322,32 @@ def test_forward_observes_weight_mutation_and_state_load_clears_metadata():
     module.clear_weight_cache()
     x = torch.randn(8, module.in_features, dtype=torch.float16)
 
+    # Snapshot the pre-mutation payload so `load_state_dict` can restore it.
+    original_state = {
+        name: tensor.detach().clone() for name, tensor in module.state_dict().items()
+    }
     first = module(x)
+    # ``dequantize_weight`` prepares the zero-points and the group index before
+    # entering the compiled graph (#5955), so the forward publishes both
+    # caches. The eager class method is a fallback if a future compile path
+    # keeps that work inside the traced frame.
+    type(module).dequantize_weight(module)
     assert module._zeros_cache is not None
+    assert module._g_idx_long_cache is not None
 
     with torch.no_grad():
         module.qweight.add_(1)
     second = module(x)
     assert not torch.equal(first, second)
 
-    module.load_state_dict(module.state_dict())
+    # ``load_state_dict`` must invalidate the metadata published above: a
+    # stale zero-point or g_idx cache would otherwise outlive the load, and
+    # the next forward must use the loaded payload, not the mutated one.
+    module.load_state_dict(original_state)
     assert module._zeros_cache is None
     assert module._g_idx_long_cache is None
+    restored = module(x)
+    torch.testing.assert_close(restored, first, rtol=0, atol=0)
 
 
 def test_repeated_forward_with_inference_tensors():
@@ -407,20 +422,29 @@ def test_cached_dequant_offloads_g_idx_to_cpu_on_cuda():
     module._stream_reset_cache()
 
     assert module.g_idx.device.type == "cuda"
-    assert module._g_idx_long_cache is None
 
     with torch.inference_mode():
         weights = module.dequantize_weight(num_itr=1)
 
     assert weights.device.type == "cuda"
+    # The compiled entry prepares the group index eagerly, outside the traced
+    # graph (#5955), so the cache is published on the compute device before
+    # the original buffer is offloaded.
     assert module._g_idx_long_cache is not None
     assert module._g_idx_long_cache.device.type == "cuda"
     assert module.g_idx.device.type == "cpu"
 
-    # Cached path should remain usable after offloading original g_idx.
+    # The offloaded buffer must not break the next dequant or a full forward.
     with torch.inference_mode():
         weights_after = module.dequantize_weight(num_itr=1)
     assert weights_after.device.type == "cuda"
+    assert torch.equal(weights_after, weights)
+
+    x = torch.randn(8, module.in_features, device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        expected = F.linear(x, weights, module.bias)
+        actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_configure_default_lookahead_chain():

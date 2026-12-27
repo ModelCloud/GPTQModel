@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Re-saving a loaded AWQ GEMV / GEMV_FAST checkpoint must resolve its shell (#4305).
 
-``BaseQModel.save_quantized`` rebuilds a zero-filled export shell from the
+``BaseQModel._save_quantized`` rebuilds a zero-filled export shell from the
 checkpoint config and then loads the checkpoint into it. The shell never runs a
 forward pass, so it must not require a CPU-runnable kernel. AWQ GEMV /
 GEMV_FAST only ship accelerator kernels, and the old ``AUTO + CPU`` selection
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -122,39 +121,21 @@ def test_save_shell_asks_for_the_layout_device(tmp_path, monkeypatch, fmt):
     qcfg = _awq_config(fmt, 128)
     observed = {}
 
-    def _from_config(config, **_kwargs):
-        from transformers import LlamaForCausalLM
-
-        return LlamaForCausalLM(config)
+    from gptqmodel.models.definitions.llama import LlamaQModel
 
     def _make_quant(model, **kwargs):
         observed.update(kwargs)
         raise _Stop
 
     monkeypatch.setattr(writer_module, "make_quant", _make_quant)
-    owner = SimpleNamespace(
-        trust_remote_code=False,
-        loader=SimpleNamespace(from_config=_from_config),
-        lm_head="lm_head",
-        get_base_modules=lambda model: [],
-        simple_layer_modules=lambda config, qcfg: [
-            [
-                "self_attn.q_proj",
-                "self_attn.k_proj",
-                "self_attn.v_proj",
-                "self_attn.o_proj",
-                "mlp.gate_proj",
-                "mlp.up_proj",
-                "mlp.down_proj",
-            ]
-        ],
-        extract_layers_node=lambda: ["model.layers"],
-        should_quantize_module=lambda model, name, module, qcfg: True,
-    )
+    owner = object.__new__(LlamaQModel)
+    torch.nn.Module.__init__(owner)
+    owner.trust_remote_code = False
+    owner.checkpoint_file_name = None
 
     with pytest.raises(_Stop):
         BaseQModel.get_model_with_quantize(
-            owner, qcfg=qcfg, model_id_or_path=str(checkpoint)
+            owner, qcfg=qcfg, src=str(checkpoint)
         )
 
     assert observed["quant_result"], "the shell must have collected its modules"

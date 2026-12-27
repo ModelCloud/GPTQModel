@@ -9,11 +9,13 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.nn_modules.qlinear.fp8 import quantize_fp8_weight
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear, pack_intweight
-from gptqmodel.nn_modules.qlinear.gguf import _fallback_gguf_quantize
+from gptqmodel.nn_modules.qlinear.gguf import (
+    _fallback_gguf_quantize,
+    _quantize_gguf_tensor_numpy,
+)
 from gptqmodel.nn_modules.qlinear.machete import MacheteLinear
 from gptqmodel.nn_modules.qlinear.machete_awq import AwqMacheteLinear
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
@@ -22,7 +24,12 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq_columns
 from gptqmodel.utils.marlin_scalar_type import scalar_types
 from gptqmodel.utils.packing import hf_pack_layer
-from gptqmodel.utils.packing_math import scaled_zero_offset
+from gptqmodel.utils.packing_math import (
+    scaled_zero_offset,
+    validate_narrow_affine_products,
+    validate_narrow_symmetric_products,
+)
+from tests.fp8_test_utils import quantize_fp8_weight
 
 
 @pytest.fixture(params=["cpu", "cuda"])
@@ -258,15 +265,18 @@ def test_mxfp4_minimum_scale_and_rounding_neighbors():
 
 
 @pytest.mark.parametrize("cls", [MacheteLinear, AwqMacheteLinear])
-def test_machete_rejects_offset_overflow_before_repacking(device, cls):
+def test_machete_rejects_affine_overflow_before_repacking(device, cls):
     module = _bare(cls)
     module.sym = False
+    module.desc_act = False
     module.weight_type = scalar_types.uint4
     module.register_buffer("scales", torch.full((1, 64), 5000., dtype=torch.float16, device=device))
     module.register_buffer("qzeros", _words(torch.full((1, 64), 14), 4).to(device))
-    module.register_buffer("qweight", torch.zeros((16, 64), dtype=torch.int32, device=device))
+    # GPTQ packs eight codes per word along in_features; AWQ along out_features.
+    qweight_shape = (16, 64) if cls is MacheteLinear else (128, 8)
+    module.register_buffer("qweight", torch.zeros(qweight_shape, dtype=torch.int32, device=device))
     before = {name: value.clone() for name, value in module.state_dict().items()}
-    with pytest.raises(ValueError, match="Scaled zero-point offset"):
+    with pytest.raises(ValueError, match="Scaled zero-point product"):
         module.post_init()
     for name, value in before.items():
         assert torch.equal(module.state_dict()[name], value)
@@ -309,3 +319,241 @@ def test_scaled_zero_offset_finite_boundary(device, dtype):
         zeros = zeros[:, :3]
     expected = (-scale.double() * zeros.double()).to(dtype)
     torch.testing.assert_close(scaled_zero_offset(scale, zeros), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_validate_narrow_affine_products_group_boundaries(device, dtype):
+    maximum = torch.finfo(dtype).max
+    group_size = 4
+    groups = 3
+    columns = 6
+    # The last group is partial: 2 * group_size + 2 rows.
+    rows = 2 * group_size + 2
+    codes = torch.ones((rows, columns), dtype=torch.int32, device=device)
+    zeros = torch.zeros((groups, columns), dtype=torch.int32, device=device)
+    scales = torch.ones((groups, columns), dtype=dtype, device=device)
+    scales[:, 0] = maximum
+    validate_narrow_affine_products(codes, zeros, scales, group_size)
+
+    # One representable step above the largest finite difference overflows.
+    for row in (0, 5, rows - 1):
+        bad_codes = codes.clone()
+        bad_codes[row, 0] = 2
+        with pytest.raises(ValueError) as exc_info:
+            validate_narrow_affine_products(bad_codes, zeros, scales, group_size)
+        assert str(exc_info.value) == (
+            f"Scaled zero-point product is not finite in {dtype}; "
+            "the dequantized weight cannot be represented by the kernel."
+        )
+
+
+def test_validate_narrow_affine_products_matches_per_group_scope(device):
+    group_size = 4
+    codes = torch.ones((10, 3), dtype=torch.int32, device=device)
+    zeros = torch.zeros((2, 3), dtype=torch.int32, device=device)
+    scales = torch.ones((2, 3), dtype=torch.float16, device=device)
+
+    # Rows after the last zero-point group are outside the validation scope.
+    trailing = codes.clone()
+    trailing[8:] = 2
+    scales[:, 0] = torch.finfo(torch.float16).max
+    validate_narrow_affine_products(trailing, zeros, scales, group_size)
+
+    # Extra zero-point groups with no code rows are not inspected either.
+    extra_zeros = torch.zeros((4, 3), dtype=torch.int32, device=device)
+    extra_scales = torch.full((4, 3), float("nan"), dtype=torch.float16, device=device)
+    extra_scales[:2] = 1
+    validate_narrow_affine_products(codes[:6], extra_zeros, extra_scales, group_size)
+
+    # Valid inputs are left untouched.
+    before = (codes.clone(), zeros.clone(), scales.clone())
+    validate_narrow_affine_products(codes, zeros, scales, group_size)
+    assert torch.equal(codes, before[0])
+    assert torch.equal(zeros, before[1])
+    assert torch.equal(scales, before[2])
+
+
+def test_validate_narrow_affine_products_rejects_bad_group_size(device):
+    codes = torch.zeros((4, 2), dtype=torch.int32, device=device)
+    zeros = torch.zeros((1, 2), dtype=torch.int32, device=device)
+    scales = torch.ones((1, 2), dtype=torch.float16, device=device)
+    with pytest.raises(ValueError, match="group_size must be positive"):
+        validate_narrow_affine_products(codes, zeros, scales, 0)
+
+
+def _finite_and_overflow_scales(dtype, magnitude):
+    maximum = torch.tensor(torch.finfo(dtype).max, dtype=dtype)
+    finite = (maximum / magnitude).to(dtype)
+    while not bool(torch.isfinite(finite * magnitude)):
+        finite = torch.nextafter(finite, torch.zeros_like(finite))
+    overflow = torch.nextafter(
+        finite, torch.tensor(float("inf"), dtype=dtype)
+    )
+    assert torch.isfinite(finite * magnitude)
+    assert not torch.isfinite(overflow * magnitude)
+    return finite, overflow
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(("bias", "magnitude"), [(8, 8), (128, 128)])
+def test_validate_narrow_symmetric_products_group_boundaries(
+    device, dtype, bias, magnitude
+):
+    group_size = 4
+    groups = 3
+    columns = 6
+    rows = 2 * group_size + 2
+    codes = torch.full((rows, columns), bias, dtype=torch.int32, device=device)
+    scales = torch.ones((groups, columns), dtype=dtype, device=device)
+    finite, overflow = _finite_and_overflow_scales(dtype, magnitude)
+    scales[:, 0] = finite.to(device)
+
+    # A code equal to the bias decodes to zero even with a large scale.
+    validate_narrow_symmetric_products(codes, bias, scales, group_size)
+
+    for row in (0, 5, rows - 1):
+        bad_codes = codes.clone()
+        bad_codes[row, 0] = 0
+        # The largest finite product remains valid.
+        validate_narrow_symmetric_products(bad_codes, bias, scales, group_size)
+
+        # One representable scale step higher overflows the scale dtype.
+        bad_scales = scales.clone()
+        bad_scales[:, 0] = overflow.to(device)
+        with pytest.raises(ValueError) as exc_info:
+            validate_narrow_symmetric_products(
+                bad_codes, bias, bad_scales, group_size
+            )
+        assert str(exc_info.value) == (
+            f"Scaled symmetric weight product is not finite in {dtype}; "
+            "the dequantized weight cannot be represented by the kernel."
+        )
+
+        # The validator bounds the actual signed code, not an unused extreme.
+        closer_codes = codes.clone()
+        closer_codes[row, 0] = 1
+        validate_narrow_symmetric_products(
+            closer_codes, bias, bad_scales, group_size
+        )
+
+
+@pytest.mark.parametrize("remainder", [0, 3])
+def test_validate_narrow_affine_products_bounds_host_reads(
+    device, monkeypatch, remainder
+):
+    group_size = 8
+    groups = 16
+    rows = (groups - 1) * group_size + (remainder or group_size)
+    codes = torch.ones((rows, 4), dtype=torch.int32, device=device)
+    zeros = torch.zeros((groups, 4), dtype=torch.int32, device=device)
+    scales = torch.ones((groups, 4), dtype=torch.float16, device=device)
+
+    reads = []
+    isfinite_calls = []
+    original_bool = torch.Tensor.__bool__
+    original_isfinite = torch.isfinite
+
+    def counted_bool(self):
+        reads.append("__bool__")
+        return original_bool(self)
+
+    def counted_isfinite(tensor):
+        isfinite_calls.append(tensor.shape)
+        return original_isfinite(tensor)
+
+    monkeypatch.setattr(torch.Tensor, "__bool__", counted_bool)
+    monkeypatch.setattr(torch, "isfinite", counted_isfinite)
+    validate_narrow_affine_products(codes, zeros, scales, group_size)
+
+    # A single host read covers every group; only a partial trailing group
+    # adds a second finite reduction.
+    assert len(reads) == 1
+    assert 1 <= len(isfinite_calls) <= 2
+
+
+def _gguf_q8_0_roundf_oracle(weight: np.ndarray) -> np.ndarray:
+    """Independent Q8_0 bytes using the format's round-half-away-from-zero rule.
+
+    ggml's ``quantize_row_q8_0_ref`` applies ``roundf`` to the scaled value, so
+    a half-step rounds away from zero. This oracle derives codes from the
+    absolute integer and fractional parts instead of calling the packer.
+    """
+    blocks = np.asarray(weight, dtype=np.float32).reshape(-1, 32)
+    scale = np.abs(blocks).max(axis=1, keepdims=True) / np.float32(127.0)
+    with np.errstate(divide="ignore"):
+        inverse = np.where(scale == 0, np.float32(0), np.float32(1) / scale)
+    scaled = blocks * inverse
+    magnitude = np.abs(scaled)
+    integral = np.trunc(magnitude)
+    rounded = np.copysign(integral + (magnitude - integral >= 0.5), scaled)
+    codes = rounded.astype(np.int8)
+    return np.concatenate(
+        (
+            scale.astype(np.float16).view(np.uint8),
+            codes.view(np.uint8),
+        ),
+        axis=1,
+    )
+
+
+def _q8_0_half_step_weight() -> np.ndarray:
+    """One block whose peak of 127 makes the stored Q8_0 scale exactly 1."""
+    values = [np.float32(127.0), np.float32(-127.0), np.float32(0.0)]
+    for tie in (0.5, 1.5, 2.5, 3.5, -0.5, -1.5, -2.5, -3.5):
+        sample = np.float32(tie)
+        values.extend(
+            (
+                np.nextafter(sample, np.float32(-np.inf)),
+                sample,
+                np.nextafter(sample, np.float32(np.inf)),
+            )
+        )
+    values.extend(np.zeros(32 - len(values), dtype=np.float32))
+    return np.asarray(values, dtype=np.float32).reshape(1, 32)
+
+
+def test_gguf_q8_0_fallback_matches_roundf_oracle_at_half_steps():
+    weight = _q8_0_half_step_weight()
+    expected = _gguf_q8_0_roundf_oracle(weight)
+
+    packed = _fallback_gguf_quantize(weight, "Q8_0")
+
+    np.testing.assert_array_equal(packed, expected)
+
+
+def test_gguf_q8_0_missing_dependency_packs_same_bytes_as_installed_dependency(monkeypatch):
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    weight = np.repeat(_q8_0_half_step_weight(), 2, axis=0)
+    expected = _gguf_q8_0_roundf_oracle(weight)
+
+    # Q8_0 tries the native bridge first; disable it so this test keeps
+    # comparing the optional `gguf` package with the repo fallback.
+    monkeypatch.setattr(gguf_module, "_ggml_native_quantize", lambda weight_, qtype_: None)
+    installed = gguf_module._GGUF_AVAILABLE
+    monkeypatch.setattr(gguf_module, "_GGUF_AVAILABLE", False)
+    try:
+        missing = _quantize_gguf_tensor_numpy(weight, "Q8_0")
+    finally:
+        monkeypatch.setattr(gguf_module, "_GGUF_AVAILABLE", installed)
+
+    np.testing.assert_array_equal(missing, expected)
+
+    if installed:
+        served_by_gguf = []
+        reference = gguf_module.gguf_lib.quantize
+
+        def record(weight, qtype):
+            served_by_gguf.append(qtype)
+            return reference(weight, qtype)
+
+        monkeypatch.setattr(gguf_module.gguf_lib, "quantize", record)
+        present = _quantize_gguf_tensor_numpy(weight, "Q8_0")
+        # The presence path must actually reach the optional package; a
+        # fallback-only pass would not exercise the dispatcher transition.
+        assert served_by_gguf == [gguf_module.gguf_lib.GGMLQuantizationType.Q8_0]
+        np.testing.assert_array_equal(present, expected)
+        np.testing.assert_array_equal(missing, present)
+    else:
+        # Without the optional package both dispatch paths are the fallback.
+        np.testing.assert_array_equal(_fallback_gguf_quantize(weight, "Q8_0"), expected)

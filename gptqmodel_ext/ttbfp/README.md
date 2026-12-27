@@ -211,6 +211,26 @@ ttbfp_matmul_prepacked(TTBFP_BF8_B, A, lda, exps_t, data_t, M, K, N, C, ldc, 1);
 
 The byte counts are identical to the flat layout (it is a pure permutation).
 
+When the source is FP32, `ttbfp_quantize_block_major` writes exponents and codes
+directly in the block-major layout. The Python `pack_transposed` and `prepack_s8`
+APIs use this entry point. The `s8` argument selects the BF8 signed-byte layout.
+The standalone flat pack and transpose APIs also support two-step conversion.
+
+```mermaid
+flowchart LR
+    A["pack_transposed or prepack_s8"] --> B{"Native direct entry point available?"}
+    B -->|"Yes"| C["ttbfp_quantize_block_major"]
+    B -->|"Older library"| D["ttbfp_quantize"]
+    D --> E["ttbfp_transpose_packed or ttbfp_convert_s8"]
+    C --> F["Block-major exponent and datum arrays"]
+    E --> F
+```
+
+| Prepack operation | Previous temporary arrays | Current temporary arrays |
+| --- | --- | --- |
+| Block-major or BF8 signed-byte pack from FP32 | Complete flat-layout exponents and codes | Per-block quantization scratch |
+| Transpose or convert an existing flat stream | The caller's flat input | The caller's flat input |
+
 ### int8 kernel-native layout (bf8_b only; fastest at every M)
 
 The TT datum is sign-magnitude: one sign bit plus magnitude bits, which costs

@@ -4,25 +4,12 @@
 
 from types import SimpleNamespace
 
-from gptqmodel.models import auto
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 def _config():
     return SimpleNamespace(num_experts=2, num_local_experts=2, num_shared_experts=1)
-
-
-def test_bailing_hybrid_model_type_selects_definition(monkeypatch):
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(
-        auto.AutoConfig,
-        "from_pretrained",
-        lambda *args, **kwargs: SimpleNamespace(model_type="bailing_hybrid"),
-    )
-
-    assert auto.check_and_get_model_definition("/tmp/bailing-hybrid") is BailingMoeQModel
-    assert auto.MODEL_MAP["bailing_hybrid"] is BailingMoeQModel
 
 
 def test_bailing_hybrid_simple_layer_modules_cover_attention_and_mlp():
@@ -34,10 +21,10 @@ def test_bailing_hybrid_simple_layer_modules_cover_attention_and_mlp():
 
     expected = {
         # self_attn projections shared by delta/full-attention layers.
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
         "self_attn.g_proj",
         # delta/linear-attention extras.
         "self_attn.forget_gate.f_proj",
@@ -45,25 +32,22 @@ def test_bailing_hybrid_simple_layer_modules_cover_attention_and_mlp():
         # MLA extras.
         "self_attn.kv_a_proj_with_mqa",
         "self_attn.kv_b_proj",
-        # Remote-code `bailing_moe` attention layout (Ling 2.0).
-        "attention.query_key_value",
-        "attention.dense",
         # Dense (delta/linear-attention) MLP.
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
         # Shared experts plus routed expert projections expanded from the module
         # tree (they resolve only after the loader's Defuser splits the packed
         # expert tensors into per-expert Linears).
-        "mlp.shared_experts.gate_proj",
-        "mlp.shared_experts.up_proj",
-        "mlp.shared_experts.down_proj",
+        "mlp.shared_experts.gate",
+        "mlp.shared_experts.up",
+        "mlp.shared_experts.down",
     }
     for expert in (0, 1):
         expected |= {
-            f"mlp.experts.{expert}.gate_proj",
-            f"mlp.experts.{expert}.up_proj",
-            f"mlp.experts.{expert}.down_proj",
+            f"mlp.experts.{expert}.gate",
+            f"mlp.experts.{expert}.up",
+            f"mlp.experts.{expert}.down",
         }
 
     assert expected <= flat_modules

@@ -3,7 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import pytest
 from model_test import ModelTest
+
+
+# The Gemma 3n vision tower is a timm model, so the test needs the optional
+# media extra; report a skip instead of an import error when it is absent.
+pytest.importorskip("timm", reason="Gemma 3n requires the optional media extra")
 
 
 class TestGemma3N(ModelTest):

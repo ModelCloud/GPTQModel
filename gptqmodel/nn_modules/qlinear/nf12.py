@@ -33,8 +33,16 @@ from ...utils import nf12_codec
 from ...utils import nf12_hip as nf12_hip_runtime
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
-from . import WeightOnlyQuantLinear
-from ._numerics import autocast_active, linear_fp32_reduce
+from ...utils.torch import dynamo_is_compiling
+from . import WeightOnlyQuantLinear, empty_linear_output
+from ._checkpoint_layout import nf12_tensor_rules
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import (
+    autocast_active,
+    bias_narrows_losslessly,
+    linear_fp32_reduce,
+    recover_nonfinite_cpu_linear,
+)
 
 
 log = setup_logger()
@@ -90,6 +98,23 @@ def _autocast_narrows_weight_range(
     return not _weight_dtype_is_lossless(autocast_dtype)
 
 
+def _as_normal_tensor(tensor: torch.Tensor) -> torch.Tensor:
+    """Return a non-inference copy when ``tensor`` came from InferenceMode.
+
+    ``pack_original()`` / ``load_quant_result()`` run under
+    ``torch.inference_mode()`` and a loader can install a checkpoint inside one
+    too, so the registered buffers would otherwise be inference tensors.
+    Inference tensors cannot be saved for backward, which made every grad-mode
+    forward fail at the decode matmul even though the packed weights are not
+    trainable (#5211).
+    """
+
+    if not tensor.is_inference():
+        return tensor
+    with torch.inference_mode(False):
+        return tensor.clone()
+
+
 def _hip_path(device: torch.device | str) -> bool:
     """True when the device is an RDNA4 GPU that must use the HIP port.
 
@@ -108,6 +133,39 @@ class NF12Linear(WeightOnlyQuantLinear):
     so this path is numerically identical to running the original BF16
     weights apart from the kernel's accumulation order.
     """
+
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.bfloat16
+
+    # The packed mantissas, the escape table and the exponent base are the
+    # complete NF12 payload. A layer with no escapes still publishes an empty
+    # `nf12_escapes` (the writer keeps named empty buffers), so the table is
+    # required even when it has zero rows: the live module's placeholder is
+    # always empty, and only the checkpoint knows whether escapes were used.
+    CHECKPOINT_REQUIRED_BUFFERS = ("nf12_packed", "nf12_escapes", "nf12_exp_base")
+    # The escape table's row count is data-dependent, not a config size.
+    VARIABLE_SHAPE_BUFFERS = ("nf12_escapes", "nf12_exp_base")
+
+    # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
+    # dynamo/aot_eager/inductor all pass. Two fixes got there: ``post_init()``
+    # now resolves the exponent base to a Python int (the buffer stays a tensor
+    # so a checkpoint round trip keeps it exact), and ``nf12_codec.decode``
+    # selects escaped groups with a static-shape gather instead of
+    # ``bool(escaped.any())`` / ``int(index.max())`` host reads. The decode is
+    # bit-exact against eager, including checkpoints with escape rows.
+    #
+    # CUDA keeps ``EAGER``: the native ``gptqmodel_nfx.nf12.linear`` entry point was
+    # not re-measured on this CPU-only host, so it does not raise the base
+    # declaration.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
+    SUPPORTS_COMPILE_EAGER_REASON = (
+        "static-cache generate() auto-compile stays off: no CPU win was measured "
+        "for this kernel in this change; the INDUCTOR level is opt-in via "
+        "optimize() (#4984 policy unchanged)."
+    )
+    SUPPORTS_GRAPH_CAPTURE = False
 
     SUPPORTS_BACKENDS = [BACKEND.NF12]
     SUPPORTS_METHODS = [METHOD.NF12]
@@ -128,6 +186,10 @@ class NF12Linear(WeightOnlyQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "nf12"
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return nf12_tensor_rules(module_config)
 
     def __init__(
         self,
@@ -216,6 +278,36 @@ class NF12Linear(WeightOnlyQuantLinear):
                 buffers.append(tensor)
         return buffers
 
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+    ):
+        name = prefix + "nf12_escapes"
+        escapes = state_dict.get(name)
+        current = self._buffers.get("nf12_escapes")
+        if isinstance(escapes, torch.Tensor) and current is not None and escapes.shape != current.shape:
+            rules = nf12_tensor_rules({"in_features": self.in_features, "out_features": self.out_features})
+            if not rules["nf12_escapes"].accepts(tuple(escapes.shape), escapes.dtype):
+                error_msgs.append(f"{name} has invalid NF12 shape or dtype")
+                return
+            packed = state_dict.get(prefix + "nf12_packed")
+            if (
+                isinstance(packed, torch.Tensor)
+                and packed.device == escapes.device
+                and packed.device.type != "meta"
+                and rules["nf12_packed"].accepts(tuple(packed.shape), packed.dtype)
+            ):
+                from gptqmodel_nfx.nf12.api import validate_escape_indices
+
+                try:
+                    validate_escape_indices(packed, escapes)
+                except ValueError as exc:
+                    error_msgs.append(f"{name}: {exc}")
+                    return
+            self.nf12_escapes = current.new_empty(escapes.shape)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+        )
+
     def runtime_device(self):
         packed = getattr(self, "nf12_packed", None)
         return packed.device if isinstance(packed, torch.Tensor) else None
@@ -230,10 +322,39 @@ class NF12Linear(WeightOnlyQuantLinear):
         self._exp_base_version = None
         self._invalidate_compiled()
 
+    def _normalize_inference_buffers(self) -> None:
+        """Replace buffers installed under ``InferenceMode`` at load time.
+
+        ``pack()``/``load_quant_result()`` already normalise what they install,
+        but a checkpoint loader can assign the tensors directly inside
+        ``torch.inference_mode()`` (#5211). ``dequantize_weight()`` used to
+        re-check ``tensor.is_inference()`` on every forward; dynamo cannot trace
+        that call, so it graph-broke every compiled CPU forward (#5299). The
+        check runs once, when ``post_init()`` binds the checkpoint, so it stays
+        out of ``forward``.
+        """
+
+        for name in ("nf12_packed", "nf12_escapes", "nf12_exp_base", "bias"):
+            tensor = self._buffers.get(name)
+            if isinstance(tensor, torch.Tensor) and tensor.is_inference():
+                setattr(self, name, _as_normal_tensor(tensor))
+
     def _weight_to_matrix(self, linear: nn.Module) -> torch.Tensor:
         return weight_to_matrix(linear)
 
     def _exp_base(self) -> int:
+        if dynamo_is_compiling():
+            # ``int(tensor.item())`` is a data-dependent host read, a hard
+            # dynamo graph break. ``post_init()`` (and every eager
+            # ``clear_weight_cache()`` caller) resolves the value once, so a
+            # traced graph reads the Python int instead.
+            value = self._exp_base_value
+            if value is None:
+                raise RuntimeError(
+                    "NF12Linear was compiled before its exponent base was resolved; "
+                    "load the checkpoint (post_init) before torch.compile."
+                )
+            return value
         tensor = self.nf12_exp_base
         if self._exp_base_tensor is not tensor:
             self._exp_base_value = None
@@ -297,8 +418,12 @@ class NF12Linear(WeightOnlyQuantLinear):
             target_device = self.bias.device
         else:
             target_device = torch.device("cpu")
-        packed = result.packed.to(device=target_device, dtype=torch.uint8).contiguous()
-        escapes = result.escapes.to(device=target_device, dtype=torch.int16).contiguous()
+        packed = _as_normal_tensor(
+            result.packed.to(device=target_device, dtype=torch.uint8).contiguous()
+        )
+        escapes = _as_normal_tensor(
+            result.escapes.to(device=target_device, dtype=torch.int16).contiguous()
+        )
         if "nf12_packed" in self._buffers:
             self.nf12_packed = packed
         else:
@@ -307,7 +432,9 @@ class NF12Linear(WeightOnlyQuantLinear):
             self.nf12_escapes = escapes
         else:
             self.register_buffer("nf12_escapes", escapes)
-        base = torch.tensor([result.exp_base], dtype=torch.uint8, device=packed.device)
+        base = _as_normal_tensor(
+            torch.tensor([result.exp_base], dtype=torch.uint8, device=packed.device)
+        )
         if "nf12_exp_base" in self._buffers:
             self.nf12_exp_base = base
         else:
@@ -316,7 +443,9 @@ class NF12Linear(WeightOnlyQuantLinear):
         if source_bias is None and linear is not None:
             source_bias = getattr(linear, "bias", None)
         if source_bias is not None:
-            value = source_bias.detach().to(device=packed.device).contiguous()
+            value = _as_normal_tensor(
+                source_bias.detach().to(device=packed.device).contiguous()
+            )
             if "bias" in self._buffers:
                 self.bias = value
             else:
@@ -328,7 +457,7 @@ class NF12Linear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------
     # export / inference
     # ------------------------------------------------------------------
-    @torch.inference_mode()
+    @torch.no_grad()
     def dequantize_weight(
         self,
         *,
@@ -338,7 +467,9 @@ class NF12Linear(WeightOnlyQuantLinear):
         """Return the exact decoded BF16 matrix.
 
         This is an explicit export API: callers receive a dense tensor, but it
-        is never installed as an inference cache.
+        is never installed as an inference cache. ``no_grad`` (not
+        ``inference_mode``) keeps the result usable as an autograd operand for
+        the forward's wide path (#5211).
         """
 
         target = self.nf12_packed.device if device is None else torch.device(device)
@@ -381,6 +512,13 @@ class NF12Linear(WeightOnlyQuantLinear):
             weight = nf12_codec.decode(
                 packed, escapes, base, self.out_features, self.in_features
             )
+        # Deliberately no ``_as_normal_tensor`` here: it calls
+        # ``tensor.is_inference()``, which dynamo cannot trace, so wrapping the
+        # decode output graph-broke every compiled CPU forward (#5299). The
+        # buffers are already normalised at install time (``pack`` /
+        # ``load_quant_result``), which is what #5211 needed; when the caller
+        # itself runs under ``inference_mode`` the decoded tensor is an
+        # inference tensor, and that caller cannot need a gradient through it.
         return weight.to(dtype=dtype).contiguous()
 
     def dequantize(self, *, dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
@@ -389,15 +527,31 @@ class NF12Linear(WeightOnlyQuantLinear):
     def _native_forward(self, x: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor | None:
         if not x.is_cuda or x.dtype != torch.bfloat16:
             return None
-        # Native kernels consume BF16 bias. A wider or different bias must stay
-        # wide through the fallback epilogue to preserve cancellation and range.
-        if bias is not None and bias.dtype != x.dtype:
+        # Neither `nf12::linear` nor `nf12_hip::linear` registers an Autograd
+        # formula. Their output still carries a `WarnNotImplemented` grad_fn,
+        # so a grad-mode call looks differentiable but returns `None` for
+        # `x.grad` (with a one-time warning). Any LoRA/PEFT pass through an
+        # NF12 projection would silently lose that gradient. Take the
+        # differentiable decode + matmul path whenever the activation needs a
+        # gradient; inference (`no_grad`/`inference_mode`) keeps the fused
+        # kernel (#5305).
+        if torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)):
             return None
+        hip_path = _hip_path(x.device)
+        # Keep the checkpoint tensor in FP32. Recheck the live values each call
+        # because ``bias.data.fill_`` changes storage without advancing
+        # ``_version``; a cached verdict can therefore describe an older bias.
+        # Exact FP32-to-BF16 eligibility remains CUDA-only; HIP keeps its
+        # existing matching-dtype requirement.
+        if bias is not None and bias.dtype != x.dtype:
+            if hip_path or not bias_narrows_losslessly(bias, x.dtype):
+                return None
+            bias = bias.to(x.dtype)
         if self.nf12_packed.device != x.device:
             return None
         # RDNA4 has no mma.sync/wgmma, so the HIP port decodes to exact BF16 and
         # uses rocBLAS (SPEC.md 6.5). CUDA hosts keep the fused MMA kernel.
-        if _hip_path(x.device):
+        if hip_path:
             if not nf12_hip_runtime.available(x.device):
                 return None
             try:
@@ -445,8 +599,22 @@ class NF12Linear(WeightOnlyQuantLinear):
             # a meta tensor. Answer before the online rotation as well: it
             # preserves shape/dtype/device but its native Hadamard op has no
             # meta kernel, so a rotation-enabled shell would still raise.
-            # `empty_linear_output` already applies the adapter, exactly once.
-            return self.empty_linear_output(x)
+            # The zero-row `BaseQuantLinear.empty_linear_output` guard returns
+            # None for nonempty logical tensors, so build the metadata output
+            # directly and apply the adapter once.
+            if x.ndim == 0 or x.shape[-1] != self.in_features:
+                raise RuntimeError(
+                    f"{type(self).__name__} expected input width {self.in_features}, "
+                    f"got shape {tuple(x.shape)} for a meta input"
+                )
+            out = empty_linear_output(x, self.out_features)
+            if self.adapter is not None:
+                rows = self.input_rows(x)
+                out = self.adapter.apply(
+                    x=x.reshape(rows, self.in_features),
+                    out=out.reshape(rows, self.out_features),
+                ).reshape(out.shape)
+            return out
 
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
@@ -500,12 +668,13 @@ class NF12Linear(WeightOnlyQuantLinear):
                     else nullcontext()
                 )
                 with autocast:
-                    out = torch.mm(
-                        x.reshape(-1, x.shape[-1]).to(compute_dtype),
-                        weight.t(),
-                    )
-                    if bias is not None:
-                        out = out + bias.to(compute_dtype)
+                    operand = x.reshape(-1, x.shape[-1]).to(compute_dtype)
+                    out = torch.mm(operand, weight.t())
+                    compute_bias = None if bias is None else bias.to(compute_dtype)
+                    if compute_bias is not None:
+                        out = out + compute_bias
+                    if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
+                        out = recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
                 out = out.to(x.dtype).reshape(out_shape)
             else:
                 out = linear_fp32_reduce(x, weight, bias)
@@ -517,6 +686,10 @@ class NF12Linear(WeightOnlyQuantLinear):
 
     def post_init(self):
         super().post_init()
+        # A checkpoint installed under ``InferenceMode`` hands us inference
+        # tensors; replace them once here instead of checking in ``forward``
+        # (#5211, #5299).
+        self._normalize_inference_buffers()
         # Validate the loaded checkpoint's packing geometry once.
         if self.nf12_packed.shape != (self.out_features, self.in_features * 3 // 2):
             raise ValueError(
@@ -526,12 +699,17 @@ class NF12Linear(WeightOnlyQuantLinear):
         # Escape indices are read from the checkpoint's packed stream; reject
         # out-of-table values at load instead of decoding arbitrary memory.
         if self.nf12_packed.device.type != "meta":
-            from gptqmodel_nf12.api import validate_escape_indices
+            from gptqmodel_nfx.nf12.api import validate_escape_indices
 
             try:
                 validate_escape_indices(self.nf12_packed, self.nf12_escapes)
             except ValueError as exc:
                 raise ValueError(f"NF12Linear `{self.name}`: {exc}") from exc
+            # Resolve the exponent base now: it is stored as a tensor so a
+            # checkpoint round trip keeps it exact, but every forward needs a
+            # Python int and `int(tensor.item())` cannot run inside a traced
+            # graph.
+            self._exp_base()
 
     def extra_repr(self) -> str:
         exponent = getattr(self, "nf12_exp_base", None)

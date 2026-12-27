@@ -6,10 +6,12 @@
 import os
 
 import torch
-from accelerate.utils import find_tied_parameters
-from safetensors import safe_open
 
-from ..utils.model import recurse_getattr, recurse_setattr
+from ..utils.model import get_module, set_module
+from ..weight_loader import (
+    find_tied_parameters,
+    safe_open,  # targeted mmaps, never a whole shard
+)
 
 
 # debug print all safetensor files in a directory and print its properties
@@ -34,15 +36,22 @@ def untie_weights(model):
 
     for weight_group in tied_params:
         for param_name in weight_group:
-            if isinstance(recurse_getattr(model, param_name), torch.nn.Parameter):
-                recurse_setattr(
+            original = get_module(model, param_name, strict=True)
+            if isinstance(original, torch.nn.Parameter):
+                # Preserve the frozen/trainable state. A fresh ``Parameter``
+                # defaults to ``requires_grad=True``, which silently unfroze
+                # frozen aliases and raised for integer tensors (#7825).
+                set_module(
                     model,
                     param_name,
-                    torch.nn.Parameter(recurse_getattr(model, param_name).clone()),
+                    torch.nn.Parameter(
+                        original.detach().clone(),
+                        requires_grad=original.requires_grad,
+                    ),
                 )
             else:
-                recurse_setattr(
+                set_module(
                     model,
                     param_name,
-                    recurse_getattr(model, param_name).clone(),
+                    original.clone(),
                 )

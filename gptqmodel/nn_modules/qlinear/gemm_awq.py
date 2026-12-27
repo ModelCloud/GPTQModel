@@ -9,11 +9,18 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 
+from gptqmodel_torch.awq import awq_affine_codes
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
 from ...quantization import FORMAT, METHOD
-from ...quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns
+from ...quantization.awq.utils.packing_utils import (
+    AWQ_ORDER,
+    dequantize_gemm,
+    pack_awq_columns,
+    source_weight_out_in,
+)
 from ...utils.awq import (
     awq_dequantize_weights,
     awq_gemm_forward,
@@ -22,9 +29,18 @@ from ...utils.awq import (
     awq_runtime_error,
 )
 from ...utils.backend import BACKEND
+from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.packing_math import scale_to_storage_dtype
 from ...utils.rocm import IS_ROCM
+from ._checkpoint_layout import awq_gemm_tensor_rules
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import (
+    fp32_bias_operand,
+    linear_wide_bias,
+    needs_wide_bias_epilogue,
+    scales_narrowed_by,
+)
 
 
 def _awq_cuda_gemm_forward(input, qweight, scales, qzeros, split_k_iters, fp32_accum: bool = None, kernel=None):
@@ -127,7 +143,7 @@ class AwqGemmFn(torch.autograd.Function):
             # matmul rounds before the bias add and is measurably less accurate.
             out = _awq_fp32_output_mm(x_2d, weight.to(dtype=x.dtype))
             if bias is not None:
-                out = out + bias.to(torch.float32)
+                out = out + fp32_bias_operand(bias, out.device)
             out = out.to(dtype=x.dtype)
         elif bias is not None:
             # The split-K partials are already FP32. Ask for an FP32 result and
@@ -141,7 +157,7 @@ class AwqGemmFn(torch.autograd.Function):
                 8,
                 **({"kernel": kernel} if kernel is not None else {}),
             )
-            out = (out + bias.float()).to(dtype=x.dtype)
+            out = (out + fp32_bias_operand(bias, out.device)).to(dtype=x.dtype)
         else:
             out = _awq_cuda_gemm_forward(
                 x_2d,
@@ -153,7 +169,20 @@ class AwqGemmFn(torch.autograd.Function):
                 **({"kernel": kernel} if kernel is not None else {}),
             )
 
+        if out.shape == out_shape:
+            # The GEMM allocated this tensor, so return it as-is: a no-op
+            # `reshape` would still hand autograd a view created inside this
+            # Function, and an in-place update on it is forbidden (#4974).
+            return out
+        # A batched result needs the leading dimensions back. The reshape is a
+        # view created inside this Function, so materialize it only when the
+        # output is autograd-tracked: an untracked result (inference mode or a
+        # forward with no grad-requiring input) accepts an in-place update on
+        # the view, and copying it would add a full-output kernel to every
+        # batched forward (#5086).
         out = out.reshape(out_shape)
+        if any(ctx.needs_input_grad):
+            out = out.clone()
         return out
 
     @staticmethod
@@ -204,8 +233,22 @@ class AwqGEMMLinear(AWQuantLinear):
 
     REQUIRES_FORMAT_V2 = False
 
+    # The bias is added after a wide FP32 reduction, so it keeps its checkpoint
+    # width instead of following the model dtype at load time.
+    MODEL_DTYPE_BUFFERS = ()
+
     # for transformers/optimum tests compat
     QUANT_TYPE = "awq_gemm"
+
+    # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
+    # ``torch.cuda.graph`` capture both run with matching output. The native AWQ
+    # GEMM op has no fake/meta kernel, so ``torch.compile`` stops at EAGER.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return awq_gemm_tensor_rules(module_config)
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
@@ -224,14 +267,22 @@ class AwqGEMMLinear(AWQuantLinear):
             return True, None
 
     @classmethod
-    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        ok, err = super()._validate(**args)
-        if not ok:
-            return ok, err
+    def _validate_group_size_shape(
+        cls,
+        *,
+        in_features: Optional[int] = None,
+        out_features: Optional[int] = None,
+        group_size: Optional[int] = None,
+    ) -> Tuple[bool, Optional[Exception]]:
+        """Return whether this kernel packs ``out_features`` for ``group_size``.
 
-        group_size = args.get("group_size")
-        in_features = args.get("in_features")
-        out_features = args.get("out_features")
+        Split out of ``_validate`` so kernel selection can apply the same rule
+        without probing runtime availability: a per-channel (``-1``) module
+        packs only when ``out_features`` is a multiple of ``in_features``, so a
+        GQA ``k_proj``/``v_proj``/``down_proj`` cannot use the CUDA GEMM kernel
+        (#5391).
+        """
+
         effective_group_size = (
             in_features if group_size == -1 and in_features is not None else group_size
         )
@@ -249,6 +300,18 @@ class AwqGEMMLinear(AWQuantLinear):
                 f"got out_features={out_features}, group_size={effective_group_size}"
             )
         return True, None
+
+    @classmethod
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
+        if not ok:
+            return ok, err
+
+        return cls._validate_group_size_shape(
+            in_features=args.get("in_features"),
+            out_features=args.get("out_features"),
+            group_size=args.get("group_size"),
+        )
 
     def __init__(
         self,
@@ -285,12 +348,10 @@ class AwqGEMMLinear(AWQuantLinear):
     def _scales_for_compute(self, dtype: torch.dtype) -> torch.Tensor:
         """Return the stored scales converted for this computation only.
 
-        ``self.scales`` keeps the checkpoint dtype. The native kernel needs a
-        half-precision operand matching the activation, but rewriting the
-        registered buffer in place (the previous ``_ensure_runtime_dtype``
-        behavior) permanently narrowed the stored precision: one BF16 forward
-        on an FP16 checkpoint changed 87% of the scales, so every later FP16
-        forward and any re-saved checkpoint used the rounded values.
+        ``self.scales`` keeps the checkpoint dtype so a re-saved checkpoint is
+        bit-exact. The native kernel needs a half-precision operand matching
+        the activation dtype, which is locked for the run
+        (contracts/kernel/forward-dtype.md).
         """
 
         scales = self.scales
@@ -299,15 +360,21 @@ class AwqGEMMLinear(AWQuantLinear):
         return scales
 
     def _bias_for_compute(self, dtype: torch.dtype) -> Optional[torch.Tensor]:
-        """Return the stored bias converted for this computation only.
+        """Return the stored bias for this call without narrowing its width.
 
-        Like :meth:`_scales_for_compute`, the conversion is a temporary
-        operand; the checkpoint bias keeps its original dtype.
+        Both GEMM paths add the bias inside an FP32 epilogue (the split-K
+        partials and the dequantize-then-matmul product are already FP32), so
+        the kernel never needs a half-precision bias. Narrowing here would
+        destroy a finite value the dtype cannot hold: an FP32 ``-65520``
+        becomes ``-inf`` in FP16 before it can cancel the product. ``dtype``
+        only documents the activation width the result is rounded to.
         """
 
         bias = self.bias
-        if bias is not None and (bias.dtype != dtype or not bias.is_contiguous()):
-            bias = bias.to(dtype=dtype).contiguous()
+        if bias is None:
+            return None
+        if not bias.is_contiguous():
+            bias = bias.contiguous()
         return bias
 
     def post_init(self):
@@ -333,11 +400,14 @@ class AwqGEMMLinear(AWQuantLinear):
         compute_dtype = input_dtype if input_dtype in (torch.float16, torch.bfloat16) else torch.float16
         if input_dtype != compute_dtype:
             x = x.to(compute_dtype)
-        if not x.is_contiguous():
-            x = x.contiguous()
 
-        compute_scales = self._scales_for_compute(compute_dtype)
-        compute_bias = self._bias_for_compute(compute_dtype)
+        # The native split-K kernels only accept FP16/BF16 scales, so a stored
+        # FP32 scale would be rounded before the FP32 bias epilogue and the
+        # epilogue could not recover those bits (#5764). Decode at the
+        # checkpoint precision for this call and use the wide epilogue.
+        wide_scale = needs_wide_bias_epilogue(
+            self.bias, compute_dtype
+        ) and scales_narrowed_by(self.scales.dtype, compute_dtype)
 
         # Keep eval-mode autograd and in-place adapter application viable;
         # only ordinary no-grad inference needs an inference tensor here.
@@ -346,19 +416,40 @@ class AwqGEMMLinear(AWQuantLinear):
         )
         ctx = nullcontext() if self.training or needs_grad or self.adapter else torch.inference_mode()
         with ctx:
-            out = AwqGemmFn.apply(
-                x,
-                self.qweight,
-                self.qzeros,
-                compute_scales,
-                self.bits,
-                self.group_size,
-                compute_bias,
-                self.out_features,
-                "cuda",
-                self.fp32_accum,
-                self.kernel,
+            # Only the Torch decode differentiates the stored scales.
+            out = self.empty_linear_output(
+                x, operands=(self.bias, self.scales if wide_scale else None)
             )
+            if out is not None:
+                return out.to(dtype=input_dtype)
+
+            if not x.is_contiguous():
+                x = x.contiguous()
+            if wide_scale:
+                # Transient decode: nothing outlives this call, and the
+                # reconstructed FP32 weight is only the matmul operand.
+                weight = dequantize_gemm(
+                    qweight=self.qweight,
+                    qzeros=self.qzeros,
+                    scales=self.scales,
+                    bits=self.bits,
+                    group_size=self.group_size,
+                )
+                out = linear_wide_bias(x, weight.t(), self.bias)
+            else:
+                out = AwqGemmFn.apply(
+                    x,
+                    self.qweight,
+                    self.qzeros,
+                    self._scales_for_compute(compute_dtype),
+                    self.bits,
+                    self.group_size,
+                    self._bias_for_compute(compute_dtype),
+                    self.out_features,
+                    "cuda",
+                    self.fp32_accum,
+                    self.kernel,
+                )
 
         if out.dtype != input_dtype:
             out = out.to(dtype=input_dtype)
@@ -371,47 +462,47 @@ class AwqGEMMLinear(AWQuantLinear):
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor=None):
         # need scales and zeros info for real quantization
         assert scales is not None and zeros is not None
-        scales = scales.t().contiguous()
-        zeros = zeros.t().contiguous()
-        scale_zeros = zeros.float() * scales.float()
+        if self.bits != 4:
+            raise NotImplementedError("Only 4-bit are supported for now.")
 
         scale_dtype = scales.dtype if scales.dtype in (torch.float16, torch.bfloat16) else torch.float16
         # Validate the storage cast before replacing any module state: a scale
         # that overflows or underflows here would silently corrupt every code.
-        stored_scales = scale_to_storage_dtype(scales, scale_dtype).clone()
-        self.register_buffer("scales", stored_scales)
+        stored_scales = scale_to_storage_dtype(scales, scale_dtype)
         if linear.bias is not None:
-            bias_dtype = linear.bias.dtype if linear.bias.dtype in (torch.float16, torch.bfloat16) else scale_dtype
-            self.register_buffer("bias", linear.bias.clone().to(bias_dtype))
+            # The bias is not a quantization operand. Keep the source precision:
+            # the forward epilogue adds it in FP32, so narrowing it to the scale
+            # dtype would only risk turning a finite value into ``inf``/zero.
+            stored_bias = linear.bias.detach().clone()
         else:
-            self.bias = None
-
-        if self.bits != 4:
-            raise NotImplementedError("Only 4-bit are supported for now.")
-
-        # Gather each input column's group scale/zero in a single pass instead
-        # of launching one tiny kernel per input column.
-        weight = linear.weight.data
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.t().float() + scale_zeros.index_select(0, group_index))
-            / self.scales.index_select(0, group_index).float()
-        ).clamp_(0, (1 << self.bits) - 1).to(torch.int32).contiguous()
+            stored_bias = None
+        weight = source_weight_out_in(linear)
+        # The checkpoint decodes with the stored scale, so derive the affine
+        # codes from that same grid (#5605).
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
+        ).t().to(torch.int32).contiguous()
 
         best_device = str(linear.weight.device)
 
         # Avoid: The operator 'aten::__lshift__.Scalar' is not currently implemented for the MPS device
         if "mps" in best_device:
-            intweight = intweight.to("cpu")
+            intweight = to_cpu(intweight)
 
-        self.register_buffer("qweight", _pack_awq_columns(intweight, self.bits))
-
-        zeros = zeros.to(dtype=torch.int32, device=best_device)
+        qweight = _pack_awq_columns(intweight, self.bits)
+        zeros = zeros.t().contiguous().to(dtype=torch.int32, device=best_device)
 
         if "mps" in best_device:
-            zeros = zeros.to("cpu")
+            zeros = to_cpu(zeros)
 
-        self.register_buffer("qzeros", _pack_awq_columns(zeros, self.bits))
+        qzeros = _pack_awq_columns(zeros, self.bits)
+        self.register_buffer("scales", stored_scales.t().contiguous().clone())
+        if stored_bias is not None:
+            self.register_buffer("bias", stored_bias)
+        else:
+            self.bias = None
+        self.register_buffer("qweight", qweight)
+        self.register_buffer("qzeros", qzeros)
 
 
 

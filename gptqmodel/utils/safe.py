@@ -199,9 +199,27 @@ THREADPOOLCTL = ThreadSafe(_threadpoolctl)
 # of the generic per-call lock wrapper.
 THREADPOOLCTL.threadpool_limits = threadpool_limits
 GC = ThreadSafe(gc)
+
+def safetensors_save_file(tensors, filename, metadata=None):
+    """Publish a tensor dictionary as one atomic DataShoal checkpoint."""
+    from datashoal import SafeTensors
+
+    SafeTensors.save(filename, tensors, metadata=metadata)
+
+
+def safetensors_load_file(filename, device="cpu"):
+    """Read a PyTorch state dict through the targeted weight loader."""
+    from ..weight_loader import safe_open
+
+    with safe_open(filename, device=device) as archive:
+        return {name: archive.get_tensor(name) for name in archive.keys()}
+
+
 __all__ = [
     "ThreadSafe",
     "THREADPOOLCTL",
     "threadpool_limits",
     "GC",
+    "safetensors_save_file",
+    "safetensors_load_file",
 ]

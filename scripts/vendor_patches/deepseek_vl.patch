@@ -1,0 +1,90 @@
+--- a/deepseek_vl/configuration_deepseek_vl.py
++++ b/deepseek_vl/configuration_deepseek_vl.py
+@@ -17,14 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="deepseek-community/deepseek-vl-1.3b-chat")
+ @strict
+-class DeepseekVLConfig(ConfigBase):
++class DeepseekVLConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -43,8 +43,8 @@
+ 
+     model_type = "deepseek_vl"
+     sub_configs_defaults = {
+-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="siglip_vision_model"),
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama"),
++        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
+     }
+ 
+     text_config: dict | ConfigBase | None = None
+--- a/deepseek_vl/image_processing_deepseek_vl.py
++++ b/deepseek_vl/image_processing_deepseek_vl.py
+@@ -21,9 +21,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/deepseek_vl/image_processing_pil_deepseek_vl.py
++++ b/deepseek_vl/image_processing_pil_deepseek_vl.py
+@@ -20,16 +20,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+ from ...runtime import resize as np_resize
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/deepseek_vl/processing_deepseek_vl.py
++++ b/deepseek_vl/processing_deepseek_vl.py
+@@ -15,7 +15,8 @@
+ # limitations under the License.
+ 
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

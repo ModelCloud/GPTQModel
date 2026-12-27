@@ -4,6 +4,7 @@
 
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
 
 
@@ -13,6 +14,13 @@ class Chunk:
 
 
 class HrmTextQModel(LoopedLayerCaptureMixin, BaseQModel):
+    awq_groups_from_tree_order = True
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
     # z_L_init is a Parameter on model itself, so child-module traversal misses it.
     fusable = FusableConfig("hrm_text").merge(LlamaFusableConfig())
 
@@ -24,11 +32,11 @@ class HrmTextQModel(LoopedLayerCaptureMixin, BaseQModel):
 
     _child_module_tree = {
         "input_layernorm": ("input_layernorm:!",),
-        # o_proj reads `attn * sigmoid(gate_proj(x))`; the gate makes gate_proj's
+        # out reads `attn * sigmoid(gate(x))`; the gate makes gate's
         # output non-homogeneous.
-        "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "gate_proj:0:nosrc", "o_proj:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "gate:0:nosrc", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!",),
-        "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "mlp": ("gate:0", "up:0", "down:1"),
     }
 
     module_tree = [

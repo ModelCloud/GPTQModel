@@ -49,10 +49,11 @@ def _float64_hadamard():
 def _torch_output_regularize_oracle(weight, signs, rms, mean, apply_scales):
     signs_t = torch.from_numpy(np.ascontiguousarray(signs, dtype=np.float32))
     scales = torch.from_numpy(np.ascontiguousarray(rms, dtype=np.float32)).clone()
+    zero_channels = scales <= 1e-30
     if mean > 1e-30:
         scales /= mean
-    zero_channels = scales.abs() < 1e-30
     if apply_scales:
+        scales.clamp_min_(0.1)
         scales[zero_channels] = 0.1
         stored = (signs_t * scales + 1e-10).float()
     else:
@@ -85,10 +86,10 @@ def _torch_regularize_transforms_oracle(
     if not fallback and hessian_diagonal is not None:
         diagonal = torch.from_numpy(
             np.ascontiguousarray(hessian_diagonal, dtype=np.float32)
-        ).sqrt()
+        ).double()
         diagonal, _ = torch.sort(diagonal, descending=True)
-        cutoff = diagonal.shape[0] // 50
-        skew = diagonal[:cutoff].sum() / diagonal.sum()
+        cutoff = max(1, diagonal.shape[0] // 50)
+        skew = diagonal[:cutoff].sum() / diagonal.sum() if diagonal.any() else torch.tensor(0.)
         apply_output_scales = (
             skew.item() < 0.15
             if force_output_scales is None
@@ -99,10 +100,12 @@ def _torch_regularize_transforms_oracle(
             True if force_output_scales is None else force_output_scales
         )
     if fallback:
-        apply_output_scales = force_output_scales
+        apply_output_scales = bool(force_output_scales)
 
     output_rms = _torch_block_rms_oracle(weight, 0)
-    output_mean = float(torch.from_numpy(output_rms).mean().item())
+    rms64 = output_rms.astype(np.float64)
+    live = rms64 >= 0.1 * np.square(rms64).sum() / max(rms64.sum(), 1e-30)
+    output_mean = float(rms64[live].mean())
     if output_mean <= 1e-30 and force_output_scales is not None:
         apply_output_scales = True
     transformed, output_scales, _ = _torch_output_regularize_oracle(
@@ -127,9 +130,8 @@ def _float64_regularize_transforms_oracle(weight, input_signs, output_signs):
 
     transformed = weight.astype(np.float64)
     output_rms = np.sqrt(np.mean(np.square(transformed), axis=0, keepdims=True))
-    output_scales = (
-        output_signs.astype(np.float64) * output_rms / np.mean(output_rms) + 1e-10
-    )
+    live = output_rms >= 0.1 * np.square(output_rms).sum() / max(output_rms.sum(), 1e-30)
+    output_scales = output_signs * np.maximum(output_rms / output_rms[live].mean(), 0.1) + 1e-10
     transformed = transformed / output_scales
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         for start in range(0, transformed.shape[1], 128):
@@ -385,9 +387,8 @@ def test_exl3_regularize_transforms_skew_threshold_boundaries():
         boundary,
         np.nextafter(boundary, np.float32(np.inf)),
     ):
-        roots = np.ones(rows, dtype=np.float32)
-        roots[:2] = top_value
-        hessian_diagonal = np.square(roots, dtype=np.float32)
+        hessian_diagonal = np.ones(rows, dtype=np.float32)
+        hessian_diagonal[:2] = top_value
         expected = _torch_regularize_transforms_oracle(
             weight,
             input_signs,

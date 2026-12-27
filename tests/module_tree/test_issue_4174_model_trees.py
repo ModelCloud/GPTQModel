@@ -17,7 +17,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import transformers
 from torch import nn
 
 from gptqmodel.models.auto import MODEL_MAP
@@ -29,6 +28,9 @@ from gptqmodel.models.definitions.llama4 import Llama4QModel, Llama4TextQModel
 from gptqmodel.models.definitions.phi3 import Phi3QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.auto import NativeConfig
+from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
+from gptqmodel.models.ports.native.phi3.modeling_phi3 import Phi3ForCausalLM
 from gptqmodel.utils.model import get_layers_with_prefixes
 
 
@@ -38,9 +40,9 @@ QC = SimpleNamespace(dynamic=None)
 def _build_meta(model_type, config=None):
     definition = MODEL_MAP[model_type]
     if config is None:
-        config = transformers.AutoConfig.for_model(model_type)
+        config = NativeConfig.build(model_type)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
     return definition, config, model, layers or []
@@ -74,20 +76,20 @@ def test_voxtral_tree_uses_the_5_22_language_model_root():
     _assert_plan_resolves(
         plan,
         (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         ),
         quantize=True,
     )
 
 
 def _nemotron_moe_config():
-    config = transformers.AutoConfig.for_model("nemotron_h")
+    config = NativeConfig.build("nemotron_h")
     config.num_hidden_layers = 4
     config.layers_block_type = ["linear_attention", "full_attention", "mlp", "moe"]
     return config
@@ -104,30 +106,30 @@ def test_nemotron_h_moe_declares_routed_shared_and_router_leaves():
     _assert_plan_resolves(
         plan,
         (
-            "mixer.experts.0.up_proj",
-            "mixer.experts.0.down_proj",
-            "mixer.shared_experts.up_proj",
-            "mixer.shared_experts.down_proj",
+            "mixer.experts.0.up",
+            "mixer.experts.0.down",
+            "mixer.shared_experts.up",
+            "mixer.shared_experts.down",
         ),
         quantize=True,
     )
-    _assert_plan_resolves(plan, ("mixer.conv1d", "mixer.gate"), quantize=False)
+    _assert_plan_resolves(plan, ("mixer.conv1d", "mixer.router"), quantize=False)
 
     specs = {
         name.split(":", 1)[0]
         for block in definition.simple_layer_modules(model_config=config, quantize_config=QC)
         for name in block
     }
-    assert "mixer.experts.0.up_proj" in specs
-    assert "mixer.shared_experts.up_proj" in specs
+    assert "mixer.experts.0.up" in specs
+    assert "mixer.shared_experts.up" in specs
 
 
-def test_bailing_moe_keeps_the_remote_attention_layout():
-    """`bailing_moe` is remote-code only and still uses attention.qkv/dense."""
+def test_bailing_moe_uses_the_canonical_attention_container():
+    """Both the remote-code and native branches register `self_attn`."""
 
     plan = ModulePlan.from_tree(BailingMoeQModel.module_tree)
-    _assert_plan_resolves(plan, ("attention.query_key_value", "attention.dense"), quantize=True)
-    _assert_plan_resolves(plan, ("self_attn.q_proj", "self_attn.conv1d"), quantize=None)
+    _assert_plan_resolves(plan, ("self_attn.fused_qkv", "self_attn.out"), quantize=True)
+    _assert_plan_resolves(plan, ("self_attn.q", "self_attn.conv1d"), quantize=None)
 
     # The same definition also serves native `bailing_hybrid`, which keeps
     # `self_attn`. Both branches must be emitted with strict resolution off.
@@ -139,9 +141,9 @@ def test_bailing_moe_keeps_the_remote_attention_layout():
         )
         for name in block
     }
-    assert "attention.query_key_value" in specs
-    assert "attention.dense" in specs
-    assert "self_attn.q_proj" in specs
+    assert "self_attn.fused_qkv" in specs
+    assert "self_attn.out" in specs
+    assert "self_attn.q" in specs
 
     declared = {
         name.split(":", 1)[0]
@@ -154,7 +156,7 @@ def test_bailing_moe_keeps_the_remote_attention_layout():
 
 
 def _llama4_mixed_config():
-    config = transformers.AutoConfig.for_model("llama4_text")
+    config = NativeConfig.build("llama4_text")
     config.num_hidden_layers = 4
     config.interleave_moe_layer_step = 2
     config.moe_layers = [0, 2]
@@ -164,7 +166,7 @@ def _llama4_mixed_config():
 def test_llama4_dense_layers_are_declared_next_to_moe():
     definition, _, model, layers = _build_meta("llama4_text", _llama4_mixed_config())
 
-    assert [type(layer.feed_forward).__name__ for layer in layers] == [
+    assert [type(layer.mlp).__name__ for layer in layers] == [
         "Llama4TextMoe",
         "Llama4TextMLP",
         "Llama4TextMoe",
@@ -174,10 +176,10 @@ def test_llama4_dense_layers_are_declared_next_to_moe():
     _assert_plan_resolves(
         plan,
         (
-            "feed_forward.gate_proj",
-            "feed_forward.up_proj",
-            "feed_forward.down_proj",
-            "feed_forward.experts.0.gate_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
+            "mlp.experts.0.gate",
         ),
         quantize=True,
     )
@@ -188,8 +190,50 @@ def test_llama4_dense_layers_are_declared_next_to_moe():
     assert Llama4QModel.lm_head == "language_model.lm_head"
 
 
+def _llama4_scout_config():
+    config = NativeConfig.build("llama4_text")
+    config.num_hidden_layers = 2
+    config.interleave_moe_layer_step = 1
+    config.moe_layers = [0, 1]
+    return config
+
+
+def test_llama4_scout_declares_no_dense_mlp_branch():
+    """Scout is all-MoE, so #4245's dense fallback must not be required (#4689)."""
+
+    definition, config, model, layers = _build_meta("llama4_text", _llama4_scout_config())
+
+    assert [type(layer.mlp).__name__ for layer in layers] == [
+        "Llama4TextMoe",
+        "Llama4TextMoe",
+    ]
+
+    # The class tree still declares the dense branch for Maverick.
+    assert ModulePlan.from_tree(Llama4TextQModel.module_tree).find("mlp.gate") is not None
+
+    # A Scout checkpoint resolves an effective tree without it, so a strict
+    # `create_named_modules` never asks for `mlp.gate_proj`.
+    tree = definition._resolve_effective_module_tree(model, QC)
+    plan = ModulePlan.from_tree(tree)
+    assert plan.find("mlp.gate") is None
+    _assert_plan_resolves(
+        plan,
+        (
+            "mlp.experts.0.gate",
+            "mlp.shared_expert.gate",
+        ),
+        quantize=True,
+    )
+
+    with definition._module_tree_context(tree):
+        modules = definition.simple_layer_modules(config, QC)
+    names = {name.split(":", 1)[0] for block in modules for name in block}
+    assert "mlp.experts.0.gate" in names
+    assert "mlp.gate" not in names
+
+
 def _gemma4_moe_config():
-    config = transformers.AutoConfig.for_model("gemma4_text")
+    config = NativeConfig.build("gemma4_text")
     config.num_hidden_layers = 2
     config.enable_moe_block = True
     config.num_experts = 8
@@ -205,7 +249,7 @@ def test_gemma4_moe_splits_and_declares_3d_expert_parameters():
 
     config = _gemma4_moe_config()
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
     experts = layers[0].experts
     assert experts.__class__.__name__ == "Gemma4TextExperts"
@@ -213,26 +257,26 @@ def test_gemma4_moe_splits_and_declares_3d_expert_parameters():
     assert experts.down_proj.dim() == 3
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
-    assert isinstance(layers[0].experts[0].gate_proj, nn.Linear)
+    assert isinstance(layers[0].experts[0].gate, nn.Linear)
 
     plan = ModulePlan.from_tree(definition.module_tree)
     _assert_plan_resolves(
         plan,
         (
-            "experts.0.gate_proj",
-            "experts.0.up_proj",
-            "experts.0.down_proj",
+            "experts.0.gate",
+            "experts.0.up",
+            "experts.0.down",
             "router.proj",
         ),
         quantize=None,
     )
-    assert plan.find("experts.0.gate_proj").quantize
+    assert plan.find("experts.0.gate").quantize
     assert not plan.find("router.proj").quantize
 
 
 def _phi3_longrope_config():
     factors = [1.0] * 48
-    return transformers.Phi3Config(
+    return Phi3Config(
         max_position_embeddings=131072,
         rope_parameters={
             "rope_type": "longrope",
@@ -249,50 +293,41 @@ def test_phi3_longrope_uses_the_same_gate_up_split_as_native():
     assert layers
     _assert_plan_resolves(
         plan,
-        ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"),
+        ("mlp.gate", "mlp.up", "mlp.down"),
         quantize=True,
     )
-    assert plan.find("mlp.gate_up_proj") is None
+    assert plan.find("mlp.gate_up") is None
 
 
-class Phi3MLP(nn.Module):
-    """Minimal stand-in for the remote-code `Phi3MLP` class."""
-
-    def __init__(self):
-        super().__init__()
-        self.gate_up_proj = nn.Linear(8, 16, bias=False)
-        self.down_proj = nn.Linear(8, 8, bias=False)
-        self.activation_fn = nn.Identity()
-
-
-class _RemotePhi3Layer(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.mlp = Phi3MLP()
-
-
-class _RemotePhi3Root(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.model = nn.Module()
-        self.model.layers = nn.ModuleList([_RemotePhi3Layer()])
-
-
-def test_phi3_remote_fused_mlp_is_split_before_strict_resolution():
-    model = _RemotePhi3Root()
+def test_phi3_vendored_fused_mlp_is_split_with_the_native_forward():
+    config = Phi3Config(
+        vocab_size=64,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        pad_token_id=0,
+    )
+    torch.manual_seed(0)
+    model = Phi3ForCausalLM(config).eval()
+    ids = torch.tensor([[1, 5, 9, 3]])
+    with torch.no_grad():
+        reference = model(ids).logits
     plan = ModulePlan.from_tree(Phi3QModel.module_tree)
+    # The vendored layout exposes only `gate_up_proj`; the declared gate/up
+    # specs miss and strict resolution would raise during quantization.
+    assert plan.find("mlp.gate_up") is None
 
-    # The remote layout exposes only `gate_up_proj`; the declared gate/up
-    # specs miss and strict resolution raises during quantization.
-    assert plan.find("mlp.gate_up_proj") is None
-
-    Phi3QModel.after_defuser_conversion(model)
+    _convert_model_with_defuser(Phi3QModel, model, cleanup_original=False)
     mlp = model.model.layers[0].mlp
     assert not hasattr(mlp, "gate_up_proj")
-    assert mlp.gate_proj.weight.shape == mlp.up_proj.weight.shape == (8, 8)
+    assert mlp.gate.weight.shape == mlp.up.weight.shape == (32, 16)
+    with torch.no_grad():
+        assert torch.equal(model(ids).logits, reference)
     _assert_plan_resolves(
         plan,
-        ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"),
+        ("mlp.gate", "mlp.up", "mlp.down"),
         quantize=True,
     )
 
@@ -302,7 +337,7 @@ def test_phi3_remote_fused_mlp_is_split_before_strict_resolution():
     [
         ("phimoe", "model.norm"),
         ("falcon_h1", "model.final_layernorm"),
-        ("nemotron_h", "model.norm_f"),
+        ("nemotron_h", "model.final_layernorm"),
         ("hrm_text", "model.H_module.final_norm"),
         ("zamba", "model.final_layernorm"),
         ("zamba2", "model.final_layernorm"),
@@ -312,9 +347,9 @@ def test_pre_lm_head_norm_resolves_on_the_real_meta_model(model_type, expected):
     definition = MODEL_MAP[model_type]
     assert definition.pre_lm_head_norm_module == expected
 
-    config = transformers.AutoConfig.for_model(model_type)
+    config = NativeConfig.build(model_type)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     instance = definition.__new__(definition)
     nn.Module.__init__(instance)
@@ -328,8 +363,8 @@ def test_zamba_family_declares_conv_and_shared_subtree():
         definition = MODEL_MAP[model_type]
         plan = ModulePlan.from_tree(definition.module_tree)
         _assert_plan_resolves(plan, ("mamba.conv1d", "mamba_decoder.mamba.conv1d"), quantize=False)
-        assert _covered(plan, f"{shared}.self_attn.q_proj")
-        assert _covered(plan, f"{shared}.feed_forward.down_proj")
+        assert _covered(plan, f"{shared}.self_attn.q")
+        assert _covered(plan, f"{shared}.feed_forward.down")
         assert not plan.find("mamba.conv1d").quantize
         assert not plan.find(shared).quantize
 
@@ -347,7 +382,7 @@ class _GrinMoeBlock(nn.Module):
 
 def test_grin_moe_declares_the_block_sparse_gate():
     plan = ModulePlan.from_tree(GrinMoeQModel.module_tree)
-    spec = plan.find("block_sparse_moe.gate")
+    spec = plan.find("mlp.router")
     assert spec is not None
     assert not spec.quantize
     assert isinstance(_GrinMoeBlock().gate, nn.Linear)
@@ -357,9 +392,9 @@ def test_kimi_linear_native_has_no_phantom_rotary_path():
     definition = KimiLinearNativeQModel
     assert definition.rotary_embedding is None
 
-    config = transformers.AutoConfig.for_model("kimi_linear")
+    config = NativeConfig.build("kimi_linear")
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     assert not hasattr(model.model, "rotary_emb")
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
@@ -368,8 +403,8 @@ def test_kimi_linear_native_has_no_phantom_rotary_path():
         plan,
         (
             "self_attn.conv1d",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.0.down_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.0.down",
         ),
         quantize=None,
     )

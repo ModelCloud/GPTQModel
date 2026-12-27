@@ -1,0 +1,90 @@
+--- a/qwen3_vl_moe/configuration_qwen3_vl_moe.py
++++ b/qwen3_vl_moe/configuration_qwen3_vl_moe.py
+@@ -14,18 +14,22 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
++from ...runtime import ConfigBase
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..configuration_vision_geometry import AxialVisionConfig
+ 
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
+ @strict
+-class Qwen3VLMoeTextConfig(ConfigBase):
++class Qwen3VLMoeTextConfig(ModelingConfig):
+     r"""
+     decoder_sparse_step (`int`, *optional*, defaults to 1):
+         The frequency of the MoE layer.
++    norm_topk_prob (`bool`, *optional*, defaults to `True`):
++        Normalize the selected expert probabilities to sum to one.
+     mlp_only_layers (`List[int]`, *optional*, defaults to `[]`):
+         Indicate which layers use Qwen3VLMoeMLP rather than Qwen3VLMoeSparseMoeBlock
+         The list contains layer index, from 0 to num_layers-1 if we have num_layers layers
+@@ -47,25 +51,26 @@
+     model_type = "qwen3_vl_moe_text"
+ 
+     attribute_map = {
++        "attention_head_dim": "head_dim",
+         "num_experts": "num_local_experts",
+     }
+     # Default tensor parallel plan for base model `Qwen3VLMoe`
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_ep_plan = {
+         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
+         "layers.*.mlp.experts": "ep_dispatch_experts",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -90,6 +95,7 @@
+     moe_intermediate_size: int = 1408
+     num_experts_per_tok: int = 4
+     num_experts: int = 60
++    norm_topk_prob: bool = True
+     output_router_logits: bool = False
+     router_aux_loss_coef: float = 0.001
+     mlp_only_layers: list[int] | None = None
+@@ -113,7 +119,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
+ @strict
+-class Qwen3VLMoeVisionConfig(ConfigBase):
++class Qwen3VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -146,7 +152,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
+ @strict
+-class Qwen3VLMoeConfig(ConfigBase):
++class Qwen3VLMoeConfig(ModelingConfig):
+     r"""
+     Example:
+ 

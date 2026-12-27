@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-"""Frozen exported ParoQuant coordinate system for a GSQ candidate adapter.
+"""Frozen exported Paro coordinate system for a GSQ candidate adapter.
 
 This module prepares the reconstruction problem; lifecycle integration and
 native validation are separate. It does not enable GSQ in ParoConfig.
@@ -11,7 +11,7 @@ native validation are separate. It does not enable GSQ in ParoConfig.
 
 import torch
 
-from .paroquant.optimization import _apply_rotation
+from .paro.optimization import _apply_rotation
 
 
 def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, storage_dtype=torch.float16):
@@ -38,7 +38,7 @@ def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, 
         raise ValueError("Paro GSQ pairs must be integer permutations")
     grouped_pairs = pairs.reshape(pairs.shape[0], width // group, group).long()
     expected = torch.arange(group, device=pairs.device).expand_as(grouped_pairs)
-    if not torch.equal(grouped_pairs.sort(dim=-1).values, expected):
+    if not torch.equal(grouped_pairs.sort(dim=-1, stable=True).values, expected):
         raise ValueError("Paro GSQ pairs must be disjoint permutations within each group")
     if channel_scales.numel() != width:
         raise ValueError("Paro GSQ requires one exported channel scale per input")
@@ -75,7 +75,7 @@ def refine_paro_export(result, *, teacher, inputs, group_size, config=None, stor
     """
     from .config import normalize_gsq_config
     from .gsq_scalar import affine_codes, refine_affine_scalar
-    from .paroquant.optimization import _apply_inverse_rotation
+    from .paro.optimization import _apply_inverse_rotation
 
     config = normalize_gsq_config(config)
 

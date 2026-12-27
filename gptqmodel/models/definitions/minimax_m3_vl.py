@@ -3,29 +3,42 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict, Optional
+from __future__ import annotations
 
-from PIL import Image
-from transformers import AutoModelForImageTextToText, ProcessorMixin
+from typing import TYPE_CHECKING, Optional
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
+from ._vlm_calibration import prepare_vlm_calibration_dataset
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class MiniMaxM3VLGPTQ(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("minimax_m3_vl").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+    )
 
     # The language tower consumes image embeddings at inference time, so the
     # calibration stream must include image-conditioned activations as well.
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
-    require_load_processor = False
+    require_load_processor = True
     support_batch_quantize = False
 
     pre_lm_head_norm_module = "model.language_model.norm"
@@ -46,25 +59,25 @@ class MiniMaxM3VLGPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
-                "v_proj:0",
-                "indexer.q_proj:0",
+                "v:0",
+                "indexer.q:0",
                 "indexer.q_norm:0:!",
-                "indexer.k_proj:0",
+                "indexer.k:0",
                 "indexer.k_norm:0:!",
-                "o_proj:1",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by early decoder blocks.
-                "": ("gate_up_proj:0", "down_proj:1"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
-                "shared_experts": ("gate_up_proj:0", "down_proj:1"),
+                "": ("gate_up_proj:0", "down:1"),
+                "router": ("router:!", "e_score_correction_bias:!"),
+                "shared_experts": ("gate_up_proj:0", "down:1"),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
@@ -84,34 +97,42 @@ class MiniMaxM3VLGPTQ(BaseQModel):
                 )
         return image_inputs or None
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
     def load_processor(self) -> ProcessorMixin:
         # The checkpoint advertises a remote `processing_minimax.MiniMaxVLProcessor`
         # that requires trust_remote_code; enabling that globally also swaps in a
         # remote config class that cannot rebuild the model. Build the equivalent
-        # native processor from the local image/tokenizer/video components instead.
-        from transformers import (
-            AutoImageProcessor,
-            AutoTokenizer,
-            AutoVideoProcessor,
+        # vendored processor from the local image/tokenizer/video components instead.
+        from ..ports.native.minimax_m3_vl.image_processing_minimax_m3_vl import (
+            MiniMaxM3VLImageProcessor,
         )
-        from transformers.models.minimax_m3_vl.processing_minimax_m3_vl import (
+        from ..ports.native.minimax_m3_vl.processing_minimax_m3_vl import (
             MiniMaxM3VLProcessor,
         )
+        from ..ports.native.minimax_m3_vl.video_processing_minimax_m3_vl import (
+            MiniMaxM3VLVideoProcessor,
+        )
 
+        tokenizer = getattr(self, "tokenizer", None)
+        tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+        if tokenizer is None:
+            from ...utils.hf import load_hf_tokenizer
+
+            tokenizer = load_hf_tokenizer(
+                self.model_local_path,
+                model_config=getattr(getattr(self, "model", None), "config", None),
+                trust_remote_code=False,
+            )
         return MiniMaxM3VLProcessor(
-            image_processor=AutoImageProcessor.from_pretrained(
+            image_processor=MiniMaxM3VLImageProcessor.load(
                 self.model_local_path
             ),
-            tokenizer=AutoTokenizer.from_pretrained(self.model_local_path),
-            video_processor=AutoVideoProcessor.from_pretrained(
+            tokenizer=tokenizer,
+            video_processor=MiniMaxM3VLVideoProcessor.load(
                 self.model_local_path
             ),
         )
 
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
+    def _prepare_calibration_batches(self, conversations, batch_size):
         processor = self.__dict__.get("processor") or self.load_processor()
         tokenizer = getattr(processor, "tokenizer", None)
         if tokenizer is None or not hasattr(tokenizer, "apply_chat_template"):
@@ -122,7 +143,7 @@ class MiniMaxM3VLGPTQ(BaseQModel):
         calib_data = []
         for batch_index, batch in enumerate(
             batched_conversations(
-                calibration_dataset,
+                conversations,
                 batch_size,
                 process_func=self.preprocess_dataset,
             )
@@ -160,8 +181,16 @@ class MiniMaxM3VLGPTQ(BaseQModel):
                     )
             calib_data.append(inputs)
 
-        del processor
         return calib_data
+
+    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
+        return prepare_vlm_calibration_dataset(
+            self,
+            calibration_dataset,
+            batch_size=batch_size,
+            options=kwargs,
+            prepare_conversations=lambda rows: self._prepare_calibration_batches(rows, batch_size),
+        )
 
 
 __all__ = ["MiniMaxM3VLGPTQ"]

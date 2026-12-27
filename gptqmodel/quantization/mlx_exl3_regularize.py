@@ -50,9 +50,9 @@ def _exl3_regularize_kernel():
                 float normalized_rms = HAS_MEAN
                     ? root_mean_square / mean[0]
                     : root_mean_square;
-                zero_channel = metal::abs(normalized_rms) < 1.0e-30f;
+                zero_channel = root_mean_square <= 1.0e-30f;
                 if (APPLY_OUTPUT_SCALES) {
-                    float effective_rms = zero_channel ? 0.1f : normalized_rms;
+                    float effective_rms = zero_channel ? 0.1f : metal::max(0.1f, normalized_rms);
                     scale = signs[channel] * effective_rms + 1.0e-10f;
                 } else {
                     scale = signs[channel];
@@ -60,26 +60,36 @@ def _exl3_regularize_kernel():
             }
 
             uint element = row * COLUMNS + column;
-            current[lane] = weight[element] / scale;
+            float value = weight[element] / scale;
             if ((!INPUT_MODE && row == 0u) || (INPUT_MODE && column == 0u)) {
                 channel_scales[channel] = (!INPUT_MODE && zero_channel)
                     ? 0.0f
                     : scale;
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            for (uint stride = 1; stride < 128; stride <<= 1) {
-                uint partner = lane ^ stride;
-                float own = current[lane];
-                float other = current[partner];
-                next_values[lane] = (lane & stride) == 0
-                    ? own + other
-                    : other - own;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                current[lane] = next_values[lane];
-                threadgroup_barrier(mem_flags::mem_threadgroup);
+            // The first five butterflies stay inside a warp, so they run as
+            // register shuffles with no barrier. Only the two cross-warp
+            // strides need threadgroup memory, and they share two barriers
+            // instead of the four the serial loop spent on them.
+            for (uint stride = 1; stride < 32; stride <<= 1) {
+                float other = simd_shuffle_xor(value, stride);
+                value = (lane & stride) == 0
+                    ? value + other
+                    : other - value;
             }
-            transformed[element] = current[lane] * 0.08838834764831845f;
+            current[lane] = value;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float partner32 = current[lane ^ 32u];
+            value = (lane & 32u) == 0
+                ? value + partner32
+                : partner32 - value;
+            next_values[lane] = value;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float partner64 = next_values[lane ^ 64u];
+            value = (lane & 64u) == 0
+                ? value + partner64
+                : partner64 - value;
+            transformed[element] = value * 0.08838834764831845f;
         """,
     )
 
@@ -228,12 +238,16 @@ def exl3_regularize_transforms_mlx(
             )
 
     if not fallback and hessian_diagonal is not None:
-        diagonal = mx.sort(mx.sqrt(hessian_diagonal))[::-1]
-        cutoff = diagonal.shape[0] // 50
-        skew = mx.sum(diagonal[:cutoff]) / mx.sum(diagonal)
-        mx.eval(skew)
+        # This small reduction controls a discrete decision at the cutoff.
+        # Widen before summing, as in the Torch regularizer.
+        import numpy as np
+
+        diagonal = np.sort(np.asarray(hessian_diagonal, dtype=np.float64))[::-1]
+        total = diagonal.sum()
+        cutoff = max(1, diagonal.size // 50)
+        skew = diagonal[:cutoff].sum() / total if total > 0 else 0.0
         apply_output_scales = (
-            float(skew.item()) < _EXL3_OUTPUT_SKEW_THRESHOLD
+            bool(skew < _EXL3_OUTPUT_SKEW_THRESHOLD)
             if force_output_scales is None
             else force_output_scales
         )
@@ -242,10 +256,14 @@ def exl3_regularize_transforms_mlx(
             True if force_output_scales is None else force_output_scales
         )
     if fallback:
-        apply_output_scales = force_output_scales
+        apply_output_scales = bool(force_output_scales)
 
     output_rms = exl3_block_rms_mlx(weight, axis=0)
-    output_mean_array = mx.mean(output_rms)
+    peak = mx.max(output_rms)
+    relative = output_rms / mx.where(peak > 0, peak, 1.0)
+    reference = mx.sum(relative * relative) / mx.maximum(mx.sum(relative), 1.0)
+    live = relative >= 0.10 * reference
+    output_mean_array = peak * (mx.sum(mx.where(live, relative, 0)) / mx.sum(live))
     mx.eval(output_mean_array)
     output_mean = float(output_mean_array.item())
     if output_mean <= _EXL3_ZERO_THRESHOLD and force_output_scales is not None:

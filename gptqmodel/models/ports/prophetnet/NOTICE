@@ -1,0 +1,6 @@
+ProphetNet architecture by Weizhen Qi, Yu Yan, Yeyun Gong, Dayiheng Liu,
+Nan Duan, Jiusheng Chen, Ruofei Zhang and Ming Zhou.
+Independent decoder implementation from the ProphetNet paper, released weights
+and public I/O behavior.
+https://arxiv.org/abs/2001.04063
+https://huggingface.co/patrickvonplaten/prophetnet-decoder-clm-large-uncased

@@ -1,0 +1,296 @@
+--- a/diffusion_gemma/configuration_diffusion_gemma.py
++++ b/diffusion_gemma/configuration_diffusion_gemma.py
+@@ -14,21 +14,32 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
++from pathlib import Path
+ from typing import Any, Literal
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring, logging
+-from ..auto import AutoConfig
++from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
++
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
++from ..auto import NativeConfig
+ 
+ 
+ logger = logging.get_logger(__name__)
++
++
++def self_conditioning_size(config):
++    """Resolve the checkpoint extension for native and framework config inputs."""
++    width = getattr(config, "self_conditioning_intermediate_size", None)
++    if width is not None:
++        return width
++    return config.text_config.to_dict()["intermediate_size"]
+ 
+ 
+ @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
+ @strict
+-class DiffusionGemmaTextConfig(ConfigBase):
++class DiffusionGemmaTextConfig(ModelingConfig):
+     r"""
+     use_bidirectional_attention (`str`, *optional*):
+         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
+@@ -42,23 +53,23 @@
+ 
+     model_type = "diffusion_gemma_text"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
+         "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
+         "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_ep_plan = {
+         # EP plan for google/gemma-4-26B-A4B-it: do not tp in attention (num_global_key_value_heads=2 too small to partition)
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+         "layers.*.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.experts.down_proj": "grouped_gemm",
++        "layers.*.experts.down": "grouped_gemm",
+         "layers.*.experts": "ep_dispatch_experts",
+     }
+ 
+@@ -70,6 +81,8 @@
+     vocab_size: int = 262_144
+     hidden_size: int = 2304
+     intermediate_size: int = 9216
++    use_double_wide_mlp: bool = False
++    num_kv_shared_layers: int = 0
+     num_hidden_layers: int = 30
+     num_attention_heads: int = 8
+     num_key_value_heads: int = 4
+@@ -151,7 +164,7 @@
+ 
+ @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
+ @strict
+-class DiffusionGemmaConfig(ConfigBase):
++class DiffusionGemmaConfig(ModelingConfig):
+     r"""
+     boi_token_id (`int`, *optional*, defaults to 255999):
+         The begin-of-image token index to wrap the image prompt.
+@@ -160,6 +173,8 @@
+     canvas_length (`int`, *optional*, defaults to 256):
+         The size of the canvas or, in other words, the block length in block diffusion. Used to initialize an empty
+         canvas.
++    self_conditioning_intermediate_size (`int`, *optional*):
++        Inner width of the self-conditioning MLP. Defaults to the text intermediate size.
+ 
+     Example:
+ 
+@@ -190,7 +205,7 @@
+     model_type = "diffusion_gemma"
+     sub_configs_defaults = {
+         "text_config": DiffusionGemmaTextConfig,
+-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="gemma4_vision"),
++        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="gemma4_vision"),
+     }
+ 
+     text_config: DiffusionGemmaTextConfig | dict[str, Any] | None = None
+@@ -202,6 +217,46 @@
+     # Important: this model also ties the text encoder with the decoder. Setting this to `False` undoes all ties.
+     tie_word_embeddings: bool = True
+     canvas_length: int | None = 256
++    self_conditioning_intermediate_size: int | None = None
++
++    def __post_init__(self, **kwargs):
++        super().__post_init__(**kwargs)
++        self.self_conditioning_intermediate_size = self_conditioning_size(self)
++
++    @classmethod
++    def _read_config_dict(cls, src, **kwargs):
++        data, remaining = super()._read_config_dict(src, **kwargs)
++        width = remaining.get(
++            "self_conditioning_intermediate_size",
++            data.get("self_conditioning_intermediate_size"),
++        )
++        if width is None and Path(src).is_dir():
++            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
++            from gptqmodel_torch.checkpoint import _checkpoint_index
++            from gptqmodel_torch.checkpoint_metadata import source_file
++
++            directory = resolve_checkpoint_subfolder(src, kwargs.get("subfolder"))
++            if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
++                # Older GPT-QModel exports used a square self-conditioning MLP.
++                index = _checkpoint_index(directory, model_type=cls.model_type)
++                data["self_conditioning_intermediate_size"] = self_conditioning_width(None, None, index)
++        return data, remaining
++
++    @classmethod
++    def get_config_dict(cls, src, **kwargs):
++        data, unused = super().get_config_dict(src, **kwargs)
++        width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
++        if width is None and Path(src).is_dir():
++            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
++            from gptqmodel_torch.checkpoint import _checkpoint_index
++            from gptqmodel_torch.checkpoint_metadata import source_file
++
++            directory = resolve_checkpoint_subfolder(src, kwargs.get("subfolder"))
++            if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
++                # Older GPT-QModel exports used a square self-conditioning MLP.
++                index = _checkpoint_index(directory, model_type=cls.model_type)
++                data["self_conditioning_intermediate_size"] = self_conditioning_width(None, None, index)
++        return data, unused
+ 
+ 
+ __all__ = ["DiffusionGemmaTextConfig", "DiffusionGemmaConfig"]
+--- a/diffusion_gemma/generation_diffusion_gemma.py
++++ b/diffusion_gemma/generation_diffusion_gemma.py
+@@ -1,4 +1,5 @@
+ # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
++# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
+ # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+ # Copyright 2026 the HuggingFace Team. All rights reserved.
+ #
+@@ -24,7 +25,6 @@
+ from typing import Any
+ 
+ import torch
+-
+ from ...runtime import Cache, DynamicCache, QuantizedCache, StaticCache
+ from ...runtime import (
+     EosTokenCriteria,
+@@ -41,9 +41,9 @@
+     STATIC_CACHE_IMPLEMENTATIONS,
+ )
+ from ...runtime import BaseStreamer
+-from ...runtime import ModelOutput
+ from ...runtime import logging
+-from ...runtime import deprecate_kwarg
++
++from ...runtime import ModelOutput, deprecate_kwarg
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -820,13 +820,14 @@
+         # 2. Finalize and return
+         if streamer is not None:
+             streamer.end()
+-        if not return_dict_in_generate:
+-            return input_ids
+-
+-        tokens_per_forward = self._compute_tokens_per_forward(
+-            input_ids, decoder_forward_passes, initial_input_ids_len, generation_config.pad_token_id
+-        )
+-        return DiffusionGemmaGenerationOutput(sequences=input_ids, tokens_per_forward=tokens_per_forward, cache=cache)
++        if return_dict_in_generate:
++            tokens_per_forward = self._compute_tokens_per_forward(
++                input_ids, decoder_forward_passes, initial_input_ids_len, generation_config.pad_token_id
++            )
++            return DiffusionGemmaGenerationOutput(
++                sequences=input_ids, tokens_per_forward=tokens_per_forward, cache=cache
++            )
++        return input_ids
+ 
+     @staticmethod
+     def _compute_tokens_per_forward(
+@@ -1035,7 +1036,7 @@
+         processed_logits = logits_processor(input_ids, raw_logits, cur_step=cur_step)
+         probs = torch.softmax(processed_logits, dim=-1, dtype=torch.float32)
+         # `torch.multinomial` only works on 2D tensors, so we flatten/unflatten
+-        vocab_size = self.config.text_config.vocab_size
++        vocab_size = self.config.text_config.vocab
+         batch_size, canvas_length = current_canvas.shape
+         denoiser_canvas = torch.multinomial(probs.view(-1, vocab_size), num_samples=1)
+         denoiser_canvas = denoiser_canvas.squeeze(-1).view(batch_size, canvas_length)
+@@ -1060,7 +1061,7 @@
+             finished_denoising |= diffusion_stopping_criteria(new_argmax_canvas, processed_logits)
+ 
+         # 1.c.v Use the output logits as self-conditioning logits for the next step.
+-        embeddings_dtype = self.model.decoder.embed_tokens.weight.dtype
++        embeddings_dtype = self.model.decoder.token_embedding.weight.dtype
+         self_conditioning_logits = processed_logits.to(embeddings_dtype)
+ 
+         return (
+@@ -1223,7 +1224,7 @@
+         return EntropyBoundSampler(
+             config=generation_config.sampler_config,
+             canvas_length=self.config.canvas_length,
+-            vocab_size=self.config.text_config.vocab_size,
++            vocab_size=self.config.text_config.vocab,
+             max_denoising_steps=generation_config.max_denoising_steps,
+         )
+ 
+@@ -1259,51 +1260,25 @@
+ 
+         return encoder_forward_after_prefill, decoder_forward, sampler, diffusion_stopping_criteria
+ 
+-    def adjust_generation_fn(
++    def configure_generation(
+         self,
+         generation_config,
+-        from_auto_class,
+-        from_pipeline,
+-        src,
+-        cache_dir,
+-        force_download,
+-        proxies,
+-        local_files_only,
+-        token,
+-        revision,
+-        subfolder,
+-        trust_remote_code,
+-        **kwargs,
++        src,
++        *,
++        download_kwargs,
++        trust_remote_code=False,
+     ):
+-        """
+-        Logic used at `model_cls.from_pretrained()` time, to set a model-level generation config.
+-
+-        (NOTE: Originally copied from `GenerationMixin.adjust_generation_fn` on 2026-05-04, and stripped down
+-        for DiffusionGemma.)
+-        """
+-        # TODO(joao, raushan): refactor `GenerationMixin` and this to reuse logic without requiring inheritance.
++        """Use the model default when the checkpoint omits generation settings."""
+         del trust_remote_code  # unused
+ 
+         if self.can_generate() and generation_config is not None:
+             self.generation_config = self.generation_config.from_dict(generation_config.to_dict())
+-        elif self.can_generate() and src is not None:
+-            repo_loading_kwargs = {
+-                "cache_dir": cache_dir,
+-                "force_download": force_download,
+-                "proxies": proxies,
+-                "local_files_only": local_files_only,
+-                "token": token,
+-                "revision": revision,
+-                "subfolder": subfolder,
+-                **kwargs,
+-            }
++        elif self.can_generate() and src is not None:
+             # Load generation config
+             try:
+-                self.generation_config = self.generation_config_class.from_pretrained(
+-                    src,
+-                    _from_auto=from_auto_class,
+-                    _from_pipeline=from_pipeline,
+-                    **repo_loading_kwargs,
++                self.generation_config = self.generation_config_class.load(
++                    src,
++                    **download_kwargs,
+                 )
+             except OSError:
+                 logger.info("Generation config file not found, using the default generation config.")

@@ -29,19 +29,26 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..looper.named_module import NamedModule
 from ..quantization.config import VPTQConfig
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..utils.quant_metrics import relative_error_from_energies
+from ..utils.torch_linalg import cholesky_upper
 from ..utils.vptq import (
     vptq_group_for_column,
     vptq_group_setting,
     vptq_index_bits,
     vptq_outlier_enabled,
 )
+from .device_order import device_reduction_key as _device_reduction_key
+from .gptq import _propagate_block_error, gather_symmetric_permutation
+from .quantizer import _neutralize_dead_columns
 
 
 log = setup_logger()
@@ -49,7 +56,85 @@ log = setup_logger()
 _HESSIAN_DTYPE = torch.float64
 _DISTANCE_CHUNK_BYTES = 256 * 1024 * 1024
 _LOSS_CHUNK_BYTES = 64 * 1024 * 1024
+# Worst-case factor on the screening error bound. The bound is derived from the
+# operand magnitudes and covers the two compared scores; the factor absorbs the
+# epilogue rounding and accumulation-order differences.
+_DISTANCE_ERROR_SLACK = 8.0
+# Byte budget for one tile of the direct-difference pass. A direct comparison
+# materializes one `vector_len`-wide difference per candidate pair, so its tile
+# is smaller than the screen's.
+_EXACT_DISTANCE_CHUNK_BYTES = 64 * 1024 * 1024
+# Work bound (`rows * centroids * vector_len`) below which the assignment is
+# decided by direct differences over the whole problem. Both regimes below are
+# exact and both return a direct residual; the bound only chooses the cheaper
+# shape of the same arithmetic.
+#
+# It exists because the sequential quantization pass assigns once per column,
+# thousands of times per layer, and each of those assignments covers only a few
+# hundred thousand vector elements. The screened form needs one host read per
+# chunk to learn whether any row must be re-decided, and that read drains the
+# device pipeline the loop otherwise keeps full. A direct comparison needs no
+# read, but it costs `vector_len` difference and square terms per pair instead of
+# one fused dot product, so it only wins while the problem is small. Codebook
+# fits stay far above this bound: they compare hundreds of millions of pairs and
+# can afford the single host read.
+_EXACT_ASSIGN_WORK = 1 << 22
 _EPS = 1e-12
+
+
+@dataclass(frozen=True)
+class _SegmentPlan:
+    """Bucket metadata shared by every reduction over one assignment.
+
+    A k-means iteration reduces the same assignment more than once: the
+    weighted vector sum and the weight sum see identical buckets, so the stable
+    sort, ``bincount`` and non-empty mask only have to be computed once per
+    iteration. ``order`` is ``None`` for an empty assignment, which needs no
+    sorting and produces all-zero buckets.
+    """
+
+    num_buckets: int
+    order: Optional[torch.Tensor]
+    nonzero: Optional[torch.Tensor]
+    lengths: Optional[torch.Tensor]
+
+
+def _segment_plan(num_buckets: int, index: torch.Tensor) -> _SegmentPlan:
+    """Sort ``index`` by bucket once and cache what the reductions need."""
+
+    if index.numel() == 0:
+        return _SegmentPlan(
+            num_buckets=num_buckets, order=None, nonzero=None, lengths=None
+        )
+
+    counts = torch.bincount(index, minlength=num_buckets)
+    nonzero = counts > 0
+    return _SegmentPlan(
+        num_buckets=num_buckets,
+        order=torch.argsort(index, stable=True),
+        nonzero=nonzero,
+        lengths=counts[nonzero],
+    )
+
+
+def _segment_sum_with_plan(plan: _SegmentPlan, source: torch.Tensor) -> torch.Tensor:
+    """Sum ``source`` rows into the plan's buckets, in the plan's fixed order."""
+
+    result = torch.zeros(
+        (plan.num_buckets, *source.shape[1:]),
+        dtype=source.dtype,
+        device=source.device,
+    )
+    if plan.order is None:
+        return result
+
+    sorted_source = source.index_select(0, plan.order)
+    # A float32 reduction over a whole bucket loses low bits, so accumulate in
+    # float64 and round once at the end. The result is still a fixed-order
+    # reduction.
+    totals = torch.segment_reduce(sorted_source.double(), "sum", lengths=plan.lengths)
+    result[plan.nonzero] = totals.to(source.dtype)
+    return result
 
 
 def _deterministic_segment_sum(
@@ -77,24 +162,9 @@ def _deterministic_segment_sum(
     kernels and can raise for an op that has no deterministic implementation.
     """
 
-    result = torch.zeros(
-        (num_buckets, *source.shape[1:]), dtype=source.dtype, device=source.device
-    )
-    if index.numel() == 0:
-        return result
-
-    order = torch.argsort(index, stable=True)
-    sorted_source = source.index_select(0, order)
-    counts = torch.bincount(index, minlength=num_buckets)
-    nonzero = counts > 0
-    # A float32 reduction over a whole bucket loses low bits, so accumulate in
-    # float64 and round once at the end. The result is still a fixed-order
-    # reduction.
-    totals = torch.segment_reduce(
-        sorted_source.double(), "sum", lengths=counts[nonzero]
-    )
-    result[nonzero] = totals.to(source.dtype)
-    return result
+    # One reduction builds the plan locally. Callers that reduce the same
+    # assignment several times build it once and reuse it (_segment_plan).
+    return _segment_sum_with_plan(_segment_plan(num_buckets, index), source)
 
 
 def _matrix_to_vectors(data: torch.Tensor, vector_len: int) -> Tuple[torch.Tensor, int]:
@@ -123,37 +193,370 @@ def _vectors_to_matrix(vectors: torch.Tensor, cols: int, padded_rows: int, rows:
     return data[:rows]
 
 
+def _row_component_scales(
+    row_scale: torch.Tensor, vector_len: int, columns: int
+) -> torch.Tensor:
+    """Per-vector component scales for row-normalized vectors.
+
+    Each matrix column becomes ``ceil(rows / vector_len)`` vectors whose
+    components are consecutive output rows, so every vector repeats the
+    row-scale block of its row range.
+    """
+
+    row_blocks, _ = _matrix_to_vectors(row_scale.unsqueeze(1), vector_len)
+    return row_blocks.repeat(columns, 1)
+
+
+_ScreenOperands = Tuple[torch.Tensor, torch.Tensor, torch.Tensor, float, torch.Tensor]
+_ScreenCache = Dict[Tuple[torch.Tensor, torch.dtype], _ScreenOperands]
+
+
+def _screen_setup(
+    centroids: torch.Tensor,
+    data: torch.Tensor,
+) -> _ScreenOperands:
+    """Prepare the mean-shifted screen and its rounding bound for a codebook.
+
+    The screen is the expanded form `||c||^2 - 2 x.c`, which is what keeps a
+    large codebook affordable, but both of its terms are as large as the
+    operands and they cancel. The omitted `||x||^2` is constant per row, so the
+    component shared by a row and its neighbours adds nothing to the argmin and
+    can be removed before the product by shifting both operands by one
+    reference `m`:
+
+        ||x - c||^2 - ||x - m||^2 = ||c - m||^2 - 2 (x - m).(c - m)
+
+    What is left is of the order of the codebook spread rather than the weight
+    magnitude, so the quantities that cancel are the small ones.
+
+    A shifted product is still not proof of the winner: its rounding error
+    grows with the operand magnitudes, so a row whose best score does not
+    clear the runner-up by the bound below is re-decided from direct
+    differences. With `2 ||x'|| ||c'|| <= ||x'||^2 + ||c'||^2` (AM-GM) the
+    error of a score gap is affine in `||x'||^2` and in the largest
+    `||c'||^2`, so no square root and no per-row codebook norm are needed:
+
+        gap_error <= error_slope * (||x'||^2 + max ||c'||^2)
+
+    The screen accumulates in the row dtype's wide float (float32 for the
+    float16/bfloat16 codebooks VPTQ stores) because the true gap between two
+    stored centroids is at least one storage ULP, about `2^-11` relative, while
+    a shifted float32 product over `vector_len` terms rounds at about
+    `vector_len * 2^-24` relative. Centering is what buys that margin: without
+    it the row component dominates and even a float64 screen lets a one-ULP
+    neighbour win.
+
+    Returns `(shifted_centroids_transposed, centroid_norms, reference,
+    error_slope, centroid_norm_max)`.
+    """
+
+    wide = _screen_dtype(centroids, data)
+    centroids = centroids.to(wide)
+    reference = centroids.mean(dim=0)
+    shifted = centroids - reference
+    centroid_norms = (shifted * shifted).sum(dim=1)
+    centroid_norm_max = centroid_norms.abs().max().clamp_min(0)
+    dim = centroids.shape[1]
+    # One score rounds `dim` dot products and `dim` squared terms; two scores
+    # are compared, and the slack absorbs the epilogue and accumulation-order
+    # differences.
+    error_slope = (
+        _DISTANCE_ERROR_SLACK * float(torch.finfo(wide).eps) * (dim + 2)
+    )
+    return shifted.t(), centroid_norms, reference, error_slope, centroid_norm_max
+
+
+def _screen_dtype(centroids: torch.Tensor, data: torch.Tensor) -> torch.dtype:
+    """Wide float the screening product accumulates in.
+
+    VPTQ stores codebooks in float16/bfloat16 and quantizes float32 columns, so
+    float32 covers those without widening the score block to eight bytes. A
+    float64 codebook or row (direct callers, tests) keeps float64 so the screen
+    does not become the narrowest operand.
+    """
+
+    if centroids.dtype == torch.float64 or data.dtype == torch.float64:
+        return torch.float64
+    return torch.float32
+
+
+def _screen_tolerance(
+    shifted_rows: torch.Tensor,
+    error_slope: float,
+    centroid_norm_max: torch.Tensor,
+) -> torch.Tensor:
+    """Rounding-error bound on the screen gap of `shifted_rows`.
+
+    `shifted_rows` is already offset by the codebook reference, which is what
+    makes `||x'||^2` here the magnitude the screen actually multiplies.
+    """
+
+    shifted_norm = shifted_rows.square().sum(dim=1)
+    return torch.add(
+        error_slope * centroid_norm_max, shifted_norm, alpha=error_slope
+    )
+
+
+def _exact_assign(
+    rows: torch.Tensor,
+    centroids: torch.Tensor,
+    *,
+    chunk_bytes: int,
+    component_scale: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Nearest centroid by direct float64 differences.
+
+    `sum((x - c)^2)` has no large term that cancels, so an exact codebook entry
+    beats a one-ULP neighbour and a true tie resolves to the lowest index.
+    Row and candidate tiles are both bounded by `chunk_bytes`, so neither a wide
+    codebook nor a tall input can allocate `rows x centroids x vector_len` at
+    once. Component scales measure distances in the original weight space.
+
+    Returns `(index, squared_distance)`. The distance is the selected tile's
+    minimum, so a caller that needs a residual gets it without a second pass and
+    without adding a constant back into a cancelled score. It is float64, like
+    the differences it came from.
+    """
+
+    num_rows, dim = rows.shape
+    num_centroids = centroids.shape[0]
+    if num_centroids < 1:
+        raise ValueError("VPTQ: assignment needs at least one centroid.")
+
+    # One candidate pair materializes a float64 difference of `dim` elements,
+    # its square and the float64 distance reduced from that.
+    pair_bytes = max(1, dim * 8 * 2 + 8)
+    candidates = min(num_centroids, max(1, chunk_bytes // (num_rows * pair_bytes)))
+    rows_per_tile = min(
+        num_rows, max(1, chunk_bytes // max(1, candidates * pair_bytes))
+    )
+
+    selected = torch.empty(num_rows, dtype=torch.int64, device=rows.device)
+    distance_out = torch.empty(num_rows, dtype=torch.float64, device=rows.device)
+    for row_start in range(0, num_rows, rows_per_tile):
+        row_end = min(row_start + rows_per_tile, num_rows)
+        wide_rows = rows[row_start:row_end].to(torch.float64)
+        scale = None if component_scale is None else component_scale[row_start:row_end].double()
+        tile_selected = None
+        tile_best = None
+        for start in range(0, num_centroids, candidates):
+            end = min(start + candidates, num_centroids)
+            difference = (
+                wide_rows.unsqueeze(1) - centroids[start:end].to(torch.float64).unsqueeze(0)
+            )
+            if scale is not None:
+                difference.mul_(scale.unsqueeze(1))
+            distance = difference.square_().sum(dim=2)
+            del difference
+            best_distance, best_index = distance.min(dim=1)
+            best_index = best_index + start
+            del distance
+            if tile_selected is None:
+                tile_selected = best_index
+                tile_best = best_distance
+            else:
+                # A smaller distance wins; an equal one keeps the smaller index,
+                # so a true tie resolves to the lowest codebook entry.
+                closer = (best_distance < tile_best) | (
+                    (best_distance == tile_best) & (best_index < tile_selected)
+                )
+                tile_selected = torch.where(closer, best_index, tile_selected)
+                tile_best = torch.where(closer, best_distance, tile_best)
+                del closer
+            del best_distance, best_index
+        selected[row_start:row_end] = tile_selected
+        distance_out[row_start:row_end] = tile_best
+        del wide_rows, tile_selected, tile_best
+    return selected, distance_out
+
+
 def _chunked_assign(
     data: torch.Tensor,
     centroids: torch.Tensor,
     *,
     chunk_bytes: int = _DISTANCE_CHUNK_BYTES,
+    screen_cache: Optional[_ScreenCache] = None,
+    component_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Assign each row of `data` to its nearest centroid.
 
-    Returns `(assignment, squared_distance_to_assigned_centroid)`. Distance
-    blocks are chunked so peak memory stays bounded for large codebooks.
+    Returns `(assignment, squared_distance_to_assigned_centroid)`.
+
+    The screen is the expanded squared distance `||c||^2 - 2 x.c`. It keeps a
+    large codebook affordable, but its terms are as large as the operands and
+    they cancel: when the component shared by a row and its neighbours is much
+    larger than the distance between two candidates, scores that differ in
+    exact arithmetic round to the same value, so an exact codebook match could
+    lose to a neighbour one ULP away. Summing `||x||^2` back into that
+    cancelled value also let the reported residual go negative and disagree
+    with the stored codebook entry.
+
+    Both are fixed where the distance is computed, not in the loss:
+
+    * Both operands are shifted by the codebook mean, as in
+      :func:`_screen_setup`, which removes the shared component before the
+      product while leaving the argmin unchanged.
+    * The screen accumulates in a wide float and a row whose winner does not
+      clear the runner-up by the derived error bound is re-decided by
+      :func:`_exact_assign` from direct differences against the whole codebook.
+      That removes the last rounding step between a stored centroid and a
+      duplicate or a one-ULP neighbour, and it is what makes the exact match win
+      even when the codebook also holds far-away outliers.
+
+    The residual is always the direct difference at the selected centroid, so
+    it agrees with the stored index and, as a sum of squares, cannot be
+    negative. `min(dim=)` documents that a tie resolves to the lowest index.
     """
 
     num_rows = data.shape[0]
     num_centroids = centroids.shape[0]
-    rows_per_chunk = max(1, chunk_bytes // max(1, num_centroids * data.element_size()))
+    if num_centroids < 1:
+        raise ValueError("VPTQ: assignment needs at least one centroid.")
 
-    centroids_norm = (centroids * centroids).sum(dim=1)
+    # Small problems are decided outright by direct differences, which needs no
+    # host read. See `_EXACT_ASSIGN_WORK` for why that matters to the caller
+    # that assigns once per column.
+    exact_bytes = min(chunk_bytes, _EXACT_DISTANCE_CHUNK_BYTES)
+    if component_scale is not None or num_rows * num_centroids * data.shape[1] <= _EXACT_ASSIGN_WORK:
+        assignment, distance = _exact_assign(
+            data, centroids, chunk_bytes=exact_bytes, component_scale=component_scale,
+        )
+        # The distance is accumulated in float64, then stored in the row dtype
+        # like every other residual this function returns.
+        return assignment, distance.to(data.dtype)
+
+    # One score entry is a wide float, so the byte budget is the same as the
+    # former expanded block.
+    screen_dtype = _screen_dtype(centroids, data)
+    rows_per_chunk = max(
+        1, chunk_bytes // max(1, num_centroids * torch.finfo(screen_dtype).bits // 8)
+    )
+
+    cache_key = (centroids, data.dtype)
+    screen = screen_cache.get(cache_key) if screen_cache is not None else None
+    if screen is None:
+        screen = _screen_setup(centroids, data)
+        if screen_cache is not None:
+            screen_cache[cache_key] = screen
+    shifted_centroids_t, centroid_norms, reference, error_slope, centroid_norm_max = screen
+
     assignment = torch.empty(num_rows, dtype=torch.int64, device=data.device)
     residual = torch.empty(num_rows, dtype=data.dtype, device=data.device)
 
     for start in range(0, num_rows, rows_per_chunk):
         end = min(start + rows_per_chunk, num_rows)
         block = data[start:end]
+        shifted_block = block.to(screen_dtype) - reference
         # `||c||^2 - 2 x.c` is the expanded squared distance minus `||x||^2`.
         # The omitted term is constant per row, so it cannot change the argmin,
-        # but the returned residual must add it back to be a true distance.
-        distance = centroids_norm.unsqueeze(0) - 2.0 * (block @ centroids.t())
-        best_distance, best_index = distance.min(dim=1)
+        # but the returned residual must be a true distance, which
+        # `_direct_residual` guarantees without the cancellation.
+        #
+        # `addmm` fuses the scaling and the subtraction into the product's
+        # epilogue, so only one chunk-sized score is live instead of the matmul
+        # result, its `-2 *` product and their difference. `alpha=-2.0` is a
+        # power of two, so the fused form is bitwise identical to the expanded
+        # one.
+        # The FP32 error bound assumes that autocast cannot narrow this score.
+        score = torch.empty((end - start, num_centroids), dtype=screen_dtype, device=data.device)
+        torch.addmm(
+            centroid_norms.unsqueeze(0),
+            shifted_block,
+            shifted_centroids_t,
+            alpha=-2.0,
+            out=score,
+        )
+        best_score, best_index = score.min(dim=1)
+        # Blanking the winner in place reads the runner-up without a second
+        # score block. Any other centroid scores no better than the runner-up,
+        # so a gap wider than the bound decides the row.
+        score.scatter_(1, best_index.unsqueeze(1), float("inf"))
+        runner_up = score.min(dim=1).values
+        tolerance = _screen_tolerance(shifted_block, error_slope, centroid_norm_max)
+        ambiguous = (runner_up - best_score) <= tolerance
+        del runner_up, score, tolerance, best_score
+
+        # Only the rows the screen cannot separate pay for the exact pass. The
+        # ambiguity mask is per row, so its index list is a chunk-row vector
+        # rather than a scan of the `rows x centroids` score block, which would
+        # cost more than the screen itself. A flagged row is then re-decided
+        # against every centroid in float64: that needs no band and cannot lose
+        # a one-ULP neighbour.
+        #
+        # The `any()` test is what keeps the common case cheap. It costs a
+        # single scalar read, while materializing the index list of an empty
+        # mask forces the whole pipeline to drain — and this function runs once
+        # per column during the sequential quantization pass.
+        if ambiguous.any():
+            flagged = ambiguous.nonzero().squeeze(1)
+            best_index[flagged] = _exact_assign(
+                block.index_select(0, flagged),
+                centroids,
+                chunk_bytes=exact_bytes,
+            )[0]
+            del flagged
         assignment[start:end] = best_index
-        residual[start:end] = best_distance + (block * block).sum(dim=1)
+        residual[start:end] = _direct_residual(
+            block, centroids, best_index, chunk_bytes=exact_bytes
+        )
+        del best_index, ambiguous, shifted_block
     return assignment, residual
+
+
+def _direct_residual(
+    rows: torch.Tensor,
+    centroids: torch.Tensor,
+    index: torch.Tensor,
+    *,
+    chunk_bytes: Optional[int] = None,
+) -> torch.Tensor:
+    """Squared distance from every row to its selected centroid, directly.
+
+    `(x - c)^2` has no cancelling term and cannot be negative, unlike the
+    expanded screen with the omitted `||x||^2` added back to it. Row tiles keep
+    the two `rows x dim` intermediates inside `chunk_bytes` when the caller
+    passes the budget it also gave the assignment.
+    """
+
+    wide = torch.float32 if rows.dtype in (torch.float16, torch.bfloat16) else rows.dtype
+    num_rows, dim = rows.shape
+    if chunk_bytes is None:
+        tile = num_rows
+    else:
+        # The difference and its square are both live for one element each.
+        tile = max(1, chunk_bytes // max(1, dim * torch.finfo(wide).bits // 4))
+        tile = min(tile, num_rows)
+    residual = torch.empty(num_rows, dtype=wide, device=rows.device)
+    for start in range(0, num_rows, tile):
+        end = min(start + tile, num_rows)
+        difference = rows[start:end].to(wide) - centroids.index_select(
+            0, index[start:end]
+        ).to(wide)
+        residual[start:end] = difference.square().sum(dim=1)
+        del difference
+    return residual
+
+
+def _subtract_rank_one_update(
+    trailing: torch.Tensor,
+    error: torch.Tensor,
+    factor_row: torch.Tensor,
+    buffer: torch.Tensor,
+) -> None:
+    """Subtract a rank-one update in place without a per-column temporary.
+
+    ``error`` has shape ``(rows, 1)`` and ``factor_row`` is the matching
+    inverse-factor row. For a K=1 product every output element is a single
+    multiply, so the broadcast form rounds identically to ``torch.mm``. The
+    product is written into a reusable buffer before the subtraction, which
+    keeps the arithmetic bit-identical while avoiding one allocation per
+    column.
+    """
+
+    rows, width = trailing.shape
+    product = buffer[: rows * width].view(rows, width)
+    torch.mul(error, factor_row, out=product)
+    trailing.sub_(product)
 
 
 def _weighted_kmeans(
@@ -164,8 +567,15 @@ def _weighted_kmeans(
     iters: int,
     tol: float,
     seed: int,
+    component_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Reproducible weighted k-means (Lloyd) on `[num_vectors, vector_len]`.
+
+    ``component_scale``, when given, is the per-vector per-component scale of
+    the stored weight space. Both assignment and the centroid update minimize
+    the scaled squared error: each vector component is weighted by
+    ``weights * component_scale ** 2``, so a component whose bucket total is
+    non-positive keeps its previous centroid.
 
     The centroid update reduces with
     :func:`_deterministic_segment_sum`, so repeated runs with the same inputs and
@@ -203,15 +613,77 @@ def _weighted_kmeans(
     assignment = None
     previous_inertia = None
     for _ in range(max(1, int(iters))):
-        assignment, residual = _chunked_assign(data, centroids)
+        if component_scale is None:
+            assignment, residual = _chunked_assign(data, centroids)
+        else:
+            assignment, residual = _chunked_assign(
+                data, centroids, component_scale=component_scale
+            )
         inertia = (residual.double() * weights.double()).sum()
 
-        weighted = data * weights.unsqueeze(1)
-        sums = _deterministic_segment_sum(num_centroids, assignment, weighted)
-        counts = _deterministic_segment_sum(num_centroids, assignment, weights)
-        updated = sums / counts.clamp_min(_EPS).unsqueeze(1)
-        empty = counts <= 0
-        centroids = torch.where(empty.unsqueeze(1), centroids, updated)
+        # Both reductions cover the same assignment, so the stable sort, bucket
+        # lengths and non-empty mask are built once and shared. Computing them
+        # twice per Lloyd iteration was pure duplicated work, and the
+        # reduction order (and therefore the codebook bits) is unchanged.
+        plan = _segment_plan(num_centroids, assignment)
+        if component_scale is None:
+            counts = _segment_sum_with_plan(plan, weights)
+            empty = counts <= 0
+            # The centroid is the weighted mean `sum(w * x) / sum(w)`, so a
+            # non-empty bucket must divide by its own total weight even when
+            # that total is tiny. Clamping the divisor to `_EPS` kept the true
+            # weighted sum but inflated the denominator: a bucket holding one
+            # sample of weight `1e-14` became `1e-14 * x / 1e-12 = 0.01 * x`.
+            # Only a bucket with a non-positive total has no mean; it keeps
+            # its old centroid.
+            divisor = torch.where(empty, torch.ones_like(counts), counts)
+            # Subnormal weight totals would underflow `w * x` to zero before
+            # the division could cancel the scale. Rescale only those buckets,
+            # by the same factor on both the products and the divisor, so the
+            # mean is unchanged while the arithmetic stays in the normal
+            # range. The reciprocal is bounded by the dtype maximum so a
+            # subnormal total cannot produce `inf`. Every other bucket keeps
+            # factor 1, and multiplying by an exact 1.0 leaves its previous
+            # bits unchanged.
+            tiny = ~empty & (counts < torch.finfo(counts.dtype).tiny)
+            if bool(tiny.any()):
+                factor = torch.where(
+                    tiny,
+                    divisor.reciprocal().clamp(max=torch.finfo(counts.dtype).max),
+                    torch.ones_like(counts),
+                )
+                weighted = data * (weights * factor[assignment]).unsqueeze(1)
+                divisor = divisor * factor
+            else:
+                weighted = data * weights.unsqueeze(1)
+            sums = _segment_sum_with_plan(plan, weighted)
+            updated = sums / divisor.unsqueeze(1)
+            centroids = torch.where(empty.unsqueeze(1), centroids, updated)
+        else:
+            # The stored-weight objective weights each component of each
+            # vector by `weights * component_scale ** 2`, so every component
+            # has its own bucket total. A component with no positive total
+            # (for example a padded row or a zero row scale) keeps its old
+            # centroid. The same tiny-total rescaling applies per component.
+            scale = component_scale.to(dtype=data.dtype, device=data.device)
+            component_weights = weights.unsqueeze(1) * scale.square()
+            counts = _segment_sum_with_plan(plan, component_weights)
+            empty = counts <= 0
+            divisor = torch.where(empty, torch.ones_like(counts), counts)
+            tiny = ~empty & (counts < torch.finfo(counts.dtype).tiny)
+            if bool(tiny.any()):
+                factor = torch.where(
+                    tiny,
+                    divisor.reciprocal().clamp(max=torch.finfo(counts.dtype).max),
+                    torch.ones_like(counts),
+                )
+                weighted = data * (component_weights * factor[assignment])
+                divisor = divisor * factor
+            else:
+                weighted = data * component_weights
+            sums = _segment_sum_with_plan(plan, weighted)
+            updated = sums / divisor
+            centroids = torch.where(empty, centroids, updated)
 
         # Enqueue the independent centroid update before waiting for inertia.
         inertia = float(inertia.item())
@@ -249,7 +721,7 @@ class VPTQQuantResult:
 
 
 class VPTQ:
-    """Torch VPTQ quantizer for a single `nn.Linear` or `transformers.Conv1D` module."""
+    """Torch VPTQ quantizer for a single `nn.Linear` or `Conv1D` module."""
 
     def __init__(self, module: nn.Module, qcfg: Optional[VPTQConfig] = None):
         self.qcfg = qcfg if qcfg is not None else VPTQConfig()
@@ -266,8 +738,8 @@ class VPTQ:
         self._validate_module(self.layer)
 
         weight = self.layer.weight
-        if isinstance(self.layer, transformers.Conv1D):
-            # transformers.Conv1D stores `(in_features, out_features)`.
+        if isinstance(self.layer, Conv1D):
+            # Conv1D stores `(in_features, out_features)`.
             rows, columns = weight.shape[1], weight.shape[0]
         else:
             rows, columns = weight.shape[0], weight.shape[1]
@@ -292,7 +764,7 @@ class VPTQ:
 
     @staticmethod
     def _validate_module(module: nn.Module) -> None:
-        if not isinstance(module, (nn.Linear, transformers.Conv1D)):
+        if not isinstance(module, (nn.Linear, Conv1D)):
             raise ValueError(
                 f"VPTQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{module.__class__.__name__}`: the VPTQ runtime reconstructs a dense linear "
@@ -381,8 +853,8 @@ class VPTQ:
         else:
             self._materialized_samples = 0
             merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device)
-        while self._device_hessian_partials:
-            dev, partial = self._device_hessian_partials.popitem()
+        for dev in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            partial = self._device_hessian_partials.pop(dev)
             if partial.device == target_device and partial.dtype == _HESSIAN_DTYPE:
                 merged.add_(partial)
             else:
@@ -402,9 +874,47 @@ class VPTQ:
         self._device_sample_counts.clear()
         return self.H2
 
+    def adopt_hessian_from(self, leader: "VPTQ") -> None:
+        """Replace this task's Hessian with a private copy of ``leader``'s.
+
+        Sibling projections of one ``:in=<tag>`` group see the same activation
+        tensor, so their float64 means are bitwise identical.  The leader's
+        partials are folded into ``H2`` first, and the copy stays independent
+        because ``quantize_weight(..., owns_hessian=True)`` normalizes the
+        buffer in place.
+        """
+
+        if leader is self:
+            return
+        if leader.columns != self.columns:
+            raise ValueError(
+                f"VPTQ: cannot share Hessian from `{leader.name}` ({leader.columns} columns) "
+                f"with `{self.name}` ({self.columns} columns)."
+            )
+
+        source = leader.materialize_hessian(self.dev)
+        with leader.lock:
+            nsamples = leader.nsamples
+            fwd_counter = leader.fwd_counter
+            materialized_samples = leader._materialized_samples
+            copy = safe_move_to(
+                source.detach(),
+                self.dev,
+                dtype=_HESSIAN_DTYPE,
+                copy=True,
+            )
+
+        with self.lock:
+            self.H2 = copy
+            self.nsamples = nsamples
+            self.fwd_counter = fwd_counter
+            self._materialized_samples = materialized_samples
+            self._device_hessian_partials.clear()
+            self._device_sample_counts.clear()
+
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             weight = weight.t()
         return weight.float()
 
@@ -430,7 +940,11 @@ class VPTQ:
         start = time.time()
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
-        result, loss = self.quantize_weight(weight, hessian)
+        # Transfer ownership of the Hessian: `quantize_weight` normalizes the
+        # buffer in place, and the quantizer must not keep a second reference
+        # alive for the duration of the pass.
+        self.free()
+        result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
         duration = time.time() - start
         result.stats["loss"] = loss
         result.stats["nsamples"] = self.nsamples
@@ -444,8 +958,17 @@ class VPTQ:
         weight: torch.Tensor,
         hessian: torch.Tensor,
         target_dtype: Optional[torch.dtype] = None,
+        *,
+        owns_hessian: bool = False,
     ) -> Tuple[VPTQQuantResult, float]:
-        """Quantize `weight` (`[out_features, in_features]`) with `hessian`."""
+        """Quantize `weight` (`[out_features, in_features]`) with `hessian`.
+
+        When `owns_hessian` is true the caller transfers ownership of a
+        same-device, `_HESSIAN_DTYPE` buffer that is no longer needed after
+        this call. The quantizer then normalizes it in place instead of
+        allocating a private copy, which removes one `n x n` float64 temporary
+        at the peak for large layers.
+        """
 
         qcfg = self.qcfg
         device = weight.device
@@ -455,6 +978,14 @@ class VPTQ:
         num_res_centroids = [int(item) for item in qcfg.num_res_centroids]
         target_dtype = target_dtype if target_dtype is not None else self._target_dtype()
         self.fallback_used = False
+        if not bool(torch.isfinite(weight).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` weight contains non-finite values."
+            )
+        if not bool(torch.isfinite(hessian).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` Hessian contains non-finite values."
+            )
 
         outlier_size, group_size, group_num = vptq_group_setting(
             columns,
@@ -470,7 +1001,13 @@ class VPTQ:
         self._outlier_size = outlier_size
         self._group_size = group_size
 
-        hessian = hessian.to(device=device, dtype=_HESSIAN_DTYPE).clone()
+        owns_hessian = (
+            owns_hessian
+            and hessian.device == device
+            and hessian.dtype == _HESSIAN_DTYPE
+        )
+        if not owns_hessian:
+            hessian = hessian.to(device=device, dtype=_HESSIAN_DTYPE).clone()
         if not self._hessian_is_usable(hessian):
             # A module that never received calibration traffic has no Hessian at
             # all. The per-column rule for dead channels would zero the whole
@@ -490,37 +1027,84 @@ class VPTQ:
             hessian = torch.eye(columns, dtype=_HESSIAN_DTYPE, device=device)
             self.fallback_used = True
 
-        dead = torch.diagonal(hessian) == 0
-        hessian.diagonal().masked_fill_(dead, 1.0)
         weight_original = weight.clone()
-        weight_original.masked_fill_(dead.unsqueeze(0), 0.0)
+        dead = _neutralize_dead_columns(hessian, weight_original)
         weight = weight_original
 
         mean_diag = torch.diagonal(hessian).mean()
-        hessian = hessian / torch.where(mean_diag > 0, mean_diag, torch.ones_like(mean_diag))
+        hessian_scale = torch.where(
+            mean_diag > 0, mean_diag, torch.ones_like(mean_diag)
+        )
+        if owns_hessian:
+            hessian.div_(hessian_scale)
+        else:
+            hessian = hessian / hessian_scale
 
         weight_scale = None
         weight_bias = None
+        assignment_row_scale = None
         if qcfg.enable_norm:
             norm_dim = int(qcfg.norm_dim)
+            weight_dtype = weight.dtype
             weight_min = weight.amin(dim=norm_dim)
             weight_max = weight.amax(dim=norm_dim)
-            scale = (weight_max - weight_min).clamp_min(_EPS)
-            weight = (weight - weight_min.unsqueeze(norm_dim)) / scale.unsqueeze(norm_dim)
-            weight_scale = scale
-            weight_bias = weight_min
+            # The subtraction can overflow in the source dtype even though the
+            # endpoints are finite (for example -65504 and +65504 in FP16).
+            span = weight_max.to(torch.float64) - weight_min.to(torch.float64)
+            if not bool(torch.isfinite(span).all()):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` normalization span is non-finite."
+                )
+            scale = span.clamp_min(_EPS)
+            scale_target = scale.to(dtype=target_dtype)
+            bias_target = weight_min.to(dtype=target_dtype)
+            if not bool(torch.isfinite(scale_target).all()) or not bool(
+                (scale_target > 0).all()
+            ):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` normalization scale cannot be represented "
+                    f"as a finite positive {target_dtype} value."
+                )
+            if not bool(torch.isfinite(bias_target).all()):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` normalization bias cannot be represented "
+                    f"as a finite {target_dtype} value."
+                )
+            # Keep the source dtype when it can represent the validated values;
+            # otherwise promote the stored affine fields to the target dtype.
+            weight_scale = scale.to(dtype=weight_dtype)
+            if not bool(torch.isfinite(weight_scale).all()) or not bool(
+                (weight_scale > 0).all()
+            ):
+                weight_scale = scale_target
+            weight_bias = weight_min.to(dtype=weight_dtype)
+            if not bool(torch.isfinite(weight_bias).all()):
+                weight_bias = bias_target
 
-        kmeans_weight = None
-        if qcfg.kmeans_mode == "hessian":
-            kmeans_weight = torch.diagonal(hessian).to(weight.dtype).unsqueeze(0).expand(rows, columns).contiguous()
+            compute_dtype = torch.promote_types(weight.dtype, target_dtype)
+            weight_compute = weight.to(dtype=compute_dtype)
+            if norm_dim == 1:
+                # Different components of one vector use different stored
+                # affine parameters. Normalize in that stored coordinate system.
+                assignment_row_scale = scale_target.float()
+                norm_scale = torch.where(
+                    assignment_row_scale != 0, assignment_row_scale, 1.0
+                )
+                norm_bias = bias_target.float()
+            else:
+                norm_scale = scale.to(dtype=compute_dtype)
+                norm_bias = weight_min.to(dtype=compute_dtype)
+            weight = (
+                weight_compute - norm_bias.unsqueeze(norm_dim)
+            ) / norm_scale.unsqueeze(norm_dim)
+            if norm_dim != 1:
+                weight = weight.to(dtype=weight_dtype)
 
         perm = None
         if qcfg.enable_perm:
-            perm = torch.argsort(torch.diagonal(hessian), descending=True)
+            perm = torch.argsort(torch.diagonal(hessian), descending=True, stable=True)
             weight = weight[:, perm]
-            hessian = hessian[perm][:, perm]
-            if kmeans_weight is not None:
-                kmeans_weight = kmeans_weight[:, perm]
+            hessian = gather_symmetric_permutation(hessian, perm)
 
         # ``norm_dim=0`` divides each input channel by its own scale, so the
         # error in the original weight space is ``D * e`` with
@@ -532,6 +1116,16 @@ class VPTQ:
             channel_scale = weight_scale[perm] if perm is not None else weight_scale
             channel_scale = channel_scale.to(dtype=hessian.dtype, device=hessian.device)
             pass_hessian = hessian * channel_scale.unsqueeze(0) * channel_scale.unsqueeze(1)
+
+        kmeans_weight = None
+        if qcfg.kmeans_mode == "hessian":
+            # Lloyd trains shared centroids in the normalized coordinates.
+            # Its diagonal objective uses the same basis as error feedback.
+            ordered_dead = dead if perm is None else dead[perm]
+            importance = pass_hessian.diagonal().masked_fill(ordered_dead, 0.0)
+            if qcfg.enable_norm and int(qcfg.norm_dim) == 0:
+                importance = importance / importance.max().clamp_min(torch.finfo(importance.dtype).tiny)
+            kmeans_weight = importance.to(weight.dtype).expand(rows, columns)
 
         group_bounds = [(0, outlier_size)] + [
             (
@@ -556,6 +1150,11 @@ class VPTQ:
             if kmeans_weight is not None:
                 weight_vectors, _ = _matrix_to_vectors(kmeans_weight[:, start:end], vector_len)
                 group_weights = weight_vectors.mean(dim=1)
+            kmeans_component_scale = None
+            if assignment_row_scale is not None and vector_len > 0:
+                kmeans_component_scale = _row_component_scales(
+                    assignment_row_scale, vector_len, end - start
+                )
             group_centroids, _ = _weighted_kmeans(
                 vectors,
                 num_centroids_for_group,
@@ -563,24 +1162,40 @@ class VPTQ:
                 iters=qcfg.kmeans_iters,
                 tol=qcfg.kmeans_tol,
                 seed=qcfg.kmeans_seed,
+                component_scale=kmeans_component_scale,
             )
             # Round-trip through the storage dtype so quantization math and
             # runtime dequantization see identical codebook values.
             centroids[cidx] = group_centroids.to(dtype=target_dtype)
             working_centroids[cidx] = centroids[cidx].to(dtype=torch.float32)
+            if not bool(torch.isfinite(centroids[cidx]).all()) or not bool(
+                torch.isfinite(working_centroids[cidx]).all()
+            ):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` codebook for group {cidx} cannot be "
+                    f"represented as finite {target_dtype} values."
+                )
 
         res_centroids: Dict[int, Optional[torch.Tensor]] = dict.fromkeys(centroids)
         working_res_centroids: Dict[int, Optional[torch.Tensor]] = dict.fromkeys(centroids)
         enable_residual = num_res_centroids[1] > 1
 
+        # Both passes use the same damped inverse Hessian. Factorize it once:
+        # the fp64 Cholesky is the dominant temporary for large layers, and the
+        # residual pass previously recomputed it from identical inputs.
+        inv_hessian = self._inverse_hessian_cholesky(pass_hessian).to(
+            dtype=torch.float32
+        )
+
         quantized, qerror, indices, res_indices = self._vptq_pass(
             weight=weight,
-            hessian=pass_hessian,
+            inv_hessian=inv_hessian,
             group_bounds=group_bounds,
             vector_lens=vector_lens,
             centroids=working_centroids,
             res_centroids=None,
             enable_residual=False,
+            assignment_row_scale=assignment_row_scale,
         )
 
         if enable_residual:
@@ -594,6 +1209,11 @@ class VPTQ:
                 if kmeans_weight is not None:
                     weight_vectors, _ = _matrix_to_vectors(kmeans_weight[:, start:end], vector_len)
                     group_weights = weight_vectors.mean(dim=1)
+                kmeans_component_scale = None
+                if assignment_row_scale is not None and vector_len > 0:
+                    kmeans_component_scale = _row_component_scales(
+                        assignment_row_scale, vector_len, end - start
+                    )
                 group_res_centroids, _ = _weighted_kmeans(
                     residual_vectors,
                     num_res,
@@ -601,22 +1221,31 @@ class VPTQ:
                     iters=qcfg.kmeans_iters,
                     tol=qcfg.kmeans_tol,
                     seed=qcfg.kmeans_seed,
+                    component_scale=kmeans_component_scale,
                 )
                 res_centroids[cidx] = group_res_centroids.to(dtype=target_dtype)
                 working_res_centroids[cidx] = res_centroids[cidx].to(dtype=torch.float32)
+                if not bool(torch.isfinite(res_centroids[cidx]).all()) or not bool(
+                    torch.isfinite(working_res_centroids[cidx]).all()
+                ):
+                    raise ValueError(
+                        f"VPTQ: `{self.name}` residual codebook for group {cidx} "
+                        f"cannot be represented as finite {target_dtype} values."
+                    )
 
             quantized, qerror, indices, res_indices = self._vptq_pass(
                 weight=weight,
-                hessian=pass_hessian,
+                inv_hessian=inv_hessian,
                 group_bounds=group_bounds,
                 vector_lens=vector_lens,
                 centroids=working_centroids,
                 res_centroids=working_res_centroids,
                 enable_residual=True,
+                assignment_row_scale=assignment_row_scale,
             )
 
         if perm is not None:
-            inverse_perm = torch.argsort(perm)
+            inverse_perm = torch.argsort(perm, stable=True)
             quantized = quantized[:, inverse_perm]
             hessian = hessian[inverse_perm][:, inverse_perm]
 
@@ -630,9 +1259,26 @@ class VPTQ:
                 quantized.float() * scale.unsqueeze(norm_dim) + bias.unsqueeze(norm_dim)
             ).to(dtype=torch.float32)
 
+        if not bool(torch.isfinite(quantized).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` produced a non-finite quantized weight."
+            )
+
+        # Remove the solve-only placeholder before scoring calibration outputs.
+        hessian.diagonal().masked_fill_(dead, 0.0)
         loss = self.hessian_weighted_error(
             weight_original=weight_original, quantized=quantized, hessian=hessian
         )
+        if not math.isfinite(loss):
+            raise ValueError(
+                f"VPTQ: `{self.name}` produced a non-finite Hessian-weighted loss."
+            )
+        quantized = quantized.to(dtype=target_dtype)
+        if not bool(torch.isfinite(quantized).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` quantized weight cannot be represented as "
+                f"finite {target_dtype} values."
+            )
 
         result = VPTQQuantResult(
             centroids=centroids,
@@ -648,44 +1294,70 @@ class VPTQ:
             index_bits=vptq_index_bits(num_centroids[1]),
             res_index_bits=vptq_index_bits(num_res_centroids[1]) if enable_residual else 0,
         )
-        result.quantized_weight = quantized.to(dtype=target_dtype)
+        result.quantized_weight = quantized
         result.stats["fallback"] = self.fallback_used
         return result, loss
 
     def _inverse_hessian_cholesky(self, hessian: torch.Tensor) -> torch.Tensor:
         """Return `U` with `U^T U = (H + damp * mean(diag(H)) I)^-1`, `U` upper."""
 
-        damp = torch.diagonal(hessian).mean().to(torch.float64) * float(self.qcfg.percdamp)
+        # Keep the damp on-device so per-module passes do not serialize on a
+        # host scalar read. MPS has no float64 tensors, so it stays in float32;
+        # every other backend keeps the float64 promotion it always used.
+        diagonal_mean = torch.diagonal(hessian).mean()
+        if hessian.device.type == "mps":
+            damp = diagonal_mean * float(self.qcfg.percdamp)
+        else:
+            damp = diagonal_mean.to(torch.float64) * float(self.qcfg.percdamp)
         damped = hessian.clone()
         damped.diagonal().add_(damp.to(dtype=damped.dtype))
 
         try:
-            cholesky = torch.linalg.cholesky(damped)
+            from ..utils import mlx_linalg
+
+            if mlx_linalg.metal_factor_supported(damped):
+                return mlx_linalg.inverse_cholesky_factor(damped)
+            cholesky = linalg_dispatch("cholesky", damped)
         except RuntimeError as exc:
             raise RuntimeError(
                 f"VPTQ: Hessian for `{self.name}` is not positive definite; "
                 "increase `percdamp` or provide more calibration data."
             ) from exc
-        inverse = torch.cholesky_inverse(cholesky)
-        return torch.linalg.cholesky(inverse, upper=True)
+        # The damped copy is only needed for the factorization. Release it
+        # before the inversion so the peak stays at two `n x n` buffers.
+        del damped
+
+        # Invert and re-factor in place. `cholesky_inverse` allocates its own
+        # output, so reusing the factor buffer avoids one more `n x n`
+        # temporary; the alias is bitwise identical to the out-of-place call.
+        linalg_dispatch("cholesky_inverse", cholesky, out=cholesky)
+        return cholesky_upper(cholesky, out=cholesky)
 
     @torch.no_grad()
     def _vptq_pass(
         self,
         *,
         weight: torch.Tensor,
-        hessian: torch.Tensor,
+        inv_hessian: torch.Tensor,
         group_bounds,
         vector_lens,
         centroids: Dict[int, Optional[torch.Tensor]],
         res_centroids: Optional[Dict[int, Optional[torch.Tensor]]],
         enable_residual: bool,
+        assignment_row_scale: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, Dict[int, Optional[torch.Tensor]], Dict[int, Optional[torch.Tensor]]]:
         """Sequential vector-quantization pass with Hessian error compensation."""
 
         device = weight.device
         rows, columns = weight.shape
         block_size = max(1, int(self.qcfg.block_size))
+        row_metrics = {}
+        if assignment_row_scale is not None:
+            row_metrics = {
+                length: _matrix_to_vectors(assignment_row_scale.unsqueeze(1), length)[0]
+                for length in set(vector_lens)
+                if length > 0
+            }
 
         index_tensors: Dict[int, Optional[torch.Tensor]] = {}
         res_index_tensors: Dict[int, Optional[torch.Tensor]] = {}
@@ -704,7 +1376,6 @@ class VPTQ:
             else:
                 res_index_tensors[cidx] = None
 
-        inv_hessian = self._inverse_hessian_cholesky(hessian).to(dtype=torch.float32)
         diag = torch.diagonal(inv_hessian)
         if bool((diag <= 0).any()):
             raise RuntimeError(f"VPTQ: non-positive inverse-Hessian diagonal for `{self.name}`.")
@@ -716,7 +1387,15 @@ class VPTQ:
         weight = weight.clone().float()
         quantized = torch.zeros_like(weight)
         qerror = torch.zeros_like(weight)
+        max_block_width = max(0, min(block_size, columns) - 1)
+        rank_one_buffer = torch.empty(
+            rows * max_block_width, dtype=weight.dtype, device=device
+        )
 
+        # A pass visits groups in order. Keep only the fixed operands of the
+        # current main and residual codebooks, then release them at the boundary.
+        screen_cache: _ScreenCache = {}
+        screen_group = None
         for block_start in range(0, columns, block_size):
             block_end = min(block_start + block_size, columns)
             block_weight = weight[:, block_start:block_end].clone()
@@ -727,6 +1406,12 @@ class VPTQ:
             for k in range(block_end - block_start):
                 column_index = block_start + k
                 column = block_weight[:, k : k + 1]
+                cidx = vptq_group_for_column(
+                    column_index, outlier_size=self._outlier_size, group_size=self._group_size
+                )
+                if cidx != screen_group:
+                    screen_cache.clear()
+                    screen_group = cidx
                 q_column, index, res_index = self._quantize_column(
                     column,
                     column_index,
@@ -734,12 +1419,11 @@ class VPTQ:
                     vector_lens=vector_lens,
                     centroids=centroids,
                     res_centroids=res_centroids if enable_residual else None,
+                    screen_cache=screen_cache,
+                    row_metrics=row_metrics,
                 )
                 block_qweight[:, k : k + 1] = q_column
 
-                cidx = vptq_group_for_column(
-                    column_index, outlier_size=self._outlier_size, group_size=self._group_size
-                )
                 if index is not None and index_tensors.get(cidx) is not None:
                     group_start = group_bounds[cidx][0]
                     index_tensors[cidx][:, column_index - group_start] = index
@@ -749,13 +1433,22 @@ class VPTQ:
 
                 error = (column - q_column) * inv_scale[column_index]
                 if k + 1 < block_end - block_start:
-                    block_weight[:, k + 1 :] -= error @ block_inv[k : k + 1, k + 1 :]
+                    _subtract_rank_one_update(
+                        block_weight[:, k + 1 :],
+                        error,
+                        block_inv[k, k + 1 :],
+                        rank_one_buffer,
+                    )
                 block_error[:, k : k + 1] = error
 
             quantized[:, block_start:block_end] = block_qweight
             qerror[:, block_start:block_end] = block_weight - block_qweight
             if block_end < columns:
-                weight[:, block_end:] -= block_error @ inv_hessian[block_start:block_end, block_end:]
+                _propagate_block_error(
+                    weight[:, block_end:],
+                    block_error,
+                    inv_hessian[block_start:block_end, block_end:],
+                )
 
         return quantized, qerror, index_tensors, res_index_tensors
 
@@ -768,6 +1461,8 @@ class VPTQ:
         vector_lens,
         centroids: Dict[int, Optional[torch.Tensor]],
         res_centroids: Optional[Dict[int, Optional[torch.Tensor]]],
+        screen_cache: Optional[_ScreenCache] = None,
+        row_metrics: Optional[Dict[int, torch.Tensor]] = None,
     ):
         del group_bounds
         cidx = vptq_group_for_column(
@@ -781,7 +1476,10 @@ class VPTQ:
         vector_len = vector_lens[0] if cidx == 0 else vector_lens[1]
         rows = column.shape[0]
         vectors, padded_rows = _matrix_to_vectors(column, vector_len)
-        assignment, _ = _chunked_assign(vectors, codebook)
+        component_scale = None if row_metrics is None else row_metrics.get(vector_len)
+        assignment, _ = _chunked_assign(
+            vectors, codebook, screen_cache=screen_cache, component_scale=component_scale,
+        )
         selected = codebook[assignment]
 
         res_assignment = None
@@ -789,7 +1487,9 @@ class VPTQ:
         if res_codebook is not None:
             res_codebook = res_codebook.to(dtype=column.dtype)
             residual = vectors - selected
-            res_assignment, _ = _chunked_assign(residual, res_codebook)
+            res_assignment, _ = _chunked_assign(
+                residual, res_codebook, screen_cache=screen_cache, component_scale=component_scale,
+            )
             selected = selected + res_codebook[res_assignment]
 
         quantized_column = _vectors_to_matrix(selected, 1, padded_rows, rows)
@@ -819,5 +1519,8 @@ class VPTQ:
             error_sum.add_((error_block * delta[start:end]).sum())
             weight_sum.add_((weight_block * weight_original[start:end].to(torch.float64)).sum())
 
-        denominator = torch.clamp(weight_sum.abs(), min=_EPS)
-        return float((error_sum / denominator).item())
+        # Keep the reference energy as-is: an absolute floor turned total
+        # signal loss on a small reference into a near-zero error (#5635).
+        return relative_error_from_energies(
+            float(error_sum.item()), float(weight_sum.abs().item())
+        )

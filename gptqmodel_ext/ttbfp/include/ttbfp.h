@@ -124,6 +124,14 @@ void ttbfp_quantize(ttbfp_fmt fmt,
                     const float *src, int64_t rows, int64_t cols,
                     uint8_t *exps, uint8_t *data);
 
+/* Quantize directly into the layout of ttbfp_transpose_packed. With s8 set,
+ * produce the BF8-only two's-complement layout of ttbfp_convert_s8 instead.
+ * Buffer sizes match ttbfp_quantize. Non-BF8 formats require s8 == 0. */
+void ttbfp_quantize_block_major(ttbfp_fmt fmt,
+                               const float *src, int64_t rows, int64_t cols,
+                               uint8_t *exps_t, uint8_t *data_t, int s8);
+
+
 /*
  * Dequantize `exps` + `data` into a row-major [rows, cols] fp32 tensor.
  * If `flush_denormals` is non-zero, results with |v| < 2^-126 are flushed

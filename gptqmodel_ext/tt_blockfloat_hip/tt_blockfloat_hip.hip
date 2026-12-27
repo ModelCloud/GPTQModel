@@ -143,6 +143,21 @@ struct Grid {
     static constexpr float kInvLevels = 1.0f / static_cast<float>(kLevels);
 };
 
+// Shared exponents the int8 field can store.  One step beyond either end is an
+// infinity (``2**128``) or a non-normal scale, so it is not a grid point.
+constexpr int kExponentMin = -127;
+constexpr int kExponentMax = 127;
+
+// ``floor(log2(x))`` for a positive normal float, exactly, from the bit
+// pattern.  ``log2f`` rounds to nearest, so it reads ``FLT_MAX`` as ``2**128``
+// and ``2**k`` from below as ``k + 1``; the field never rounds.
+__device__ __forceinline__
+int ttbf_floor_log2_exact(float x) {
+    const int e = static_cast<int>((__float_as_uint(x) >> 23) & 0xFFu) - 127;
+    // Callers clamp to FLT_MIN first, so subnormals cannot reach this path.
+    return e < -126 ? -126 : e;
+}
+
 // Decode one packed code, given a pre-computed ``2**exponent``.
 __device__ __forceinline__
 float ttbf_value(int code, int offset, float inv_levels, float scale) {
@@ -294,36 +309,59 @@ void ttbf_quantise_block(const float* __restrict__ xp, int* code_out,
         magnitude = fmaxf(magnitude, fabsf(xp[i]));
     }
     const float safe = fmaxf(magnitude, 1.17549435e-38f);  // FLT_MIN
-    const int base = static_cast<int>(floorf(log2f(safe)));
+    const int base = ttbf_floor_log2_exact(safe);
 
-    float best_error = INFINITY;
+    // Every candidate is compared on the block normalised by 2**base, exactly
+    // as the reference does.  Scaling by a power of two is exact, so the grid
+    // is unchanged, but the error stays O(1): the raw squared error overflows
+    // to inf for large blocks (no candidate can then win) and underflows to 0
+    // for tiny ones (a strict `<` never replaces the base candidate).
+    // Dividing by the scale (rather than multiplying by its reciprocal) stays
+    // exact for every exponent: ``2**-127`` is subnormal and would be flushed.
+    const float base_scale = ttbf_exp2i(base);
+    float unit[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        unit[i] = xp[i] / base_scale;
+    }
+
+    float best_error = 0.0f;
     int best_exponent = base;
     int best_code[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        best_code[i] = 0;
+    }
 
 #pragma unroll
     for (int candidate = 0; candidate < 3; ++candidate) {
         const int exponent = base + (candidate == 0 ? 0 : (candidate == 1 ? -1 : 1));
-        const float scale = ttbf_exp2i(exponent);
+        // A neighbour outside the storable exponent range has no representable
+        // scale -- ``2**128`` is inf, and ``0 * inf`` is NaN -- so it cannot be
+        // a grid point.  Skip it before its error is computed or compared.
+        const bool usable = exponent >= kExponentMin && exponent <= kExponentMax;
+        // Candidates are scored relative to the base block scale; scaling by a
+        // power of two is exact, so this is the same grid as ``2**exponent``.
+        const float step = (candidate == 0 ? 1.0f : (candidate == 1 ? 0.5f : 2.0f));
         float error = 0.0f;
         int code[16];
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
-            // Divide first: the reference does ``x / scale * levels``, and a
-            // reciprocal would overflow for the tiny exponent of a zero block.
-            float q = rintf((xp[i] / scale) * static_cast<float>(G::kLevels));
+            // Divide first: a reciprocal of ``step`` is exact (power of two),
+            // and the reference does ``x / step * levels`` on the normalised
+            // block.
+            float q = rintf((unit[i] / step) * static_cast<float>(G::kLevels));
             q = fminf(fmaxf(q, -static_cast<float>(G::kOffset)),
                       static_cast<float>(G::kOffset));
             code[i] = static_cast<int>(q);
-            const float reconstructed = (q * G::kInvLevels) * scale;
-            const float diff = reconstructed - xp[i];
+            const float reconstructed = (q * G::kInvLevels) * step;
+            const float diff = reconstructed - unit[i];
             error = error + diff * diff;
         }
         // The base candidate is taken unconditionally, matching the reference
-        // (``best = _round_with(base_exponent)`` then compare the neighbours).
-        // A strict comparison against INFINITY would leave ``best_code``
-        // uninitialised whenever every candidate's error overflows -- which
-        // happens for inputs near FLT_MAX, where the squared error is inf.
-        if (candidate == 0 || error < best_error) {
+        // (``best_unit = _round_unit(0.0)``). That initialises ``best_code``
+        // and fixes the tie order; the neighbours must beat it strictly.
+        if (usable && (candidate == 0 || error < best_error)) {
             best_error = error;
             best_exponent = exponent;
 #pragma unroll
@@ -432,7 +470,7 @@ __global__ void decompose_kernel(const float* __restrict__ x,
             magnitude = fmaxf(magnitude, fabsf(xp[i]));
         }
         const float safe = fmaxf(magnitude, 1.17549435e-38f);
-        const int base = static_cast<int>(floorf(log2f(safe)));
+        const int base = ttbf_floor_log2_exact(safe);
 
         int chosen_code[16] = {0};
         int chosen_exponent = base;
@@ -441,6 +479,9 @@ __global__ void decompose_kernel(const float* __restrict__ x,
         for (int t = 0; t < 4 && !found; ++t) {
             const int shift = (t == 0) ? 0 : (t == 1 ? 1 : (t == 2 ? -1 : 2));
             const int exponent = base + shift;
+            // A shift past the storable exponent range has no representable
+            // scale, so it cannot reproduce the block exactly.  Skip it.
+            if (exponent < kExponentMin || exponent > kExponentMax) continue;
             const float scale = ttbf_exp2i(exponent);
             int code[16];
             bool ok = true;
@@ -637,6 +678,16 @@ constexpr int kGemmThreads = 256;
 constexpr int kGemmTileM = 2;
 constexpr int kGemmTileN = 4;
 
+// Shared-memory layout for the fp32/fp16 prefill path.  A plain row-major
+// ``s_w[n][k]`` gives every output column the same bank for a given k, so the
+// 16 columns read by one warp all collide on four banks (16-way).  Store the
+// weight tile transposed as ``s_w[k][n]`` so a thread's four columns are one
+// contiguous 16-byte chunk, and XOR the 16-byte chunk index by the k-tile
+// group (``kk >> 3``).  That keeps both the scalar column stores and the
+// 128-bit k-loads bank-conflict free.
+constexpr int kGemmLdW = kGemmN;
+constexpr int kGemmChunkShift = 2;  // 4 floats (16 bytes) per chunk
+
 template <typename T, int BITS>
 __global__ __launch_bounds__(kGemmThreads)
 void gemm_kernel(const T* __restrict__ x,
@@ -647,7 +698,7 @@ void gemm_kernel(const T* __restrict__ x,
                  int64_t m, int64_t n, int64_t k) {
     using G = Grid<BITS>;
     __shared__ float s_a[kGemmM * kGemmK];
-    __shared__ float s_w[kGemmN * kGemmK];
+    __shared__ __align__(16) float s_w[kGemmK * kGemmLdW];
 
     const int tid = threadIdx.x;
     const int tx = tid & 15;
@@ -685,6 +736,11 @@ void gemm_kernel(const T* __restrict__ x,
             const int wrow = tid >> 2;
             const int chunk = tid & 3;
             const int kk = chunk * 8;
+            // ``wrow`` is the output column; split it into its 16-byte chunk
+            // and lane.  The chunk XOR matches the read side for this k tile.
+            const int w_chunk = (wrow >> kGemmChunkShift) ^ (2 * chunk);
+            const int w_col =
+                (w_chunk << kGemmChunkShift) | (wrow & ((1 << kGemmChunkShift) - 1));
             const int64_t gn = base_n + wrow;
             const int64_t gk = k0 + kk;
             float value[8];
@@ -721,10 +777,10 @@ void gemm_kernel(const T* __restrict__ x,
                     value[i] = 0.0f;
                 }
             }
-            float* dst = s_w + wrow * kGemmK + kk;
+            float* dst = s_w + kk * kGemmLdW + w_col;
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                dst[i] = value[i];
+                dst[i * kGemmLdW] = value[i];
             }
         }
         __syncthreads();
@@ -734,18 +790,17 @@ void gemm_kernel(const T* __restrict__ x,
         for (int kk = 0; kk < kGemmK; ++kk) {
             const float a0 = s_a[(ty * kGemmTileM + 0) * kGemmK + kk];
             const float a1 = s_a[(ty * kGemmTileM + 1) * kGemmK + kk];
-            const float w0 = s_w[(tx * kGemmTileN + 0) * kGemmK + kk];
-            const float w1 = s_w[(tx * kGemmTileN + 1) * kGemmK + kk];
-            const float w2 = s_w[(tx * kGemmTileN + 2) * kGemmK + kk];
-            const float w3 = s_w[(tx * kGemmTileN + 3) * kGemmK + kk];
-            acc[0][0] += a0 * w0;
-            acc[0][1] += a0 * w1;
-            acc[0][2] += a0 * w2;
-            acc[0][3] += a0 * w3;
-            acc[1][0] += a1 * w0;
-            acc[1][1] += a1 * w1;
-            acc[1][2] += a1 * w2;
-            acc[1][3] += a1 * w3;
+            const int w_chunk = tx ^ (2 * ((kk >> 3) & 3));
+            const float4 w = *reinterpret_cast<const float4*>(
+                s_w + kk * kGemmLdW + (w_chunk << kGemmChunkShift));
+            acc[0][0] += a0 * w.x;
+            acc[0][1] += a0 * w.y;
+            acc[0][2] += a0 * w.z;
+            acc[0][3] += a0 * w.w;
+            acc[1][0] += a1 * w.x;
+            acc[1][1] += a1 * w.y;
+            acc[1][2] += a1 * w.z;
+            acc[1][3] += a1 * w.w;
         }
         __syncthreads();
     }
@@ -795,11 +850,31 @@ __global__ void selftest_kernel(int32_t* out) {
 using WmmaA = short __attribute__((ext_vector_type(8)));
 using WmmaD = float __attribute__((ext_vector_type(8)));
 
+// 16-byte chunk swizzle inside a shared-memory row.  A row is ``K + 8`` bf16
+// (stride 4 banks modulo 32), which already maps the eight rows of a
+// quarter-wave onto disjoint bank groups for the WMMA fragment loads.  The
+// writers, however, give each thread a contiguous span of chunks, so without a
+// permutation consecutive lanes of the same row land on the same banks.  This
+// bijection on the ``K / 8`` used chunks spreads each row's store lanes over
+// all 32 banks while preserving the fragment-load mapping.
+template <int K>
+__device__ __forceinline__ int ttbf_swizzle_chunk(int chunk) {
+    if constexpr (K == 128) {
+        return (chunk >> 1) + ((chunk & 1) << 3);
+    } else if constexpr (K == 256) {
+        return (chunk >> 2) + ((chunk & 3) << 3);
+    } else {
+        return chunk;
+    }
+}
+
 // Element (row = lane % 16, col = kb + i + 8 * (lane / 16)) of ``base``.
+template <int K>
 __device__ __forceinline__
 WmmaA ttbf_wmma_row_frag(const __hip_bfloat16* __restrict__ base, int64_t ld,
-                         int lane) {
-    const int64_t off = static_cast<int64_t>(lane & 15) * ld + 8 * (lane >> 4);
+                         int kb, int lane) {
+    const int64_t off = static_cast<int64_t>(lane & 15) * ld +
+                        ttbf_swizzle_chunk<K>((kb >> 3) + (lane >> 4)) * 8;
     return *reinterpret_cast<const WmmaA*>(base + off);
 }
 
@@ -859,6 +934,7 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
     static_assert(WTM % 16 == 0 && WTN % 16 == 0, "warp block is whole tiles");
     static_assert(MTILE % WTM == 0 && NTILE % WTN == 0, "CTA block divides");
     static_assert(kActs % 4 == 0, "activation slice must be a whole uint2");
+    static_assert(kActVecs % 2 == 0, "activation stores are whole 16-byte chunks");
     // Codes are little-endian by column: a word holds eight at bf4 density and
     // four at bf8, so a thread's span is a flat word array.
     constexpr int kGroups = kCodes / 16;
@@ -941,23 +1017,59 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
     auto store = [&](const TileRegs& r, int buf, int64_t k0) {
         const int64_t agm = base_m + ar;
         const int64_t agk = k0 + ac;
-        __hip_bfloat16* adst = s_a[buf] + ar * kLd + ac;
-        if (r.a_ok) {
+        __hip_bfloat16* const arow = s_a[buf] + ar * kLd;
+        if constexpr (K == 64) {
+            // The 64-wide tile already maps its stores onto disjoint banks;
+            // keep the original addressing so its codegen is untouched.
+            __hip_bfloat16* const adst = arow + ac;
+            if (r.a_ok) {
 #pragma unroll
-            for (int v = 0; v < kActVecs; ++v) {
-                *reinterpret_cast<uint2*>(adst + v * 4) = r.a_reg[v];
+                for (int v = 0; v < kActVecs; ++v) {
+                    *reinterpret_cast<uint2*>(adst + v * 4) = r.a_reg[v];
+                }
+            } else {
+                for (int j = 0; j < kActs; ++j) {
+                    adst[j] = (agm < m && agk + j < k)
+                                  ? x[agm * k + agk + j]
+                                  : __float2bfloat16(0.0f);
+                }
             }
         } else {
-            for (int j = 0; j < kActs; ++j) {
-                adst[j] = (agm < m && agk + j < k)
-                              ? x[agm * k + agk + j]
-                              : __float2bfloat16(0.0f);
+            if (r.a_ok) {
+                const int a_chunk = ac >> 3;
+#pragma unroll
+                for (int p = 0; p < kActVecs / 2; ++p) {
+                    const int chunk = ttbf_swizzle_chunk<K>(a_chunk + p);
+                    uint4 val;
+                    val.x = r.a_reg[2 * p].x;
+                    val.y = r.a_reg[2 * p].y;
+                    val.z = r.a_reg[2 * p + 1].x;
+                    val.w = r.a_reg[2 * p + 1].y;
+                    *reinterpret_cast<uint4*>(arow + chunk * 8) = val;
+                }
+            } else {
+                for (int j = 0; j < kActs; ++j) {
+                    const int col = ac + j;
+                    const int chunk = ttbf_swizzle_chunk<K>(col >> 3);
+                    arow[chunk * 8 + (col & 7)] =
+                        (agm < m && agk + j < k)
+                            ? x[agm * k + agk + j]
+                            : __float2bfloat16(0.0f);
+                }
             }
         }
 
         const int64_t gn = base_n + wrow;
         const int64_t gk = k0 + wc;
-        __hip_bfloat16* wdst = s_w[buf] + wrow * kLd + wc;
+        __hip_bfloat16* const wrow_ptr = s_w[buf] + wrow * kLd;
+        const int w_chunk = wc >> 3;
+        auto wchunk = [&](int chunk) -> __hip_bfloat16* {
+            if constexpr (K == 64) {
+                return wrow_ptr + wc + chunk * 8;
+            } else {
+                return wrow_ptr + ttbf_swizzle_chunk<K>(w_chunk + chunk) * 8;
+            }
+        };
         if (r.w_ok) {
 #pragma unroll
             for (int g = 0; g < kGroups; ++g) {
@@ -997,8 +1109,8 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
                 hi.y = out_words[5];
                 hi.z = out_words[6];
                 hi.w = out_words[7];
-                *reinterpret_cast<uint4*>(wdst + g * 16) = lo;
-                *reinterpret_cast<uint4*>(wdst + g * 16 + 8) = hi;
+                *reinterpret_cast<uint4*>(wchunk(2 * g)) = lo;
+                *reinterpret_cast<uint4*>(wchunk(2 * g + 1)) = hi;
             }
         } else if (gn < n) {
             // Partial K span.  The API only promises ``k % 16 == 0``, which is
@@ -1024,7 +1136,13 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
                         ttbf_exp2i(exponents[gn * (k >> 4) + (col >> 4)]);
                     value = static_cast<float>(code - G::kOffset) * factor;
                 }
-                wdst[c] = __float2bfloat16(value);
+                const int wcol = wc + c;
+                if constexpr (K == 64) {
+                    wrow_ptr[wcol] = __float2bfloat16(value);
+                } else {
+                    wrow_ptr[ttbf_swizzle_chunk<K>(wcol >> 3) * 8 +
+                             (wcol & 7)] = __float2bfloat16(value);
+                }
             }
         } else {
             // Row beyond the output width: the tile is padding, so zero it
@@ -1033,7 +1151,7 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
 #pragma unroll
             for (int c = 0; c < kCodes; c += 8) {
                 const uint4 zero{};
-                *reinterpret_cast<uint4*>(wdst + c) = zero;
+                *reinterpret_cast<uint4*>(wchunk(c >> 3)) = zero;
             }
         }
     };
@@ -1086,13 +1204,13 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
             WmmaA bf[kQuadN];
 #pragma unroll
             for (int i = 0; i < kQuadM; ++i) {
-                af[i] =
-                    ttbf_wmma_row_frag(a_base + i * 16 * kLd + kb, kLd, lane);
+                af[i] = ttbf_wmma_row_frag<K>(a_base + i * 16 * kLd, kLd, kb,
+                                              lane);
             }
 #pragma unroll
             for (int j = 0; j < kQuadN; ++j) {
-                bf[j] =
-                    ttbf_wmma_row_frag(w_base + j * 16 * kLd + kb, kLd, lane);
+                bf[j] = ttbf_wmma_row_frag<K>(w_base + j * 16 * kLd, kLd, kb,
+                                              lane);
             }
 #pragma unroll
             for (int i = 0; i < kQuadM; ++i) {

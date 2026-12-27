@@ -3,10 +3,9 @@
 
 """GSQ AWQ code recovery must name the code the real packer stores.
 
-The AWQ packers build the affine offset from the source scales in FP32, divide
-by the checkpoint-stored scale in FP32, round, and saturate. GSQ scores hard
-candidates through the same reconstruction, so any drift in precision, operand
-order or saturation changes which weights the optimizer evaluates.
+The AWQ packers divide by the checkpoint-stored scale and round the
+zero-centered quotient before applying the integer zero point and saturation.
+GSQ scores candidates using the same packed-code decisions.
 """
 
 import pytest
@@ -77,12 +76,10 @@ def _unpack(module, packing):
 
 
 def _oracle(weight, scales, zeros, groups, scale_dtype):
-    """FP64 oracle with explicit rounding at each specified FP32 operation."""
+    """Independent stored-scale quotient and zero-centered integer decision."""
     stored = scales.to(scale_dtype).double()[:, groups]
-    offset = (zeros.float().double() * scales.float().double()).float().double()
-    numerator = (weight.float().double() + offset[:, groups]).float().double()
-    quotient = (numerator / stored).float().double()
-    return quotient.round().clamp(0, (1 << BITS) - 1)
+    quotient = (weight.double() / stored).float().double()
+    return (quotient.round() + zeros.double()[:, groups]).clamp(0, (1 << BITS) - 1)
 
 
 def _decode(codes, scales, zeros, groups, scale_dtype, packing):
@@ -148,27 +145,22 @@ def test_gsq_awq_codes_match_fp64_oracle_and_packed_bytes(
 
 def test_awq_gemm_resolves_wider_source_scale_to_fp16_storage(device):
     """A wider source scale still packs into the FP16 scale buffer."""
-    source = torch.full((OUT_FEATURES, 1), 0.1, dtype=torch.float32, device=device)
+    source = torch.full((OUT_FEATURES, 1), 1.4 * 2.0**-24, dtype=torch.float32, device=device)
     stored = source.to(torch.float16)
+    assert stored.flatten()[0].item() == 2.0**-24
     zeros = torch.full((OUT_FEATURES, 1), 8, dtype=torch.int32, device=device)
     groups = torch.arange(IN_FEATURES, dtype=torch.int32, device=device) // GROUP_SIZE
 
-    # The correct quotient (FP16 divisor) sits just above a half step while
-    # dividing by the FP32 source would land below it.
-    sample = (8.501 * stored.double() - 8 * source.double()).to(torch.float16)
-    weights = sample.expand(OUT_FEATURES, IN_FEATURES)
+    # The FP32 source scale rounds to the FP16 subnormal the checkpoint stores.
+    # The affine offset must use that stored grid, so an exact zero weight
+    # keeps the zero point instead of being pushed off it by the wider scale.
+    weights = torch.zeros((OUT_FEATURES, IN_FEATURES), dtype=torch.float16, device=device)
     predicted = affine_codes(
         weights, source, zeros, groups, BITS, packing="awq_gemm", scale_dtype=torch.float32
     )
     oracle = _oracle(weights, source, zeros, groups, torch.float16)
     assert torch.equal(predicted, oracle)
-    assert torch.unique(predicted).tolist() == [9.0]
-
-    legacy = (
-        (weights.double() + zeros.double() * source.double()[:, groups])
-        / source.double()[:, groups]
-    ).round().clamp(0, (1 << BITS) - 1)
-    assert not torch.equal(predicted, legacy)
+    assert torch.unique(predicted).tolist() == [8.0]
 
     exported = _decode(
         predicted, source, zeros, groups, torch.float16, "awq_gemm"
@@ -217,19 +209,20 @@ def device(request):
 
 
 @pytest.mark.parametrize("packing,cls", PACKERS)
-def test_wide_source_codes_follow_each_fp32_rounding_step(device, packing, cls):
-    # A raw FP64 quotient falls below 1.5, while the packer's FP32 addition
-    # lands exactly on 1.5. The format specifies FP32 round-to-even: code 2.
+def test_wide_source_codes_keep_the_immediate_neighbor_of_a_half_step(device, packing, cls):
+    # Adding the offset before division used to make a weight just below a
+    # centered half-step land on 1.5 and select code 2 instead of 1.
+    stored = torch.tensor(0.1, dtype=torch.float32).to(torch.float16)
+    weight_below_half_step = torch.nextafter(
+        0.5 * stored.float(), torch.full((), float("-inf"))
+    ).item()
     weight, scales, zeros, groups = _tensors(
-        0.04996337369084358, 0.1, 1, torch.float32, device=device, weight_dtype=torch.float32,
+        weight_below_half_step, 0.1, 1, torch.float32, device=device, weight_dtype=torch.float32,
     )
     predicted = affine_codes(weight, scales, zeros, groups, BITS, packing=packing)
     expected = _oracle(weight, scales, zeros, groups, torch.float16)
-    ideal = ((weight.double() + zeros.double()[:, groups] * scales.double()[:, groups])
-             / scales.half().double()[:, groups]).round()
     assert torch.equal(predicted, expected)
-    assert torch.unique(predicted).tolist() == [2.0]
-    assert torch.unique(ideal).tolist() == [1.0]
+    assert torch.unique(predicted).tolist() == [1.0]
     assert torch.equal(predicted, _unpack(_packed_module(cls, weight, scales, zeros), packing))
 
 
@@ -273,6 +266,47 @@ def test_learned_scale_score_matches_actual_packed_export(device, packing, cls, 
     assert result.after <= result.before
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+def test_gemv_learned_scales_that_round_again_on_return_match_the_packed_export(device, chunked):
+    """A BF16 return rounds the FP16 candidate scale again before packing.
+
+    GEMV stores FP16 scales, but the public result returns the caller's source
+    dtype.  With a BF16 source, learning a scale rounds FP16 -> BF16 -> FP16,
+    so the objective must be measured with the scale the packer actually
+    stores, not the intermediate candidate.
+    """
+
+    gen = torch.Generator().manual_seed(6092)
+    sample = torch.randn((4, 16), generator=gen).to(torch.bfloat16)
+    weight = sample.repeat(16, 8).to(device)
+    scales = torch.full((OUT_FEATURES, 1), 0.1, dtype=torch.bfloat16, device=device)
+    zeros = torch.full_like(scales, 8)
+    groups = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+    target = weight.float() * 1.2
+    config = GSQConfig(
+        enabled=True, steps=4, candidates=4, seed=1, learn_scales=True,
+        learning_rate=0.02,
+        max_candidate_bytes=(16 if chunked else OUT_FEATURES) * IN_FEATURES * 4 * 4,
+    )
+    result = refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=BITS,
+        config=config, packing="awq_gemv", scale_dtype=torch.float16,
+    )
+    assert result.after < result.before
+    assert not torch.equal(result.scales, scales)
+    assert result.scales.dtype == torch.bfloat16
+
+    packed = _packed_module(AwqGEMVLinear, result.weight, result.scales, result.zeros)
+    codes = _unpack(packed, "awq_gemv").float()
+    stored = packed.scales[:, :1].float()
+    decoded = stored[:, groups] * (codes - result.zeros.float()[:, groups])
+    measured = (
+        (decoded.double() - target.double()).square().sum()
+        / target.double().square().sum()
+    ).item()
+    assert result.after == pytest.approx(measured, rel=1e-6, abs=1e-6)
+
+
 @pytest.mark.parametrize("packing,cls", PACKERS)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32], ids=["fp16", "bf16", "fp32"])
 def test_complete_packed_codes_at_dtype_thresholds(device, packing, cls, dtype):
@@ -285,6 +319,7 @@ def test_complete_packed_codes_at_dtype_thresholds(device, packing, cls, dtype):
     weight = weight[:OUT_FEATURES * IN_FEATURES].reshape(OUT_FEATURES, IN_FEATURES)
     scales = torch.ones((OUT_FEATURES, 1), dtype=dtype, device=device)
     zeros = torch.full_like(scales, 8)
+    zeros[1::2] = 7
     groups = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
     storage_dtype = dtype if packing == "awq_gemm" and dtype != torch.float32 else torch.float16
     predicted = affine_codes(weight, scales, zeros, groups, BITS, packing=packing, scale_dtype=storage_dtype)

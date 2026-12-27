@@ -220,9 +220,9 @@ def test_cpu_embedding_fallback_masks_out_of_range_ids(monkeypatch):
 def test_cuda_embedding_uses_only_packed_storage(monkeypatch):
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
 
-    import gptqmodel_nf12
+    from gptqmodel_nfx import nf12
 
-    native = gptqmodel_nf12.available()
+    native = nf12.available()
     source = nn.Embedding(32, 128, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
         source.weight.copy_(torch.randn_like(source.weight) * 0.02)
@@ -266,9 +266,9 @@ def test_cuda_embedding_uses_only_packed_storage(monkeypatch):
 )
 def test_cuda_row_major_embedding_dequantizes_to_cpu(monkeypatch):
     """An explicit CPU target must decode on the packed GPU, not on the host (#3885)."""
-    import gptqmodel_nf12
+    from gptqmodel_nfx import nf12
 
-    if not gptqmodel_nf12.available():
+    if not nf12.available():
         pytest.skip("native row-major NF12 kernels are unavailable on this host")
 
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
@@ -302,16 +302,16 @@ def test_cuda_row_major_embedding_dequantizes_to_cpu(monkeypatch):
     reason="requires NVIDIA SM80 or newer",
 )
 def test_cuda_embedding_falls_back_when_native_nf12_is_unavailable(monkeypatch):
-    import gptqmodel_nf12
+    from gptqmodel_nfx import nf12
 
-    nf12_library = gptqmodel_nf12._library
+    nf12_library = nf12._library
 
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
     monkeypatch.setattr(nf12_library, "_native_available", lambda: False)
     # The layout probe asks for the specific row-major operators, which a
     # previously loaded extension in this session may already have registered.
-    monkeypatch.setattr(gptqmodel_nf12, "available_ops", lambda *names: False)
-    assert not gptqmodel_nf12.available()
+    monkeypatch.setattr(nf12, "available_ops", lambda *names: False)
+    assert not nf12.available()
 
     source = nn.Embedding(32, 128, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
@@ -353,9 +353,9 @@ def test_dense_embedding_fallback_masks_out_of_range_ids(monkeypatch):
     monkeypatch.setattr(auto_dtype_cast, "_rowmajor_ops", lambda _device: None)
     # ``AutoNF12Embedding.forward`` gates its CUDA fast path on the extension
     # package, not on the quantizer module, so force the extension off there.
-    import gptqmodel_nf12
+    from gptqmodel_nfx import nf12
 
-    monkeypatch.setattr(gptqmodel_nf12, "available", lambda: False)
+    monkeypatch.setattr(nf12, "available", lambda: False)
 
     source = nn.Embedding(32, 128, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
@@ -402,15 +402,15 @@ def test_dense_embedding_fallback_masks_out_of_range_ids(monkeypatch):
 def test_cuda_embedding_falls_back_for_a_partial_preloaded_namespace(monkeypatch):
     """A legacy namespace without the row-major operators must not be used (#3860).
 
-    ``gptqmodel_nf12.load()`` reuses any already-registered namespace, so
+    ``gptqmodel_nfx.nf12.load()`` reuses any already-registered namespace, so
     ``available()`` is true even when ``rowmajor_pack`` is absent. The layout
     probe must ask for the row-major operators specifically, or the first pack
     raises ``AttributeError`` and aborts the cast.
     """
 
-    import gptqmodel_nf12
+    from gptqmodel_nfx import nf12
 
-    nf12_library = gptqmodel_nf12._library
+    nf12_library = nf12._library
 
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
     monkeypatch.setattr(nf12_library, "_loaded", threading.Event())
@@ -423,8 +423,8 @@ def test_cuda_embedding_falls_back_for_a_partial_preloaded_namespace(monkeypatch
     nf12_library.load()
 
     # The namespace is considered usable, but it cannot serve this layout.
-    assert gptqmodel_nf12.available()
-    assert not gptqmodel_nf12.available_ops("rowmajor_pack", "rowmajor_embedding")
+    assert nf12.available()
+    assert not nf12.available_ops("rowmajor_pack", "rowmajor_embedding")
 
     source = nn.Embedding(16, 64, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
@@ -539,17 +539,24 @@ def test_rowmajor_fallback_warns_exactly_once_across_failures(monkeypatch):
 
 
 def test_source_build_available_reports_missing_tools(monkeypatch):
-    import gptqmodel_nf12
+    # Import the submodule the test exercises: `gptqmodel_nfx.nf12` loads `_jit`
+    # lazily, so the package attribute is absent on a fresh import (#5618).
+    from gptqmodel_nfx.nf12 import _jit
 
-    _jit = gptqmodel_nf12._jit
     monkeypatch.setattr(_jit, "_architectures", lambda: [89])
+    # Tool probing and the version check are process-level answers; each
+    # toolchain mutation below must forget them explicitly.
+    monkeypatch.setattr(_jit, "_tool_version", lambda _tool: (3, 26))
     monkeypatch.setattr(_jit.shutil, "which", lambda _name: None)
+    _jit.reset_runtime_cache()
     assert not _jit.source_build_available()
 
     monkeypatch.setattr(_jit.shutil, "which", lambda name: f"/usr/bin/{name}")
+    _jit.reset_runtime_cache()
     assert _jit.source_build_available()
 
     monkeypatch.setattr(_jit, "_architectures", lambda: [70])
+    _jit.reset_runtime_cache()
     assert not _jit.source_build_available()
 
 
@@ -613,9 +620,10 @@ def test_forward_role_packs_and_quant_source_role_restores_dense(monkeypatch):
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
     named = NamedModule(model.linear, name="linear", full_name="linear", layer_index=0)
 
     packed = harness._maybe_auto_dtype_cast_forward_module(
@@ -676,9 +684,10 @@ def test_quant_source_releases_packed_storage_for_every_source_kind(monkeypatch,
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
     named = NamedModule(model.source, name="source", full_name="source", layer_index=0)
 
     packed = harness._maybe_auto_dtype_cast_forward_module(
@@ -718,9 +727,10 @@ def test_quant_source_keeps_packed_source_when_eora_needs_the_diff(monkeypatch):
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
     harness._needs_w_wq_diff = True
     named = NamedModule(model.proj, name="proj", full_name="proj", layer_index=0)
 
@@ -1144,7 +1154,9 @@ def test_registered_hook_removal_survives_cast_and_restore(monkeypatch):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_pinned_cpu_offload_preserves_bits_and_pins_large_tensors():
+def test_pinned_cpu_offload_preserves_bits_without_pinning_parameters():
+    """Offload stages through pinned memory but installs pageable parameters (#5729)."""
+
     module = nn.Module()
     module.large = nn.Linear(2048, 2048, bias=False, device="cuda", dtype=torch.bfloat16)
     module.small = nn.Linear(64, 64, bias=False, device="cuda", dtype=torch.bfloat16)
@@ -1159,7 +1171,9 @@ def test_pinned_cpu_offload_preserves_bits_and_pins_large_tensors():
     assert moved is module
     assert module.large.weight.device.type == "cpu"
     assert module.small.weight.device.type == "cpu"
-    assert module.large.weight.is_pinned()
+    # A dense module that is never packed keeps this parameter for the rest of
+    # the process, so it must not be pinned host memory.
+    assert not module.large.weight.is_pinned()
     assert not module.small.weight.is_pinned()
     assert _bits_equal(module.large.weight, expected_large)
     assert _bits_equal(module.small.weight, expected_small)
@@ -1221,6 +1235,15 @@ def test_gptq_process_uses_the_fused_diff_with_a_bf16_reconstruction(monkeypatch
 
         def quantize(self):
             return wq.clone(), q_scales, q_zeros, q_g_idx, 0.1, 0.5, 0.01, 1
+
+        def take_replay_pack(self):
+            from gptqmodel.quantization.gptq import ReplayPackHandoff
+
+            return ReplayPackHandoff(
+                replay=self.module.weight,
+                pack_source=self.module.weight,
+                pack_source_is_replay=True,
+            )
 
         def free(self) -> None:
             pass
@@ -1296,6 +1319,9 @@ def test_quantization_pipeline_installs_nf12_modules_for_every_eligible_kind(mon
         def is_skipped(self, _named_module: NamedModule) -> bool:
             return False
 
+        def on_named_module_created(self, _named_module: NamedModule) -> None:
+            return None
+
     model = PipelineModel()
     ids = torch.tensor([0, 1, 15])
     x = torch.randn(2, 64, dtype=torch.bfloat16)
@@ -1317,9 +1343,10 @@ def test_quantization_pipeline_installs_nf12_modules_for_every_eligible_kind(mon
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = harness
@@ -1409,6 +1436,9 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
         def is_skipped(self, _named_module: NamedModule) -> bool:
             return False
 
+        def on_named_module_created(self, _named_module: NamedModule) -> None:
+            return None
+
     model = CaptureModel()
     full = {"proj": model.proj}
     processor = CaptureProcessor()
@@ -1417,9 +1447,10 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = harness
@@ -1447,3 +1478,28 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
     assert subset["proj"].state["auto_dtype_cast_forward_disabled"] is True
     assert "auto_dtype_cast_was_applied" not in subset["proj"].state
     assert "auto_dtype_cast_source_spec" not in subset["proj"].state
+
+
+@pytest.mark.parametrize("id_dtype", [torch.int32, torch.int64])
+def test_cpu_nf12_embedding_decodes_only_requested_packed_slabs(id_dtype):
+    from gptqmodel.utils.auto_dtype_cast import AutoNF12Embedding
+
+    n, k = 512, 64
+    generator = torch.Generator().manual_seed(970)
+    weight = torch.randn((n, k), dtype=torch.bfloat16, generator=generator)
+    weight[15, 0], weight[16, -1] = 2e18, -2e-12
+    table = AutoNF12Embedding(torch.nn.Embedding.from_pretrained(weight))
+    assert not table.row_major and len(table.nf12_escapes) > 0
+    ids = torch.tensor([[15, 16, 15, n - 1, -1, n]], dtype=id_dtype)
+    valid = (ids >= 0) & (ids < n)
+    expected = weight[ids.where(valid, 0).long()].where(valid.unsqueeze(-1), 0)
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        actual = table(ids)
+
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    assert not any(e.cpu_memory_usage >= weight.numel() * 2 for e in profile.events())
+    assert table(torch.empty((2, 0), dtype=id_dtype)).shape == (2, 0, k)
+    assert torch.equal(table(torch.arange(n, dtype=id_dtype)).view(torch.int16), weight.view(torch.int16))

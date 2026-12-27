@@ -10,14 +10,20 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 import json  # noqa: E402
+import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
 import unittest  # noqa: E402
 
+import pytest  # noqa: E402
 import requests  # noqa: E402
 
 
+@pytest.mark.skipif(
+    shutil.which("docker") is None,
+    reason="docker executable is required for the TGI inference tests",
+)
 class TestModelInference(unittest.TestCase):
     def generate_request(self, port):
         url = f"http://127.0.0.1:{port}/generate_stream"

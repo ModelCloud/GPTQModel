@@ -1,0 +1,26 @@
+{
+  "sizes": [
+    [
+      28,
+      28
+    ],
+    [
+      28,
+      56
+    ],
+    [
+      56,
+      56
+    ]
+  ],
+  "strings": [
+    "[IMG][IMG_END]",
+    "[IMG][IMG][IMG_END]",
+    "[IMG][IMG][IMG_BREAK][IMG][IMG][IMG_END]"
+  ],
+  "counts": [
+    1,
+    2,
+    4
+  ]
+}

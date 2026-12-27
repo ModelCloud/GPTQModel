@@ -11,15 +11,20 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 
 # -- end do not touch
 import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
 import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
+from safetensors import safe_open  # noqa: E402
+from safetensors.torch import load_file, save_file  # noqa: E402
 
 from gptqmodel import BACKEND, GPTQModel  # noqa: E402
 from gptqmodel.looper.gptq_processor import GPTQProcessor  # noqa: E402
-from gptqmodel.looper.loop_processor import CalibrationConfig, LoopProcessor  # noqa: E402
+from gptqmodel.looper.loop_processor import LoopProcessor  # noqa: E402
 from gptqmodel.looper.named_module import NamedModule  # noqa: E402
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY  # noqa: E402
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
@@ -27,7 +32,9 @@ from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
 from gptqmodel.quantization import Fallback, QuantizeConfig  # noqa: E402
+from gptqmodel.quantization.config import CalibrationConfig  # noqa: E402
 from gptqmodel.utils import safetensor  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 class TestDynamic(ModelTest):
@@ -45,6 +52,111 @@ class TestDynamic(ModelTest):
                 pad_token_id=tokenizer.pad_token_id,
             )
         return outputs
+
+    def _capture_reload_reference(self, model, tokenizer, prompt: str = None):
+        """Capture fixed-input logits and greedy ids from a model."""
+
+        if prompt is None:
+            prompt = self.INFERENCE_PROMPT
+        device = model.model.get_input_embeddings().weight.device
+        inputs = tokenizer(prompt, return_tensors="pt").to(device)
+        with torch.inference_mode():
+            logits = model(**inputs).logits.detach().clone()
+            generated = model.generate(
+                **inputs,
+                num_beams=1,
+                do_sample=False,
+                min_new_tokens=self.GENERATE_EVAL_SIZE_MIN,
+                max_new_tokens=self.GENERATE_EVAL_SIZE_MIN,
+                pad_token_id=tokenizer.pad_token_id,
+            ).detach().clone()
+        return prompt, inputs["input_ids"].shape[1], logits, generated
+
+    def _assert_reload_matches_in_session(self, model, tokenizer, reference):
+        """A reload must reproduce the in-session model exactly.
+
+        An absolute repetition threshold is not a valid reload check: greedy
+        output of a 0.5B 4-bit model can loop on a factual prompt, and the
+        in-session model loops identically. What must hold is that save ->
+        reload preserves the computation, so compare logits and greedy ids
+        bit-for-bit against the model that produced the checkpoint.
+        """
+
+        prompt, prompt_tokens, ref_logits, ref_generated = reference
+        _, _, logits, generated = self._capture_reload_reference(
+            model, tokenizer, prompt
+        )
+
+        if not torch.equal(ref_logits, logits):
+            max_abs = (ref_logits.float() - logits.float()).abs().max().item()
+            self.fail(
+                "reloaded logits differ from the in-session model: "
+                f"max abs diff={max_abs:.6g}"
+            )
+        if not torch.equal(ref_generated, generated):
+            if ref_generated.shape != generated.shape:
+                self.fail(
+                    "reloaded greedy token count differs from the in-session model: "
+                    f"{tuple(ref_generated.shape)} vs {tuple(generated.shape)}"
+                )
+            mismatch = (ref_generated != generated).nonzero()
+            self.fail(
+                "reloaded greedy tokens differ from the in-session model: "
+                f"first mismatch at {mismatch[0].tolist()}"
+            )
+
+        continuation = tokenizer.decode(
+            generated[0, prompt_tokens:], skip_special_tokens=True
+        ).lower()
+        words = continuation.split()
+        # Coherence floor only. Looping is allowed because the in-session
+        # model is the reference; empty or token-soup output is not.
+        self.assertGreaterEqual(len(words), 8, f"empty continuation: {continuation!r}")
+        self.assertGreaterEqual(
+            len(set(words)), 8, f"degenerate continuation: {continuation!r}"
+        )
+
+    def _assert_corrupted_checkpoint_is_detected(self, checkpoint_dir, reference):
+        """Prove the reload comparison has teeth on a damaged skipped layer."""
+
+        prompt, _, ref_logits, _ = reference
+        key = "model.layers.0.self_attn.q.weight"  # dense, dynamically skipped
+        shard_paths = sorted(Path(checkpoint_dir).glob("*.safetensors"))
+        self.assertTrue(shard_paths, f"no safetensors shards under {checkpoint_dir!r}")
+        shard = None
+        for path in shard_paths:
+            with safe_open(str(path), framework="pt") as handle:
+                if key in handle.keys():
+                    shard = path
+                    break
+        self.assertIsNotNone(shard, f"{key!r} not found in the checkpoint shards")
+
+        with tempfile.TemporaryDirectory() as corrupt_dir:
+            shutil.copytree(checkpoint_dir, corrupt_dir, dirs_exist_ok=True)
+            with safe_open(str(shard), framework="pt") as handle:
+                metadata = handle.metadata()
+            tensors = load_file(str(shard))
+            corrupted = tensors[key].clone()
+            flat = corrupted.reshape(-1)
+            flat[0] = flat[0] + 1.0
+            tensors[key] = corrupted
+            save_file(tensors, os.path.join(corrupt_dir, shard.name), metadata=metadata)
+            del tensors
+
+            corrupted_model = GPTQModel.load(
+                corrupt_dir, backend=BACKEND.TORCH, device=ref_logits.device
+            )
+            try:
+                _, _, corrupted_logits, _ = self._capture_reload_reference(
+                    corrupted_model, self.tokenizer, prompt
+                )
+            finally:
+                del corrupted_model
+
+        self.assertFalse(
+            torch.equal(ref_logits, corrupted_logits),
+            "the reload comparison did not detect a corrupted excluded-layer weight",
+        )
 
     @classmethod
     def setUpClass(cls):
@@ -76,7 +188,7 @@ class TestDynamic(ModelTest):
         cls.tokenizer = model.tokenizer
         cls.calibration = cls.load_dataset(cls.tokenizer, rows=128)
 
-        model.quantize(cls.calibration, batch_size=2)
+        model.quantize(CalibrationConfig(dataset=cls.calibration, batch_size=2))
 
         print(f"Model: {model.model}")
 
@@ -103,6 +215,8 @@ class TestDynamic(ModelTest):
         ]
     )
     def test_dynamic_bits(self, backend, backendQLinear):
+        if backend in (BACKEND.TRITON, BACKEND.MARLIN) and not requires_nvidia_cuda():
+            self.skipTest(f"{backend.name} is CUDA-only")
         model = GPTQModel.load(
             self.tmp_quant_path.name,
             backend=backend,
@@ -124,22 +238,37 @@ class TestDynamic(ModelTest):
         dynamic = {
             r"-:model\.layers\.0\..*": {},  # skip 0 layers
         }
+        # Pin the portable CPU kernel on both sides. AUTO packs a freshly
+        # quantized GPTQ model with TorchLinear but reloads this checkpoint
+        # with TorchCpuAvx512Linear when AVX512 is available; the two kernels
+        # differ at bf16 rounding level, which is enough to move greedy tokens
+        # after a few steps. That is kernel numerics, not a checkpoint
+        # round-trip defect, so the comparison must hold the kernel fixed.
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             quantize_config=QuantizeConfig(dynamic=dynamic),
+            backend=BACKEND.TORCH,
         )
-        model.quantize(self.calibration, batch_size=2)
+        model.quantize(CalibrationConfig(dataset=self.calibration, batch_size=2))
 
         for name, submodule in model.named_modules():
-            if name == 'model.model.layers.0.self_attn.q_proj' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
+            if name == 'model.model.layers.0.self_attn.q' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
                 raise ValueError("first layer should be native module")
 
         with tempfile.TemporaryDirectory() as tmp_dir:
+            reference = self._capture_reload_reference(model, self.tokenizer)
             model.save(tmp_dir)
             del model
 
-            q_model = GPTQModel.load(tmp_dir)
-            self.assertInference(model=q_model, tokenizer=self.tokenizer, keywords=["paris", "king"])
+            # Reload on the in-session model's device: a bitwise comparison
+            # across devices measures kernel numerics, not the round trip.
+            # Quantization leaves the model on CPU, while a plain reload
+            # targets the default accelerator on a CUDA host.
+            q_model = GPTQModel.load(
+                tmp_dir, backend=BACKEND.TORCH, device=reference[2].device
+            )
+            self._assert_reload_matches_in_session(q_model, self.tokenizer, reference)
+            self._assert_corrupted_checkpoint_is_detected(tmp_dir, reference)
 
 
 ######## test_dynamic_overrides.py #######
@@ -149,10 +278,7 @@ def _make_processor(qcfg: QuantizeConfig) -> GPTQProcessor:
     return GPTQProcessor(
         tokenizer=None,
         qcfg=qcfg,
-        calibration=CalibrationConfig(
-            dataset=[{"input_ids": [0], "attention_mask": [1]}],
-            prepare_dataset=lambda calibration_dataset, **_kwargs: calibration_dataset,
-        ),
+        calibration=CalibrationConfig(dataset=[{"input_ids": [0], "attention_mask": [1]}]).bind(lambda calibration_dataset, **_kwargs: calibration_dataset),
     )
 
 

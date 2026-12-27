@@ -18,7 +18,6 @@ the wrong width.
 
 from pathlib import Path
 
-import defuser
 import pytest
 import torch
 from tokenizers import Tokenizer
@@ -28,12 +27,13 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import DeepseekV2Config, DeepseekV2ForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.base import NON_QUANTIZE_FLAGS
 from gptqmodel.models.definitions.deepseek_v2 import DeepSeekV2QModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import METHOD
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel_torch import defusing as defuser
 
 
 _TEXTS = [
@@ -125,6 +125,10 @@ def test_mla_scale_groups_only_contain_consumers_of_the_fold_source():
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, _features(DeepSeekV2QModel, layer, hf_model.config), {})
     assert nodes
+    # kv_lora_rank + qk_rope_head_dim == heads * v_head_dim here, so a width
+    # check alone would fold kv_a_proj_with_mqa into o_proj. o_proj reads the
+    # attention output; the tree marks both kv projections `nosrc`.
+    assert not [node for node in nodes if layer.self_attn.o_proj in node["layers"]]
 
     folded_names = set()
     norm_groups = 0
@@ -174,11 +178,11 @@ def test_mla_awq_quantization_completes(tmp_path: Path):
         device="cpu",
     )
     model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
-    model.quantize(calibration, batch_size=1, backend=BACKEND.TORCH, calibration_data_min_length=1)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
 
     modules = dict(model.model.named_modules())
     for expert_index in range(config.n_routed_experts):
-        name = f"model.layers.0.mlp.experts.{expert_index}.gate_proj"
+        name = f"model.layers.0.mlp.experts.{expert_index}.gate"
         assert isinstance(modules[name], AwqTorchLinear), name
     assert isinstance(modules["model.layers.0.self_attn.q_a_proj"], AwqTorchLinear)
     assert isinstance(modules["model.layers.0.self_attn.q_b_proj"], AwqTorchLinear)

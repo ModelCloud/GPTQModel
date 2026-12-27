@@ -1,0 +1,16 @@
+Step-3.5-Flash port for GPT-QModel
+==================================
+
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
+
+The implementation is compatible with the format of the published
+stepfun-ai/Step-3.5-Flash checkpoints (revision
+ab446a3de5e171ea341227e24bb1f090e1b771f7): it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+terms their publisher distributes them with.
+
+The upstream modeling_step3p5.py carries this Apache-2.0 attribution:
+Copyright 2025 The LLAMA4 and HuggingFace Inc. team. All rights reserved.

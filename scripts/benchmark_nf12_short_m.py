@@ -54,7 +54,7 @@ def _backend():
 
         return encode, linear, torch.cuda.get_device_properties(0).gcnArchName
 
-    import gptqmodel_nf12 as nf12
+    import gptqmodel_nfx.nf12 as nf12
 
     nf12.load()
     major, minor = torch.cuda.get_device_capability(0)

@@ -11,16 +11,18 @@ import platform
 import sys
 import time
 from functools import lru_cache
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
-from ..utils.fallback import resolve_fallback_strategy
+from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
+from ..utils.mlx_runtime import to_mx_many
 from ..utils.p2p import safe_move_to
 from ..utils.torch import torch_sync
 from .gar import (
@@ -30,8 +32,18 @@ from .gar import (
     extend_perm_with_tail,
     invert_perm,
 )
-from .gptq import GPTQ, _device_reduction_key
-from .quantizer import _neutralize_dead_columns
+from .gptq import (
+    GPTQ,
+    _device_reduction_key,
+    _dynamic_group_processing_blocks,
+    _move_static_groups,
+    _rank_one_outer,
+    _static_group_of_column,
+    accumulate_native_hessian_products,
+    conv_patch_matrix,
+    gather_symmetric_permutation,
+    native_correction_precision,
+)
 
 
 log = setup_logger()
@@ -52,7 +64,9 @@ def _mlx_foem_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    return torch.from_dlpack(value).to(device=device).contiguous()
+    from gptqmodel_torch.linalg._bridge import move_to_torch
+
+    return move_to_torch(value, device=device).contiguous()
 
 
 def _quantize_foem_weight_mlx_to_torch(
@@ -64,15 +78,17 @@ def _quantize_foem_weight_mlx_to_torch(
     beta: float,
     sym: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
-    import mlx.core as mx
 
     from .mlx_foem import foem_quantize_weight_mlx
 
-    if weight.device.type == "mps":
-        torch.mps.synchronize()
+    # Keep the converted operands alive until the residual copy below has
+    # synchronized the MLX stream. Dropping an MLX array that aliases an MPS
+    # tensor while its GPU work is still in flight releases the shared buffer
+    # mid-kernel and the next ``mx.synchronize()`` never returns.
+    (weight_mx, inverse_hessian_mx), _backing = to_mx_many((weight, inverse_hessian))
     result = foem_quantize_weight_mlx(
-        mx.from_dlpack(weight.contiguous()),
-        mx.from_dlpack(inverse_hessian.contiguous()),
+        weight_mx,
+        inverse_hessian_mx,
         bits=bits,
         group_size=group_size,
         beta=beta,
@@ -144,76 +160,23 @@ class FOEM(GPTQ):
             if self._routed_expert:
                 self.native_inps = []
 
-    def add_batch(self, inp: torch.Tensor, out: torch.Tensor, batch_index: Optional[int] = None):
+    def add_batch(
+        self,
+        inp: torch.Tensor,
+        out: Optional[torch.Tensor],
+        batch_index: Optional[int] = None,
+        row_weights: Optional[torch.Tensor] = None,
+    ):
+        if row_weights is not None:
+            raise ValueError("MoEQuant AGQ cannot be combined with FOEM.")
         with self.lock:
             self.fwd_counter += 1
             self.process_batch(inp, batch_index=batch_index)
 
-    def _take_native_input(self, batch_index: Optional[int]) -> torch.Tensor:
-        """Consume the native entry belonging to ``batch_index``.
-
-        ``NativeProcessor`` tags each per-sample entry with its calibration
-        batch. Scanning for that key makes pairing independent of the order in
-        which data-parallel batches complete. A plain list is still accepted
-        for direct callers and older captures.
-        """
-
-        entries = self.native_inps
-        if not entries:
-            raise RuntimeError(
-                f"Quantization: Module `{self.name}` -> no native calibration input "
-                f"remains for batch `{batch_index}`."
-            )
-
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, tuple) or len(entry) != 2:
-                continue
-            entry_batch, tensor = entry
-            if batch_index is None or entry_batch == batch_index:
-                del entries[index]
-                return tensor
-
-        if batch_index is not None and not isinstance(entries[0], tuple):
-            # Legacy capture without batch keys: keep the historical pop order.
-            return entries.pop(0)
-        if batch_index is not None:
-            raise RuntimeError(
-                f"Quantization: Module `{self.name}` -> no native calibration input "
-                f"for batch `{batch_index}`."
-            )
-        entry = entries.pop(0)
-        return entry[1] if isinstance(entry, tuple) else entry
-
-    # TODO FIXME: using v1 new process_batch kills v2 quantization quality, use original process_batch
-    # sample counter based on batch request # instead of batched token #.
-    #  def process_batch(self, inp):
-    #     batch_token_size, reshaped_inp, alpha, beta = super().process_batch(inp)
-    #     del inp
-    #
-    #     native_inp = self.native_inps.pop(0).to(device=DEVICE_1, dtype=torch.float32)
-    #
-    #     # input reshaping
-    #     if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
-    #         native_inp = native_inp.reshape(-1, native_inp.shape[-1])
-    #     else:
-    #         unfold = nn.Unfold(
-    #             self.module.kernel_size,
-    #             dilation=self.module.dilation,
-    #             padding=self.module.padding,
-    #             stride=self.module.stride,
-    #         )
-    #         # output size (batch_size, channels * \prod kernel_size, num_patches)
-    #         native_inp = unfold(native_inp).transpose(1, 2).flatten(0, 1)
-    #
-    #     if self.dXXT is None:
-    #         self.dXXT = torch.zeros((self.columns, self.columns),
-    #                              dtype=torch.float32,
-    #                              device=DEVICE_1)
-    #
-    #     self.dXXT.addmm_((native_inp.T-reshaped_inp.T), reshaped_inp, beta=beta, alpha=alpha)
-    #     del native_inp, reshaped_inp
-
-    def process_batch(self, inp, batch_index: Optional[int] = None):
+    def process_batch(
+        self, inp: torch.Tensor, batch_index: Optional[int] = None
+    ) -> Tuple[int, Optional[torch.Tensor], torch.device]:
+        """Accumulate one batch; ``batch_index`` pairs it with its native input."""
         inp = inp.to(dtype=torch.float32)
         native_inp = None
         if self.gptaq:
@@ -225,8 +188,8 @@ class FOEM(GPTQ):
             if self.gptaq:
                 native_inp = native_inp.unsqueeze(0)
 
-        if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
-            if len(inp.shape) == 3:
+        if isinstance(self.module, (nn.Linear, Conv1D)):
+            if len(inp.shape) > 2:
                 inp = inp.reshape((-1, inp.shape[-1]))
                 if self.gptaq:
                     native_inp = native_inp.reshape((-1, inp.shape[-1]))
@@ -234,27 +197,32 @@ class FOEM(GPTQ):
             if self.gptaq:
                 native_inp = native_inp.t()
 
-        if isinstance(self.module, nn.Conv2d):
-            unfold = nn.Unfold(
-                self.module.kernel_size,
-                dilation=self.module.dilation,
-                padding=self.module.padding,
-                stride=self.module.stride,
-            )
-            inp = unfold(inp)
-            inp = inp.permute([1, 0, 2])
-            inp = inp.flatten(1)
+        if isinstance(self.module, (nn.Conv1d, nn.Conv2d)):
+            # Share GPTQ's grouped im2col geometry: it applies the layer's own
+            # padding mode and folds groups the same way for every solver
+            # (#3917, #5646, #5763).
+            inp = conv_patch_matrix(self.module, inp, columns_first=True)
             if self.gptaq:
-                native_inp = unfold(native_inp)
-                native_inp = native_inp.permute([1, 0, 2]).flatten(1)
+                native_inp = conv_patch_matrix(
+                    self.module, native_inp, columns_first=True
+                )
 
         # FOEM reports the same token-normalized loss as GPTQ/GPTAQ. ``inp`` is
         # [columns, tokens] here, so ``shape[1]`` is the calibration token count,
         # not the number of forward requests.
         token_count = inp.shape[1]
+        if token_count == 0:
+            # A routed expert can receive only padding rows. There is nothing
+            # to accumulate, and the per-device normalization below would
+            # divide by zero. Plain GPTQ already treats this as a zero-sample
+            # contribution and later falls back to RTN (#5768).
+            return 0, None, inp.device
 
         self._accumulate_device_batch(inp, native_inp, token_count)
         self.nsamples += token_count
+        # The Hessian partial is accumulated per device above, so no per-batch
+        # ``xtx`` is handed back to the caller.
+        return token_count, None, inp.device
 
     def _accumulate_device_batch(
         self,
@@ -266,6 +234,12 @@ class FOEM(GPTQ):
 
         device = inp.device
         use_native = self.gptaq
+
+        # ``process_batch`` hands over ``[features, tokens]``; pad the feature
+        # axis so the outer product matches the expanded TP Hessian (#5823).
+        inp = self.pad_tp_features(inp)
+        if use_native:
+            native_inp = self.pad_tp_features(native_inp)
 
         if self._foem_active_device is not None and device != self._foem_active_device:
             self._foem_device_hessian[self._foem_active_device] = self.H
@@ -307,12 +281,22 @@ class FOEM(GPTQ):
             if use_native:
                 dxxT.mul_(ratio)
 
+        # ``inp`` is [columns, tokens], so the sink-row cap must reduce over the
+        # column axis and scale each token. Plain GPTQ applies the same cap to
+        # its [tokens, columns] batch in ``compute_hessian_xtx``; without this
+        # the correction path ignored ``HessianConfig.sink_row_cap_median_multiple``
+        # (#5769). The native delta uses the same factors so ``dXXT`` stays the
+        # cross product of the capped rows.
+        cap_scale = self.resolve_sink_row_cap_scale(inp, None, feature_dim=0)
+        if cap_scale is not None:
+            cap_scale = cap_scale.unsqueeze(0)
+            inp = inp * cap_scale
+            if use_native:
+                native_inp = native_inp * cap_scale
+
         device_count += token_count
         scale = math.sqrt(2 / device_count)
-        scaled_inp = scale * inp.float()
-        hessian.add_(scaled_inp.matmul(scaled_inp.t()))
-        if use_native:
-            dxxT.add_((scale * native_inp - scaled_inp).matmul(scaled_inp.t()))
+        accumulate_native_hessian_products(hessian, dxxT, inp, native_inp, scale)
 
         if self._foem_active_device is not None:
             self._foem_active_count = device_count
@@ -381,28 +365,115 @@ class FOEM(GPTQ):
         if self.dXXT.device != self.H.device:
             self.dXXT = safe_move_to(self.dXXT, self.H.device, dtype=torch.float32)
 
+    def adopt_hessian_from(self, leader: "FOEM") -> None:
+        """Copy a sibling leader's ``H`` and ``dXXT`` instead of recomputing both.
+
+        ``FOEM.add_batch`` depends only on the module input and the paired
+        native input; both are bitwise identical for the members of one
+        explicit ``:in=<tag>`` group (``NativeProcessor`` shares the sibling
+        native entry storage).  The per-device partials are reduced on the
+        leader first, so the follower holds exactly one private ``H`` and one
+        private ``dXXT`` — the same two matrices it would have accumulated.
+        """
+
+        if leader is self:
+            return
+        if type(leader) is not type(self):
+            raise TypeError(
+                f"FOEM: cannot share Hessian with `{type(leader).__name__}` task `{leader.name}`."
+            )
+        if leader.columns != self.columns:
+            raise ValueError(
+                f"FOEM: cannot share Hessian from `{leader.name}` ({leader.columns} columns) "
+                f"with `{self.name}` ({self.columns} columns)."
+            )
+        if leader.gptaq != self.gptaq:
+            raise ValueError(
+                f"FOEM: cannot share Hessian from `{leader.name}` (native delta="
+                f"{leader.gptaq}) with `{self.name}` (native delta={self.gptaq})."
+            )
+
+        leader._finalize_foem_hessian()
+        with leader.lock:
+            hessian = leader.H
+            dxxT = leader.dXXT
+            nsamples = leader.nsamples
+            fwd_counter = leader.fwd_counter
+            if hessian is None:
+                target_device = torch.device(getattr(self, "dev", "cpu"))
+                hessian_copy = torch.zeros(
+                    (self.columns, self.columns),
+                    dtype=torch.float32,
+                    device=target_device,
+                )
+                dxxT_copy = None
+            else:
+                target_device = hessian.device
+                hessian_copy = safe_move_to(
+                    hessian.detach(), target_device, dtype=torch.float32, copy=True
+                )
+                dxxT_copy = (
+                    None
+                    if dxxT is None
+                    else safe_move_to(
+                        dxxT.detach(), target_device, dtype=torch.float32, copy=True
+                    )
+                )
+
+        with self.lock:
+            self.H = hessian_copy
+            self.dXXT = dxxT_copy
+            self.nsamples = nsamples
+            self.fwd_counter = fwd_counter
+            self._foem_device_hessian.clear()
+            self._foem_device_dxxT.clear()
+            self._foem_device_counts.clear()
+            self._foem_active_device = None
+            self._foem_active_count = 0
+            # The follower no longer replays batches, so its native inputs are
+            # dead references to the shared sibling storage.
+            self.native_inps = []
+
     @torch.inference_mode()
     def quantize(
             self,
             blocksize=128,
     ):
         self._finalize_foem_hessian()
-        if self.nsamples == 0 or self.H is None:
-            # No calibration rows reached this module (for example an unrouted
-            # expert). GPTQ falls back to data-independent quantization; mirror
-            # that here instead of dereferencing a missing Hessian.
+        # Mirror GPTQ's shared low-sample decision: an unrouted expert can see a
+        # few calibration rows, which is still not enough to trust its Hessian
+        # (#5377).
+        below_threshold = should_use_fallback(
+            self.fallback,
+            float(self.nsamples),
+            self.expected_nsamples,
+        )
+        if self.nsamples == 0 or self.H is None or below_threshold:
             strategy = resolve_fallback_strategy(self.fallback)
-            log.warn(
-                "Quantization: Module `%s` -> FOEM received no calibration "
-                "samples; using `%s` fallback quantization.",
-                self.name,
-                strategy.value,
-            )
+            if self.nsamples == 0 or self.H is None:
+                log.warn(
+                    "Quantization: Module `%s` -> FOEM received no calibration "
+                    "samples; using `%s` fallback quantization.",
+                    self.name,
+                    strategy.value,
+                )
+            else:
+                log.warn(
+                    "Quantization: Module `%s` -> FOEM observed %s samples, "
+                    "below the fallback threshold; using `%s` fallback quantization.",
+                    self.name,
+                    self.nsamples,
+                    strategy.value,
+                )
             if self.gptaq:
                 self.native_inps = []
             self.dXXT = None
             return self._fallback_quantize(strategy, blocksize)
 
+        with native_correction_precision(self.H.device):
+            return self._quantize_calibrated(blocksize)
+
+    def _quantize_calibrated(self, blocksize: int):
         # self.H = self.H.to(device=CUDA_0)
         # log.info(f"Quantization `{self.name}` using samples: `{self.nsamples}`")
         start = time.time()
@@ -422,14 +493,17 @@ class FOEM(GPTQ):
             self.module_copy = None
         self._align_foem_hessian_device()
 
-        self.quantizer.find_params(W, weight=True)
-
         H = self.H
         del self.H
-        if self.gptaq:
-            _neutralize_dead_columns(H, W, self.dXXT)
-        else:
-            _neutralize_dead_columns(H, W)
+        # One owner neutralizes the weight, the Hessian and FOEM's native
+        # correction matrix before any grid is fitted (#5766, #5960). A grouped
+        # pass fits each group it reads in the block loop below.
+        self.prepare_block_grid(
+            W,
+            hessian=H,
+            correction=self.dXXT if self.gptaq else None,
+            fit_whole_row=self.qcfg.group_size == -1,
+        )
 
         # g_idx = []
         scale = []
@@ -442,19 +516,19 @@ class FOEM(GPTQ):
             groups = []
             for i in range(0, self.columns, self.qcfg.group_size):
                 quantizer = copy.deepcopy(self.quantizer)
-                quantizer.find_params(W[:, i: (i + self.qcfg.group_size)], weight=True)
+                self._fit_weight_params(W[:, i: (i + self.qcfg.group_size)], quantizer)
 
                 scale.append(quantizer.scale)
                 zero.append(quantizer.zero)
                 groups.append(quantizer)
 
         if self.qcfg.desc_act:
-            perm = torch.argsort(torch.diag(H), descending=True)
+            perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
-            H = H[perm][:, perm]
+            H = gather_symmetric_permutation(H, perm)
             if self.gptaq:
-                self.dXXT = self.dXXT[perm][:, perm]
-            invperm = torch.argsort(perm)
+                self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
+            invperm = torch.argsort(perm, stable=True)
         elif self.qcfg.act_group_aware:
             diag_h = torch.diag(H)
             local_perms, local_values = compute_local_perms(
@@ -469,9 +543,9 @@ class FOEM(GPTQ):
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             W = W[:, final_perm]
-            H = H[final_perm][:, final_perm]
+            H = gather_symmetric_permutation(H, final_perm)
             if self.gptaq:
-                self.dXXT = self.dXXT[final_perm][:, final_perm]
+                self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
 
         static_group_perm = None
         if self.qcfg.static_groups:
@@ -479,23 +553,105 @@ class FOEM(GPTQ):
                 static_group_perm = perm
             elif self.qcfg.act_group_aware:
                 static_group_perm = final_perm
+        # One host read for the module instead of one per column (#5720).
+        static_group_of_column = _static_group_of_column(static_group_perm, self.qcfg.group_size)
 
-        W_raw = W.detach().clone()
+        if self.qcfg.foem is None:
+            raise ValueError("FOEM requires `foem` configuration.")
+        result_device = torch.device(self.module.weight.data.device)
 
-        Losses = torch.zeros_like(W)
+        beta = self.qcfg.foem.beta
+        W_raw = W.detach().clone() if beta != 0 else None
+
+        # The block loss is only consumed as one scalar, so keep a block-sized
+        # fp32 scratch plus a device scalar instead of a full rows x columns
+        # buffer (issue #5734). Every scratch column is written before it is
+        # read.
+        loss_scratch = torch.empty(
+            (W.shape[0], min(blocksize, self.columns)),
+            dtype=torch.float32,
+            device=W.device,
+        )
+        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
         Q = torch.zeros_like(W)
 
-        Hinv, damp = self.hessian_inverse(H)
+        def _inverse_and_delta():
+            inverse, used_damp = self.hessian_inverse(H)
+            if inverse is None or not self.gptaq:
+                return inverse, used_damp, None
+            # The native-delta product is another ``columns ** 2`` allocation,
+            # so a solver workspace failure can surface here as well.
+            return (
+                inverse,
+                used_damp,
+                self.qcfg.foem.alpha
+                * ((self.dXXT @ inverse.T).triu(diagonal=1))
+                @ inverse,
+            )
+
+        def _prepare_cpu(cdu_device):
+            nonlocal H, W, W_raw, Q, loss_scratch, loss_total, perm, invperm, final_perm, global_perm
+            nonlocal static_group_perm, static_group_of_column, scale, zero
+            H = H.to(device=cdu_device)
+            W = W.to(device=cdu_device)
+            # FOEM's beta correction reads the pre-pass weight, and
+            # ``Q``/``loss_scratch`` were sized from the accelerator weight.
+            if W_raw is not None:
+                W_raw = W_raw.to(device=cdu_device)
+            Q = torch.zeros_like(W)
+            loss_scratch = torch.empty(
+                (W.shape[0], min(blocksize, self.columns)),
+                dtype=torch.float32,
+                device=cdu_device,
+            )
+            loss_total = torch.zeros((), dtype=torch.float32, device=cdu_device)
+            if self.gptaq:
+                self.dXXT = self.dXXT.to(device=cdu_device)
+            if self.qcfg.desc_act:
+                # ``perm``/``invperm`` were built from the accelerator Hessian;
+                # the epilogue indexes the host ``Q`` with them (issue #4538).
+                perm = perm.to(device=cdu_device)
+                invperm = invperm.to(device=cdu_device)
+            elif self.qcfg.act_group_aware and not self.qcfg.static_groups:
+                # The epilogue inverts ``global_perm`` on ``Q.device``.
+                global_perm = global_perm.to(device=cdu_device)
+            if self.qcfg.act_group_aware:
+                final_perm = final_perm.to(device=cdu_device)
+            if self.qcfg.static_groups:
+                if self.qcfg.desc_act:
+                    static_group_perm = perm
+                elif self.qcfg.act_group_aware:
+                    static_group_perm = final_perm
+                # Only the device changed; rebuild so the map matches it.
+                static_group_of_column = _static_group_of_column(
+                    static_group_perm, self.qcfg.group_size)
+            if self.qcfg.group_size == -1 and self.qcfg.desc_act:
+                # An ungrouped ``desc_act`` module never refits the quantizer in
+                # the block loop, so rebuild the pre-reorder measurement from
+                # the natural column order to match a run that never left the
+                # host.
+                self._fit_weight_params(W[:, invperm])
+            else:
+                self._fit_weight_params(W)
+            if self.qcfg.static_groups:
+                scale, zero = _move_static_groups(groups, cdu_device)
+
+        (Hinv, damp, P), cpu_fallback_used = self._run_with_accelerator_oom_cpu_fallback(
+            _inverse_and_delta,
+            source_device=H.device,
+            stage="Hessian inverse",
+            prepare_cpu=_prepare_cpu,
+        )
         if Hinv is None:
             # Share GPTQ's data-independent RTN fallback instead of
             # dereferencing the missing inverse.
             self.H = None
             self.dXXT = None
             return self._rtn_fallback_after_hessian_failure(blocksize)
-        if self.qcfg.foem is None:
-            raise ValueError("FOEM requires `foem` configuration.")
+        # The block pass reads only Hinv/P. Rebinding the cell releases the
+        # full fp32 Hessian captured by the inverse closures (#5717).
+        H = None
         if self.gptaq:
-            P = self.qcfg.foem.alpha * ((self.dXXT @ Hinv.T).triu(diagonal=1)) @ Hinv
             del self.dXXT
 
         if not self._tp_pad_cols and _should_use_mlx_foem_quantization(
@@ -522,9 +678,7 @@ class FOEM(GPTQ):
                 dtype=torch.int32,
                 device=Q.device,
             ) // self.qcfg.group_size
-            if isinstance(self.module, transformers.Conv1D):
-                Q = Q.t()
-            Q = Q.reshape(self.module.weight.shape).type_as(self.module.weight.data)
+            Q = self._narrow_reconstruction(Q)
             scale, zero = self._sanitize_scale_and_log(scale, zero)
             return (
                 Q,
@@ -537,28 +691,37 @@ class FOEM(GPTQ):
                 self.nsamples,
             )
 
-        for i1 in range(0, self.columns, blocksize):
-            i2 = min(i1 + blocksize, self.columns)
+        group_size = -1 if self.qcfg.static_groups else self.qcfg.group_size
+        for i1, i2 in _dynamic_group_processing_blocks(
+            self.columns, blocksize, group_size
+        ):
             count = i2 - i1
 
             W1 = W[:, i1:i2].clone()
-            W1_raw = W_raw[:, i1:i2].clone()
+            W1_raw = W_raw[:, i1:i2].clone() if W_raw is not None else None
             Q1 = torch.zeros_like(W1)
             Err1 = torch.zeros_like(W1)
-            Losses1 = torch.zeros_like(W1)
+            Losses1 = loss_scratch[:, :count]
             Hinv1 = Hinv[i1:i2, i1:i2]
             if self.gptaq:
                 P1 = P[i1:i2, i1:i2]
+                # The in-block updates below mutate ``W1``. The deferred
+                # native delta product must see each column's pre-update
+                # working value, exactly like the in-block ``P1`` term does;
+                # reading ``W1`` after the loop would apply the correction to
+                # the post-update weight (#5647).
+                W1_pre = torch.empty_like(W1)
 
             for i in range(count):
                 w = W1[:, i]
-                w_raw = W1_raw[:, i]
+                if self.gptaq:
+                    W1_pre[:, i] = w
                 d = Hinv1[i, i]
 
                 if self.qcfg.group_size != -1:
                     if not self.qcfg.static_groups:
                         if (i1 + i) % self.qcfg.group_size == 0:
-                            self.quantizer.find_params(W[:, (i1 + i): (i1 + i + self.qcfg.group_size)], weight=True)
+                            self._fit_weight_params(W[:, (i1 + i): (i1 + i + self.qcfg.group_size)])
 
                         if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
                             scale.append(self.quantizer.scale)
@@ -566,30 +729,34 @@ class FOEM(GPTQ):
                             now_idx += 1
                     else:
                         idx = i1 + i
-                        if static_group_perm is not None:
-                            idx = static_group_perm[idx]
-
-                        self.quantizer = groups[idx // self.qcfg.group_size]
+                        if static_group_of_column is not None:
+                            self.quantizer = groups[static_group_of_column[idx]]
+                        else:
+                            self.quantizer = groups[idx // self.qcfg.group_size]
 
                 q = self.quantizer.quantize(w.unsqueeze(1)).flatten()
                 Q1[:, i] = q
                 Losses1[:, i] = (w - q) ** 2 / d ** 2
 
-                err1 = ((w - q) - (w - w_raw) * self.qcfg.foem.beta) / d
+                err1 = w - q
+                if W1_raw is not None:
+                    err1 = err1 - (w - W1_raw[:, i]) * beta
+                err1 = err1 / d
 
                 if self.gptaq:
-                    W1[:, i:] -= err1.unsqueeze(1).matmul(Hinv1[i, i:].unsqueeze(0)) - w.unsqueeze(1).matmul(P1[i, i:].unsqueeze(0))
+                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(w, P1[i, i:])
                 else:
-                    W1[:, i:] -= err1.unsqueeze(1).matmul(Hinv1[i, i:].unsqueeze(0))
-                if i+1 < count:
-                    W1[:, i+1] -= self.qcfg.foem.beta * (W1[:, i+1]-W1_raw[:, i+1])
+                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:])
+                if W1_raw is not None and i + 1 < count:
+                    W1[:, i + 1] -= beta * (W1[:, i + 1] - W1_raw[:, i + 1])
                 Err1[:, i] = err1
 
             Q[:, i1:i2] = Q1
-            Losses[:, i1:i2] = Losses1 / 2
+            Losses1.div_(2)
+            loss_total.add_(Losses1.sum())
 
             if self.gptaq:
-                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:]) - W1.matmul(P[i1:i2, i2:])
+                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:]) - W1_pre.matmul(P[i1:i2, i2:])
             else:
                 W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:])
             # The in-block correction above pulls the next column back toward
@@ -598,23 +765,21 @@ class FOEM(GPTQ):
             # boundary; the previous form targeted `W[:, i2+1]` after the loop
             # left `i == count - 1`, so it never ran and every block after the
             # first skipped beta for its first column.
-            if i2 < self.columns:
-                W[:, i2] -= self.qcfg.foem.beta * (W[:, i2] - W_raw[:, i2])
+            if W_raw is not None and i2 < self.columns:
+                W[:, i2] -= beta * (W[:, i2] - W_raw[:, i2])
 
         del Hinv
         if self.gptaq:
             del P
-        del W_raw, W1_raw, w_raw
+        del W_raw, W1_raw
 
         torch_sync()
 
-        avg_loss = torch.sum(Losses).item() / self.nsamples
+        avg_loss = loss_total.item() / self.nsamples
 
         if math.isnan(avg_loss):
-            print("Losses sum item:", torch.sum(Losses).item())
+            print("Losses sum item:", loss_total.item())
             raise ValueError(f"Quantization: Failed due to `NaN` loss for `{self.name}`")
-
-        del Losses
 
         group_size = self.qcfg.group_size if self.qcfg.group_size != -1 else self.columns
 
@@ -646,13 +811,7 @@ class FOEM(GPTQ):
             Q = Q[:, :valid_cols]
             g_idx = g_idx[:valid_cols]
 
-        if isinstance(self.module, transformers.Conv1D):
-            Q = Q.t()
-
-        if Q.shape != self.module.weight.shape:
-            Q = Q.reshape(self.module.weight.shape).type_as(self.module.weight.data)
-        else:
-            Q = Q.type_as(self.module.weight.data)
+        Q = self._narrow_reconstruction(Q)
 
         # Q = Q.to(device=DEVICE_1)
 
@@ -669,6 +828,14 @@ class FOEM(GPTQ):
             zero = self.truncate_last_dim(zero, valid_cols)
 
         scale, zero = self._sanitize_scale_and_log(scale, zero)
+
+        if cpu_fallback_used:
+            log.info(
+                "Quantization: Module `%s` -> CPU fallback complete; moving final quantized weights back to %s.",
+                self.name,
+                result_device,
+            )
+        Q = safe_move_to(Q, result_device)
 
         duration = time.time() - start
 

@@ -8,9 +8,12 @@ import sys  # noqa: E402
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
 
 
 class TestsQ4Torch(ModelTest):
@@ -32,7 +35,7 @@ class TestsQ4Torch(ModelTest):
 
         revision = "desc_act_true"
 
-        model_q = GPTQModel.from_quantized(
+        model_q = GPTQModel.load(
             self.model_id,
             revision=revision,
             device=device,
@@ -40,7 +43,7 @@ class TestsQ4Torch(ModelTest):
             dtype=dtype,
         )
 
-        tokenizer = AutoTokenizer.from_pretrained(self.model_id)
+        tokenizer = Tokenizer.load(src=self.model_id)
 
         # This one uses Autocast.
         self.assertInference(model=model_q,tokenizer=tokenizer)
@@ -57,13 +60,13 @@ class TestsQ4Torch(ModelTest):
         if sys.platform != "darwin":
             self.skipTest("This test is macOS only")
 
-        model_q = GPTQModel.from_quantized(
+        model_q = GPTQModel.load(
             self.model_id,
             device=device,
             backend=BACKEND.TORCH,
             dtype=dtype,
         )
-        tokenizer = AutoTokenizer.from_pretrained(self.model_id)
+        tokenizer = Tokenizer.load(src=self.model_id)
 
         # This one uses Autocast.
         self.assertInference(model=model_q,tokenizer=tokenizer)

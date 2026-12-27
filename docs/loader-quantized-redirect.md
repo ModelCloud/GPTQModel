@@ -1,81 +1,208 @@
 <!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Quantized-checkpoint redirect
+# Loading and saving checkpoints
 
-`GPTQModel.from_pretrained` is the source-model entry point, but a path whose
-`AutoConfig` already carries a supported quantization config cannot be
-quantized again. The loader detects that case and redirects the call to
-`from_quantized`. The redirect exists so that a single call site works for both
-dense and already-quantized checkpoints; it must not change what the caller
-asked for.
+Use `src` to read a checkpoint and `dst` to write one. The same calls work
+for dense and packed models. Pass `quantize_config=` to prepare a model for
+quantization. Packed checkpoints supply their own settings.
 
-## New flow
+For a dense text model, save the tokenizer alongside the weights so the
+export can be loaded on its own. For a multimodal model, save its processor
+as well. The packed checkpoint writer already saves the attached assets.
 
-```mermaid
-flowchart TD
-    A["GPTQModel.from_pretrained(model, quantize_config, backend, profile, **kwargs)"] --> B[normalize_model_id_or_path_for_hf_gguf]
-    B --> C[normalize_torch_dtype_kwarg]
-    C --> D[normalize_backend and normalize_profile]
-    D --> E[resolve_trust_remote_code]
-    E --> F[AutoConfig.from_pretrained]
-    F --> G{"_is_supported_quantization_config and not decoder source"}
-    G -- No --> H[Normal source-model load]
-    G -- Yes --> I{"profile == PROFILE.AUTO?"}
-    I -- No --> J["raise ValueError: profile cannot apply to from_quantized"]
-    I -- Yes --> K[Pop device and device_map and adapter from model_init_kwargs]
-    K --> L["from_quantized(model, device_map, device, backend, adapter, trust_remote_code, tokenizer_trust_remote_code, p2p, **remaining kwargs)"]
-    L --> M[BaseQModel.from_quantized]
-    style J fill:#fee,stroke:#c00
+```python
+from gptqmodel import GPTQModel, Tokenizer
+
+model = GPTQModel.load(src="./checkpoint")
+model.save(dst="./export")
+Tokenizer.load(src="./checkpoint").save(dst="./export")
+reloaded = GPTQModel.load(src="./export")
 ```
 
-`quantize_config` is a target-quantization request. It is not forwarded because
-`from_quantized` cannot apply it; the warn message already tells the caller to
-pass an unquantized source when quantization is intended.
-
-## Previous flow
-
-```mermaid
-flowchart TD
-    A["GPTQModel.from_pretrained(model, backend, profile, **kwargs)"] --> B[AutoConfig.from_pretrained]
-    B --> C{"already quantized?"}
-    C -- Yes --> D["from_quantized(model, trust_remote_code)"]
-    D --> E[BaseQModel.from_quantized with AUTO backend and automatic placement]
-    C -- No --> F[Normal source-model load]
-    style D fill:#fee,stroke:#c00
-    style E fill:#fee,stroke:#c00
-```
-
-| Mechanism | Previous behavior | New behavior |
-| --- | --- | --- |
-| Redirect call site (`gptqmodel/models/auto.py:936` before this change) | `from_quantized(model_id_or_path, trust_remote_code=trust_remote_code)` | Forwards every applicable explicit option |
-| Backend | Silently reset to `BACKEND.AUTO` | Forwarded from the caller |
-| Device and device map | Silently recomputed by automatic placement | Forwarded |
-| dtype, fuse, revision, adapter, p2p | Dropped | Forwarded (adapter/device/device_map extracted, the rest pass through) |
-| Tokenizer trust | Dropped | Forwarded as `tokenizer_trust_remote_code` |
-| `profile` | Dropped | Rejected with `ValueError`; `from_quantized` has no profile stage |
-| `quantize_config` | Dropped | Still dropped: it describes a new quantization, not a load option |
-
-## Failure and ambiguity contract
-
-| Situation | Before | After |
-| --- | --- | --- |
-| Caller asks for `BACKEND.TORCH` on a quantized checkpoint | Loaded with `BACKEND.AUTO` | Loaded with `BACKEND.TORCH` |
-| Caller pins `device="cpu"` | Placement decided automatically | `device="cpu"` reaches `from_quantized` |
-| Caller passes `profile=PROFILE.FAST` | Silently ignored | `ValueError` naming the profile |
-| Caller passes `quantize_config` with an auto module decoder | Dropped | Dropped; the decoder path still loads the quantized source |
-
-The redirect stays fail-closed for options that have no meaning on
-`from_quantized`; it never substitutes a default for an explicit request.
-
-## Validation
-
-| Command | Result |
+| Operation | Keyword migration |
 | --- | --- |
-| `pytest tests/test_local_model_paths.py -q` | 29 passed |
-| `pytest tests/test_local_model_paths.py -k redirect -q` before the fix | 2 failed (the new redirect tests) |
-| `pytest tests/test_local_model_paths.py -k redirect -q` after the fix | 4 passed |
+| Model, config, tokenizer, processor and adapter loading | Replace `model_id_or_path=`, `path=`, `directory=` or `model_local_path=` with `src=` |
+| Quantization config loading | Replace `save_dir=` with `src=` |
+| Saving checkpoints and assets | Replace `save_dir=`, `save_directory=`, `path=` or `directory=` with `dst=` |
+| MLX quantization | Use `GPTQModel.quantize_mlx(src=..., dst=...)` |
+| Adapter generation | Use `src=` for the reference model and `quantized_src=` for the checkpoint to compare |
 
-The redirect regression asserts that `backend`, `device`, `device_map`, `dtype`,
-`fuse`, `revision`, and `tokenizer_trust_remote_code` all arrive at
-`from_quantized`, and that a non-`AUTO` profile raises.
+The old keywords have been removed. Positional load and save calls keep
+their argument order. A loader that requires local files still needs a
+local directory. The checkpoint format is unchanged.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B[Resolve selection and inspect configuration]
+    B --> C{Packed checkpoint?}
+    C -- Yes --> D{Source options supplied?}
+    D -- Yes --> E[Reject conflicting options]
+    D -- No --> F[Build shell and load packed tensors]
+    C -- No --> G[Load source with requested policy]
+    G --> H[Model wrapper]
+    F --> H
+    H --> I["model.save"]
+    I --> J{Model state}
+    J -- Dense --> K[Write network checkpoint]
+    J -- Packed --> L[Write packed projections]
+    J -- Replaced endpoints --> M[Preserve packed endpoints and remaining tensors]
+```
+
+The selected revision and subfolder travel with the model. A native FP8 or
+NVFP4 source can be decoded for a new quantization request. Native GGUF
+inspection can select the packed strategy inside the model definition.
+An already packed checkpoint rejects a new quantization config or a
+non-default source profile. Remote adapter options require a packed load.
+
+For configuration-only access, call `QuantizeConfig.load(src=directory)` and
+`config.save(dst=directory)`. Models use `LocalModelLoader.build(config)` for
+an unpopulated shell and `LocalModelLoader.load(src=path)` for a populated model.
+Downstream Transformers callers continue to own their own integration APIs.
+
+Load individual assets from a local directory without constructing the network.
+Use a checkpoint with processor metadata for the processor example.
+
+```python
+from gptqmodel import ModelConfig, Processor, Tokenizer
+
+directory = "./checkpoint"
+output = "./export"
+config = ModelConfig.load(src=directory)
+tokenizer = Tokenizer.load(src=directory)
+processor = Processor.load(src=directory, config=config, tokenizer=tokenizer)
+config.save(dst=output)
+processor.save(dst=output)
+```
+
+### Constructing a model from a configuration
+
+Use `ModelConfig.build(model_type, **settings)` to create a configuration
+without reading a checkpoint. Inside a port, choose the native model class
+for the task. Constructing a model initializes weights and does not download them.
+
+```python
+from gptqmodel import ModelConfig
+from gptqmodel.models.ports.native.auto import NativeForCausalLM
+
+config = ModelConfig.build(
+    "llama", vocab_size=128, hidden_size=32, intermediate_size=64,
+    num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2,
+)
+model = NativeForCausalLM.build(config)
+```
+
+```mermaid
+flowchart LR
+    A[ModelConfig.build] --> B[Native config registry]
+    B --> C[Typed config]
+    C --> D[Native task factory]
+    D --> E[Resolve model and select task config]
+    E --> F[Construct model]
+```
+
+The native loader owns tokenizer selection for checkpoints with incorrect
+metadata. Regenerating a port updates the available classes while leaving
+these selection rules under package control.
+
+## Saving native assets
+
+Call `asset.save(dst=directory)` on a native config, tokenizer, feature extractor,
+or processor. These saves write data files without copying Python modules.
+An existing config’s `auto_map` remains checkpoint metadata. It does not
+instruct the asset writer to export code. To distribute a custom class,
+ship its implementation separately.
+
+```mermaid
+flowchart LR
+    A[Native asset save] --> B[Config and asset files]
+    C[Model writer] --> D{Trusted remote model?}
+    D -->|Yes| E[Export model source]
+    D -->|No| F[Skip source export]
+```
+
+## Generation settings during checkpoint loading
+
+The checkpoint loader passes a single `download_kwargs` mapping to
+`configure_generation`. This keeps the revision, subfolder, authentication
+and local file policy consistent across the checkpoint and generation files.
+The loader leaves custom generation code disabled.
+
+```mermaid
+flowchart TD
+    A[Checkpoint loader] --> B{Explicit generation config?}
+    B -->|Yes| C[Copy supplied settings]
+    B -->|No| D[Read generation_config.json]
+    D -->|Missing| E[Apply model-specific fallback]
+```
+
+The standard loader and Clover read generation settings from `config.json`
+when the generation file is absent. DiffusionGemma keeps its defaults.
+
+## Model classes
+
+Use `from gptqmodel import ModelBase` for type checks and custom model
+implementations. A model's training history and weight format do not determine
+its base class. Use `GPTQModel.load(src=path)` for both dense and packed checkpoints.
+The loader selects the weight reader from checkpoint metadata.
+
+Port authors use `TypedModelBase` for constructor config normalization and
+`NativeModelBase` for generated ports with native checkpoint mapping. Family
+bases use the `ModelBase` suffix. For example, `LlamaModelBase` is shared by
+the decoder and its task heads. Concrete task names stay the same.
+
+```mermaid
+flowchart TD
+    A[ModelBase] --> B[TypedModelBase]
+    B --> C[NativeModelBase]
+    C --> D[LlamaModelBase]
+    D --> E[LlamaModel]
+    D --> F[LlamaForCausalLM]
+```
+
+## Configuration classes
+
+Import `ConfigBase` from `gptqmodel` for type checks and custom configuration
+classes. Use `ModelConfig.load` to resolve a checkpoint’s model family or
+`ModelConfig.build` to construct a family config. Pass a dictionary to the
+family’s `from_dict` method when working with external metadata.
+
+```python
+from gptqmodel import ConfigBase, ModelConfig
+
+config = ModelConfig.load(src="./checkpoint")
+assert isinstance(config, ConfigBase)
+config.save(dst="./export")
+```
+
+```mermaid
+flowchart LR
+    A[ModelConfig.load] --> B[Read checkpoint metadata]
+    B --> C[Resolve family]
+    C --> D[Build typed ConfigBase subclass]
+    D --> E[Model constructor]
+```
+
+## Tokenizer classes
+
+Use `Tokenizer.load` to select a tokenizer from checkpoint metadata. Type
+annotations and runtime checks can use `TokenizerBase` across both backends.
+
+```python
+from gptqmodel import Tokenizer, TokenizerBase
+
+tokenizer = Tokenizer.load(src="./checkpoint")
+assert isinstance(tokenizer, TokenizerBase)
+tokenizer.save(dst="./export")
+```
+
+The standalone and integrated runtimes share the same classes. Import
+`PythonBackend` or `TokenizersBackend` from `gptqmodel_torch.runtime.tokenization` when
+implementing a tokenizer. External class names in checkpoint metadata
+remain data for the registry. The Python aliases have been removed.
+
+```mermaid
+classDiagram
+    TokenizerBase <|-- PythonBackend
+    TokenizerBase <|-- TokenizersBackend
+```

@@ -5,17 +5,20 @@
 
 import numbers
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Dict, Hashable, Iterable, List, Optional, Tuple, Union
 
 import pcre
-import safetensors
 import torch
 
+from gptqmodel.utils.safe import safetensors_load_file
+
 from ..utils.logger import setup_logger
+from ..utils.torch import dynamo_is_compiling
 from .peft import LoraConfig
 from .remote import resolve_checkpoint_adapter_path, resolve_path, validate_remote_pin
-from .targeting import module_matches_targets
+from .targeting import module_matches_targets_with_aliases, module_name_candidates
 
 
 log = setup_logger()
@@ -23,13 +26,60 @@ LORA_MERGED_WEIGHT_PATHS = [None, ""]
 HF_ADAPTER_FILE_NAME = "adapter_model.safetensors"
 HF_ADAPTER_CONFIG_FILE_NAME = "adapter_config.json"
 HF_ADAPTER_WEIGHT_KEY_PREFIX = "base_model.model."
+# The narrowest activation dtype a model can hand ``Lora.apply()``. The fold
+# must survive the cast to it, not only the adapter's storage dtype (#5501).
+LORA_FOLD_COMPUTE_DTYPE = torch.float16
+
+
+def _autocast_disabled(device_type: str):
+    """Return a context that keeps adapter math in the activation dtype.
+
+    The quantized kernels disable ambient autocast so a fixed-precision module
+    cannot return a different dtype. The adapter is part of that forward, so it
+    must follow the same rule instead of promoting its product through
+    autocast.
+    """
+
+    try:
+        active = torch.is_autocast_enabled(device_type)
+    except TypeError:  # torch < 2.4 takes no device argument
+        active = torch.is_autocast_enabled()
+    if not active:
+        return nullcontext()
+    return torch.autocast(device_type=device_type, enabled=False)
+
+
+def _local_adapter_generation(path) -> Optional[Tuple]:
+    """Return a cheap signature of a local adapter's files.
+
+    An unpinned local adapter is cached by path, but the files can be rewritten
+    in place (re-exporting to the same directory). Stat the two artifact files
+    so an overwrite starts a new cache entry instead of serving the previous
+    tensors (#5423).
+    """
+
+    try:
+        path = os.fspath(path)
+    except TypeError:
+        return None
+    if not isinstance(path, str) or not os.path.isdir(path):
+        return None
+    generation = []
+    for filename in (HF_ADAPTER_CONFIG_FILE_NAME, HF_ADAPTER_FILE_NAME):
+        try:
+            stat = os.stat(os.path.join(path, filename))
+        except OSError:
+            generation.append((filename, None, None, None))
+        else:
+            generation.append((filename, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+    return tuple(generation)
 
 
 def _rank_pattern_matches(pattern: str, weight_key: str, *, ignore_case: bool = False) -> bool:
     """Return whether one `rank_pattern` key selects `weight_key`.
 
     This is PEFT's exact rule (``peft.utils.other.get_pattern_key``):
-    ``re.match(rf"(.*\\.)?({pattern})$", weight_key)``. A bare suffix therefore
+    ``pcre.match(rf"(.*\\.)?({pattern})$", weight_key)``. A bare suffix therefore
     has to start after a dot, so ``q_proj`` matches ``...self_attn.q_proj`` but
     ``1.self_attn.q_proj`` does not match layer 11. The pattern is matched
     exactly as written. Canonical module names are case-sensitive (MPT's
@@ -45,6 +95,49 @@ def _rank_pattern_matches(pattern: str, weight_key: str, *, ignore_case: bool = 
     return pcre.compile(rf"(.*\.)?({pattern})$", flags).match(weight_key) is not None
 
 
+def _pattern_override_candidates(
+    patterns: Dict[str, object], weight_key: str
+) -> List[Tuple[str, object]]:
+    """List ``(pattern, value)`` in PEFT's precedence order for ``weight_key``.
+
+    Exact, case-sensitive matches come first, in declaration order, because
+    that is the order PEFT itself applies. The legacy case-insensitive fallback
+    runs only when no pattern matched exactly: trying it per pattern let an
+    earlier lowercase rule capture a later rule's canonical mixed-case module
+    (`alpha_pattern={"proj": 8, "Proj": 2}` applied 8 to `block.Proj`, #5422).
+
+    The fallback keeps its old reach: it applies only when the pattern or the
+    module name is written in lowercase, which is what a legacy GPT-QModel
+    export produces. A canonical pattern is never case-folded onto a canonical
+    name.
+    """
+
+    exact: List[str] = []
+    folded: List[str] = []
+    for pattern in patterns:
+        if _rank_pattern_matches(pattern, weight_key):
+            exact.append(pattern)
+        elif pattern == pattern.lower() or weight_key == weight_key.lower():
+            if _rank_pattern_matches(pattern, weight_key, ignore_case=True):
+                folded.append(pattern)
+    return [(pattern, patterns[pattern]) for pattern in exact + folded]
+
+
+# PEFT layouts whose tensors the LoRA forward cannot consume. A checkpoint that
+# carries them but no `lora_A`/`lora_B` would attach nothing and run as the bare
+# model, so they are rejected by name too (the config `peft_type` check is the
+# primary guard; this catches a config that lies or predates the field).
+_UNSUPPORTED_PEFT_TENSOR_MARKERS = (
+    (".ia3_l", "IA3"),
+    (".hada_", "LoHa"),
+    (".lokr_", "LoKr"),
+    (".oft_blocks", "OFT"),
+    (".boft_blocks", "BOFT"),
+    (".vera_lambda_", "VeRA"),
+    (".lora_E", "AdaLoRA"),
+)
+
+
 def _reject_unsupported_adapter_tensors(weights: Dict[str, torch.Tensor]) -> None:
     """Fail closed on adapter tensors this runtime cannot apply.
 
@@ -56,6 +149,24 @@ def _reject_unsupported_adapter_tensors(weights: Dict[str, torch.Tensor]) -> Non
     """
 
     for key in weights:
+        for marker, feature in _UNSUPPORTED_PEFT_TENSOR_MARKERS:
+            if marker in key:
+                raise ValueError(
+                    f"Adapter: {feature} adapter tensors are not supported (`{key}`); "
+                    "only LoRA `lora_A`/`lora_B` can be loaded"
+                )
+        if ".lora_embedding_" in key:
+            # PEFT writes `lora_embedding_A`/`lora_embedding_B` for
+            # `target_modules=["embed_tokens"]`. The runtime attaches only
+            # `lora_A`/`lora_B` to linear layers, so the embedding delta used to
+            # be dropped and the model ran as the bare checkpoint (#5508).
+            raise ValueError(
+                "Adapter: LoRA on an embedding layer is not supported "
+                f"(`{key}`); PEFT stores those tensors as `lora_embedding_A`/"
+                "`lora_embedding_B`, which this runtime cannot apply. Fold the "
+                "embedding delta into the base weights, or drop `embed_tokens` "
+                "from the adapter targets."
+            )
         if ".lora_magnitude_vector" in key:
             raise ValueError(
                 f"Adapter: DoRA is not supported (`lora_magnitude_vector` tensor found: `{key}`)"
@@ -70,6 +181,18 @@ def _reject_unsupported_adapter_tensors(weights: Dict[str, torch.Tensor]) -> Non
             )
         if key.endswith(".bias"):
             raise ValueError(f"Adapter: adapter bias tensors are not supported (`{key}`)")
+
+
+def _module_key_matches(weight_name: str, module_key: str) -> bool:
+    """Whether ``weight_name`` names the tensor for ``module_key``.
+
+    A tensor key may carry a PEFT prefix (``base_model.model.``), so matching
+    the whole key or a dotted suffix is required. A bare ``endswith`` also
+    matches sibling modules whose names merely share a suffix (``q_proj`` vs
+    ``zq_proj``), which silently bound the wrong projection (#7882).
+    """
+
+    return weight_name == module_key or weight_name.endswith(f".{module_key}")
 
 
 class AdapterCache():
@@ -166,8 +289,32 @@ class Adapter():
         pass
 
     # override me
-    def post_init(self, weight_key: str, device: torch.device, **kwargs):
-        """Loads or finalizes adapter tensors for a specific weight key."""
+    def post_init(
+        self,
+        weight_key: str,
+        device: torch.device,
+        dtype: Optional[torch.dtype] = None,
+        **kwargs,
+    ):
+        """Loads or finalizes adapter tensors for a specific weight key.
+
+        ``dtype`` is the activation dtype the module will run in. When the bind
+        site knows it (a dense ``nn.Linear`` does), the adapter is aligned to it
+        once, here, instead of on the first forward (contracts/kernel/
+        forward-dtype.md K1/K2).
+        """
+
+        pass
+
+    # override me
+    def align_forward_dtype(self, dtype: Optional[torch.dtype]) -> None:
+        """Aligns adapter tensors to the activation dtype before the first forward.
+
+        A bind site that knows the module dtype calls this through
+        ``post_init(dtype=...)``. A quantized linear only learns its activation
+        dtype from the model, so ``BaseQModel.optimize`` calls it before tracing
+        the compiled first forward (contracts/kernel/forward-dtype.md K1/K2).
+        """
 
         pass
 
@@ -224,6 +371,11 @@ class Lora(Adapter):
         self.lora_A = lora_A
         self.lora_B = lora_B
         self.lora_scale = 1.0
+        # Whether ``lora_scale`` was multiplied into ``lora_B`` at load time.
+        # ``apply()`` multiplies the product when it was not.
+        self._lora_scale_folded = True
+        #: Activation dtype fixed at bind time (`None` until the first forward).
+        self._forward_dtype: Optional[torch.dtype] = None
         self._lora_config: Optional[LoraConfig] = None
 
     @classmethod
@@ -239,37 +391,136 @@ class Lora(Adapter):
         return ["lora_A", "lora_B"]
 
     def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        """Reserved hook for compiling the adapter path when enabled."""
+        """Reserved hook for compiling the adapter path when enabled.
+
+        The per-call dtype cast that made this unsafe is gone (see
+        ``_align_forward_dtype``), but compiling here is not wired up yet:
+        ``TorchLinear.post_init`` calls ``optimize()`` for every module, so
+        flipping this on would compile one adapter per layer at load time. That
+        is a measured decision, not part of the dtype-contract fix.
+        """
 
         pass
-        #logger.info("Adapter: optimize (compile)")
-        #self.apply = torch_compile(self.apply, backend=backend, mode=mode, fullgraph=fullgraph)
 
     def apply(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
         """Return the base output plus LoRA without modifying the base tensor."""
 
-        # native quantized model/eora is float16 for gptq but for training, we may load the model as bfloat16 for accuracy
-        if x.dtype != self.lora_A.dtype or x.device != self.lora_A.device:
-            log.info.once(
-                f"Adapter: Lora A/B auto changed from `{self.lora_A.dtype}` on `{self.lora_A.device}` "
-                f"to `{x.dtype}` on `{x.device}` to match forward input."
-            )
-            self.lora_A = self.lora_A.to(device=x.device, dtype=x.dtype)
-            self.lora_B = self.lora_B.to(device=x.device, dtype=x.dtype)
+        if x.is_meta:
+            # Shells can run before the adapter weights are bound. For bound
+            # adapters, use temporary metadata tensors without changing the weights.
+            if self.lora_A is None or self.lora_B is None:
+                return out
+            lora_a = self.lora_A.to(x)
+            lora_b = self.lora_B.to(x)
+            autocast = nullcontext()
+        else:
+            self._align_forward_dtype(x)
+            lora_a = self.lora_A
+            lora_b = self.lora_B
+            autocast = _autocast_disabled(x.device.type)
 
-        update = (x @ self.lora_A) @ self.lora_B
+        with autocast:
+            update = (x @ lora_a) @ lora_b
+            if not self._lora_scale_folded:
+                # Folding overflowed (or flushed a value) in the adapter dtype, so
+                # the raw B stays stored and the effective scale is applied to the
+                # product, which is the PEFT order (#5426).
+                update = update * self.lora_scale
 
-        # fix batch for lora
-        # Some kernels do not reshape x, such as marlin / exllama / exllamav2.
-        # out.dim() > x.dim() is used to exclude these kernels without additional processing
+        # Align the flattened adapter update with the base output. TorchLinear
+        # flattens the activation but restores the output rank before LoRA, so
+        # a vector input yields ``out`` of rank 1 and a singleton outer batch
+        # yields a rank-4 ``out`` while the update is rank 2 (#7832). Reshape
+        # whenever the two carry the same number of values; kernels that never
+        # flatten x already produce matching shapes and are left untouched.
         original_shape = None
-        if out.dim() > x.dim() and out.shape[0] > 1:
+        if out.shape != update.shape and out.numel() == update.numel():
             original_shape = out.shape
-            out = out.view(-1, out.shape[-1])
+            out = out.reshape(-1, out.shape[-1])
         if torch.broadcast_shapes(out.shape, update.shape) != out.shape:
             raise RuntimeError("LoRA update would expand the base output shape")
         result = out + update
         return result.view(original_shape) if original_shape is not None else result
+
+    def _align_forward_dtype(self, x: torch.Tensor) -> None:
+        """Move the adapter with its module; align the dtype at most once.
+
+        Device moves are allowed by the contract. Dtype changes are not: the
+        first forward fixes the activation dtype, and a later call in another
+        dtype raises instead of re-casting the projections
+        (``contracts/kernel/forward-dtype.md``, K1/K2).
+        """
+
+        if x.device != self.lora_A.device:
+            self.lora_A = self.lora_A.to(device=x.device)
+            self.lora_B = self.lora_B.to(device=x.device)
+
+        # Check the lock before the projection dtype: a manual `.half()` on the
+        # projections is a post-forward dtype change too, and comparing against
+        # `lora_A.dtype` would let it through.
+        if self._forward_dtype is not None:
+            if x.dtype == self._forward_dtype and self.lora_A.dtype == self._forward_dtype:
+                return
+            raise RuntimeError(
+                f"Adapter: LoRA projections are locked to `{self._forward_dtype}` after the "
+                f"first forward, but the activation is `{x.dtype}` and the projections are "
+                f"`{self.lora_A.dtype}`. Cast the model and its adapter before the first "
+                "forward instead of switching dtype later "
+                "(contracts/kernel/forward-dtype.md, K1/K2)."
+            )
+
+        if x.dtype == self.lora_A.dtype:
+            # `dynamo_is_compiling()` is per-thread: another thread's compile
+            # session must not stop this eager forward from recording the lock
+            # (#5427, the same helper ForwardDtypeLockMixin uses).
+            if not dynamo_is_compiling():
+                self._forward_dtype = x.dtype
+            return
+
+        if dynamo_is_compiling():
+            raise RuntimeError(
+                f"Adapter: cannot align LoRA projections to `{x.dtype}` while tracing. Cast "
+                "the adapter to the activation dtype before compiling."
+            )
+
+        self.lora_A = self.lora_A.to(dtype=x.dtype)
+        self.lora_B = self.lora_B.to(dtype=x.dtype)
+        self._forward_dtype = x.dtype
+
+    def align_forward_dtype(self, dtype: Optional[torch.dtype]) -> None:
+        """Align and lock the projections before the first forward.
+
+        A quantized linear has no activation dtype at bind time, so its adapter
+        normally aligns on the first eager forward. ``optimize()`` traces that
+        first forward, where the cast is refused (#6109), so the model dtype is
+        applied here instead - still before any forward, which keeps K1/K2.
+        Repeated calls with the locked dtype are no-ops; a different dtype after
+        the lock raises instead of re-casting.
+        """
+
+        if not isinstance(dtype, torch.dtype) or not dtype.is_floating_point:
+            return
+        if self.lora_A is None or self.lora_B is None:
+            return
+
+        if self._forward_dtype is not None:
+            if (
+                dtype == self._forward_dtype
+                and self.lora_A.dtype == dtype
+                and self.lora_B.dtype == dtype
+            ):
+                return
+            raise RuntimeError(
+                f"Adapter: LoRA projections are locked to `{self._forward_dtype}` after the "
+                f"first forward, but the requested activation dtype is `{dtype}` and the "
+                f"projections are `[{self.lora_A.dtype}, {self.lora_B.dtype}]`. Cast the "
+                "model and its adapter before the first forward instead of switching dtype "
+                "later (contracts/kernel/forward-dtype.md, K1/K2)."
+            )
+
+        self.lora_A = self.lora_A.to(dtype=dtype)
+        self.lora_B = self.lora_B.to(dtype=dtype)
+        self._forward_dtype = dtype
 
     def _resolve_source(self) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Resolve the adapter source path and its explicit remote pin."""
@@ -285,16 +536,29 @@ class Lora(Adapter):
             self.path = os.path.abspath(self.path)
         return self.path, remote_revision, remote_sha256
 
+    def _adapter_cache_key(self, path, remote_revision, remote_sha256):
+        """Build the cache key, adding a local artifact generation when unpinned.
+
+        Pinned remote sources are immutable, and a non-local path has no files to
+        stat, so those keep the historical three-part key.
+        """
+
+        if remote_revision is None and remote_sha256 is None:
+            generation = _local_adapter_generation(path)
+            if generation is not None:
+                return (path, None, None, generation)
+        return (path, remote_revision, remote_sha256)
+
     def _load_adapter(self) -> Tuple[LoraConfig, Dict[str, torch.Tensor]]:
         """Load and cache the adapter config and weights for this source."""
 
         path, remote_revision, remote_sha256 = self._resolve_source()
-        cache_key = (path, remote_revision, remote_sha256)
+        cache_key = self._adapter_cache_key(path, remote_revision, remote_sha256)
         lora_cache = AdapterCache.get(cache_key)
         if lora_cache is None:
             # get lora config
-            lora_cfg = LoraConfig.from_pretrained(
-                path=path,
+            lora_cfg = LoraConfig.load(
+                src=path,
                 filename=HF_ADAPTER_CONFIG_FILE_NAME,
                 allow_remote=remote_revision is not None,
                 revision=remote_revision,
@@ -313,7 +577,7 @@ class Lora(Adapter):
             )
 
             # save to adapter cache
-            AdapterCache.add(cache_key, lora_cfg, safetensors.torch.load_file(lora_path))
+            AdapterCache.add(cache_key, lora_cfg, safetensors_load_file(lora_path))
 
             lora_cache = AdapterCache.get(cache_key)
             assert lora_cache is not None
@@ -358,11 +622,27 @@ class Lora(Adapter):
         lora_cfg = self.adapter_config()
         if lora_cfg is None:
             return True
-        return module_matches_targets(
+        if module_matches_targets_with_aliases(
             module_name,
             lora_cfg.target_modules,
             lora_cfg.exclude_modules,
-        )
+        ):
+            return True
+        # Legacy EoRA exports wrote the target list and tensor keys in lowercase
+        # (`wqkv` for `Wqkv`). `has_weights` already accepts that spelling, but
+        # this target check is evaluated first and rejected the module. Accept
+        # the lowercase spelling only when the adapter's tensor pair confirms
+        # it, so canonical PEFT files keep case-sensitive targeting (#5418).
+        lowered = module_name.lower()
+        if lowered == module_name:
+            return False
+        if not module_matches_targets_with_aliases(
+            lowered,
+            lora_cfg.target_modules,
+            lora_cfg.exclude_modules,
+        ):
+            return False
+        return self.has_weights(module_name)
 
     def has_weights(self, module_name: str) -> bool:
         """Whether the adapter source has both A and B tensors for a module."""
@@ -372,19 +652,39 @@ class Lora(Adapter):
         if self.adapter_config() is None:
             return True
         _, lora_weights = self._load_adapter()
-        for key in (module_name, module_name.lower()):
+        keys = []
+        for name in module_name_candidates(module_name):
+            for key in (name, name.lower()):
+                if key not in keys:
+                    keys.append(key)
+        for key in keys:
             found_a = any(
-                name.endswith(f"{key}.lora_A.weight") for name in lora_weights
+                _module_key_matches(name, f"{key}.lora_A.weight")
+                for name in lora_weights
             )
             found_b = any(
-                name.endswith(f"{key}.lora_B.weight") for name in lora_weights
+                _module_key_matches(name, f"{key}.lora_B.weight")
+                for name in lora_weights
             )
             if found_a and found_b:
                 return True
         return False
 
-    def post_init(self, weight_key: str, device:torch.device, lora_A: torch.Tensor=None, lora_B: torch.Tensor=None):
-        """Loads, caches, and materializes LoRA tensors for the target module."""
+    def post_init(
+        self,
+        weight_key: str,
+        device: torch.device,
+        lora_A: torch.Tensor = None,
+        lora_B: torch.Tensor = None,
+        *,
+        dtype: Optional[torch.dtype] = None,
+    ):
+        """Loads, caches, and materializes LoRA tensors for the target module.
+
+        ``dtype`` is the module's activation dtype when the bind site knows it.
+        The projections are aligned to it here, once, and locked - the forward
+        path never casts them again.
+        """
 
         # self.register_buffer("lora_A", lora_A)
         # self.register_buffer("lora_B", lora_B)
@@ -392,11 +692,15 @@ class Lora(Adapter):
         # we need since lora A/B weights may be merged into model tensors and not separate
         if lora_A is not None and lora_B is not None:
             # print(f"Adapter has preloaded lora_A and lora_B")
+            if dtype is not None:
+                lora_A = lora_A.to(dtype=dtype)
+                lora_B = lora_B.to(dtype=dtype)
+                self._forward_dtype = dtype
             self.lora_A, self.lora_B = lora_A, lora_B
             return
 
         lora_cfg, lora_weights = self._load_adapter()
-        cache_key = (
+        cache_key = self._adapter_cache_key(
             self.path,
             getattr(self, "_gptqmodel_remote_revision", None),
             getattr(self, "_gptqmodel_remote_sha256", None),
@@ -412,26 +716,31 @@ class Lora(Adapter):
             found_a = found_b = None
             found_keys = []
             for k, v in lora_weights.items():
-                if k.endswith(suffix_a):
+                if _module_key_matches(k, suffix_a):
                     found_a = v.T
                     found_keys.append(k)
-                elif k.endswith(suffix_b):
+                elif _module_key_matches(k, suffix_b):
                     found_b = torch.clone(v.T, memory_format=torch.contiguous_format)
                     found_keys.append(k)
             return found_a, found_b, found_keys
 
         # HF/PEFT safetensors keys are case-sensitive: MPT's `Wqkv` and
-        # Baichuan's `W_pack` must match the module name exactly.
-        lora_A, lora_B, pop_keys = _extract_lora(weight_key)
-        if lora_A is None or lora_B is None:
-            # Legacy GPT-QModel exports lowercased module names. Retry with the
-            # historical spelling, but keep the canonical case for new exports.
-            legacy_key = weight_key.lower()
-            if legacy_key != weight_key:
-                legacy_a, legacy_b, legacy_keys = _extract_lora(legacy_key)
-                if legacy_a is not None and legacy_b is not None:
-                    lora_A, lora_B, pop_keys = legacy_a, legacy_b, legacy_keys
-                    weight_key = legacy_key
+        # Baichuan's `W_pack` must match the module name exactly. A native
+        # decoder registers the canonical `q`/`v` slot while the PEFT export
+        # stores `q_proj`/`v_proj`, so try every spelling of this module before
+        # giving up (#7845).
+        lookup_keys = []
+        for name in module_name_candidates(weight_key):
+            for key in (name, name.lower()):
+                if key not in lookup_keys:
+                    lookup_keys.append(key)
+        lora_A = lora_B = pop_keys = None
+        for lookup_key in lookup_keys:
+            candidate_a, candidate_b, candidate_keys = _extract_lora(lookup_key)
+            if candidate_a is not None and candidate_b is not None:
+                lora_A, lora_B, pop_keys = candidate_a, candidate_b, candidate_keys
+                weight_key = lookup_key
+                break
 
         if pop_keys:
             # Record consumption instead of deleting the cached tensors. One
@@ -460,10 +769,22 @@ class Lora(Adapter):
         if lora_A.dtype not in [torch.float16, torch.bfloat16] or lora_B.dtype not in [torch.float16, torch.bfloat16]:
             log.warn.once(f"Adapter: `lora_A` and `lora_B` tensors should be of dtype = [torch.float16, torch.bfloat16]: actual = `[{lora_A.dtype}, {lora_B.dtype}]`.")
 
-        # TODO: if a/b are float32, we will convert to model dtype in first forward pass
-        # safe to downcast from float64
-        self.lora_A = lora_A.to(device=device, dtype=torch.float32 if lora_A.dtype == torch.float64 else lora_A.dtype)
-        self.lora_B = lora_B.to(device=device, dtype=torch.float32 if lora_B.dtype == torch.float64 else lora_B.dtype)
+        # Align once, here, when the bind site knows the activation dtype; a
+        # float64 export is still narrowed to float32 (never wider than the
+        # model). Without a dtype the first eager forward aligns and locks.
+        # A float64 export is narrowed to float32 storage, but that narrowing is
+        # a storage rule, not the activation dtype: without a hint the first
+        # eager forward still decides the lock (a float64 adapter loaded for a
+        # BF16 model must not lock itself to FP32).
+        if dtype is not None:
+            lora_A = lora_A.to(dtype=dtype)
+            lora_B = lora_B.to(dtype=dtype)
+        elif lora_A.dtype == torch.float64 or lora_B.dtype == torch.float64:
+            lora_A = lora_A.to(dtype=torch.float32)
+            lora_B = lora_B.to(dtype=torch.float32)
+        self._forward_dtype = dtype
+        self.lora_A = lora_A.to(device=device)
+        self.lora_B = lora_B.to(device=device)
         if self.rank <= 0:
             raise ValueError(f"Adapter: LoRA rank must be positive, actual = `{self.rank}`.")
         if alpha <= 0:
@@ -475,11 +796,54 @@ class Lora(Adapter):
         )
         # `lora_B` is already a private contiguous clone from the immutable
         # adapter cache. Fold the scale once here so every forward uses the
-        # PEFT effective scale without adding another multiply.
-        self.lora_B.mul_(self.lora_scale)
+        # PEFT effective scale without adding another multiply, unless the fold
+        # would not survive `lora_B`'s storage dtype (#5426).
+        self._lora_scale_folded = self._fold_scale_into_b(dtype)
 
         #print(f"Adapter: lora_A {lora_A.shape}: `{lora_B}`")
         #print(f"Adapter: lora_B {lora_B.shape}: `{lora_B}`")
+
+    def _fold_scale_into_b(self, compute_dtype: Optional[torch.dtype] = None) -> bool:
+        """Fold ``lora_scale`` into ``lora_B`` only when that is lossless enough.
+
+        The fold saves one multiply per forward, but it runs in the adapter's
+        storage dtype. PEFT multiplies the low-rank product by ``alpha / rank``
+        after both projections, so a large ``B`` (or a large scale) can overflow
+        FP16 to ``inf`` even though the scaled product with a small activation
+        is finite (#5426). Folding can also flush a nonzero element to zero.
+
+        The fold must survive the dtype the module actually runs in. When the
+        bind site knows it, ``compute_dtype`` is that dtype; while the
+        projections are already stored in it (the normal path now), the check is
+        exact. Without a known dtype the conservative
+        :data:`LORA_FOLD_COMPUTE_DTYPE` bound is kept, because a value finite
+        there is finite in the wider FP32/BF16 activation dtypes a model may
+        pick on its first forward (#5426, #5501).
+
+        Returns ``True`` when the scale was folded into ``lora_B``, ``False``
+        when ``apply()`` must multiply the product instead.
+        """
+
+        scale = float(self.lora_scale)
+        if self.lora_B is None or scale == 1.0:
+            return True
+        with torch.no_grad():
+            folded = self.lora_B * scale
+            if not bool(torch.isfinite(folded).all()):
+                return False
+            if bool(((folded == 0) & (self.lora_B != 0)).any()):
+                return False
+            validation_dtype = compute_dtype or LORA_FOLD_COMPUTE_DTYPE
+            if self.lora_B.dtype != validation_dtype:
+                # The first forward runs in ``validation_dtype``, so the folded
+                # value must survive that cast.
+                narrowed = folded.to(validation_dtype)
+                if not bool(torch.isfinite(narrowed).all()):
+                    return False
+                if bool(((narrowed == 0) & (self.lora_B != 0)).any()):
+                    return False
+            self.lora_B.mul_(scale)
+        return True
 
     def dynamic_rank_override(self, lora_cfg: LoraConfig, weight_key: str) -> bool:
         """Overrides the adapter rank when the config defines a matching rank pattern."""
@@ -489,18 +853,14 @@ class Lora(Adapter):
             for k, v in lora_cfg.rank_pattern.items():
                 assert isinstance(k, str) and isinstance(v, int)
                 assert v > 0 # check for invalid rank range
-                # Match the pattern exactly as written: full name, then suffix,
-                # then regex. Lowercasing here silently missed canonical
-                # mixed-case module names and inverted regex escapes.
-                matched = _rank_pattern_matches(k, weight_key)
-                if not matched and (k != k.lower() or weight_key != weight_key.lower()):
-                    # Legacy GPT-QModel exports lowercased module names. Retry
-                    # case-insensitively without rewriting the pattern.
-                    matched = _rank_pattern_matches(k, weight_key, ignore_case=True)
-                if matched:
-                    self.rank = v
-                    log.info(f"Adapter: Base Lora `rank` = `{self.rank}` has been overridden by `{k}` due to dynamic `LoraConfig.rank_pattern` control.")
-                    return True
+            # Exact case-sensitive matches first, then the legacy fallback; see
+            # `_pattern_override_candidates` (#5422).
+            for pattern, override in _pattern_override_candidates(
+                lora_cfg.rank_pattern, weight_key
+            ):
+                self.rank = override
+                log.info(f"Adapter: Base Lora `rank` = `{self.rank}` has been overridden by `{pattern}` due to dynamic `LoraConfig.rank_pattern` control.")
+                return True
 
         return False
 
@@ -523,16 +883,17 @@ class Lora(Adapter):
                         f"Adapter: `alpha_pattern[{pattern!r}]` must be a positive real, "
                         f"actual = `{override}`."
                     )
-                matched = _rank_pattern_matches(pattern, weight_key)
-                if not matched and (pattern != pattern.lower() or weight_key != weight_key.lower()):
-                    matched = _rank_pattern_matches(pattern, weight_key, ignore_case=True)
-                if matched:
-                    alpha = float(override)
-                    log.info(
-                        f"Adapter: Base Lora `alpha` = `{base_alpha}` has been overridden by "
-                        f"`{pattern}` due to dynamic `LoraConfig.alpha_pattern` control."
-                    )
-                    break
+            # Exact case-sensitive matches first, then the legacy fallback; see
+            # `_pattern_override_candidates` (#5422).
+            for pattern, override in _pattern_override_candidates(
+                lora_cfg.alpha_pattern, weight_key
+            ):
+                alpha = float(override)
+                log.info(
+                    f"Adapter: Base Lora `alpha` = `{base_alpha}` has been overridden by "
+                    f"`{pattern}` due to dynamic `LoraConfig.alpha_pattern` control."
+                )
+                break
 
         return alpha
 

@@ -4,8 +4,11 @@
 """Deterministic GSM8K evaluation for native-format Tenstorrent checkpoints.
 
 Five-shot prompting, greedy decoding, and strict answer extraction from the
-``#### N`` marker, so a score is reproducible rather than sampled. The metric is
-exact match on the final numeric answer -- the standard GSM8K metric.
+``#### N`` marker, so a score is reproducible rather than sampled. The primary
+metric is exact match on the marked final numeric answer -- the standard GSM8K
+``strict-match`` metric. For continuity with earlier runs the flexible metric
+(last number in the text, marker or not) is also reported separately; it never
+contributes to ``accuracy``.
 
 Usage::
 
@@ -27,13 +30,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
 
+import pcre
 
-NUM = re.compile(r"-?\$?\d[\d,]*\.?\d*")
-MARKER = re.compile(r"####\s*(-?\$?\d[\d,]*\.?\d*)")
+
+NUM = pcre.compile(r"-?\$?\d[\d,]*\.?\d*")
+MARKER = pcre.compile(r"####\s*(-?\$?\d[\d,]*\.?\d*)")
 
 
 def load_rows(path: str | None = None) -> list:
@@ -112,11 +116,15 @@ def read_checkpoint_source_model(checkpoint_dir: str) -> str | None:
 
 
 def extract(text: str) -> str | None:
-    """Pull the predicted numeric answer out of generated text.
+    """Pull a predicted numeric answer out of generated text (flexible).
 
     The answer is the *last* ``#### N`` marker, not the first. Models slip and emit
     a marker mid-reasoning -- observed: ``#### 16 x 3 = $<<16*3=48>>48 ... #### 26``
     -- and scoring the first one measures the slip instead of the answer.
+
+    When no marker is present this falls back to the last number in the text.
+    That fallback is the historical ``flexible-extract`` metric; use
+    :func:`strict_extract` for the documented ``strict-match`` metric.
     """
 
     markers = MARKER.findall(text)
@@ -126,6 +134,20 @@ def extract(text: str) -> str | None:
     if not found:
         return None
     return found[-1].replace(",", "").replace("$", "").rstrip(".")
+
+
+def strict_extract(text: str) -> str | None:
+    """Return the last ``#### N`` marker, or ``None`` when there is no marker.
+
+    This is the documented GSM8K ``strict-match`` contract: an unmarked guess is
+    not an answer, even when its final number happens to match the reference
+    (#7880).
+    """
+
+    markers = MARKER.findall(text)
+    if not markers:
+        return None
+    return markers[-1].replace(",", "").replace("$", "").rstrip(".")
 
 
 def run_eval(
@@ -140,18 +162,30 @@ def run_eval(
     verbose: bool = True,
     chat_template: bool = False,
 ) -> dict:
-    """Score ``model_id`` on GSM8K and return ``{"accuracy", "n", "correct", ...}``."""
+    """Score ``model_id`` on GSM8K and return ``{"accuracy", "n", "correct", ...}``.
+
+    ``accuracy``/``correct`` are the strict ``#### N`` marker metric described in
+    the module docstring. ``flexible_accuracy``/``flexible_correct`` report the
+    historical last-number fallback alongside it for comparison (#7880).
+
+    A prompt longer than ``max_prompt_tokens`` is truncated from the *front*:
+    the demonstrations go, the question under test and its ``Answer:`` prefix
+    stay. The count of truncated prompts is returned and warned about, so a run
+    cannot silently score a prompt whose question was cut away (#5403).
+    """
 
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     os.environ.setdefault("USE_TORCH_XLA", "0")
 
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(model_id)
+    from gptqmodel import GPTQModel
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
+
+    tok = load_tokenizer(model_id)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float32)
+    model = GPTQModel.load(model_id, device="cpu", dtype=torch.float32).model
 
     restored = 0
     checkpoint_source = None
@@ -188,6 +222,8 @@ def run_eval(
     shots = load_rows(shots_path)[:5] if shots_path else None
     n = min(limit, len(rows))
     correct = 0
+    flexible_correct = 0
+    truncated = 0
     started = time.time()
     with torch.no_grad():
         for i in range(n):
@@ -195,20 +231,31 @@ def run_eval(
             prompt, _applied = apply_chat_template_to_prompt(
                 tok, prompt, enabled=chat_template
             )
-            ids = tok(
-                prompt,
-                return_tensors="pt",
-                truncation=True,
-                max_length=max_prompt_tokens,
-            ).input_ids
+            # transformers truncates on the right by default, which removes the
+            # question under test from a few-shot prompt and grades the model on
+            # demonstrations alone (#5403). Keep the tail instead, and keep a
+            # leading BOS when the tokenizer has one.
+            ids = tok(prompt, return_tensors="pt", truncation=False).input_ids
+            if ids.shape[1] > max_prompt_tokens:
+                keep = max(1, int(max_prompt_tokens))
+                head = 0
+                bos = getattr(tok, "bos_token_id", None)
+                if keep > 1 and bos is not None and int(ids[0, 0]) == int(bos):
+                    head = 1
+                ids = torch.cat([ids[:, :head], ids[:, -(keep - head):]], dim=1)
+                truncated += 1
             out = model.generate(
                 ids, max_new_tokens=max_new_tokens, do_sample=False,
                 pad_token_id=tok.pad_token_id,
             )
             text = tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)
-            predicted = extract(text)
-            if predicted is not None and predicted == gold(rows[i]["answer"]):
+            reference = gold(rows[i]["answer"])
+            predicted = strict_extract(text)
+            if predicted is not None and predicted == reference:
                 correct += 1
+            flexible = extract(text)
+            if flexible is not None and flexible == reference:
+                flexible_correct += 1
             if verbose and (i + 1) % 25 == 0:
                 print(
                     f"[E] {i+1}/{n} acc={correct/(i+1):.3f} "
@@ -217,6 +264,13 @@ def run_eval(
                 )
 
     accuracy = correct / n if n else 0.0
+    flexible_accuracy = flexible_correct / n if n else 0.0
+    if truncated:
+        print(
+            f"[E] WARNING: truncated {truncated}/{n} prompt(s) from the front to fit "
+            f"--max-prompt-tokens={max_prompt_tokens}; the question under test is kept.",
+            flush=True,
+        )
     result = {
         "model": model_id,
         "native": native,
@@ -224,6 +278,11 @@ def run_eval(
         "n": n,
         "correct": correct,
         "accuracy": accuracy,
+        "metric": "strict-match",
+        "flexible_correct": flexible_correct,
+        "flexible_accuracy": flexible_accuracy,
+        "truncated_prompts": truncated,
+        "max_prompt_tokens": max_prompt_tokens,
         "seconds": round(time.time() - started, 1),
         "chat_template": chat_template,
         "tokenizer_has_template": templated,

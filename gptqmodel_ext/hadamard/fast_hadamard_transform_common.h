@@ -6,6 +6,8 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include <cstring>
+#include <type_traits>
 
 // HIP resolves `std::min` to a `__device__` overload, which cannot be used in a
 // constant expression at namespace scope (and makes the kernel traits look like
@@ -141,7 +143,9 @@ inline __device__ void load_input(input_t *x, float x_vals[kNChunks][kNElts], in
     #pragma unroll
     for (int c = 0; c < kNChunks; ++c) {
         if ((c * blockDim.x + threadIdx.x) * kNElts < dim) {
-            reinterpret_cast<vec_t*>(x_vals_load)[c] = reinterpret_cast<const vec_t*>(x)[c * blockDim.x + threadIdx.x];
+            vec_t loaded = reinterpret_cast<const vec_t*>(x)[c * blockDim.x + threadIdx.x];
+            // Copy through vec_t storage instead of aliasing the input_t array.
+            memcpy(x_vals_load[c], &loaded, sizeof(vec_t));
         }
     }
     #pragma unroll
@@ -152,24 +156,85 @@ inline __device__ void load_input(input_t *x, float x_vals[kNChunks][kNElts], in
 }
 
 
-template <int kNChunks, int kNElts, typename output_t>
-inline __device__ void store_output(output_t *out, float out_vals[kNChunks][kNElts], int dim, float scale=1.f) {
+// Evaluate one Walsh coefficient in butterfly order. The logarithmic
+// workspace belongs only to the rare non-finite FP32 coefficient.
+template <typename input_t>
+__device__ __noinline__ double wide_walsh_coefficient(const input_t *x, int dim, int log_width, int output_col) {
+    double partial[16];  // The native entry point supports at most 32768 channels.
+    const int width = 1 << log_width;
+    for (int col = 0; col < width; ++col) {
+        double value = col < dim ? static_cast<double>(static_cast<float>(x[col])) : 0.0;
+        if (__popc(static_cast<unsigned>(col & output_col)) & 1) { value = -value; }
+        int level = 0;
+        for (int prefix = col; (prefix & 1) != 0; prefix >>= 1, ++level) {
+            value = partial[level] + value;
+        }
+        partial[level] = value;
+    }
+    return partial[log_width];
+}
+
+template <int kNChunks, int kNElts, int kWidth, typename output_t>
+inline __device__ void store_output(
+    output_t *out, const output_t *x, float out_vals[kNChunks][kNElts], int dim, float scale
+) {
     using vec_t = typename BytesToType<sizeof(output_t) * kNElts>::Type;
     output_t out_vals_store[kNChunks][kNElts];
-    #pragma unroll
-    for (int c = 0; c < kNChunks; ++c) {
+    // Standard Walsh kernels have a power-of-two width. FP16 sums
+    // fit FP32 even at the largest supported dimension.
+    bool needs_wide = false;
+    if constexpr ((kWidth & (kWidth - 1)) == 0 && !std::is_same_v<output_t, c10::Half>) {
         #pragma unroll
-        for (int i = 0; i < kNElts; ++i) { out_vals_store[c][i] = out_vals[c][i] * scale; }
+        for (int c = 0; c < kNChunks; ++c) {
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) { needs_wide |= !isfinite(out_vals[c][i]); }
+        }
+    }
+    if (needs_wide) {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) {
+                const float coefficient = out_vals[c][i];
+                const int col = (c * blockDim.x + threadIdx.x) * kNElts + i;
+                float value = coefficient * scale;
+                if (!isfinite(coefficient) && col < dim) {
+                    value = static_cast<float>(wide_walsh_coefficient(x, dim, cilog2(kWidth), col) * scale);
+                }
+                out_vals_store[c][i] = value;
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) { out_vals_store[c][i] = out_vals[c][i] * scale; }
+        }
     }
     #pragma unroll
     for (int c = 0; c < kNChunks; ++c) {
         if ((c * blockDim.x + threadIdx.x) * kNElts < dim) {
-            reinterpret_cast<vec_t*>(out)[c * blockDim.x + threadIdx.x] = reinterpret_cast<const vec_t*>(out_vals_store)[c];
+            vec_t stored;
+            // Copy through vec_t storage instead of aliasing the output_t array.
+            memcpy(&stored, out_vals_store[c], sizeof(vec_t));
+            reinterpret_cast<vec_t*>(out)[c * blockDim.x + threadIdx.x] = stored;
         }
     }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Permute the thread slot within a kNWarps-wide transpose so that both the
+// 16-byte path (groups of eight lanes) and the 8-byte half/bfloat16 path
+// (groups of sixteen lanes) hit distinct bank groups on the row and transposed
+// column accesses.  The map is an invertible linear transform on bits 0..3
+// with bits 4..7 preserved, so it is a bijection on [0, kNThreads).
+__device__ __forceinline__ int hadamard_exchange_smem_index(int index) {
+    int swizzled = index ^ ((index >> 5) & 3);
+    swizzled ^= ((index ^ (index >> 7)) & 1) << 2;
+    swizzled ^= ((index ^ (index >> 1)) & 1) << 3;
+    return swizzled;
+}
 
 // Pre=true means the exchange before the hadamard_mult_warp, Pre=false means after.
 template <int kNChunks, int kChunksPerExchange, int kNElts, int kWarpSize, int kNWarps, bool Pre, typename vec_t>
@@ -180,24 +245,33 @@ inline __device__ void exchange_smem_pre(float x_vals[kNChunks][kNElts], vec_t *
     const int lane_id = threadIdx.x % kWarpSize;
     const int row_t = threadIdx.x % kNWarps;
     const int col_t = threadIdx.x / kNWarps;
-    // We use the XOR swizzle trick (new_col = col ^ row) to avoid / reduce smem bank conflicts.
+    const int write_index = hadamard_exchange_smem_index(warp_id * kWarpSize + lane_id);
+    const int read_index = hadamard_exchange_smem_index(row_t * kWarpSize + col_t);
+    // Write and read the transposed slot through the same swizzle so the
+    // transpose is exact and both phases are bank-conflict free. Copy through
+    // vec_t storage instead of aliasing the float array, which would violate
+    // strict aliasing.
     #pragma unroll
     for (int c0 = 0; c0 < kNChunks / kChunksPerExchange; ++c0) {
         __syncthreads();
         #pragma unroll
         for (int c1 = 0; c1 < kChunksPerExchange; ++c1) {
+            vec_t packed[kNExchangePerVec];
+            memcpy(packed, x_vals[c0 * kChunksPerExchange + c1], sizeof(packed));
             #pragma unroll
             for (int r = 0; r < kNExchangePerVec; ++r) {
-                smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? warp_id * kWarpSize + lane_id ^ warp_id : row_t * kWarpSize + col_t ^ row_t)] = reinterpret_cast<vec_t*>(x_vals[c0 * kChunksPerExchange + c1])[r];
+                smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? write_index : read_index)] = packed[r];
             }
         }
         __syncthreads();
         #pragma unroll
         for (int c1 = 0; c1 < kChunksPerExchange; ++c1) {
+            vec_t packed[kNExchangePerVec];
             #pragma unroll
             for (int r = 0; r < kNExchangePerVec; ++r) {
-                reinterpret_cast<vec_t*>(x_vals[c0 * kChunksPerExchange + c1])[r] = smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? row_t * kWarpSize + col_t ^ row_t : warp_id * kWarpSize + lane_id ^ warp_id)];
+                packed[r] = smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? read_index : write_index)];
             }
+            memcpy(x_vals[c0 * kChunksPerExchange + c1], packed, sizeof(packed));
         }
     }
 }

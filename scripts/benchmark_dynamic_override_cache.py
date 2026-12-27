@@ -13,14 +13,14 @@ from unittest.mock import patch
 
 import pcre
 
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 
 
 config = importlib.import_module("gptqmodel.quantization.config")
 
 
 def run_case(label, capacity, dynamic, names, calls_per_module):
-    cfg = QuantizeConfig(dynamic=dynamic)
+    cfg = GPTQConfig(dynamic=dynamic)
     cache = config._dynamic_override_cache_for(cfg.dynamic)
     cache.ensure_capacity(capacity)
     config._DYNAMIC_PATTERN_CACHE.clear()

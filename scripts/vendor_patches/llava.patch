@@ -1,0 +1,123 @@
+--- a/llava/configuration_llava.py
++++ b/llava/configuration_llava.py
+@@ -18,14 +18,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="llava-hf/llava-1.5-7b-hf")
+ @strict
+-class LlavaConfig(ConfigBase):
++class LlavaConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -53,7 +53,7 @@
+ 
+     sub_configs_defaults = {
+         "vision_config": SubConfigSpec(
+-            config_class=AutoConfig,
++            config_class=NativeConfig,
+             model_type="clip_vision_model",
+             init_kwargs={
+                 "intermediate_size": 4096,
+@@ -66,7 +66,7 @@
+                 "projection_dim": 768,
+             },
+         ),
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
+     }
+ 
+     vision_config: dict | ConfigBase | None = None
+--- a/llava/image_processing_llava.py
++++ b/llava/image_processing_llava.py
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ @auto_docstring
+--- a/llava/image_processing_pil_llava.py
++++ b/llava/image_processing_pil_llava.py
+@@ -19,9 +19,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ @auto_docstring
+--- a/llava/processing_llava.py
++++ b/llava/processing_llava.py
+@@ -18,9 +18,13 @@
+ """
+ 
+ from ...runtime import get_image_size, to_numpy_array
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
++
++from gptqmodel_torch.llava_config import llava_image_token_count
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -61,9 +65,9 @@
+     def replace_image_token(self, image_inputs: dict, image_idx: int, **kwargs) -> str:
+         pixel_values = image_inputs["pixel_values"][image_idx]
+         height, width = get_image_size(to_numpy_array(pixel_values))
+-        num_image_tokens = (height // self.patch_size) * (width // self.patch_size) + self.num_additional_image_tokens
+-        if self.vision_feature_select_strategy == "default":
+-            num_image_tokens -= 1
++        num_image_tokens = llava_image_token_count(
++            height, width, self.patch_size, self.num_additional_image_tokens, self.vision_feature_select_strategy
++        )
+         return self.image_token * num_image_tokens
+ 
+     def _get_num_multimodal_tokens(self, image_sizes=None, **kwargs):
+@@ -87,11 +91,9 @@
+             crop_size = images_kwargs["crop_size"]
+             resized_height, resized_width = crop_size["height"], crop_size["width"]
+ 
+-            num_image_tokens = (resized_height // self.patch_size) * (resized_width // self.patch_size)
+-            num_image_tokens += self.num_additional_image_tokens
+-            if self.vision_feature_select_strategy == "default":
+-                num_image_tokens -= 1
+-
++            num_image_tokens = llava_image_token_count(
++                resized_height, resized_width, self.patch_size, self.num_additional_image_tokens, self.vision_feature_select_strategy
++            )
+             num_image_tokens = [num_image_tokens] * len(image_sizes)
+             num_image_patches = [1] * len(image_sizes)
+             vision_data.update({"num_image_tokens": num_image_tokens, "num_image_patches": num_image_patches})

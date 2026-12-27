@@ -19,7 +19,10 @@ Packed layout (verified against ``bitsandbytes.functional.quantize_4bit`` and
 odd element in the low nibble. ``absmax`` is indexed by
 ``(n * K + k) // block_size``. When ``compress_statistics`` is set the stored
 ``absmax`` is itself blockwise quantized; it is expanded to FP32 once (a scale
-tensor, never a dequantized weight).
+tensor, never a dequantized weight). The Triton path gathers the nested
+code and block scale, multiplies them, and adds the offset in one launch.
+The Torch path performs the same steps with temporary indices and gathered
+scales.
 
 Measured on an AMD Radeon AI PRO R9700 (gfx1201, wave32, HIP 7.16.26385,
 torch 2.16.0.dev20261025+rocm10.1, bitsandbytes 0.50.2, FP16, median of 50
@@ -42,6 +45,8 @@ from typing import NamedTuple, Optional
 import torch
 import triton
 import triton.language as tl
+
+from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import tuning_family
 from ...utils.rocm import IS_ROCM
@@ -94,33 +99,49 @@ def tuned_families() -> tuple[str, ...]:
     return tuple(sorted(_BNB_GEMM_LAUNCH))
 
 
-def available_for(device=None, dtype: Optional[torch.dtype] = None) -> bool:
+def available_for(
+    device=None,
+    dtype: Optional[torch.dtype] = None,
+    *,
+    kernel=None,
+) -> bool:
     """Return whether the Triton path is enabled for this device and dtype.
 
     Enabled on ROCm for a family with a measured tile. Elsewhere it is off
     unless ``KernelConfig.bitsandbytes_triton`` is set, because the vendor
     kernels are the measured winner on CUDA.
-    """
 
-    from ...utils.kernel import get_kernel_config
+    ``kernel`` is the module's snapshotted policy. ``None`` keeps the
+    process-wide fallback for callers that do not own a module.
+    """
 
     if dtype is not None and dtype not in (torch.float16, torch.bfloat16):
         return False
-    forced = get_kernel_config().bitsandbytes_triton
+    if kernel is None:
+        from ...utils.kernel import get_kernel_config
+
+        kernel = get_kernel_config()
+    forced = kernel.bitsandbytes_triton
     if not forced and not IS_ROCM:
         return False
     return _family(device) in _BNB_GEMM_LAUNCH
 
 
-def should_use(device=None, dtype: Optional[torch.dtype] = None, rows: int = 0) -> bool:
+def should_use(
+    device=None,
+    dtype: Optional[torch.dtype] = None,
+    rows: int = 0,
+    *,
+    kernel=None,
+) -> bool:
     """Return whether a forward with ``rows`` rows should use the fused kernel."""
 
     if rows < gemm_launch(device).min_m:
         return False
-    return available_for(device, dtype)
+    return available_for(device, dtype, kernel=kernel)
 
 
-@triton.jit
+@triton_jit
 def _bnb_4bit_gemm_kernel(
     x_ptr, q_ptr, am_ptr, code_ptr, bias_ptr, out_ptr, m,
     K: tl.constexpr, N: tl.constexpr, BS: tl.constexpr,
@@ -130,6 +151,10 @@ def _bnb_4bit_gemm_kernel(
     pid_n = tl.program_id(1)
     rows = pid_m * BM + tl.arange(0, BM)
     cols = pid_n * BN + tl.arange(0, BN)
+    # Rows index the whole activation and output. A long prefill can make
+    # ``rows * K`` or ``rows * N`` exceed 2^31 elements, so the row offset is
+    # computed in 64-bit; a 32-bit product wraps the address.
+    rows64 = rows.to(tl.int64)
     mmask = rows < m
     nmask = cols < N
     kk = tl.arange(0, BK)
@@ -169,7 +194,7 @@ def _bnb_4bit_gemm_kernel(
         cw = tl.load(code_ptr + codes, mask=valid, other=0.0).to(tl.float32)
         w = (cw * am).to(acc_dtype)
         xv = tl.load(
-            x_ptr + rows[:, None] * K + ks[None, :],
+            x_ptr + rows64[:, None] * K + ks[None, :],
             mask=mmask[:, None] & kvalid[None, :], other=0.0,
         )
         acc = tl.dot(xv, tl.trans(w), acc)
@@ -177,13 +202,13 @@ def _bnb_4bit_gemm_kernel(
     if HAS_BIAS:
         acc += tl.load(bias_ptr + cols, mask=nmask, other=0.0)[None, :].to(tl.float32)
     tl.store(
-        out_ptr + rows[:, None] * N + cols[None, :],
+        out_ptr + rows64[:, None] * N + cols[None, :],
         acc.to(out_ptr.dtype.element_ty),
         mmask[:, None] & nmask[None, :],
     )
 
 
-@triton.jit
+@triton_jit
 def _bnb_4bit_dequant_kernel(
     q_ptr, am_ptr, code_ptr, out_ptr,
     K: tl.constexpr, N: tl.constexpr, BS: tl.constexpr,
@@ -221,6 +246,20 @@ def _bnb_4bit_dequant_kernel(
     tl.store(out_ptr + cols[:, None] * K + ks[None, :], (cw * am).to(out_ptr.dtype.element_ty), valid)
 
 
+@triton_jit
+def _bnb_expand_absmax_kernel(
+    absmax_ptr, codes_ptr, nested_ptr, offset_ptr, out_ptr, size,
+    NESTED_BLOCK_SIZE: tl.constexpr, BLOCK: tl.constexpr,
+):
+    indices = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = indices < size
+    code = tl.load(absmax_ptr + indices, mask, other=0).to(tl.int32)
+    value = tl.load(codes_ptr + code, mask, other=0.0)
+    nested = tl.load(nested_ptr + indices // NESTED_BLOCK_SIZE, mask, other=0.0)
+    offset = tl.load(offset_ptr)
+    tl.store(out_ptr + indices, value * nested + offset, mask)
+
+
 def _absmax_fp32(quant_state) -> torch.Tensor:
     """Return a flat FP32 absmax vector for ``quant_state``.
 
@@ -240,8 +279,27 @@ def _absmax_fp32(quant_state) -> torch.Tensor:
     code = state2.code.to(torch.float32)
     nested = state2.absmax.to(torch.float32).reshape(-1)
     blocksize = int(state2.blocksize)
+    offset = quant_state.offset
+    if (
+        absmax.is_cuda and absmax.is_contiguous() and absmax.numel() > 0
+        and code.is_contiguous() and code.ndim == 1 and code.numel() >= 256
+        and nested.is_contiguous() and blocksize > 0
+        and nested.numel() >= triton.cdiv(absmax.numel(), blocksize)
+        and isinstance(offset, torch.Tensor) and offset.ndim == 0 and offset.dtype == torch.float32
+        and offset.device == code.device == nested.device == absmax.device
+    ):
+        size = absmax.numel()
+        out = torch.empty(size, dtype=torch.float32, device=absmax.device)
+        block = 256
+        with torch.cuda.device(absmax.device):
+            _bnb_expand_absmax_kernel[(triton.cdiv(size, block),)](
+                absmax, code, nested, offset, out, size, blocksize, block,
+                enable_fp_fusion=False,
+            )
+        return out
+
     idx = torch.arange(absmax.numel(), device=absmax.device)
-    return code[absmax.reshape(-1).long()] * nested[idx // blocksize] + quant_state.offset
+    return code[absmax.reshape(-1).long()] * nested[idx // blocksize] + offset
 
 
 def _codebook(quant_state, device) -> torch.Tensor:

@@ -3,11 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 
 
 class LFM2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=import_lfm_mlp_key,
+    )
+    checkpoint_key_for_load = staticmethod(import_lfm_mlp_key)
+    checkpoint_key_for_save = staticmethod(export_lfm_mlp_key)
     shared_input_verified_model_types = frozenset({"lfm2"})
 
     fusable = FusableConfig("lfm2").merge(LlamaFusableConfig())
@@ -26,12 +38,12 @@ class LFM2QModel(BaseQModel):
             # `in_proj`, so it must not share the producer's subset.
             "conv": ("in_proj:0", "out_proj:1"),
             "self_attn": (
-                "q_proj:0:in=x",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "out_proj:1",
+                "q:0:in=x",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "ffn_norm": ("ffn_norm:!",),
-            "feed_forward": ("w1:0:in=x", "w3:0:in=x", "w2:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

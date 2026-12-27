@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 import torch
-from transformers import BatchEncoding
 
+from gptqmodel.models.ports.runtime import BatchEncoding
 from gptqmodel.utils import mmlupro
 
 

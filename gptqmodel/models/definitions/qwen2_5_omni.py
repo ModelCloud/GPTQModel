@@ -4,10 +4,15 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from .base_qwen2_5_omni import BaseQwen2_5_OmniGPTQ
 
 
 class Qwen2_5_OmniGPTQ(BaseQwen2_5_OmniGPTQ):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForTextToWaveform",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
     fusable = FusableConfig("qwen2_5_omni").merge(LlamaFusableConfig())
-
-    pass

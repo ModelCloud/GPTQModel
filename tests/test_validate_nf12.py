@@ -3,9 +3,26 @@
 """Validation CLI backend selection contracts."""
 
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
+
+
+def test_validate_inkling2_nf12_tenstorrent_imports_and_interpolates(monkeypatch):
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts_dir))
+
+    from gptqmodel_torch.inkling2_vision import _bilinear_taps
+    from scripts import validate_inkling2_nf12_tenstorrent as validator
+
+    assert validator._bilinear_taps is _bilinear_taps
+
+    indices, weights = validator._bilinear_taps(4, 4, 8, 2)
+    assert indices.shape == (16, 4)
+    assert weights.shape == (16, 4)
+    torch.testing.assert_close(weights.sum(-1), torch.ones(16))
 
 
 def test_explicit_cuda_backend_reports_unavailable_native_kernel(monkeypatch):
@@ -47,6 +64,23 @@ def test_perf_helpers_synchronize_requested_gpu(monkeypatch):
     monkeypatch.setattr(validate_nf12.torch.cuda, "synchronize",
                         lambda device=None: observed.append(device))
     monkeypatch.setattr(validate_nf12.torch.cuda, "empty_cache", lambda: None)
+
+    class _Event:
+        # A CPU-only torch build exposes ``torch.cuda.Event`` as a dummy that
+        # refuses construction; this test only observes synchronize targets.
+        def __init__(self, enable_timing=False):
+            pass
+
+        def record(self, stream=None):
+            pass
+
+        def synchronize(self):
+            pass
+
+        def elapsed_time(self, other):
+            return 1.0
+
+    monkeypatch.setattr(validate_nf12.torch.cuda, "Event", _Event)
     monkeypatch.setattr(validate_nf12.torch, "empty", lambda *args, **kwargs: tiny)
     monkeypatch.setattr(validate_nf12.torch, "randn", lambda *args, **kwargs: tiny)
 

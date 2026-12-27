@@ -1,0 +1,5 @@
+MOSS-Transcribe-Diarize was developed by the OpenMOSS team. This independent
+implementation combines local Whisper and Qwen3 components based on the
+released encoder, projector, decoder and waveform/tokenization configuration.
+Model and checkpoint index: https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize
+Model documentation: https://huggingface.co/docs/transformers/v5.25.1/model_doc/moss_transcribe_diarize

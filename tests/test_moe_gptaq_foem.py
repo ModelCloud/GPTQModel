@@ -23,6 +23,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
@@ -176,7 +177,7 @@ def _build_tiny_qwen2_moe(model_dir: Path):
     return config, fast_tokenizer, calibration
 
 
-def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, device, dtype):
+def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, device, dtype, batch_size: int = 1):
     from gptqmodel import BACKEND, GPTQModel
 
     model = GPTQModel.load(
@@ -186,10 +187,12 @@ def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, dev
         dtype=dtype,
     )
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=batch_size,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
     model.save(output_dir)
     return GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device=device)
@@ -204,7 +207,11 @@ def _perplexity(model, tokenizer, text: str) -> float:
 
 
 @pytest.mark.slow
-def test_tiny_qwen2_moe_gptaq_and_foem_quantize(tmp_path: Path):
+# batch_size=4 pads the variable-length rows. HF qwen2_moe calls its
+# shared_expert on flattened `[B*S, H]` rows, so the native capture must split
+# them per sample exactly like the quantized-pass hook (#4457).
+@pytest.mark.parametrize("batch_size", [1, 4])
+def test_tiny_qwen2_moe_gptaq_and_foem_quantize(tmp_path: Path, batch_size: int):
     """The issue's repro: GPTAQ and FOEM must complete on a routed Qwen2-MoE."""
 
     from gptqmodel import QuantizeConfig
@@ -232,7 +239,7 @@ def test_tiny_qwen2_moe_gptaq_and_foem_quantize(tmp_path: Path):
     loaded = {}
     for name, qcfg in controls.items():
         loaded[name] = _quantize_and_load(
-            model_dir, tmp_path / name, calibration, qcfg, device, dtype
+            model_dir, tmp_path / name, calibration, qcfg, device, dtype, batch_size=batch_size
         )
 
     eval_text = (

@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 from module_tree.test_subset import _StubAWQProcessor
 
+from gptqmodel import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -43,9 +44,17 @@ def test_dict_fallback_keeps_the_dataclass_threshold_default():
     for config_cls in (GPTQConfig, AWQConfig):
         plain = config_cls(bits=4, group_size=128)
         assert plain.fallback.threshold == default
-        for override in ({"strategy": "rtn"}, {"smooth": "mad"}):
+        for override in ({"strategy": "rtn"},):
             config = config_cls(bits=4, group_size=128, fallback=override)
             assert config.fallback.threshold == default, (config_cls.__name__, override)
+
+    # Only GPTQ/QQQ apply a fallback smoother; AWQ's fallback never did, and
+    # its `fallback.smooth` is refused (#5302).
+    for override in ({"strategy": "rtn"}, {"smooth": "mad"}):
+        config = GPTQConfig(bits=4, group_size=128, fallback=override)
+        assert config.fallback.threshold == default, override
+    with pytest.raises(ValueError, match="fallback.smooth"):
+        AWQConfig(bits=4, group_size=128, fallback={"smooth": "mad"})
 
     # An explicit threshold still wins.
     explicit = GPTQConfig(bits=4, group_size=128, fallback={"threshold": "2.0%"})
@@ -177,20 +186,22 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
         desc_act=False,
         device="cpu",
         dynamic={
-            r"+:.*\.mlp\.down_proj$": {
+            r"+:.*\.mlp\.down$": {
                 "fallback": {"strategy": "median", "threshold": 1e9},
             },
         },
     )
     model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
 
-    down_proj = "model.layers.0.mlp.down_proj"
+    down_proj = "model.layers.0.mlp.down"
     assert down_proj in resolved, sorted(resolved)
     # The looper really passed a processor-level fallback.
     processor_fallback, down_proj_fallback = resolved[down_proj]
@@ -201,7 +212,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
     assert float(down_proj_fallback.threshold) == 1e9
 
     # Sibling modules keep the processor fallback.
-    gate_fallback = resolved["model.layers.0.mlp.gate_proj"][1]
+    gate_fallback = resolved["model.layers.0.mlp.gate"][1]
     assert gate_fallback.strategy is FallbackStrategy.RTN
     assert gate_fallback.threshold == "0.5%"
 
@@ -239,8 +250,9 @@ def test_processor_merges_the_processor_fallback_under_the_override(method, monk
     override at all.
     """
 
-    from gptqmodel.looper.loop_processor import CalibrationConfig, LoopProcessor
+    from gptqmodel.looper.loop_processor import LoopProcessor
     from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.quantization.config import CalibrationConfig
 
     monkeypatch.setattr(LoopProcessor, "_init_device_smi_handles", lambda _self: {})
 
@@ -254,15 +266,14 @@ def test_processor_merges_the_processor_fallback_under_the_override(method, monk
     processor = processor_cls(
         tokenizer=None,
         qcfg=qcfg,
-        calibration=CalibrationConfig(
-            dataset=[{"input_ids": [0], "attention_mask": [1]}],
-            prepare_dataset=lambda calibration_dataset, **_kwargs: calibration_dataset,
-        ),
+        calibration=CalibrationConfig(dataset=[{"input_ids": [0], "attention_mask": [1]}]).bind(lambda calibration_dataset, **_kwargs: calibration_dataset),
     )
     processor_fallback = Fallback(strategy="rtn", threshold="5%")
 
+    # QQQ rejects module shapes its tiled kernels cannot pack at preprocess
+    # time, so the fixture uses a 64x256 shape both methods can pack.
     overridden = NamedModule(
-        nn.Linear(32, 32, bias=False), name="proj", full_name="model.proj", layer_index=0
+        nn.Linear(64, 256, bias=False), name="proj", full_name="model.proj", layer_index=0
     )
     processor.preprocess(overridden, fallback=processor_fallback)
     resolved = processor.tasks["proj"].fallback
@@ -270,7 +281,7 @@ def test_processor_merges_the_processor_fallback_under_the_override(method, monk
     assert resolved.threshold == "2%"
 
     sibling = NamedModule(
-        nn.Linear(32, 32, bias=False), name="other", full_name="model.other", layer_index=0
+        nn.Linear(64, 256, bias=False), name="other", full_name="model.other", layer_index=0
     )
     processor.preprocess(sibling, fallback=processor_fallback)
     inherited = processor.tasks["other"].fallback
@@ -290,8 +301,9 @@ def test_vptq_and_macaq_apply_the_processor_fallback_without_dynamic_overrides(m
     processor-level fallback must still land on the task.
     """
 
-    from gptqmodel.looper.loop_processor import CalibrationConfig, LoopProcessor
+    from gptqmodel.looper.loop_processor import LoopProcessor
     from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.quantization.config import CalibrationConfig
 
     monkeypatch.setattr(LoopProcessor, "_init_device_smi_handles", lambda _self: {})
 
@@ -304,10 +316,7 @@ def test_vptq_and_macaq_apply_the_processor_fallback_without_dynamic_overrides(m
     processor = processor_cls(
         tokenizer=None,
         qcfg=qcfg,
-        calibration=CalibrationConfig(
-            dataset=[{"input_ids": [0], "attention_mask": [1]}],
-            prepare_dataset=lambda calibration_dataset, **_kwargs: calibration_dataset,
-        ),
+        calibration=CalibrationConfig(dataset=[{"input_ids": [0], "attention_mask": [1]}]).bind(lambda calibration_dataset, **_kwargs: calibration_dataset),
     )
     module = NamedModule(
         nn.Linear(32, 32, bias=False), name="proj", full_name="model.proj", layer_index=0
@@ -340,6 +349,114 @@ def test_smooth_mad_uses_sigma_normalized_window():
 
     clip_ratio = (clipped != block).float().mean().item()
     assert clip_ratio < 0.03, f"clip_ratio={clip_ratio:.4f} is too high for sigma-normalized MAD smoothing"
+
+
+def test_smooth_mad_preserves_llm_outlier_channels():
+    """The documented ``SmoothMAD(k=2.75)`` default must not clip super weights.
+
+    LLM weight rows are heavy tailed: a handful of channels carry most of the
+    row's dot product. The sigma window replaced every one of them with the
+    window edge, before any rounding happened, and RTN PPL collapsed (#6174).
+    A clipping smoother may only trim a weight inside the quantizer's own
+    rounding error (half of one 4-bit step of the row's range); a larger move
+    is not smoothing the grid, so the original weight has to survive.
+    """
+
+    torch.manual_seed(0)
+    block = torch.randn(6, 128) * 0.02
+    # A few genuine "super weights" far outside each row's robust window, plus
+    # one untouched Gaussian control row (row 3).
+    super_weights = {
+        (0, 17): 0.8,
+        (0, 90): -0.7,
+        (1, 3): 1.2,
+        (2, 64): -0.9,
+        (4, 0): 0.6,
+        (4, 127): 0.5,
+        (5, 100): -1.5,
+    }
+    for (row, col), value in super_weights.items():
+        block[row, col] = value
+
+    smoothed, scale_factor = smooth_block(
+        block,
+        Fallback(strategy=FallbackStrategy.RTN, threshold=True, smooth=SmoothMAD(k=2.75)),
+        group_size=128,
+    )
+    assert scale_factor is None
+
+    # The fixture has to reach the old clamp: every super weight is many robust
+    # sigmas outside its row's window.
+    median = block.median(dim=1, keepdim=True).values
+    mad = (block - median).abs().median(dim=1, keepdim=False).values * 1.4826
+    for (row, col), value in super_weights.items():
+        assert abs(value - median[row, 0].item()) > 5.0 * 2.75 * mad[row].item()
+        original = block[row, col].item()
+        assert smoothed[row, col].item() == original, (row, col, smoothed[row, col].item(), original)
+
+    # No element may move by more than half of one 4-bit step of its row's
+    # range, which is the grid's own rounding error.
+    span = (block.amax(dim=1) - block.amin(dim=1)).unsqueeze(1)
+    moved = (smoothed - block).abs()
+    assert torch.all(moved <= 0.5 * span / 15.0 + 1e-12), (moved / (span / 15.0)).max().item()
+
+    # Control: an ordinary Gaussian row is still trimmed, so the bound did not
+    # simply disable the smoother.
+    assert (smoothed[3] != block[3]).any()
+
+
+def test_smooth_mad_bound_uses_the_callers_grid_width():
+    """The trim bound must follow the quantization step the caller will fit.
+
+    A fixed 4-bit bound would let an 8-bit grid clip ten times more than its
+    own rounding error. ``smooth_block`` therefore takes the caller's ``maxq``
+    and uses the same step (``range / maxq``) the quantizer will fit.
+    """
+
+    torch.manual_seed(0)
+    block = torch.randn(4, 128) * 0.02
+    block[0, 17] = 0.8
+    fallback = Fallback(strategy=FallbackStrategy.RTN, threshold=True, smooth=SmoothMAD(k=2.75))
+
+    four_bit, _ = smooth_block(block, fallback, group_size=128, maxq=15)
+    eight_bit, _ = smooth_block(block, fallback, group_size=128, maxq=255)
+
+    assert four_bit[0, 17].item() == block[0, 17].item()
+    assert eight_bit[0, 17].item() == block[0, 17].item()
+    # The finer grid allows strictly fewer moves, and this fixture contains
+    # near-tail values between the two bounds.
+    changed_four = four_bit != block
+    changed_eight = eight_bit != block
+    assert (changed_eight <= changed_four).all()
+    assert changed_eight.sum().item() < changed_four.sum().item()
+
+    span = (block.amax(dim=1) - block.amin(dim=1)).unsqueeze(1)
+    assert torch.all((eight_bit - block).abs() <= 0.5 * span / 255.0 + 1e-12)
+
+
+def test_smooth_mad_preserves_outliers_through_the_fallback_quantizer():
+    """The consumer must pass its grid width, not only the helper test it.
+
+    ``smooth_block`` defaults to a 4-bit step for direct callers, so a unit
+    test cannot prove the GPTQ/RTN fallback forwards ``2 ** bits - 1``. The
+    dequantized super weight stays near the plain-RTN value instead of
+    collapsing to the clamp window.
+    """
+
+    torch.manual_seed(0)
+    weight = torch.randn(16, 128) * 0.02
+    weight[0, 17] = 0.8
+
+    plain = _fallback_quantize(weight, 128, FallbackStrategy.RTN)
+    smoothed = _fallback_quantize(
+        weight, 128, FallbackStrategy.RTN, smooth=SmoothMAD(k=2.75)
+    )
+
+    # The super weight survives; it is not replaced by the ~0.05 window edge.
+    assert smoothed[0, 17].abs().item() > 0.5 * weight[0, 17].abs().item()
+    # The bounded smoother is a small perturbation of plain RTN, not a
+    # different grid.
+    assert torch.allclose(smoothed[0, 17], plain[0, 17], rtol=0.1, atol=0.1)
 
 
 class TestGPTQHessianSimilarity(unittest.TestCase):
@@ -720,7 +837,7 @@ def _assert_percentile_smoother_matches_reference(device: str) -> None:
     log_mu = math.log1p(8.0)
     log_vals = torch.log1p(block.abs() * 8.0) / log_mu
     log_threshold = torch.quantile(log_vals, 0.99, dim=1, keepdim=True)
-    log_linear_threshold = (torch.exp(log_threshold * log_mu) - 1.0) / 8.0
+    log_linear_threshold = torch.expm1(log_threshold * log_mu) / 8.0
     log_ref = torch.clamp(block, -log_linear_threshold, log_linear_threshold)
     torch.testing.assert_close(log_out, log_ref, atol=1e-5, rtol=1e-5)
 
@@ -1127,16 +1244,10 @@ def test_fallback_near_dead_scale_survives_smoothing_and_packing(device, strateg
     source = module.weight.detach().double()
     expected_scale = torch.full_like(scale, 2.0**-24, dtype=torch.float64)
     if smoothing == "mse" or strategy == FallbackStrategy.RTN:
-        expected_zero = (torch.full_like(expected_scale, 8) if sym else
-                         (-source.amin(1, keepdim=True) / expected_scale).round())
-        if smoothing == "mse":
-            codes = (source / expected_scale + expected_zero).round().clamp(0, 15)
-        else:
-            codes = ((source / expected_scale).round() + expected_zero).clamp(0, 15)
+        expected_zero = (-source.amin(1, keepdim=True) / expected_scale).round()
     elif strategy == FallbackStrategy.STDCLIP:
         lo = source.mean(1, keepdim=True) - 3 * source.std(1, keepdim=True, unbiased=False)
         expected_zero = (-lo / expected_scale).round().clamp(0, 15)
-        codes = (source / expected_scale + expected_zero).round().clamp(0, 15)
     else:
         if strategy == FallbackStrategy.MIDPOINT:
             lo = source.amin(1, keepdim=True)
@@ -1154,7 +1265,15 @@ def test_fallback_near_dead_scale_survives_smoothing_and_packing(device, strateg
         lo = torch.minimum(lo, torch.zeros_like(lo))
         hi = torch.maximum(hi, torch.zeros_like(hi))
         expected_zero = (-lo / expected_scale).round().clamp(0, 15)
+    if sym:
+        # Every symmetric kernel assumes zero == 2 ** (bits - 1); the fallback
+        # fits the zero-centered ``[-max|x|, max|x|]`` range for all strategies
+        # instead of the asymmetric endpoints used above.
+        expected_zero = torch.full_like(expected_scale, 8)
+    if smoothing == "mse" or strategy != FallbackStrategy.RTN:
         codes = (source / expected_scale + expected_zero).round().clamp(0, 15)
+    else:
+        codes = ((source / expected_scale).round() + expected_zero).clamp(0, 15)
     expected = (codes - expected_zero) * expected_scale
     torch.testing.assert_close(scale.double(), expected_scale, rtol=1e-6, atol=0)
     torch.testing.assert_close(zero.double(), expected_zero, rtol=0, atol=0)

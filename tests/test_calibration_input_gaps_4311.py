@@ -17,15 +17,14 @@ Covers five defects:
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 import torch
 
 from gptqmodel.looper import loop_processor as loop_processor_module
 from gptqmodel.looper.loop_processor import (
-    CalibrationConfig,
     LoopProcessor,
     _calibration_dataset_length,
 )
+from gptqmodel.quantization.config import CalibrationConfig
 from gptqmodel.utils.calibration import prepare_calibration_dataset
 
 
@@ -64,7 +63,7 @@ def _qmodel(tokenizer=None, *, max_positions=128):
 def test_datasets_column_mapping_is_unpacked_into_rows():
     """Defect 1: ``datasets`` ``Column`` objects must be read as columns."""
 
-    datasets = pytest.importorskip("datasets")
+    from datashoal import hf_compat as datasets
     tds = datasets.Dataset.from_dict(
         {
             "input_ids": [[11, 12, 13], [21, 22, 23]],
@@ -112,7 +111,11 @@ def test_concat_path_strips_pad_tokens_before_packing():
         dataset,
         calibration_dataset_concat_size=8,
         batch_size=1,
-        calibration_data_min_length=1,
+        # 0, not 1: `min_length` now filters the packed windows, and this
+        # dataset's tail window carries a single real token. The assertion
+        # below is about pad ids staying out of the packed window, not about
+        # the minimum-length filter (#4892 covers the tail-window rule).
+        calibration_data_min_length=0,
     )
 
     assert prepared[0]["input_ids"].tolist() == [[1, 2, 3, 4, 5, 6, 7, 8]]
@@ -248,10 +251,7 @@ def test_loop_processor_size_warning_counts_rows_not_columns(monkeypatch, tmp_pa
     LoopProcessor(
         tokenizer=None,
         qcfg=MagicMock(),
-        calibration=CalibrationConfig(
-            dataset=columns,
-            prepare_dataset=lambda **kwargs: prepared,
-        ),
+        calibration=CalibrationConfig(dataset=columns).bind(lambda **kwargs: prepared),
     )
 
     size_warnings = [message for message in warnings if "size should be more than" in message]

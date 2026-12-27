@@ -20,6 +20,7 @@ from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen3_5_moe import Qwen3_5_MoeQModel
 from gptqmodel.models.definitions.qwen3_5_moe_text import Qwen3_5_MoeTextQModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.models.module_plan import split_aliases, split_spec
 from gptqmodel.models.shared_input import (
     SharedInputGroup,
     SharedInputPlan,
@@ -29,7 +30,6 @@ from gptqmodel.models.shared_input import (
     probe_shared_inputs,
     resolve_leaf_spec,
 )
-from gptqmodel.utils.structure import LazyTurtle
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -74,14 +74,10 @@ class TestFlagParsing:
         assert parse_shared_input_tag(["1", "q"]) is None
         assert parse_shared_input_tag(["0", "k", "v"]) is None
 
-    def test_existing_flag_parser_keeps_in_tag_as_plain_flag(self):
-        aliases, flags = LazyTurtle._parse_module_spec("q_b_proj:1:q:in=q_a")
-        assert aliases == ("q_b_proj",)
-        assert flags == ("1", "q", "in=q_a")
-
-    def test_base_qmodel_flag_parser_keeps_in_tag(self):
-        _, flags = BaseQModel._parse_module_flags("q_b_proj:1:q:in=q_a")
-        assert "in=q_a" in flags
+    def test_module_tree_grammar_keeps_in_tag_as_plain_flag(self):
+        # One grammar serves ModulePlan, shared_input, BaseQModel and CheckpointSource.
+        assert split_aliases("q_b_proj:1:q:in=q_a") == (["q_b_proj"], ["1", "q", "in=q_a"])
+        assert split_spec("q_b_proj|q_b:1:q:in=q_a") == ("q_b_proj", ["1", "q", "in=q_a"])
 
 
 # --------------------------------------------------------------------------- #
@@ -158,14 +154,14 @@ class TestPlanDerivation:
     def test_llama_projection_roles_and_subsets(self):
         branches = LlamaQModel.module_tree[3]
         assert branches["self_attn"] == (
-            "q_proj:0:q:in=x", "k_proj:0:k:in=x", "v_proj:0:v:in=x", "o_proj:1:o")
+            "q:0:q:in=x", "k:0:k:in=x", "v:0:v:in=x", "out:1:o")
         assert branches["mlp"] == (
-            "gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down")
+            "gate:0:gate:in=x", "up:0:up:in=x", "down:1:down")
         assert LlamaQModel.simple_layer_modules(None, QC) == [
-            ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-            ["self_attn.o_proj"],
-            ["mlp.gate_proj", "mlp.up_proj"],
-            ["mlp.down_proj"],
+            ["self_attn.q", "self_attn.k", "self_attn.v"],
+            ["self_attn.out"],
+            ["mlp.gate", "mlp.up"],
+            ["mlp.down"],
         ]
 
     def test_untagged_modules_are_singletons(self):
@@ -188,28 +184,28 @@ class TestPlanDerivation:
     def test_explicit_tags_group_llama(self):
         plan = _plan(LlamaQModel)
         assert _groups(plan) == {
-            "self_attn:in=x": ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"),
-            "self_attn.o_proj": ("self_attn.o_proj",),
-            "mlp:in=x": ("mlp.gate_proj", "mlp.up_proj"),
-            "mlp.down_proj": ("mlp.down_proj",),
+            "self_attn:in=x": ("self_attn.q", "self_attn.k", "self_attn.v"),
+            "self_attn.out": ("self_attn.out",),
+            "mlp:in=x": ("mlp.gate", "mlp.up"),
+            "mlp.down": ("mlp.down",),
         }
-        assert plan.is_explicit("self_attn.q_proj")
-        assert not plan.is_explicit("self_attn.o_proj")
+        assert plan.is_explicit("self_attn.q")
+        assert not plan.is_explicit("self_attn.out")
         assert not plan.is_explicit("nope")
-        assert plan.leaders == ("self_attn.q_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.down_proj")
+        assert plan.leaders == ("self_attn.q", "self_attn.out", "mlp.gate", "mlp.down")
         assert plan.dedup_count == 3
-        assert plan.leader_for("self_attn.v_proj") == "self_attn.q_proj"
-        assert plan.followers_of("self_attn.q_proj") == ("self_attn.k_proj", "self_attn.v_proj")
-        assert plan.followers_of("self_attn.k_proj") == ()
-        assert plan.shares_input("mlp.gate_proj", "mlp.up_proj")
-        assert not plan.shares_input("mlp.gate_proj", "mlp.down_proj")
-        assert not plan.shares_input("self_attn.q_proj", "mlp.gate_proj")
+        assert plan.leader_for("self_attn.v") == "self_attn.q"
+        assert plan.followers_of("self_attn.q") == ("self_attn.k", "self_attn.v")
+        assert plan.followers_of("self_attn.k") == ()
+        assert plan.shares_input("mlp.gate", "mlp.up")
+        assert not plan.shares_input("mlp.gate", "mlp.down")
+        assert not plan.shares_input("self_attn.q", "mlp.gate")
 
     def test_subset_indices_follow_layer_modules_order(self):
         plan = _plan(LlamaQModel)
-        g = plan.group_for("mlp.up_proj")
+        g = plan.group_for("mlp.up")
         assert g.subset_indices == (2, 2)
-        assert g.subset_index_of("mlp.up_proj") == 2
+        assert g.subset_index_of("mlp.up") == 2
         assert not g.spans_subsets
 
     def test_explicit_tag_splits_same_subset(self):
@@ -342,12 +338,12 @@ class TestPlanDerivation:
 
     def test_with_prefix_and_filter(self):
         plan = _plan(LlamaQModel).with_prefix("model.layers.3")
-        assert plan.leader_for("model.layers.3.self_attn.k_proj") == "model.layers.3.self_attn.q_proj"
-        assert plan.group_for("model.layers.3.self_attn.k_proj").parent == "model.layers.3.self_attn"
-        filtered = plan.filter_modules({"model.layers.3.self_attn.k_proj", "model.layers.3.mlp.down_proj"})
+        assert plan.leader_for("model.layers.3.self_attn.k") == "model.layers.3.self_attn.q"
+        assert plan.group_for("model.layers.3.self_attn.k").parent == "model.layers.3.self_attn"
+        filtered = plan.filter_modules({"model.layers.3.self_attn.k", "model.layers.3.mlp.down"})
         assert _groups(filtered) == {
-            "model.layers.3.self_attn:in=x": ("model.layers.3.self_attn.k_proj",),
-            "model.layers.3.mlp.down_proj": ("model.layers.3.mlp.down_proj",),
+            "model.layers.3.self_attn:in=x": ("model.layers.3.self_attn.k",),
+            "model.layers.3.mlp.down": ("model.layers.3.mlp.down",),
         }
         assert plan.with_prefix("") is plan
 
@@ -378,12 +374,14 @@ class TestModelDefinitions:
         plan = _plan(Qwen3MoeQModel, cfg)
         groups = _groups(plan)
         for i in range(3):
-            assert plan.shares_input(f"mlp.experts.{i}.gate_proj", f"mlp.experts.{i}.up_proj")
-            assert plan.group_for(f"mlp.experts.{i}.down_proj").modules == (f"mlp.experts.{i}.down_proj",)
-            assert plan.group_for(f"mlp.experts.{i}.gate_proj").parent == f"mlp.experts.{i}"
-        assert not plan.shares_input("mlp.experts.0.gate_proj", "mlp.experts.1.gate_proj")
-        assert "mlp.gate" not in plan.modules
-        assert len(groups) == 2 + 2 * 3
+            assert plan.shares_input(f"mlp.experts.{i}.gate", f"mlp.experts.{i}.up")
+            assert plan.group_for(f"mlp.experts.{i}.down").modules == (f"mlp.experts.{i}.down",)
+            assert plan.group_for(f"mlp.experts.{i}.gate").parent == f"mlp.experts.{i}"
+        assert not plan.shares_input("mlp.experts.0.gate", "mlp.experts.1.gate")
+        assert "mlp.router" not in plan.modules
+        assert groups["mlp:in=x"] == ("mlp.gate", "mlp.up")
+        assert groups["mlp.down"] == ("mlp.down",)
+        assert len(groups) == 2 + 2 + 2 * 3
 
     def test_unexpanded_template_plan_keeps_placeholder(self):
         # No config -> no verified model_type -> `shared_input_plan` is singleton-only; build the
@@ -391,35 +389,35 @@ class TestModelDefinitions:
         assert Qwen3MoeQModel.shared_input_plan(None, QC).shared_groups == ()
         plan = build_shared_input_plan(Qwen3MoeQModel.module_tree, Qwen3MoeQModel.simple_layer_modules(None, QC))
         tmpl = f"mlp.experts.{EXPERT_INDEX_PLACEHOLDER}"
-        assert plan.shares_input(f"{tmpl}.gate_proj", f"{tmpl}.up_proj")
+        assert plan.shares_input(f"{tmpl}.gate", f"{tmpl}.up")
 
     def test_deepseek_v3_mla_explicit_tags(self):
         plan = _plan(DeepSeekV3QModel, SimpleNamespace(n_routed_experts=2))
         groups = _groups(plan)
         assert groups["self_attn:in=h"] == ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa")
-        assert groups["self_attn.q_proj"] == ("self_attn.q_proj",)
+        assert groups["self_attn.q"] == ("self_attn.q",)
         assert groups["self_attn:in=q_a"] == ("self_attn.q_b_proj",)
         assert groups["self_attn:in=kv_a"] == ("self_attn.kv_b_proj",)
         assert not plan.shares_input("self_attn.q_b_proj", "self_attn.kv_b_proj")
-        assert plan.shares_input("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj")
-        assert not plan.shares_input("mlp.shared_experts.gate_proj", "mlp.shared_experts.down_proj")
+        assert plan.shares_input("mlp.shared_experts.gate", "mlp.shared_experts.up")
+        assert not plan.shares_input("mlp.shared_experts.gate", "mlp.shared_experts.down")
 
     def test_glm4_moe_nested_shared_experts_tag_spans_subset_blocks(self):
         # `"shared_experts": {"gate_proj": ("gate_proj:0:in=x",), "up_proj": (...)}` places each
         # child in its own subset block; the explicit tag still groups them.
         plan = _plan(GLM4MoEGPTQ, SimpleNamespace(n_routed_experts=2))
-        g = plan.group_for("mlp.shared_experts.gate_proj")
-        assert g.modules == ("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj")
+        g = plan.group_for("mlp.shared_experts.gate")
+        assert g.modules == ("mlp.shared_experts.gate", "mlp.shared_experts.up")
         assert g.spans_subsets
         assert g.dedup_followers == ()  # separate blocks -> no runtime dedup
-        assert not plan.shares_input("mlp.shared_experts.gate_proj", "mlp.shared_experts.down_proj")
-        assert plan.shares_input("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj")
+        assert not plan.shares_input("mlp.shared_experts.gate", "mlp.shared_experts.down")
+        assert plan.shares_input("mlp.experts.0.gate", "mlp.experts.0.up")
 
     def test_qwen3_5_moe_shared_expert_and_linear_attn(self):
         plan = _plan(Qwen3_5_MoeTextQModel, SimpleNamespace(num_experts=2))
-        assert plan.shares_input("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj")
-        assert plan.shares_input("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj")
-        assert not plan.shares_input("mlp.shared_expert.gate_proj", "mlp.experts.0.gate_proj")
+        assert plan.shares_input("mlp.shared_expert.gate", "mlp.shared_expert.up")
+        assert plan.shares_input("mlp.experts.0.gate", "mlp.experts.0.up")
+        assert not plan.shares_input("mlp.shared_expert.gate", "mlp.experts.0.gate")
         assert plan.shares_input("linear_attn.in_proj_qkv", "linear_attn.in_proj_z")
         g = plan.group_for("linear_attn.in_proj_qkv")
         # in_proj_qkv (:0) and in_proj_z (:1) sit in different subset blocks: the probe still
@@ -428,7 +426,7 @@ class TestModelDefinitions:
         assert g.spans_subsets
         assert g.dedup_followers == ()
         assert not g.dedups_at_runtime
-        assert plan.group_for("mlp.shared_expert.gate_proj").dedup_followers == ("mlp.shared_expert.up_proj",)
+        assert plan.group_for("mlp.shared_expert.gate").dedup_followers == ("mlp.shared_expert.up",)
 
     def test_unverified_vision_wrapper_stays_singleton(self):
         # Qwen3_5_MoeQModel (image-text wrapper) carries the same `:in=` tags but no real-forward
@@ -438,7 +436,7 @@ class TestModelDefinitions:
         plan = Qwen3_5_MoeQModel.shared_input_plan(cfg, QC)
         assert plan.shared_groups == ()
         assert plan.dedup_count == 0
-        assert "mlp.shared_expert.gate_proj" in plan.modules
+        assert "mlp.shared_expert.gate" in plan.modules
 
     def test_unverified_definition_ignores_tags(self):
         tree = ["model", "layers", "#", {"self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "o:1")}]
@@ -460,6 +458,18 @@ class TestModelDefinitions:
     def test_every_definition_yields_consistent_plan(self, model_type):
         model_cls = MODEL_MAP[model_type]
         cfg = SimpleNamespace(model_type=model_type)
+        if model_type == "interns1":
+            from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
+
+            cfg = InternS1Config()
+        elif model_type == "internvl_chat":
+            from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
+
+            cfg = InternVLChatConfig()
+        elif model_type == "jev":
+            from gptqmodel.models.ports.jev import JevConfig
+
+            cfg = JevConfig()
         if isinstance(model_cls.dynamic_expert_index, str):
             setattr(cfg, model_cls.dynamic_expert_index, 2)
         plan = model_cls.shared_input_plan(cfg, QC)

@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 import math
+from functools import lru_cache
 from typing import Optional
 
 import torch
@@ -113,12 +114,36 @@ def matmul_hadUt(X):
     return matmul_hadU(X, transpose=True)
 
 
-def random_hadamard_matrix(size, device):
-    # See https://cornell-relaxml.github.io/quip-sharp/ , Section "Randomized Hadamard Transformation"
-    Q = torch.randint(low=0, high=2, size=(size,)).to(torch.float64)
-    Q = Q * 2 - 1
-    Q = torch.diag(Q)
-    return matmul_hadU(Q).to(device)
+def _walsh_basis(size: int, device) -> torch.Tensor:
+    """Grow a Walsh basis in its final buffer."""
+    basis = torch.empty((size, size), dtype=torch.float64, device=device)
+    basis[0, 0] = 1
+    span = 1
+    while span < size:
+        stop = span * 2
+        corner = basis[:span, :span]
+        basis[:span, span:stop].copy_(corner)
+        basis[span:stop, :span].copy_(corner)
+        basis[span:stop, span:stop].copy_(corner).neg_()
+        span = stop
+    return basis
+
+
+def random_hadamard_matrix(size, device, *, generator=None):
+    # Preserve the original draw order and sqrt rounding for fixed-seed packing.
+    signs = torch.randint(0, 2, (size,), generator=generator).to(dtype=torch.float64)
+    signs.mul_(2).sub_(1).div_(torch.tensor(size).sqrt())
+    factor, order = get_hadK(size)
+    inner = size // order
+    basis = _walsh_basis(inner, device)
+    if factor is not None:
+        matrix = torch.empty((size, size), dtype=basis.dtype, device=basis.device)
+        torch.mul(factor.T.to(basis)[:, None, :, None], basis[None, :, None, :],
+                  out=matrix.view(order, inner, order, inner))
+    else:
+        matrix = basis
+    return matrix.mul_(signs.to(matrix)[:, None])
+
 
 class _FastHadamardTransform:
     """Minimal drop-in replacement for the `fast_hadamard_transform` package.
@@ -154,6 +179,17 @@ class _TorchHadamardTransform:
         # in FP32, then cast back once, so the intermediate range is not
         # limited by the input dtype.
         compute_dtype = torch.float32 if original_dtype in (torch.float16, torch.bfloat16) else original_dtype
+        if x.device.type == "cpu" and original_dtype in (torch.bfloat16, torch.float32):
+            # BF16 and FP32 share their exponent range. Even FP32 can
+            # overflow before normalization, so bound the unscaled sums.
+            # Tracing takes the wide path without a tensor-to-Python branch.
+            if torch.compiler.is_compiling():
+                compute_dtype = torch.float64
+            else:
+                min_value, max_value = torch.aminmax(x)
+                bound = torch.finfo(torch.float32).max / n
+                if not (-bound <= min_value.item() and max_value.item() <= bound):
+                    compute_dtype = torch.float64
         result = x.to(compute_dtype).contiguous()
         stride = 1
         while stride < n:
@@ -259,8 +295,8 @@ def _transform_for(x: torch.Tensor):
     placement ``models/base.py`` uses for MPS rotation, always take the
     portable butterfly.
     """
-    import_fast_hadamard_transform()
     if x.device.type == "cuda":
+        import_fast_hadamard_transform()
         return fast_hadamard_transform.hadamard_transform
     return _TorchHadamardTransform.hadamard_transform
 
@@ -296,22 +332,40 @@ def import_fast_hadamard_transform():
                 )
                 fast_hadamard_transform = _TorchHadamardTransform()
 
-def matmul_hadU_cuda(X, hadK, K):
-    import_fast_hadamard_transform()
+@lru_cache(maxsize=64)
+def _online_hadamard_scale(width: int, dtype: torch.dtype) -> float:
+    # Keep the rounding of the previous sqrt followed by reciprocal while
+    # avoiding a tensor operation and scalar extraction on every forward.
+    return torch.tensor(width, dtype=dtype, device="cpu").sqrt().reciprocal().item()
 
+
+def matmul_hadU_cuda(X, hadK, K):
     n = X.shape[-1]
+    scale = _online_hadamard_scale(n, torch.get_default_dtype())
     if K == 1:
-        return _hadamard_with_grad(
-            X.contiguous(), 1.0 / torch.tensor(n).sqrt()
-        )
-    # if transpose:
-    #     hadK = hadK.T.contiguous()
-    input = X.view(-1, K, n // K)
-    input = _hadamard_with_grad(
-        input.contiguous(), 1.0 / torch.tensor(n).sqrt()
-    )
-    input = hadK.to(input.device).to(input.dtype) @ input
-    return input.reshape(X.shape)
+        return _hadamard_with_grad(X.contiguous(), scale)
+    original = X.reshape(-1, K, n // K).contiguous()
+    transformed = _hadamard_with_grad(original, scale)
+    # The mixed-width factor must preserve the carrier's forward dtype.
+    with torch.autocast(transformed.device.type, enabled=False):
+        factor = hadK.to(transformed)
+        result = factor @ transformed
+        if X.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            if X.device.type == "cuda" and not (torch.is_grad_enabled() and X.requires_grad):
+                try:
+                    from ._hadamard_triton import repair_mixed_output
+                except ImportError:
+                    pass
+                else:
+                    return repair_mixed_output(original, factor, result, scale).reshape(X.shape)
+            if X.device.type in ("cpu", "cuda"):
+                finite = torch.isfinite(result)
+                compiling = torch.compiler.is_compiling()
+                if compiling or not bool(finite.all()):
+                    wide = _TorchHadamardTransform.hadamard_transform(original.double(), scale)
+                    recovered = (factor.to(wide) @ wide).to(X.dtype)
+                    result = torch.where(finite, result, recovered)
+    return result.reshape(X.shape)
 
 
 def apply_online_hadamard(
@@ -369,10 +423,10 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
     # unconditional ``.cuda()`` made exact Hadamard fusion impossible there.
     W_ = W_.float().to(dev)
 
-    # bias
-    # bias needs to apply hadamard when output=True
-    if module.bias is not None:
-        b_ = module.bias.data
+    # An input-side transform changes only the weight's input basis.
+    bias = module.bias if output else None
+    if bias is not None:
+        b_ = bias.data
         b_dtype = b_.dtype
         b_init_shape = b_.shape
         b_ = b_.unsqueeze(0) if len(b_init_shape) == 1 else b_
@@ -382,7 +436,7 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
         if output:
             had_K, K = get_hadK(out_features)
             W_ = matmul_hadU_cuda(W_.t(), had_K, K).t()
-            if module.bias is not None:
+            if bias is not None:
                 b_ = matmul_hadU_cuda(b_, had_K, K).reshape(b_init_shape)
         if not output:
             had_K, K = get_hadK(in_features)
@@ -401,7 +455,7 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                 .t()
                 .contiguous()
             )
-            if module.bias is not None:
+            if bias is not None:
                 b_ = (
                     _hadamard_with_grad(
                         b_.reshape(-1, b_.shape[-1] // had_dim, had_dim),
@@ -417,8 +471,8 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                 1 / math.sqrt(had_dim),
             ).reshape(init_shape)
     module.weight.data = W_.to(device=dev, dtype=dtype)
-    if module.bias is not None:
-        module.bias.data = b_.to(device=dev, dtype=b_dtype)
+    if bias is not None:
+        bias.data = b_.to(device=dev, dtype=b_dtype)
 
 
 def is_pow2(n):

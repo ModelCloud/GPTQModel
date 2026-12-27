@@ -9,7 +9,7 @@ For every (K, N) shape and every M band this compares the path that
 ``dequantize_weight() + matmul`` reference:
 
 * ``M == 1``        single-token decode (fused GEMV candidate)
-* ``M in 2..16``    small-batch prefill (fused small-M GEMM candidate)
+* ``M in 2..32``    small-batch prefill (the projection gate decides for M > 16)
 * ``M in 64, 128``  larger prefill; the fused gate rejects these by design
 
 The reported ``fused_dispatch`` column comes from the module's own predicates
@@ -44,11 +44,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+import pcre
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -57,8 +58,8 @@ import torch
 
 
 # (K = in_features, N = out_features); a spread of decode and prefill projections.
-DEFAULT_SHAPES = ((2048, 2048), (4096, 4096), (5120, 8192), (8192, 2048))
-SMALL_M = tuple(range(2, 17))
+DEFAULT_SHAPES = ((4096, 11008), (5120, 12288), (11008, 4096), (17408, 32))
+SMALL_M = tuple(range(2, 33))
 LARGE_M = (64, 128)
 DEFAULT_DTYPE = "float16"
 DEFAULT_BITS = 4
@@ -189,7 +190,7 @@ def _print_plan(plan: dict[str, Any]) -> None:
         "plan: "
         f"device={plan['device']} arch={info.get('arch')} class={info.get('arch_class')} "
         f"fused_arch={info.get('fused_arch')} shapes={len(plan['shapes'])} "
-        f"m_bands=1|2..16|64,128",
+        f"m_bands=1|2..32|64,128",
         flush=True,
     )
 
@@ -295,7 +296,7 @@ def _asm_from_dump_dir(kernel: str | None = None) -> tuple[str | None, str | Non
 
 def _wmma_ops(text: str) -> list[str]:
     """Return the distinct ``v_wmma*`` instruction mnemonics present in ``text``."""
-    return sorted(set(re.findall(r"v_wmma[0-9a-z_]*", text)))
+    return sorted(set(pcre.findall(r"v_wmma[0-9a-z_]*", text)))
 
 
 def _asm_report(source: str, kernel: str | None) -> tuple[bool | None, str, str | None, list[str]]:

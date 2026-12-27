@@ -3,8 +3,11 @@
 
 from types import SimpleNamespace
 
+import torch
 import torch.nn as nn
 from model_test import ModelTest
+
+from gptqmodel import BACKEND
 
 
 class _DummyCompatCase(ModelTest):
@@ -36,6 +39,36 @@ class _FakeQuantModel:
     @staticmethod
     def extract_layers_node() -> str:
         return "layers"
+
+
+class _VariantLayersCompatModel:
+    """Only the second declared module-tree variant exists on the model."""
+
+    def __init__(self):
+        self.model = SimpleNamespace(
+            thinker=SimpleNamespace(
+                model=SimpleNamespace(
+                    language_model=SimpleNamespace(
+                        layers=nn.ModuleList([nn.Linear(1, 1)])
+                    )
+                )
+            )
+        )
+        self.quantize_config = SimpleNamespace(dynamic=None)
+
+    @staticmethod
+    def extract_layers_node():
+        return ["thinker.model.layers", "thinker.model.language_model.layers"]
+
+
+def test_model_test_fast_mode_resolves_the_present_module_tree_variant():
+    case = _DummyCompatCase(methodName="runTest")
+    model = _VariantLayersCompatModel()
+
+    node, layers = case._resolve_layers_for_fast_model_compat(model)
+
+    assert node == "thinker.model.language_model.layers"
+    assert len(layers) == 1
 
 
 def test_model_test_fast_mode_defaults_to_last_layers(monkeypatch):
@@ -86,3 +119,43 @@ def test_model_test_slow_mode_uses_default_dataset_settings(monkeypatch):
     assert case._mode_specific_test_setting("DATASET_SIZE") == 512
     assert case._mode_specific_test_setting("DATASET_CONCAT_SIZE") == 2048
     assert case._mode_specific_test_setting("OFFLOAD_TO_DISK") is True
+
+
+def test_model_test_cpu_host_replaces_cuda_only_marlin_load_backend(monkeypatch):
+    case = _DummyCompatCase(methodName="runTest")
+    case.LOAD_BACKEND = BACKEND.MARLIN
+    case._effective_load_backend = None
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert case._current_load_backend() == BACKEND.TORCH
+
+    # A CUDA host keeps the configured Marlin kernel.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert case._current_load_backend() == BACKEND.MARLIN
+
+    # An explicit post-quant fallback (e.g. unsupported group size) still wins.
+    case._effective_load_backend = BACKEND.GPTQ_TRITON
+    assert case._current_load_backend() == BACKEND.GPTQ_TRITON
+
+
+def test_model_test_rocm_host_replaces_cuda_only_marlin_load_backend(monkeypatch, capsys):
+    """`torch.cuda.is_available()` is also True on ROCm, but Marlin refuses HIP.
+
+    The gate has to ask `requires_nvidia_cuda()`, not `torch.cuda`, otherwise
+    the reload picks a kernel that raises
+    `NotImplementedError("Marlin kernel is not supported on ROCm.")`.
+    """
+
+    case = _DummyCompatCase(methodName="runTest")
+    case.LOAD_BACKEND = BACKEND.MARLIN
+    case._effective_load_backend = None
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4.0", raising=False)
+
+    assert case._current_load_backend() == BACKEND.TORCH
+    # The substitution must be visible: a silent swap makes the run look like
+    # it measured Marlin when it measured the portable torch kernel.
+    output = capsys.readouterr().out
+    assert "MARLIN" in output
+    assert "reloading with `TORCH`" in output

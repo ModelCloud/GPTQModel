@@ -72,7 +72,7 @@ class TestLlama3_2_ExllamaV3(ModelTest):
     def test_llama3_2_exllamav3(self):
         self.quantize_and_evaluate()
 
-        module = self.model.model.model.layers[0].self_attn.q_proj
+        module = self.model.model.model.layers[0].self_attn.q
         assert isinstance(module, ExllamaV3Linear)
         assert module.trellis.dtype == torch.int16
         assert module.suh.dtype == torch.float16
@@ -82,4 +82,4 @@ class TestLlama3_2_ExllamaV3(ModelTest):
         storage = module.tensor_storage_entry()
         assert storage["quant_format"] == "exl3"
         assert storage["bits_per_weight"] == 4
-        assert "model.layers.0.self_attn.q_proj.trellis" in storage["stored_tensors"]
+        assert "model.layers.0.self_attn.q.trellis" in storage["stored_tensors"]

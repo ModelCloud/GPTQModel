@@ -1,0 +1,124 @@
+--- a/gemma3/configuration_gemma3.py
++++ b/gemma3/configuration_gemma3.py
+@@ -18,14 +18,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="google/gemma-3-4b-it")
+ @strict
+-class Gemma3TextConfig(ConfigBase):
++class Gemma3TextConfig(ModelingConfig):
+     r"""
+     query_pre_attn_scalar (`float`, *optional*, defaults to 256):
+         scaling factor used on the attention scores
+@@ -50,18 +50,18 @@
+ 
+     model_type = "gemma3_text"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
+         "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
+         "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -157,7 +157,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-3-4b-it")
+ @strict
+-class Gemma3Config(ConfigBase):
++class Gemma3Config(ModelingConfig):
+     r"""
+     mm_tokens_per_image (`int`, *optional*, defaults to 256):
+         The number of tokens per image embedding.
+@@ -195,7 +195,7 @@
+     }
+     sub_configs_defaults = {
+         "text_config": Gemma3TextConfig,
+-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="siglip_vision_model"),
++        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
+     }
+ 
+     text_config: ConfigBase | dict[str, Any] | None = None
+--- a/gemma3/image_processing_gemma3.py
++++ b/gemma3/image_processing_gemma3.py
+@@ -24,9 +24,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Gemma3ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/gemma3/image_processing_pil_gemma3.py
++++ b/gemma3/image_processing_pil_gemma3.py
+@@ -22,16 +22,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-    get_image_size,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling, get_image_size
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.gemma3.image_processing_gemma3.Gemma3ImageProcessorKwargs
+--- a/gemma3/processing_gemma3.py
++++ b/gemma3/processing_gemma3.py
+@@ -17,7 +17,9 @@
+ 
+ from ...runtime import BatchFeature
+ from ...runtime import ImageInput, make_nested_list_of_images
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr

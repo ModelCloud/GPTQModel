@@ -1,0 +1,530 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Gemma 3n multimodal models."""
+
+import math
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.gemma3n_layers import (
+    Gemma3nRMSNorm,
+    Gemma3nTextAltUp,
+    Gemma3nTextLaurelBlock,
+    Gemma3nTextMLP,
+    decoder_step,
+    match_magnitude,
+)
+from gptqmodel_torch.gemma3n_media import (
+    AudioTower,
+    Gemma3nAudioAttention,
+    Gemma3nAudioRelativePositionEmbedding,
+    Gemma3nMultimodalEmbedder,
+    MediaInputs,
+    _ClippedAudioModule,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerAttention as Gemma3nAudioConformerAttention,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerBlock as Gemma3nAudioConformerBlock,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerFeedForward as Gemma3nAudioConformerFeedForward,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerLightConv1d as Gemma3nAudioConformerLightConv1d,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioCumulativeGroupNorm as Gemma3nAudioCumulativeGroupNorm,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioSSCPConvBlock as Gemma3nAudioSSCPConvBlock,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioSubSampleConvProjection as Gemma3nAudioSubSampleConvProjection,
+)
+
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
+    GradientCheckpointingLayer,
+    KVSharingDict,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
+    capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+    slice_logits_to_keep,
+)
+from ...runtime import initialization as init
+from ..auto import NativeModel, NativeModelBase
+from ..gemma3.modeling_gemma3 import (
+    Gemma3ForCausalLM,
+    Gemma3RotaryEmbedding,
+    Gemma3TextScaledWordEmbedding,
+    eager_attention_forward,
+    rotate_half,
+)
+from .configuration_gemma3n import Gemma3nAudioConfig, Gemma3nConfig, Gemma3nTextConfig
+
+
+@dataclass
+class Gemma3nAudioEncoderModelOutput(BaseModelOutputWithPooling):
+    audio_mel_mask: torch.Tensor | None = None
+
+
+class Gemma3nModelBase(NativeModelBase):
+    config_class = Gemma3nConfig
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
+    _supports_attention_backend = _can_compile_fullgraph = True
+    _no_split_modules = ["Gemma3nTextDecoderLayer"]
+    input_modalities = ("image", "text", "audio")
+
+    @torch.no_grad()
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, Gemma3nTextModel):
+            init.constant_(module.per_layer_projection_scale, module.hidden_size**-0.5)
+            init.constant_(module.per_layer_input_scale, 2**-0.5)
+        elif isinstance(module, Gemma3nTextMLP):
+            init.copy_(module.std_multiplier, module.quantile(module.std_multiplier.device))
+        elif isinstance(module, Gemma3nTextAltUp):
+            init.zeros_(module.correct_output_scale)
+            init.constant_(module.router_input_scale, 1 / module.config.hidden_size)
+        elif isinstance(module, Gemma3TextScaledWordEmbedding):
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
+        elif isinstance(module, Gemma3RotaryEmbedding):
+            module.reset_frequencies()
+        elif isinstance(module, _ClippedAudioModule):
+            init.constant_(module.gradient_clipping, module.clip_value)
+        elif isinstance(module, Gemma3nAudioAttention):
+            init.zeros_(module.per_dim_scale)
+            init.constant_(module.q_scale, module.query_scale())
+            init.constant_(module.softcap, module.cap)
+            init.copy_(module.local_causal_valid_mask, module.window_mask(module.q_scale.device))
+        elif isinstance(module, Gemma3nAudioRelativePositionEmbedding):
+            init.copy_(module.inv_timescales, module.timescales(module.inv_timescales.device))
+
+
+class Gemma3nTextAttention(nn.Module):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.layer_type = config.layer_types[layer_idx]
+        self.is_sliding = self.layer_type == "sliding_attention"
+        self.sliding_window = config.sliding_window if self.is_sliding else None
+        self.head_dim = config.head_dim
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.scaling = 1.0
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+        first_shared = config.layers_hidden - config.kv_shared_layers
+        self.is_kv_shared_layer = layer_idx >= first_shared
+        self.store_full_length_kv = (
+            not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
+        )
+        width = config.attention_heads * self.head_dim
+        self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.q_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
+        if not self.is_kv_shared_layer:
+            kv_width = config.key_value_heads * self.head_dim
+            self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+            self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+            self.k_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
+            self.v_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps, with_scale=False)
+        self.out = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    def forward(
+        self, hidden_states, position_embeddings, attention_mask=None, cache=None, shared_kv_states=None, **kwargs
+    ):
+        def heads(x):
+            return x.unflatten(-1, (-1, self.head_dim))
+
+        cos, sin = (p.unsqueeze(2) for p in position_embeddings)
+
+        def rotate(x):
+            return (x * cos + rotate_half(x) * sin).transpose(1, 2)
+
+        query = rotate(self.q_norm(heads(self.q(hidden_states))))
+        if self.is_kv_shared_layer:
+            key, value = shared_kv_states[self.layer_type]
+            key, value = key.to(query.device), value.to(query.device)
+        else:
+            key = rotate(self.k_norm(heads(self.k(hidden_states))))
+            value = self.v_norm(heads(self.v(hidden_states))).transpose(1, 2)
+            if cache is not None:
+                key, value = cache.update(key, value, self.layer_idx)
+            if self.store_full_length_kv and shared_kv_states is not None:
+                shared_kv_states[self.layer_type] = key, value
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        context, weights = attention(
+            self,
+            query,
+            key,
+            value,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0,
+            sliding_window=self.sliding_window,
+            **kwargs,
+        )
+        return self.out(context.flatten(2)), weights
+
+
+class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.self_attn = Gemma3nTextAttention(config, layer_idx)
+        self.mlp = Gemma3nTextMLP(config, layer_idx)
+        size = config.hidden_size
+        for name in (
+            "input_layernorm",
+            "post_attention_layernorm",
+            "pre_feedforward_layernorm",
+            "post_feedforward_layernorm",
+        ):
+            setattr(self, name, Gemma3nRMSNorm(size, config.rms_norm_eps))
+        self.act_fn = ACT2FN[config.hidden_activation]
+        self.altup = Gemma3nTextAltUp(config)
+        self.laurel = Gemma3nTextLaurelBlock(config)
+        self.per_layer_input_gate = nn.Linear(size, config.ple.embed_dim, bias=False)
+        self.per_layer_projection = nn.Linear(config.ple.embed_dim, size, bias=False)
+        self.post_per_layer_input_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    def forward(
+        self,
+        hidden_states,
+        position_embeddings=None,
+        per_layer_input=None,
+        shared_kv_states=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        **kwargs,
+    ):
+        def attend(normalized):
+            attention, _ = self.self_attn(
+                normalized,
+                position_embeddings,
+                attention_mask=attention_mask,
+                shared_kv_states=shared_kv_states,
+                cache=cache,
+                position_ids=position_ids,
+                **kwargs,
+            )
+            return attention
+
+        return decoder_step(self, hidden_states, per_layer_input, attend)
+
+
+class Gemma3nAudioEncoder(AudioTower, Gemma3nModelBase):
+    config_class = Gemma3nAudioConfig
+    _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttention}
+    main_input_name = "audio_mel"
+    input_modalities = "audio"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.build_audio(config)
+        self.post_init()
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, audio_mel, audio_mel_mask, **kwargs):
+        features, mask = self.encode_audio(audio_mel, audio_mel_mask)
+        return Gemma3nAudioEncoderModelOutput(last_hidden_state=features, audio_mel_mask=mask)
+
+
+class Gemma3nTextModel(Gemma3nModelBase):
+    input_modalities = ("text",)
+    config_class = Gemma3nTextConfig
+    _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttention}
+
+    def __init__(self, config):
+        super().__init__(config)
+        size = self.hidden_size = config.hidden_size
+        small = self.hidden_size_per_layer_input = config.ple.embed_dim
+        self.padding_idx = config.pad_token_id
+        self.vocab_size = config.vocab
+        self.token_embedding = Gemma3TextScaledWordEmbedding(config.vocab, size, self.padding_idx, math.sqrt(size))
+        self.layers = nn.ModuleList(Gemma3nTextDecoderLayer(config, i) for i in range(config.layers_hidden))
+        self.norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
+        self.rotary_emb = Gemma3RotaryEmbedding(config)
+        width = config.layers_hidden * small
+        self.embed_tokens_per_layer = Gemma3TextScaledWordEmbedding(
+            config.ple.vocab, width, self.padding_idx, math.sqrt(small)
+        )
+        self.per_layer_model_projection = nn.Linear(size, width, bias=False)
+        self.per_layer_projection_norm = Gemma3nRMSNorm(small, config.rms_norm_eps)
+        self.altup_projections = nn.ModuleList(
+            nn.Linear(size, size, bias=False) for _ in range(config.altup.inputs - 1)
+        )
+        self.altup_unembed_projections = nn.ModuleList(
+            nn.Linear(size, size, bias=False) for _ in self.altup_projections
+        )
+        self.register_buffer("per_layer_projection_scale", torch.tensor(size**-0.5), persistent=False)
+        self.register_buffer("per_layer_input_scale", torch.tensor(2**-0.5), persistent=False)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    def rebuild_non_persistent_buffers(self):
+        size = self.hidden_size
+        return {
+            "per_layer_projection_scale": torch.tensor(size**-0.5),
+            "per_layer_input_scale": torch.tensor(2**-0.5),
+        }
+
+    def get_per_layer_inputs(self, input_ids):
+        valid = (input_ids >= 0) & (input_ids < self.config.ple.vocab)
+        tokens = torch.where(valid, input_ids, 0)
+        return self.embed_tokens_per_layer(tokens).unflatten(-1, (-1, self.hidden_size_per_layer_input))
+
+    def project_per_layer_inputs(self, inputs_embeds, per_layer_inputs=None):
+        projected = self.per_layer_model_projection(inputs_embeds) * self.per_layer_projection_scale
+        projected = self.per_layer_projection_norm(projected.unflatten(-1, (-1, self.hidden_size_per_layer_input)))
+        return projected if per_layer_inputs is None else (projected + per_layer_inputs) * self.per_layer_input_scale
+
+    _match_magnitude = staticmethod(match_magnitude)
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @merge_with_config_defaults
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(
+        self,
+        input_ids=None,
+        per_layer_inputs=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Specify exactly one of input_ids and inputs_embeds")
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+            if per_layer_inputs is None:
+                per_layer_inputs = self.get_per_layer_inputs(input_ids)
+        per_layer_inputs = self.project_per_layer_inputs(inputs_embeds, per_layer_inputs)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        if position_ids is None:
+            offset = cache.get_seq_length() if cache is not None else 0
+            position_ids = (torch.arange(inputs_embeds.size(1), device=inputs_embeds.device) + offset).unsqueeze(0)
+        masks = attention_mask
+        if not isinstance(masks, dict):
+            builders = {"full_attention": create_causal_mask, "sliding_attention": create_sliding_window_causal_mask}
+            masks = {
+                kind: builders[kind](self.config, inputs_embeds, attention_mask, cache, position_ids)
+                for kind in set(self.config.layer_types)
+            }
+        states = torch.stack(
+            [inputs_embeds]
+            + [self._match_magnitude(layer(inputs_embeds), inputs_embeds) for layer in self.altup_projections]
+        )
+        positions = {kind: self.rotary_emb(inputs_embeds, position_ids, kind) for kind in masks}
+        shared = KVSharingDict()
+        for i, layer in enumerate(self.layers):
+            kind = self.config.layer_types[i]
+            states = layer(
+                states,
+                positions[kind],
+                per_layer_inputs[:, :, i],
+                shared_kv_states=shared,
+                attention_mask=masks[kind],
+                position_ids=position_ids,
+                cache=cache,
+                **kwargs,
+            )
+        decoded = [states[0]] + [
+            self._match_magnitude(layer(states[i + 1]), states[0])
+            for i, layer in enumerate(self.altup_unembed_projections)
+        ]
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(torch.stack(decoded).mean(0)), cache=cache)
+
+
+class Gemma3nForCausalLM(Gemma3nModelBase, GenerationMixin):
+    config_class = Gemma3nTextConfig
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Gemma3nTextModel(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+    forward = Gemma3ForCausalLM.forward
+
+
+class Gemma3nModelOutputWithPast(MultimodalBaseModelOutputWithPast):
+    @property
+    def image_hidden_states(self):
+        return None if self.image_outputs is None else self.image_outputs.pooler_output
+
+    @property
+    def audio_hidden_states(self):
+        return None if self.audio_outputs is None else self.audio_outputs.pooler_output
+
+
+class Gemma3nCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
+    image_hidden_states = Gemma3nModelOutputWithPast.image_hidden_states
+    audio_hidden_states = Gemma3nModelOutputWithPast.audio_hidden_states
+
+
+class Gemma3nModel(MediaInputs, Gemma3nModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.vision_tower = NativeModel.build(config.vision_config)
+        self.language_model = Gemma3nTextModel(config.text_config)
+        self.audio_tower = Gemma3nAudioEncoder(config.audio_config)
+        self.embed_vision = Gemma3nMultimodalEmbedder(config.vision_config, config.text_config)
+        self.embed_audio = Gemma3nMultimodalEmbedder(config.audio_config, config.text_config)
+        self.vocab_size = config.text_config.vocab
+        self.vocab_size_per_layer_input = config.text_config.ple.vocab
+        self.post_init()
+
+    def get_per_layer_input_embeddings(self):
+        return self.language_model.embed_tokens_per_layer
+
+    def set_per_layer_input_embeddings(self, value):
+        self.language_model.embed_tokens_per_layer = value
+
+    get_image_features = can_return_tuple(MediaInputs.get_image_features)
+    get_audio_features = can_return_tuple(MediaInputs.get_audio_features)
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @can_return_tuple
+    def forward(
+        self,
+        input_ids=None,
+        pixel_values=None,
+        input_features=None,
+        attention_mask=None,
+        input_features_mask=None,
+        position_ids=None,
+        cache=None,
+        token_type_ids=None,
+        inputs_embeds=None,
+        per_layer_inputs=None,
+        use_cache=None,
+        mm_encoder_outputs=None,
+        **kwargs,
+    ):
+        inputs_embeds, per_layer_inputs, image, audio = self.prepare_modalities(
+            self.language_model.get_per_layer_inputs, input_ids, inputs_embeds, per_layer_inputs, pixel_values,
+            input_features, input_features_mask, mm_encoder_outputs,
+        )
+        text = self.language_model(
+            inputs_embeds=inputs_embeds,
+            per_layer_inputs=per_layer_inputs,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            use_cache=use_cache,
+            return_dict=True,
+            **kwargs,
+        )
+        return Gemma3nModelOutputWithPast(**text, image_outputs=image, audio_outputs=audio)
+
+
+class Gemma3nForConditionalGeneration(Gemma3nModelBase, GenerationMixin):
+    accepts_loss_kwargs = False
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Gemma3nModel(config)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
+        self.post_init()
+
+    def get_image_features(self, pixel_values, **kwargs):
+        return self.model.get_image_features(pixel_values, **kwargs)
+
+    def get_per_layer_input_embeddings(self):
+        return self.model.get_per_layer_input_embeddings()
+
+    def set_per_layer_input_embeddings(self, value):
+        self.model.set_per_layer_input_embeddings(value)
+
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @can_return_tuple
+    def forward(
+        self,
+        input_ids=None,
+        pixel_values=None,
+        input_features=None,
+        attention_mask=None,
+        input_features_mask=None,
+        position_ids=None,
+        cache=None,
+        token_type_ids=None,
+        inputs_embeds=None,
+        labels=None,
+        use_cache=None,
+        logits_to_keep=0,
+        per_layer_inputs=None,
+        mm_encoder_outputs=None,
+        **kwargs,
+    ):
+        output = self.model(
+            input_ids,
+            pixel_values,
+            input_features,
+            attention_mask,
+            input_features_mask,
+            position_ids,
+            cache,
+            token_type_ids,
+            inputs_embeds,
+            per_layer_inputs,
+            use_cache,
+            mm_encoder_outputs,
+            return_dict=True,
+            **kwargs,
+        )
+        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
+        cap = self.config.text_config.final_logit_softcapping
+        if cap is not None:
+            logits = (logits / cap).tanh() * cap
+        loss = (
+            None
+            if labels is None
+            else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
+        )
+        return Gemma3nCausalLMOutputWithPast(
+            loss=loss,
+            logits=logits,
+            hidden_states=output.hidden_states,
+            attentions=output.attentions,
+            cache=output.cache,
+            image_outputs=output.image_outputs,
+            audio_outputs=output.audio_outputs,
+        )
+
+
+__all__ = [
+    "Gemma3nAudioEncoder",
+    "Gemma3nForCausalLM",
+    "Gemma3nForConditionalGeneration",
+    "Gemma3nModel",
+    "Gemma3nModelBase",
+    "Gemma3nTextModel",
+]

@@ -1,0 +1,110 @@
+--- a/qwen2_5_vl/configuration_qwen2_5_vl.py
++++ b/qwen2_5_vl/configuration_qwen2_5_vl.py
+@@ -21,15 +21,21 @@
+ import inspect
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from ...runtime import ConfigBase
++from ...runtime import auto_docstring
++
++from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..configuration_vision_geometry import AxialVisionConfig
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
+ @strict
+-class Qwen2_5_VLVisionConfig(ConfigBase):
++class Qwen2_5_VLVisionConfig(GroupedConfigMixin, AxialVisionConfig, ModelingConfig):
+     r"""
+     tokens_per_second (`int`, *optional*, defaults to 41):
+         Number of tokens to merge for each second of video.
+@@ -41,6 +47,8 @@
+         Indices of layers with full attention
+     """
+ 
++    VisionWindowConfig = VisionWindowConfig
++    config_groups = {"attention_window": VisionWindowConfig}
+     model_type = "qwen2_5_vl_vision"
+     base_config_key = "vision_config"
+     default_rope_type = "axial"
+@@ -56,16 +64,16 @@
+     spatial_merge_size: int = 2
+     temporal_patch_size: int | list[int] | tuple[int, int] = 2
+     tokens_per_second: int = 4
+-    window_size: int = 112
++    window_size: int = VisionWindowConfig.pixels
+     out_hidden_size: int = 3584
+-    fullatt_block_indexes: list[int] | tuple[int, ...] = (7, 15, 23, 31)
++    fullatt_block_indexes: list[int] | tuple[int, ...] = VisionWindowConfig.full_attention_layers
+     initializer_range: float = 0.02
+     rope_parameters: dict | None = None
+ 
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
+ @strict
+-class Qwen2_5_VLTextConfig(ConfigBase):
++class Qwen2_5_VLTextConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     ```python
+     >>> from transformers import Qwen2_5_VLTextModel, Qwen2_5_VLConfig
+@@ -86,16 +94,16 @@
+     default_theta = 1000000.0
+     # Default tensor parallel plan for base model `Qwen2_5_VL`
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -106,6 +114,7 @@
+     intermediate_size: int = 29568
+     num_hidden_layers: int = 80
+     num_attention_heads: int = 64
++    head_dim: int | None = None
+     num_key_value_heads: int | None = 8
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 32768
+@@ -154,7 +163,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
+ @strict
+-class Qwen2_5_VLConfig(ConfigBase):
++class Qwen2_5_VLConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/qwen2_5_vl/processing_qwen2_5_vl.py
++++ b/qwen2_5_vl/processing_qwen2_5_vl.py
+@@ -18,7 +18,8 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ from ...runtime import VideoInput

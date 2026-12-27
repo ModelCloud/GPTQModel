@@ -1,0 +1,2 @@
+Independent implementation derived from Microsoft's BioGPT architecture,
+https://arxiv.org/abs/2210.10341 and https://huggingface.co/microsoft/biogpt.

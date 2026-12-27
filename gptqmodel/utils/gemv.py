@@ -25,9 +25,7 @@ def awq_gemv_codes(weight, scales, zeros, g_idx):
         raise ValueError("AWQ GEMV scales must remain positive in FP16 storage")
     if (zeros != zeros.round()).any() or (zeros < 0).any() or (zeros > 15).any():
         raise ValueError("AWQ GEMV zero points must be integers in [0, 15]")
-    # The GEMV packer computes the offset and the division in FP32, rounds,
-    # then saturates. Delegate so this prediction cannot drift from GEMM or
-    # from the packer again.
+    # Use the same stored-scale grid and zero-centered decision as the packer.
     return awq_packed_codes(weight, scales, zeros, g_idx, bits=4, scale_dtype=torch.float16)
 
 def make_divisible(c, divisor):

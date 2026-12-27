@@ -9,11 +9,12 @@ import inspect
 import io
 import weakref
 from dataclasses import replace
+from functools import wraps
 
 import pytest
 import torch
 from torch.utils.cpp_extension import CUDA_HOME
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedModel
+from transformers import DynamicCache, PreTrainedModel
 
 import gptqmodel.models.fusion as fusion
 from gptqmodel.models.definitions.llama import LlamaQModel
@@ -28,21 +29,28 @@ from gptqmodel.utils.marlin import marlin_runtime_available, marlin_runtime_erro
 
 
 def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True, automatic=None, dynamic=None,
-             kv_heads=2, bits=4, native=False, canonical=False, definition=LlamaQModel):
+             kv_heads=2, bits=4, native=False, canonical=False, definition=LlamaQModel, native_port=False):
     if native and CUDA_HOME is None and not marlin_runtime_available(dtype):
         reason = marlin_runtime_error(dtype).partition(" | ")[0]
         pytest.skip(f"Native Marlin extension unavailable for {dtype}: {reason}")
     torch.manual_seed(912)
-    aligned = native or canonical
-    config = LlamaConfig(hidden_size=128 if aligned else 64, intermediate_size=256 if aligned else 128, num_hidden_layers=2,
-                         num_attention_heads=4, num_key_value_heads=kv_heads, vocab_size=64,
-                         attention_bias=True, mlp_bias=True)
-    config._attn_implementation = "eager"
-    model = LlamaForCausalLM(config).to(dtype=dtype).eval()
+    aligned = native or canonical or native_port
+    # The runtime vocabulary is canonical (``q``/``k``/``v``/``out`` and
+    # ``gate``/``up``/``down``), so every shell is built through the native
+    # Llama port instead of the legacy stock Transformer module names.
+    from tests.test_llama_local_port import local_model
+
+    hidden_size = 128 if aligned else 64
+    model = local_model(
+        "llama", hidden_size=hidden_size, intermediate_size=256 if aligned else 128,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=kv_heads,
+        vocab_size=64, attention_bias=True, mlp_bias=True,
+        head_dim=hidden_size // 4, dtype=dtype,
+    )
     weights = {}
     for layer_index, layer in enumerate(model.model.layers):
-        for path in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for path in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                     "mlp.gate", "mlp.up", "mlp.down"):
             linear = layer.get_submodule(path)
             size_in, size_out = linear.in_features, linear.out_features
             group_size = 128 if aligned else 16
@@ -129,6 +137,26 @@ def test_symmetric_marlin_fusion_real_llama_oracle(method, dtype):
     assert all(not hasattr(leaf, "clear_weight_cache") for leaf in leaves)
 
 
+def test_native_llama_port_forward_is_fusable():
+    """The native Llama port must keep its declared projection calls visible.
+
+    Fusion rewrites only direct ``self.<role>_proj(...)`` calls in the installed
+    parent forward. A helper or decorator that hides those calls silently
+    disables fusion for every Llama checkpoint loaded through the native port.
+    """
+    model, _ = _wrapper("gptq", torch.float16, "cpu", native_port=True)
+    ids = torch.tensor([[1, 5, 8, 3]])
+    with torch.inference_mode():
+        baseline = model.model(ids).logits
+        plan = model.fuse()
+        assert len(plan.groups) == 4
+        assert all(decision.enabled for decision in plan.decisions)
+        fused = model.model(ids).logits
+    torch.testing.assert_close(fused, baseline, rtol=2e-3, atol=2e-3)
+    assert plan.to_dict()["fused_calls"] > 0
+    model.fuse(False)
+
+
 @pytest.mark.parametrize("method", ["gptq", "awq"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
@@ -174,6 +202,41 @@ def test_real_llama_fusion_oracle_logits_and_generation(method, dtype, device):
         torch.testing.assert_close(model.model(ids).logits, baseline, rtol=0, atol=0)
 
 
+def test_fused_llama_attention_preserves_deprecated_cache_keyword():
+    model, _ = _wrapper()
+    attention = model.model.model.layers[0].self_attn
+    original = attention.forward
+    x = torch.randn(1, 3, 64, dtype=torch.float16)
+    cos = torch.ones(1, 3, attention.head_dim, dtype=x.dtype)
+    rope = (cos, torch.zeros_like(cos))
+    config = model.model.config
+    baseline_cache = DynamicCache(config=config)
+    with torch.inference_mode():
+        expected = attention(x, rope, cache=baseline_cache)[0]
+    try:
+        plan = model.fuse()
+        group = next(group for group in plan.groups if group.parent is attention)
+        assert inspect.signature(attention.forward) == inspect.signature(original)
+        cache = DynamicCache(config=config)
+        with torch.inference_mode(), pytest.warns(FutureWarning, match="past_key_values.*cache") as warnings:
+            actual = attention(x, rope, past_key_values=cache)[0]
+        assert len(warnings) == 1
+        assert group.calls == 1
+        assert cache.get_seq_length() == baseline_cache.get_seq_length() == x.shape[1]
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+        ignored_cache = DynamicCache(config=config)
+        cache = DynamicCache(config=config)
+        with torch.inference_mode(), pytest.warns(FutureWarning, match="Both.*past_key_values.*cache"):
+            actual = attention(x, rope, past_key_values=ignored_cache, cache=cache)[0]
+        assert group.calls == 2
+        assert ignored_cache.get_seq_length() == 0
+        assert cache.get_seq_length() == x.shape[1]
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    finally:
+        model.fuse(False)
+    assert attention.forward == original
+
+
 def test_automatic_opt_out_and_definition_overrides(monkeypatch):
     model, _ = _wrapper(automatic=True)
     plan = model.fuse()
@@ -192,8 +255,8 @@ def test_automatic_opt_out_and_definition_overrides(monkeypatch):
 def test_fusion_is_opt_in_at_every_entry_point():
     from gptqmodel import GPTQModel
 
-    for entry, option in ((GPTQModel.load, "fuse"), (LlamaQModel.from_pretrained, "fuse"),
-                          (LlamaQModel.from_quantized, "fuse"), (LlamaQModel.__init__, "fusion_enabled")):
+    for entry, option in ((GPTQModel.load, "fuse"), (LlamaQModel._load_source, "fuse"),
+                          (LlamaQModel._load_quantized, "fuse"), (LlamaQModel.__init__, "fusion_enabled")):
         assert inspect.signature(entry).parameters[option].default is False
     model, _ = _wrapper()
     assert not model._auto_fusion
@@ -251,8 +314,8 @@ def test_source_operands_share_only_fused_storage_and_unfuse_restores_it(method,
     original = {name: tensor.clone() for name, tensor in model.model.state_dict().items()}
     # Weak references catch old allocations retained in guards or closures.
     references = [weakref.ref(m.qweight) for layer in model.model.model.layers
-                  for m in ((layer.self_attn.q_proj, layer.mlp.gate_proj)
-                            if method == "gptq" or native else (layer.mlp.gate_proj,))]
+                  for m in ((layer.self_attn.q, layer.mlp.gate)
+                            if method == "gptq" or native else (layer.mlp.gate,))]
     plan = model.fuse()
     assert all(ref() is None for ref in references)
     groups = plan.groups
@@ -304,10 +367,50 @@ def test_source_operands_share_only_fused_storage_and_unfuse_restores_it(method,
         torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)
 
 
+def test_warm_compiled_decode_does_not_pin_source_operands_through_fusion():
+    """Fusion must not leave the pre-fusion buffers alive in a compiled graph (#5797).
+
+    ``torch.compile`` used to trace the bound ``dequantize_weight``, so dynamo
+    lifted ``qweight``/``qzeros``/``scales`` into the compiled graph.  Fusion
+    then replaced those buffers with views of the fused allocation, but the
+    cached graph still held the originals until a full ``torch._dynamo.reset()``,
+    so a fused model kept a second copy of every packed weight alive.  Compiling
+    the operand-taking decoder keeps the graph free of module attributes.
+    """
+    model, _ = _wrapper("gptq")
+    projections = [module for layer in model.model.model.layers
+                   for module in (layer.self_attn.q, layer.self_attn.k,
+                                  layer.self_attn.v, layer.self_attn.out,
+                                  layer.mlp.gate, layer.mlp.up, layer.mlp.down)]
+    assert all(isinstance(module, TorchLinear) for module in projections)
+    # `_wrapper` packs the buffers without running `post_init`, which is where a
+    # loaded model installs the compiled decoder.
+    for module in projections:
+        module.optimize()
+    assert all(type(module.dequantize_weight).__name__ == "_CompiledDequantizeWeight"
+               for module in projections)
+    ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.inference_mode():
+        baseline = model.model(ids).logits
+    # The warm forward traced the compiled decode, so its graph now caches
+    # whatever operands it was handed.
+    references = {id(module): weakref.ref(module.qweight) for module in projections}
+    plan = model.fuse()
+    fused = {id(module) for group in plan.groups for module in group.modules}
+    assert fused
+    gc.collect()
+    assert all(references[id(module)]() is None
+               for module in projections if id(module) in fused)
+    with torch.inference_mode():
+        output = model.model(ids).logits
+    torch.testing.assert_close(output, baseline, rtol=2e-3, atol=2e-3)
+    assert plan.to_dict()["fused_calls"] > 0
+
+
 @pytest.mark.parametrize("override", [{"bits": 8}, {"group_size": 32}, {"sym": True},
                                       {"desc_act": True}, {"mse": 0.2}, {"format": "gptq_v2"}])
 def test_dynamic_effective_config_must_match(override):
-    model, _ = _wrapper(dynamic={r"model\.layers\.0\.self_attn\.q_proj$": override})
+    model, _ = _wrapper(dynamic={r"model\.layers\.0\.self_attn\.q$": override})
     plan = model.fuse()
     decisions = {d.parent: d for d in plan.decisions}
     assert not decisions["model.layers.0.self_attn"].enabled
@@ -319,7 +422,7 @@ def test_dynamic_effective_config_must_match(override):
                                          ("desc_act", True), ("adapter", object())])
 def test_actual_kernel_mismatch_rejects_fusion(field, value):
     model, _ = _wrapper()
-    setattr(model.model.model.layers[0].self_attn.k_proj, field, value)
+    setattr(model.model.model.layers[0].self_attn.k, field, value)
     plan = model.fuse()
     assert not next(d for d in plan.decisions if d.parent == "model.layers.0.self_attn").enabled
 
@@ -327,8 +430,8 @@ def test_actual_kernel_mismatch_rejects_fusion(field, value):
 def test_group_indices_hooks_and_excluded_roles_fail_closed():
     model, _ = _wrapper()
     layer = model.model.model.layers[0]
-    layer.self_attn.k_proj.g_idx[0] = 1
-    handle = layer.mlp.up_proj.register_forward_pre_hook(lambda *args: None)
+    layer.self_attn.k.g_idx[0] = 1
+    handle = layer.mlp.up.register_forward_pre_hook(lambda *args: None)
     plan = model.fuse()
     assert len(plan.groups) == 2
     handle.remove()
@@ -375,12 +478,10 @@ def test_state_load_mutation_dtype_and_no_retained_dense_weights(monkeypatch, me
     with torch.no_grad():
         model.model(ids)
     assert group.packed is not changed
-    changed = group.packed
-    model.to(torch.bfloat16)
-    with torch.no_grad():
-        model.model(ids)
-    assert group.packed is not changed
-    assert group.packed.scales.dtype == torch.bfloat16
+    # Weight dtypes are frozen after the first forward
+    # (contracts/kernel/forward-dtype.md).
+    with pytest.raises(RuntimeError, match="frozen after the first forward"):
+        model.to(torch.bfloat16)
 
 
 def test_awq_mha_qkv_remains_eligible():
@@ -565,7 +666,7 @@ def test_runtime_hooks_and_replaced_modules_use_original_parent():
     handle.remove()
     plan = model.fuse()
     group = plan.groups[0]
-    group.parent.k_proj = torch.nn.Linear(64, 32, bias=True, dtype=torch.float16)
+    group.parent.k = torch.nn.Linear(64, 32, bias=True, dtype=torch.float16)
     with torch.inference_mode():
         actual = model.model(ids).logits
         assert group.packed is None
@@ -596,7 +697,7 @@ def test_direct_parent_releases_activations_on_success_and_exception(monkeypatch
     def failure(*args, **kwargs):
         raise RuntimeError("output projection failed")
 
-    monkeypatch.setattr(group.parent.down_proj, "forward", failure)
+    monkeypatch.setattr(group.parent.down, "forward", failure)
     with pytest.raises(RuntimeError, match="output projection failed"), torch.no_grad():
         group.parent(x)
     gc.collect()
@@ -637,56 +738,66 @@ def test_stale_parent_forward_cannot_reenable_removed_fusion():
     assert group.packed is None
 
 
+def _projection_pair(self, x):
+    return self.gate(x) * self.up(x)
+
+
+@wraps(_projection_pair)
+def _wrapped_projection_pair(self, x):
+    return _projection_pair(self, x) + 1
+
+
 def _different_inputs(self, x):
-    return self.gate_proj(x) * self.up_proj(x + 1)
+    return self.gate(x) * self.up(x + 1)
 
 
 def _repeated_projection(self, x):
-    return self.gate_proj(x) + self.gate_proj(x) + self.up_proj(x)
+    return self.gate(x) + self.gate(x) + self.up(x)
 
 
 def _projection_weight_access(self, x):
-    return self.gate_proj(x) * self.up_proj(x) + self.gate_proj.weight.sum()
+    return self.gate(x) * self.up(x) + self.gate.weight.sum()
 
 
 def _preprocess_input(self, x):
     x = x * 2
-    return self.gate_proj(x) * self.up_proj(x)
+    return self.gate(x) * self.up(x)
 
 
 def _mutate_input(self, x):
     x.mul_(2)
-    return self.gate_proj(x) * self.up_proj(x)
+    return self.gate(x) * self.up(x)
 
 
 def _indirectly_mutate_input(self, x):
-    gate = self.gate_proj(x)
+    gate = self.gate(x)
     self.preprocess(x)
-    return gate * self.up_proj(x)
+    return gate * self.up(x)
 
 
 def _escape_input_alias(self, x):
     alias = x
     self.preprocess(alias)
-    return self.gate_proj(x) * self.up_proj(x)
+    return self.gate(x) * self.up(x)
 
 
 def _conditional_projection(self, x):
     if self.training:
-        return self.gate_proj(x) * self.up_proj(x)
+        return self.gate(x) * self.up(x)
     return x
 
 
 def _dynamic_metadata_axis(self, x, axis=0):
     x.size(axis)
-    return self.gate_proj(x) * self.up_proj(x)
+    return self.gate(x) * self.up(x)
 
 
-@pytest.mark.parametrize("forward", [_different_inputs, _repeated_projection, _projection_weight_access,
+@pytest.mark.parametrize("forward", [_wrapped_projection_pair, _different_inputs, _repeated_projection,
+                                     _projection_weight_access,
                                      _preprocess_input, _mutate_input, _indirectly_mutate_input,
                                      _escape_input_alias, _conditional_projection, _dynamic_metadata_axis])
 def test_unfamiliar_forward_fails_closed(forward):
-    assert fusion._parent_template(forward, ("gate_proj", "up_proj")) is None
+    assert fusion._parent_template(forward, ("gate", "up")) is None
 
 
 def test_same_storage_dtype_and_shape_changes_are_detected():
@@ -741,6 +852,62 @@ def test_compiled_parent_uses_original_path():
         torch._dynamo.reset()
 
 
+def test_fuse_then_optimize_keeps_dynamo_resume_helpers(monkeypatch):
+    """``fuse()`` then ``optimize()`` must not share a traced parent frame (#6196).
+
+    Each fused parent gets its own globals namespace, but the template code
+    object is cached per parent class. Dynamo caches transformed bytecode per
+    code object and, on a graph break, writes its resume helpers into the
+    globals of the frame it traced first; layers 1..N then hit layer 0's
+    cached resume functions with a namespace that lacks them. Marlin's CUDA
+    forward is the real graph break; the Torch CPU kernel traces cleanly, so
+    inject the same break to exercise the shared template without a GPU.
+    """
+    execute = fusion._FusionGroup.execute
+
+    def breaking_execute(group, x):
+        torch._dynamo.graph_break()
+        return execute(group, x)
+
+    monkeypatch.setattr(fusion._FusionGroup, "execute", breaking_execute)
+    model, _ = _wrapper("gptq")
+    ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.inference_mode():
+        expected = model.model(ids).logits
+    plan = model.fuse()
+    assert plan.groups
+    model.optimize(backend="eager")
+    try:
+        with torch.inference_mode():
+            generated = model.generate(input_ids=ids, max_new_tokens=2, do_sample=False)
+            actual = model.model(ids).logits
+    finally:
+        torch._dynamo.reset()
+    assert generated.shape[0] == 1 and generated.shape[1] >= ids.shape[1]
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_marlin_fuse_then_optimize_generate():
+    """The reported Marlin checkpoint path generates after fuse()+optimize() (#6196)."""
+    if not torch.cuda.is_available() or torch.version.hip:
+        pytest.skip("Native Marlin fusion requires NVIDIA CUDA hardware")
+    model, _ = _wrapper("gptq", torch.float16, "cuda:0", native=True)
+    ids = torch.tensor([[1, 2, 3, 4]], device="cuda:0")
+    with torch.inference_mode():
+        expected = model.model(ids).logits
+    plan = model.fuse()
+    assert plan.groups
+    model.optimize(backend="eager")
+    try:
+        with torch.inference_mode():
+            generated = model.generate(input_ids=ids, max_new_tokens=4, do_sample=False)
+            actual = model.model(ids).logits
+    finally:
+        torch._dynamo.reset()
+    assert generated.shape[0] == 1 and generated.shape[1] >= ids.shape[1]
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
 @pytest.mark.parametrize("previously_fused", [False, True])
 def test_native_construction_failure_rolls_back_installed_groups(monkeypatch, previously_fused):
     model, _ = _wrapper(automatic=previously_fused)
@@ -765,7 +932,7 @@ def test_native_construction_failure_rolls_back_installed_groups(monkeypatch, pr
         for layer in model.model.model.layers:
             for parent in (layer.self_attn, layer.mlp):
                 assert parent.forward.__func__ is type(parent).forward
-            assert layer.mlp.gate_proj.qweight.is_contiguous()
+            assert layer.mlp.gate.qweight.is_contiguous()
     model.fuse(False)
 
 
@@ -779,3 +946,63 @@ def test_supported_dtype_move_rebuilds_and_keeps_fused_execution():
     assert output.dtype == torch.bfloat16 and torch.isfinite(output).all()
     assert all(group.calls > 0 and group.input_dtype == torch.bfloat16 for group in groups)
     model.fuse(False)
+
+
+def test_apply_preserves_forward_replaced_after_planning():
+    model, _ = _wrapper()
+    plan = fusion.FusionPlanner(model)
+    group = next(group for group in plan.groups if group.decision.family == "gate_up")
+    parent = group.parent
+    native_forward = parent.forward
+
+    def replacement(*args, **kwargs):
+        return native_forward(*args, **kwargs) + 1
+
+    parent.forward = replacement
+    operands = [module.qweight for module in group.modules]
+    x = torch.ones((1, 2, 64), dtype=torch.float16)
+    with torch.inference_mode():
+        expected = parent(x)
+
+    try:
+        plan.apply()
+        assert parent.forward is replacement
+        assert not group.active and group.packed is None
+        assert any(other.active for other in plan.groups if other is not group)
+        with torch.inference_mode():
+            torch.testing.assert_close(parent(x), expected, rtol=0, atol=0)
+    finally:
+        plan.remove()
+
+    assert parent.forward is replacement
+    assert all(module.qweight is operand for module, operand in zip(group.modules, operands))
+
+
+def test_remove_retries_operand_cleanup_after_cache_invalidation(monkeypatch):
+    model, _ = _wrapper()
+    plan = model.fuse()
+    group = next(group for group in plan.groups if group.decision.family == "gate_up")
+    first, second = group.modules
+    first_weight = first.qweight.clone()
+    second_weight = second.qweight.clone()
+    assert first.qweight.untyped_storage().data_ptr() == second.qweight.untyped_storage().data_ptr()
+    first.clear_weight_cache()
+    assert group.packed is None
+    rebind = type(group.kernel).rebind
+
+    def fail_rebind(kernel, module):
+        if module is first:
+            raise RuntimeError("descriptor rebind failed")
+        return rebind(kernel, module)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(group.kernel), "rebind", fail_rebind)
+        with pytest.raises(RuntimeError, match="descriptor rebind failed"):
+            plan.remove()
+    assert not second.qweight.is_contiguous()
+
+    plan.remove()
+    assert first.qweight.is_contiguous() and second.qweight.is_contiguous()
+    assert first.qweight.untyped_storage().data_ptr() != second.qweight.untyped_storage().data_ptr()
+    torch.testing.assert_close(first.qweight, first_weight, rtol=0, atol=0)
+    torch.testing.assert_close(second.qweight, second_weight, rtol=0, atol=0)

@@ -1,0 +1,188 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Shared torch <-> MLX bridge and JIT kernel registry for Metal linalg.
+
+The standalone ``gptqmodel-torch`` wheel must not import ``gptqmodel``, so
+this module owns the small amount of glue the per-op kernels need:
+
+* lazy ``mlx.core`` import (non-Apple hosts keep working),
+* torch -> MLX zero-copy DLPack, and an owned buffer copy back to torch,
+* a process-wide, lock-guarded ``mx.fast.metal_kernel`` cache, and
+* operand predicates every dispatcher uses to decide whether to take the
+  Metal path or fall back to ``torch.linalg``.
+
+Metal kernels are compiled at runtime by MLX, which matches the repository's
+source-wheel policy: no binary is built at install time and nothing but
+Python ships.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+
+import torch
+
+from ..mlx_bridge import (
+    array_to_torch,
+    move_to_torch,
+    to_mx,
+    to_mx_many,
+    to_torch,
+)
+
+
+try:  # CPU-only hosts must still be able to import the package.
+    import mlx.core as mx
+except ImportError:  # pragma: no cover - non-Apple installs
+    mx = None
+
+
+#: Process-wide policy for the Metal path. ``gptqmodel`` installs
+#: ``KernelConfig.metal_linalg`` through :func:`set_metal_linalg_enabled`;
+#: standalone ``gptqmodel_torch`` users call the same setter. ``True`` (the
+#: default) lets every supported call take the Metal path.
+_METAL_ENABLED = True
+
+# MLX's compiler is not free-thread safe; serialize cold compiles and cache the
+# resulting kernel object by logical name. A kernel's Metal source is content
+# addressed in its generated symbol, so a changed source cannot alias an old
+# cached kernel within one process.
+_KERNEL_LOCK = threading.RLock()
+_KERNELS: dict[str, object] = {}
+
+
+def set_metal_linalg_enabled(enabled: bool) -> None:
+    """Enable or disable the Metal linalg path for this process."""
+
+    global _METAL_ENABLED
+    _METAL_ENABLED = bool(enabled)
+
+
+def metal_available() -> bool:
+    """Return whether MLX and an MPS device are both present."""
+
+    return mx is not None and torch.backends.mps.is_available()
+
+
+def metal_enabled() -> bool:
+    """Return whether the Metal linalg path is available and not disabled."""
+
+    return _METAL_ENABLED and metal_available()
+
+
+def require_metal() -> None:
+    """Raise ``RuntimeError`` when the Metal path cannot run here."""
+
+    if not metal_enabled():
+        raise RuntimeError(
+            "Metal linear algebra needs mlx.core and an MPS device, and must not be "
+            "disabled by KernelConfig.metal_linalg"
+        )
+
+
+def kernel(name: str, input_names, output_names, source: str):
+    """Return the cached JIT ``mx.fast.metal_kernel`` for ``source``."""
+
+    require_metal()
+    with _KERNEL_LOCK:
+        cached = _KERNELS.get(name)
+        if cached is not None:
+            return cached
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+        compiled = mx.fast.metal_kernel(
+            name=f"gptqmodel_torch_linalg_{name}_{digest}",
+            input_names=list(input_names),
+            output_names=list(output_names),
+            source=source,
+        )
+        _KERNELS[name] = compiled
+        return compiled
+
+
+def diagonal_extrema(array):
+    """Return ``(min, max)`` of ``array``'s diagonal, reduced on the CPU stream.
+
+    A Cholesky factor from LAPACK is CPU resident. Reducing it inside an MLX
+    CPU stream keeps the work on the CPU; exporting the factor to torch first
+    would place it on the MPS device, where each probe op costs a kernel
+    launch (~0.4 ms, which dominates the whole factorization at small sizes).
+    Only the two scalars cross back to Python.
+    """
+
+    with mx.stream(mx.cpu):
+        diagonal = mx.diagonal(array)
+        low = mx.min(diagonal)
+        high = mx.max(diagonal)
+        mx.eval(low, high)
+    return float(low.item()), float(high.item())
+
+
+def diagonal_first_nonpositive(array) -> int:
+    """1-based index of the first non-finite or non-positive diagonal entry.
+
+    Returns ``0`` when every entry is finite and positive. Only the failure
+    path of the Cholesky probes calls this, so its extra dispatch is free in
+    practice.
+    """
+
+    with mx.stream(mx.cpu):
+        diagonal = mx.diagonal(array)
+        bad = mx.logical_or(mx.logical_not(mx.isfinite(diagonal)), mx.less_equal(diagonal, 0.0))
+        any_bad = mx.any(bad)
+        index = mx.argmax(bad.astype(mx.int32))
+        mx.eval(any_bad, index)
+    if not bool(any_bad.item()):
+        return 0
+    return int(index.item()) + 1
+
+
+def same_float_dtype(*tensors: torch.Tensor) -> bool:
+    """Whether every tensor is floating point and shares one dtype."""
+
+    if not tensors:
+        return False
+    dtype = tensors[0].dtype
+    return dtype.is_floating_point and all(tensor.dtype is dtype for tensor in tensors)
+
+
+def same_device(*tensors: torch.Tensor) -> bool:
+    """Whether every tensor lives on the same device."""
+
+    if not tensors:
+        return False
+    device = tensors[0].device
+    return all(tensor.device == device for tensor in tensors)
+
+
+def matrix_ok(tensor: torch.Tensor, *, dims: int = 2, square: bool = False) -> bool:
+    """Whether ``tensor`` has ``dims`` dimensions and an optional square tail."""
+
+    if tensor.dim() != dims:
+        return False
+    return not square or tensor.shape[-1] == tensor.shape[-2]
+
+
+def aligned(value: int, block: int) -> bool:
+    """Whether ``value`` is a positive multiple of ``block``."""
+
+    return value > 0 and value % block == 0
+
+
+__all__ = [
+    "aligned",
+    "array_to_torch",
+    "kernel",
+    "matrix_ok",
+    "metal_available",
+    "metal_enabled",
+    "move_to_torch",
+    "mx",
+    "require_metal",
+    "same_device",
+    "same_float_dtype",
+    "set_metal_linalg_enabled",
+    "to_mx",
+    "to_mx_many",
+    "to_torch",
+]

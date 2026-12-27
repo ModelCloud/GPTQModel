@@ -38,27 +38,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.afmoe.modeling_afmoe.AfmoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeAttention"
         }
       ]
     },
     "agnes": {
       "definition": "AgnesQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned hybrid multimodal implementation; fusion executor and recurrent replay remain unqualified."
     },
     "apertus": {
       "definition": "ApertusQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -74,26 +67,18 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.apertus.modeling_apertus.ApertusAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "apertus1p5": {
       "definition": "Apertus1p5QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned multimodal implementation; fusion executor remains unqualified."
     },
     "apertus1p5_text": {
       "definition": "Apertus1p5TextQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Apertus 1.5 text implementation; fusion executor remains unqualified."
     },
     "axk2": {
       "definition": "AXK2QModel",
@@ -101,15 +86,15 @@
     },
     "baichuan": {
       "definition": "BaiChuanQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned fused-QKV Baichuan implementation; fusion executor remains unqualified."
     },
     "bailing_hybrid": {
       "definition": "BailingMoeQModel",
-      "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
+      "reason": "Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor."
     },
     "bailing_moe": {
       "definition": "BailingMoeQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor."
     },
     "bloom": {
       "definition": "BloomQModel",
@@ -117,11 +102,15 @@
     },
     "brumby": {
       "definition": "BrumbyQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned power-retention implementation; fusion executor and retention replay remain unqualified."
     },
     "chatglm": {
       "definition": "ChatGLMQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+    },
+    "clover_moe": {
+      "definition": "CloverMoeQModel",
+      "reason": "Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified."
     },
     "codegen": {
       "definition": "CodeGenQModel",
@@ -159,31 +148,26 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.cohere.modeling_cohere.CohereAttention"
+          "parent_type": "gptqmodel.models.ports.native.cohere.modeling_cohere.CohereAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.cohere.modeling_cohere.CohereMLP"
+          "parent_type": "gptqmodel.models.ports.native.cohere.modeling_cohere.CohereMLP"
         }
       ]
     },
     "cohere2": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -210,35 +194,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.cohere2.modeling_cohere2.Cohere2Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.cohere2.modeling_cohere2.Cohere2MLP"
+          "parent_type": "gptqmodel.models.ports.native.cohere2.modeling_cohere2.Cohere2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "cohere2_moe": {
       "definition": "Cohere2MoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -264,27 +234,14 @@
           "sparse"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.cohere2_moe.modeling_cohere2_moe.Cohere2MoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "cohere_compass": {
       "definition": "CohereCompassQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -337,24 +294,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.cohere_compass.modeling_cohere_compass.CohereCompassAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.cohere_compass.modeling_cohere_compass.CohereCompassMLP"
+          "parent_type": "gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass.CohereCompassMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "dbrx": {
@@ -363,11 +313,15 @@
     },
     "dbrx_converted": {
       "definition": "DbrxConvertedQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Fused projection execution has not been qualified for package-owned converted DBRX."
     },
     "deci": {
       "definition": "DeciLMQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor."
+    },
+    "decision_transformer": {
+      "definition": "DecisionTransformerQModel",
+      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
     },
     "deepseek_ocr2": {
       "definition": "DeepSeekOCR2QModel",
@@ -454,21 +408,21 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.deepseek_ocr2.modeling_deepseek_ocr2.DeepseekOcr2TextAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         }
       ]
     },
     "deepseek_v2": {
       "definition": "DeepSeekV2QModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "MLA has normalized low-rank Q/KV stages; no dense or expert projection fusion is qualified."
     },
     "deepseek_v3": {
       "definition": "DeepSeekV3QModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Native MLA low-rank attention and routed/shared experts have no independently qualified fused executor."
     },
     "deepseek_v32": {
       "definition": "DeepSeekV32QModel",
@@ -476,7 +430,15 @@
     },
     "deepseek_v4": {
       "definition": "DeepSeekV4QModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Native sliding/compressed attention and hash/routed experts have no independently qualified fused executor."
+    },
+    "deepseek_v41": {
+      "definition": "DeepSeekV41FlashQModel",
+      "reason": "The published FP8 and FP4 weights use dedicated projection modules."
+    },
+    "ernie5_5_moe": {
+      "definition": "Ernie5_5QModel",
+      "reason": "Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor."
     },
     "deepseek_vl": {
       "definition": "DeepSeekVLQModel",
@@ -530,26 +492,26 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
     "deepseek_vl_v2": {
       "definition": "DeepSeekVLV2QModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled."
     },
     "diffusion_gemma": {
       "definition": "DiffusionGemmaQModel",
@@ -605,12 +567,16 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.diffusion_gemma.modeling_diffusion_gemma.DiffusionGemmaText4MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
+    },
+    "dots_ocr": {
+      "definition": "DotsOCRQModel",
+      "reason": "Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified."
     },
     "dots1": {
       "definition": "Dots1QModel",
@@ -649,17 +615,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.dots1.modeling_dots1.Dots1Attention"
+          "parent_type": "gptqmodel.models.ports.native.dots1.modeling_dots1.Dots1Attention"
         }
       ]
     },
     "dream": {
       "definition": "DreamQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Bidirectional diffusion attention and gated MLP have no qualified fused executor."
     },
     "ernie4_5": {
       "definition": "Ernie4_5QModel",
@@ -693,20 +659,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.ernie4_5.modeling_ernie4_5.Ernie4_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5.modeling_ernie4_5.Ernie4_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.ernie4_5.modeling_ernie4_5.Ernie4_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5.modeling_ernie4_5.Ernie4_5MLP"
         }
       ]
     },
@@ -741,17 +707,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.ernie4_5_moe.modeling_ernie4_5_moe.Ernie4_5_MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe.Ernie4_5_MoeAttention"
         }
       ]
     },
     "ernie4_5_moe_vl": {
       "definition": "Ernie4_5_VLMoeQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned native ERNIE VL legacy alias; QKV executor admission has not been qualified for this alias."
     },
     "ernie4_5_vl_moe": {
       "definition": "Ernie4_5_VLMoeQModel",
@@ -817,11 +783,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe.Ernie4_5_VLMoeTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe.Ernie4_5_VLMoeTextAttention"
         }
       ]
     },
@@ -832,11 +798,6 @@
     "exaone4": {
       "definition": "Exaone4QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -863,34 +824,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4MLP"
+          "parent_type": "gptqmodel.models.ports.native.exaone4.modeling_exaone4.Exaone4MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "exaone4_5": {
       "definition": "Exaone4_5QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -934,24 +883,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4MLP"
+          "parent_type": "gptqmodel.models.ports.native.exaone4.modeling_exaone4.Exaone4MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "exaone4_5_text": {
@@ -960,16 +902,11 @@
     },
     "falcon": {
       "definition": "FalconQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified."
     },
     "falcon_h1": {
       "definition": "FalconH1QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -991,24 +928,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.falcon_h1.modeling_falcon_h1.FalconH1Attention"
-        },
-        {
-          "parent": "feed_forward",
+          "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "feed_forward.gate_proj",
-            "feed_forward.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.falcon_h1.modeling_falcon_h1.FalconH1MLP"
+          "parent_type": "gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1.FalconH1MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "falcon_mamba": {
@@ -1053,22 +983,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.flint.modeling_flint.FlintAttention"
+          "parent_type": "gptqmodel.models.ports.native.flint.modeling_flint.FlintAttention"
         }
       ]
     },
     "gemma": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1091,34 +1016,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma.modeling_gemma.GemmaAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma.modeling_gemma.GemmaMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma.modeling_gemma.GemmaMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma2": {
       "definition": "Gemma2QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1145,34 +1058,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma2.modeling_gemma2.Gemma2Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma2.modeling_gemma2.Gemma2MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma2.modeling_gemma2.Gemma2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma3": {
       "definition": "Gemma3ForConditionalGenerationGPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1217,34 +1118,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma3.modeling_gemma3.Gemma3MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma3_text": {
       "definition": "Gemma3QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1271,24 +1160,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma3.modeling_gemma3.Gemma3MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma3n": {
@@ -1327,12 +1209,20 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma3n.modeling_gemma3n.Gemma3nTextMLP"
+          "parent_type": "gptqmodel_torch.gemma3n_layers.Gemma3nTextMLP"
         }
       ]
+    },
+    "gemma4_assistant": {
+      "definition": "Gemma4AssistantQModel",
+      "reason": "The assistant consumes shared keys and values from the parent model."
+    },
+    "gemma4_unified_assistant": {
+      "definition": "Gemma4UnifiedAssistantQModel",
+      "reason": "The assistant consumes shared keys and values from the parent model."
     },
     "gemma4": {
       "definition": "Gemma4ForConditionalGenerationGPTQ",
@@ -1375,10 +1265,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4.modeling_gemma4.Gemma4TextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -1417,10 +1307,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4.modeling_gemma4.Gemma4TextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -1462,10 +1352,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -1501,22 +1391,15 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
     "glm": {
       "definition": "GlmQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1532,28 +1415,13 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm.modeling_glm.GlmAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4": {
       "definition": "GlmQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1569,28 +1437,13 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4.modeling_glm4.Glm4Attention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4_moe": {
       "definition": "GLM4MoEGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1610,17 +1463,9 @@
         "first_k_dense_replace": 0,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4_moe.modeling_glm4_moe.Glm4MoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4_moe_lite": {
@@ -1629,13 +1474,6 @@
     },
     "glm4v": {
       "definition": "Glm4vGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -1667,28 +1505,13 @@
           "intermediate_size": 256
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4v.modeling_glm4v.Glm4vTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4v_moe": {
       "definition": "Glm4vMoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -1725,28 +1548,13 @@
           "intermediate_size": 256
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4v_moe.modeling_glm4v_moe.Glm4vMoeTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4v_moe_text": {
       "definition": "Glm4vMoeTextQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModel",
       "config": {
         "id2label": {
@@ -1766,17 +1574,9 @@
         "first_k_dense_replace": 0,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4v_moe.modeling_glm4v_moe.Glm4vMoeTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm5_next": {
@@ -1789,13 +1589,6 @@
     },
     "glm_ocr": {
       "definition": "GlmOCRGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -1828,17 +1621,9 @@
           "intermediate_size": 256
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glmasr": {
@@ -1855,13 +1640,6 @@
     },
     "gpt_neo": {
       "definition": "GptNeoQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1876,17 +1654,9 @@
         "intermediate_size": 256,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "attn.attention",
-          "family": "qkv",
-          "paths": [
-            "attn.attention.q_proj",
-            "attn.attention.k_proj",
-            "attn.attention.v_proj"
-          ],
-          "parent_type": "transformers.models.gpt_neo.modeling_gpt_neo.GPTNeoSelfAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gpt_neox": {
@@ -1895,13 +1665,6 @@
     },
     "gpt_oss": {
       "definition": "GPTOSSGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1924,32 +1687,17 @@
         ],
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gpt_oss.modeling_gpt_oss.GptOssAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gpt_pangu": {
       "definition": "PanguAlphaQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned PanGu-alpha top-query decoder; fusion executor has not been qualified."
     },
     "gptj": {
       "definition": "GptJQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1964,27 +1712,14 @@
         "n_inner": 256,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "attn",
-          "family": "qkv",
-          "paths": [
-            "attn.q_proj",
-            "attn.k_proj",
-            "attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gptj.modeling_gptj.GPTJAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granite": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2007,25 +1742,26 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.granite.modeling_granite.GraniteAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.granite.modeling_granite.GraniteMLP"
+          "parent_type": "gptqmodel.models.ports.native.granite.modeling_granite.GraniteMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
+    },
+    "granite_speech_plus": {
+      "definition": "GraniteSpeechPlusQModel",
+      "reason": "Projection fusion has not been qualified for Granite Speech Plus."
+    },
+    "granite_speech": {
+      "definition": "GraniteSpeechQModel",
+      "reason": "Projection fusion has not been qualified for the conditional speech adapter."
     },
     "granite_swa": {
       "definition": "GraniteSWAQModel",
@@ -2033,13 +1769,6 @@
     },
     "granitemoe": {
       "definition": "GraniteMoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2057,28 +1786,13 @@
         "num_local_experts": 2,
         "num_experts_per_tok": 1
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.granitemoe.modeling_granitemoe.GraniteMoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granitemoehybrid": {
       "definition": "GraniteMoeHybridQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2100,17 +1814,9 @@
           "full_attention"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.granitemoehybrid.modeling_granitemoehybrid.GraniteMoeHybridAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granitemoe_swa": {
@@ -2119,16 +1825,11 @@
     },
     "grinmoe": {
       "definition": "GrinMoeQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified."
     },
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2152,34 +1853,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.helium.modeling_helium.HeliumAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.helium.modeling_helium.HeliumMLP"
+          "parent_type": "gptqmodel.models.ports.native.helium.modeling_helium.HeliumMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hrm_text": {
       "definition": "HrmTextQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2202,34 +1891,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hrm_text.modeling_hrm_text.HrmTextAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.hrm_text.modeling_hrm_text.HrmTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.hrm_text.modeling_hrm_text.HrmTextMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hunyuan_v1_dense": {
       "definition": "HunYuanDenseV1QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2252,35 +1929,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense.HunYuanDenseV1Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense.HunYuanDenseV1MLP"
+          "parent_type": "gptqmodel.models.ports.native.hunyuan_v1_dense.modeling_hunyuan_v1_dense.HunYuanDenseV1MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hunyuan_v1_moe": {
       "definition": "HunYuanMoEV1QModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2297,27 +1960,14 @@
         "num_experts": 2,
         "head_dim": 32
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hunyuan_v1_moe.modeling_hunyuan_v1_moe.HunYuanMoEV1Attention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hunyuan_vl": {
       "definition": "HunYuanVLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2358,24 +2008,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hunyuan_vl.modeling_hunyuan_vl.HunYuanVLDenseV1Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.hunyuan_vl.modeling_hunyuan_vl.HunYuanVLMLP"
+          "parent_type": "gptqmodel.models.ports.native.hunyuan_vl.modeling_hunyuan_vl.HunYuanVLMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hy_v3": {
@@ -2415,17 +2058,21 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.hy_v3.modeling_hy_v3.HYV3Attention"
+          "parent_type": "gptqmodel.models.ports.native.hy_v3.modeling_hy_v3.HYV3Attention"
         }
       ]
     },
     "hymba": {
       "definition": "HymbaQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+    },
+    "inkling2_loop": {
+      "definition": "Inkling2LoopQModel",
+      "reason": "Package-owned looped hybrid-attention decoder. QKV and gate/up fusion remain unqualified."
     },
     "inkling_mm_model": {
       "definition": "InklingMMQModel",
@@ -2490,33 +2137,37 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.inkling.modeling_inkling.InklingAttention"
+          "parent_type": "gptqmodel.models.ports.native.inkling.modeling_inkling.InklingAttention"
         }
       ]
     },
     "instella": {
       "definition": "InstellaQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Instella implementation; full-width Q/K normalization and projection fusion have not been qualified."
     },
     "intern_s2_preview": {
       "definition": "InternS2PreviewQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Intern-S2 Preview hybrid attention/MoE port; fusion executor has not been qualified."
     },
     "internlm": {
       "definition": "InternLMQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned InternLM 1 port; fusion executor has not been qualified."
     },
     "internlm2": {
       "definition": "InternLM2QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned InternLM2/2.5 packed KV-group-interleaved QKV; fusion executor has not been qualified."
     },
     "interns1": {
       "definition": "InternS1QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified."
+    },
+    "interns2_mobius": {
+      "definition": "InternS2MobiusQModel",
+      "reason": "Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts."
     },
     "internvl": {
       "definition": "InternVLQModel",
@@ -2571,36 +2222,29 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
     "internvl_chat": {
       "definition": "InternVLChatQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned legacy wrapper; decoder-specific fusion execution is unqualified."
     },
     "jamba": {
       "definition": "JambaQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2619,22 +2263,14 @@
         "attn_layer_period": 1,
         "attn_layer_offset": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.jamba.modeling_jamba.JambaAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "k2_horizon": {
       "definition": "K2HorizonQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned K2-Horizon dense/MoVA implementation; fusion executor has not been qualified."
     },
     "kimi_k2": {
       "definition": "DeepSeekV3QModel",
@@ -2642,21 +2278,18 @@
     },
     "kimi_k25": {
       "definition": "KimiK25QModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified."
+    },
+    "kimi_vl": {
+      "definition": "KimiVLQModel",
+      "reason": "Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified."
     },
     "klear": {
       "definition": "KlearQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."
     },
     "laguna": {
       "definition": "LagunaQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2685,27 +2318,14 @@
           "sparse"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.laguna.modeling_laguna.LagunaAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm2": {
       "definition": "LFM2QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2731,35 +2351,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2Attention"
-        },
-        {
-          "parent": "feed_forward",
+          "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "feed_forward.w1",
-            "feed_forward.w3"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2MLP"
+          "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm2_moe": {
       "definition": "LFM2MoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2785,27 +2391,14 @@
           "dense"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.lfm2_moe.modeling_lfm2_moe.Lfm2MoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm2_vl": {
       "definition": "LFM2VLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2848,41 +2441,34 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2Attention"
-        },
-        {
-          "parent": "feed_forward",
+          "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "feed_forward.w1",
-            "feed_forward.w3"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2MLP"
+          "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm3": {
       "definition": "LFM3QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Native Transformers 5 LFM3 hybrid short-convolution/gated-attention; fusion executor has not been qualified."
     },
     "lfm3_omni": {
       "definition": "LFM3OmniQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned LFM3 Omni hybrid multimodal wrapper; fusion executor has not been qualified."
     },
     "lfm3_vl": {
       "definition": "LFM3VLQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Native Transformers LFM3-VL hybrid conv/attention decoder; fusion executor has not been qualified."
     },
     "llada2_moe": {
       "definition": "LLaDA2MoeQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Package-owned LLaDA2 packed-QKV diffusion MoE with versioned block masking, routing and edit decoding; fusion executor has not been qualified."
     },
     "llama": {
       "definition": "LlamaQModel",
@@ -2918,32 +2504,25 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
     "llama4": {
       "definition": "Llama4QModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -2983,28 +2562,13 @@
           ]
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.llama4.modeling_llama4.Llama4TextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "llama4_text": {
       "definition": "Llama4TextQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -3026,18 +2590,34 @@
           "full_attention"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.llama4.modeling_llama4.Llama4TextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
+    },
+    "llava_onevision": {
+      "definition": "LlavaOnevisionQModel",
+      "reason": "Projection fusion has not been qualified for LLaVA-OneVision."
+    },
+    "llava_next_video": {
+      "definition": "LlavaNextVideoQModel",
+      "reason": "Projection fusion has not been qualified for the LLaVA-NeXT-Video decoder."
+    },
+    "video_llava": {
+      "definition": "VideoLlavaQModel",
+      "reason": "Projection fusion has not been qualified for the Video-LLaVA decoder."
+    },
+    "lighton_ocr": {
+      "definition": "LightOnOcrQModel",
+      "reason": "Qwen3 decoder with Pixtral OCR conditioning. Projection fusion has not been qualified for this wrapper."
+    },
+    "llava_next": {
+      "definition": "LlavaNextQModel",
+      "reason": "Projection fusion has not been qualified for LLaVA-NeXT."
+    },
+    "vipllava": {
+      "definition": "VipLlavaQModel",
+      "reason": "Projection fusion has not been qualified for ViP-LLaVA."
     },
     "llava": {
       "definition": "LlavaQModel",
@@ -3093,30 +2673,30 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
     "llava_qwen2": {
       "definition": "LlavaQwen2QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned flat LLaVA-Qwen2 multimodal decoder with MobileCLIP/CLIP vision tower; fusion executor has not been qualified."
     },
     "locateanything": {
       "definition": "LocateAnythingQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned LocateAnything block-diffusion/MoonViT/localization wrapper; fusion executor has not been qualified."
     },
     "longcat_flash": {
       "definition": "LongCatFlashQModel",
@@ -3155,41 +2735,41 @@
           "parent": "mlps.0",
           "family": "gate_up",
           "paths": [
-            "mlps.0.gate_proj",
-            "mlps.0.up_proj"
+            "mlps.0.gate",
+            "mlps.0.up"
           ],
-          "parent_type": "transformers.models.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
+          "parent_type": "gptqmodel.models.ports.native.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
         },
         {
           "parent": "mlps.1",
           "family": "gate_up",
           "paths": [
-            "mlps.1.gate_proj",
-            "mlps.1.up_proj"
+            "mlps.1.gate",
+            "mlps.1.up"
           ],
-          "parent_type": "transformers.models.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
+          "parent_type": "gptqmodel.models.ports.native.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
         }
       ]
     },
     "longllama": {
       "definition": "LlamaQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned LongLLaMA memory/cache port; fusion executor has not been qualified."
     },
     "mage_vl": {
       "definition": "MageVLQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Mage-VL custom vision/Qwen3 multimodal binding; fusion executor has not been qualified."
     },
     "marin": {
       "definition": "Qwen3QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Raw marin metadata is unqualified; supported Marin-32B releases serialize native qwen3 and use its existing fusion contract."
     },
     "mimo": {
       "definition": "MimoQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned MiMo-7B Qwen2 extension with full-precision auxiliary MTP; fusion executor has not been qualified."
     },
     "mimo_v2": {
       "definition": "MimoV2QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned MiMo-V2 hybrid full/SWA attention, MoE and media encoders; fusion executor has not been qualified."
     },
     "mimo_v2_flash": {
       "definition": "MimoV2FlashQModel",
@@ -3197,7 +2777,7 @@
     },
     "minicpm": {
       "definition": "MiniCPMGPTQ",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned original MiniCPM scaled decoder and w1/w3/w2 MoE; fusion executor has not been qualified."
     },
     "minicpm3": {
       "definition": "MiniCpm3QModel",
@@ -3232,20 +2812,20 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.minicpm3.modeling_minicpm3.MiniCPM3MLP"
+          "parent_type": "gptqmodel.models.ports.native.minicpm3.modeling_minicpm3.MiniCPM3MLP"
         }
       ]
     },
     "minicpmo": {
       "definition": "MiniCPMOQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned MiniCPM-o multimodal Qwen/vision/audio/TTS binding; fusion executor has not been qualified."
     },
     "minicpmv": {
       "definition": "MiniCPMVQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned legacy MiniCPM-V wrapper with versioned decoder/vision/resampler layouts; fusion executor has not been qualified."
     },
     "minicpmv4_6": {
       "definition": "MiniCPMV4_6QModel",
@@ -3305,106 +2885,30 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
     },
     "minimax": {
       "definition": "MiniMaxQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
-      "loader": "AutoModelForCausalLM",
-      "config": {
-        "id2label": {
-          "0": "LABEL_0",
-          "1": "LABEL_1"
-        },
-        "vocab_size": 64,
-        "hidden_size": 128,
-        "intermediate_size": 256,
-        "num_hidden_layers": 2,
-        "num_attention_heads": 4,
-        "num_key_value_heads": 2,
-        "head_dim": 32,
-        "max_position_embeddings": 128,
-        "pad_token_id": 0,
-        "num_experts_per_tok": 1,
-        "num_local_experts": 2,
-        "layer_types": [
-          "full_attention",
-          "linear_attention"
-        ]
-      },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.minimax.modeling_minimax.MiniMaxAttention"
-        }
-      ]
+      "reason": "Package-owned original MiniMax-Text-01 partial-RoPE/hybrid-cache adapter; fusion executor has not been qualified."
     },
     "minimax_m2": {
       "definition": "MiniMaxM2GPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
-      "loader": "AutoModelForCausalLM",
-      "config": {
-        "id2label": {
-          "0": "LABEL_0",
-          "1": "LABEL_1"
-        },
-        "vocab_size": 64,
-        "hidden_size": 128,
-        "intermediate_size": 256,
-        "num_hidden_layers": 2,
-        "num_attention_heads": 4,
-        "num_key_value_heads": 2,
-        "head_dim": 32,
-        "max_position_embeddings": 128,
-        "pad_token_id": 0,
-        "num_experts_per_tok": 1,
-        "num_local_experts": 2
-      },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.minimax_m2.modeling_minimax_m2.MiniMaxM2Attention"
-        }
-      ]
+      "reason": "Native Transformers 5 MiniMax-M2 attention/MoE; fusion executor has not been qualified."
     },
     "minimax_m3_vl": {
       "definition": "MiniMaxM3VLGPTQ",
@@ -3445,6 +2949,7 @@
           "num_attention_heads": 4,
           "num_key_value_heads": 2,
           "head_dim": 32,
+          "rotary_dim": 32,
           "max_position_embeddings": 128,
           "pad_token_id": 0,
           "num_experts_per_tok": 1,
@@ -3464,22 +2969,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.minimax_m3_vl.modeling_minimax_m3_vl.MiniMaxM3VLAttention"
+          "parent_type": "gptqmodel.models.ports.native.minimax_m3_vl.modeling_minimax_m3_vl.MiniMaxM3VLAttention"
         }
       ]
     },
     "ministral3": {
       "definition": "Ministral3GPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3503,34 +3003,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.ministral3.modeling_ministral3.Ministral3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.ministral3.modeling_ministral3.Ministral3MLP"
+          "parent_type": "gptqmodel.models.ports.native.ministral3.modeling_ministral3.Ministral3MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mistral": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3554,34 +3042,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralMLP"
+          "parent_type": "gptqmodel.models.ports.native.mistral.modeling_mistral.MistralMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mistral3": {
       "definition": "Mistral3GPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3625,35 +3101,25 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralMLP"
+          "parent_type": "gptqmodel.models.ports.native.mistral.modeling_mistral.MistralMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
+    },
+    "mistral_large4": {
+      "definition": "MistralLarge4QModel",
+      "reason": "Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified."
     },
     "mixtral": {
       "definition": "MixtralQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -3672,17 +3138,9 @@
         "num_experts_per_tok": 1,
         "num_local_experts": 2
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.mixtral.modeling_mixtral.MixtralAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mllama": {
@@ -3736,20 +3194,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextSelfAttention"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextMLP"
         }
       ]
     },
@@ -3786,30 +3244,34 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextSelfAttention"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextMLP"
         }
       ]
     },
     "mobilellm": {
       "definition": "MobileLLMQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified."
+    },
+    "molmo3": {
+      "definition": "Molmo3QModel",
+      "reason": "Molmo3 decoder and multimodal replay lack native fused-parent qualification."
     },
     "moss": {
       "definition": "MossQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Package-owned MOSS Moon-003 four-way packed Q/V/K and parallel attention/MLP; fusion executor has not been qualified."
     },
     "mpt": {
       "definition": "MptQModel",
@@ -3818,11 +3280,6 @@
     "muse_glimmer": {
       "definition": "MuseGlimmerQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3871,29 +3328,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.muse_glimmer.modeling_muse_glimmer.MuseGlimmerTextAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.muse_glimmer.modeling_muse_glimmer.MuseGlimmerTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.muse_glimmer.modeling_muse_glimmer.MuseGlimmerTextMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "nanbeige": {
       "definition": "NanbeigeQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Nanbeige looped decoder with per-execution KV slots; fusion executor has not been qualified."
     },
     "nemotron-nas": {
       "definition": "DeciLMQModel",
@@ -3901,28 +3351,51 @@
     },
     "nemotron_h": {
       "definition": "NemotronHQModel",
-      "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
+      "reason": "Native Transformers 5 Nemotron-H hybrid Mamba/attention/dense or routed/shared latent MoE; fusion executor has not been qualified."
     },
     "nemotron_h_puzzle": {
       "definition": "NemotronHPuzzleQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Package-owned Nemotron-H Puzzle heterogeneous Mamba/attention/latent-MoE decoder; fusion executor has not been qualified."
     },
     "nemotron_labs_diffusion": {
       "definition": "NemotronLabsDiffusionQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified."
+    },
+    "paligemma": {
+      "definition": "PaliGemmaQModel",
+      "reason": "Image-prefix decoder. Fused projection execution has not been qualified."
+    },
+    "qwen3_asr": {
+      "definition": "Qwen3ASRQModel",
+      "reason": "Audio-conditioned language decoder. Fused projection execution has not been qualified."
+    },
+    "moonshine": {
+      "definition": "MoonshineQModel",
+      "reason": "Projection fusion has not been qualified for the Moonshine cross-attention decoder."
+    },
+    "speech_to_text": {
+      "definition": "Speech2TextQModel",
+      "reason": "Projection fusion has not been qualified for the Speech2Text cross-attention decoder."
+    },
+    "moonshine_streaming": {
+      "definition": "MoonshineStreamingQModel",
+      "reason": "Projection fusion has not been qualified for the Moonshine Streaming cross-attention decoder."
+    },
+    "cohere_asr_v2": {
+      "definition": "CohereAsrV2QModel",
+      "reason": "Cross-attention keys and values consume speech encoder features."
+    },
+    "nemotron_parse": {
+      "definition": "NemotronParseQModel",
+      "reason": "Cross-attention keys and values use the document encoder while queries use decoder states."
     },
     "nemotronh_nano_omni_reasoning_v3": {
       "definition": "NemotronOmniQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Native Transformers 5 Nemotron-H/RADIO/Parakeet with package-owned legacy Omni binding and temporal media merge; fusion executor has not been qualified."
     },
     "olmo": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3945,24 +3418,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.olmo.modeling_olmo.OlmoAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo.modeling_olmo.OlmoMLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo.modeling_olmo.OlmoMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "olmo2": {
@@ -3998,20 +3464,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.olmo2.modeling_olmo2.Olmo2Attention"
+          "parent_type": "gptqmodel.models.ports.native.olmo2.modeling_olmo2.Olmo2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo2.modeling_olmo2.Olmo2MLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo2.modeling_olmo2.Olmo2MLP"
         }
       ]
     },
@@ -4052,20 +3518,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.olmo3.modeling_olmo3.Olmo3Attention"
+          "parent_type": "gptqmodel.models.ports.native.olmo3.modeling_olmo3.Olmo3Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo3.modeling_olmo3.Olmo3MLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo3.modeling_olmo3.Olmo3MLP"
         }
       ]
     },
@@ -4111,32 +3577,25 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridAttention"
+          "parent_type": "gptqmodel.models.ports.native.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridMLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridMLP"
         }
       ]
     },
     "olmoe": {
       "definition": "OlmoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -4154,32 +3613,17 @@
         "num_experts_per_tok": 1,
         "num_experts": 2
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.olmoe.modeling_olmoe.OlmoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "openvla": {
       "definition": "OpenVLAQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned OpenVLA Prismatic vision-language-action wrapper; fusion executor has not been qualified."
     },
     "opt": {
       "definition": "OptQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -4194,26 +3638,22 @@
         "num_attention_heads": 4,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.opt.modeling_opt.OPTAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "ouro": {
       "definition": "OuroQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Ouro recurrent shared decoder with sandwich norms and token-wise exit selection; fusion executor has not been qualified."
+    },
+    "iquestloopcoder": {
+      "definition": "IQuestLoopCoderQModel",
+      "reason": "Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified."
     },
     "ovis": {
       "definition": "OvisQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Ovis 1.x visual-vocabulary wrapper with native Llama/Qwen2/Gemma2 decoder; fusion executor has not been qualified."
     },
     "ovis2": {
       "definition": "Ovis2QModel",
@@ -4273,44 +3713,41 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
     "ovis2_5": {
       "definition": "Ovis2_5QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Ovis2.5 Qwen3/Siglip2 NaViT multimodal binding; fusion executor has not been qualified."
     },
     "ovis2_6_moe": {
       "definition": "Ovis2_6_MoeQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 MoE; fusion executor has not been qualified."
     },
     "ovis2_6_next": {
       "definition": "Ovis2_6_NextQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified."
+    },
+    "paddleocr_vl": {
+      "definition": "PaddleOCRVLQModel",
+      "reason": "Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified."
     },
     "phi": {
       "definition": "PhiQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -4326,26 +3763,26 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.phi.modeling_phi.PhiAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "phi3": {
       "definition": "Phi3QModel",
       "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
     },
+    "phi3_v": {
+      "definition": "Phi3VQModel",
+      "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
+    },
+    "phi3small": {
+      "definition": "Phi3SmallQModel",
+      "reason": "Per-KV-group QKV layout and interleaved gate/up activation are not qualified for the projection fusion executor."
+    },
     "phi4mm": {
       "definition": "Phi4MMGPTQ",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Package-owned legacy Phi-4 multimodal LoRA/vision/audio binding with packed QKV and gate-up; fusion executor has not been qualified."
     },
     "phimoe": {
       "definition": "PhiMoEGPTQForCausalLM",
@@ -4378,17 +3815,21 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.phimoe.modeling_phimoe.PhimoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.phimoe.modeling_phimoe.PhimoeAttention"
         }
       ]
     },
+    "plamo3": {
+      "definition": "Plamo3QModel",
+      "reason": "Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified."
+    },
     "qwen": {
       "definition": "QwenQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified."
     },
     "qwen2": {
       "definition": "Qwen2QModel",
@@ -4427,31 +3868,26 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
     "qwen2_5_omni": {
       "definition": "Qwen2_5_OmniGPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -4552,34 +3988,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.qwen2_5_omni.modeling_qwen2_5_omni.Qwen2_5OmniAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2_5_omni.modeling_qwen2_5_omni.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "qwen2_5_vl": {
       "definition": "Qwen2_5_VLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -4622,29 +4046,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "qwen2_5_vl_text": {
-      "definition": "Qwen2_5_VLQModel",
-      "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
+      "definition": "Qwen2_5_VLTextQModel",
+      "reason": "Native Transformers 5 Qwen2.5-VL headless text backbone; generation is unsupported and fusion executor has not been qualified."
     },
     "qwen2_audio": {
       "definition": "Qwen2AudioGPTQ",
@@ -4699,20 +4116,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
@@ -4753,22 +4170,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2_moe.modeling_qwen2_moe.Qwen2MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe.Qwen2MoeAttention"
         }
       ]
     },
     "qwen2_vl": {
       "definition": "Qwen2VLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -4811,29 +4223,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.qwen2_vl.modeling_qwen2_vl.Qwen2VLAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2_vl.modeling_qwen2_vl.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "qwen2_vl_text": {
-      "definition": "Qwen2VLQModel",
-      "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
+      "definition": "Qwen2VLTextQModel",
+      "reason": "Native Transformers 5 headless Qwen2VLTextModel feature extraction; generation is unsupported and fusion executor has not been qualified."
     },
     "qwen3": {
       "definition": "Qwen3QModel",
@@ -4873,20 +4278,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3.modeling_qwen3.Qwen3Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3.modeling_qwen3.Qwen3MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3MLP"
         }
       ]
     },
@@ -4944,20 +4349,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
     },
@@ -5013,11 +4418,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
         }
       ]
     },
@@ -5057,11 +4462,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
         }
       ]
     },
@@ -5103,20 +4508,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
     },
@@ -5152,11 +4557,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_moe.modeling_qwen3_moe.Qwen3MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeAttention"
         }
       ]
     },
@@ -5197,11 +4602,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_next.modeling_qwen3_next.Qwen3NextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next.Qwen3NextAttention"
         }
       ]
     },
@@ -5323,11 +4728,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeThinkerTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
         }
       ]
     },
@@ -5381,20 +4786,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3MLP"
         }
       ]
     },
@@ -5447,13 +4852,25 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_vl_moe.modeling_qwen3_vl_moe.Qwen3VLMoeTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
         }
       ]
+    },
+    "qwen4": {
+      "definition": "Qwen4QModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_dense": {
+      "definition": "Qwen4QModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_dense_text": {
+      "definition": "Qwen4TextQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
     },
     "qwen4_exp": {
       "definition": "Qwen4ExpQModel",
@@ -5517,11 +4934,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
         }
       ]
     },
@@ -5571,42 +4988,57 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
         }
       ]
     },
+    "qwen4_moe": {
+      "definition": "Qwen4MoeQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_moe_text": {
+      "definition": "Qwen4MoeTextQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_text": {
+      "definition": "Qwen4TextQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4dense": {
+      "definition": "Qwen4QModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4moe": {
+      "definition": "Qwen4MoeQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
     "qwen_drive": {
       "definition": "QwenDriveQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Qwen-Drive root VLM wrapper with native Qwen3.5 hybrid recurrent/full attention; fusion executor has not been qualified."
     },
     "raon1_mini": {
       "definition": "Raon1MiniQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Raon RDA/MLA, four-stream mHC and SiTU-MoE with persistent MXFP8 experts; fusion executor has not been qualified."
     },
     "refinedWeb": {
       "definition": "RwgQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified."
     },
     "refinedWebModel": {
       "definition": "RwgQModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified."
     },
     "ricursive": {
       "definition": "RicursiveQModel",
-      "reason": "Remote Ripple forward preprocesses value residuals and chunks MLP calls through helpers; direct-forward executor is not applicable."
+      "reason": "Package-owned Ricursive hybrid sliding/full attention with value residuals, gated attention and PeriNorm; fusion executor has not been qualified."
     },
     "seed_oss": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -5630,34 +5062,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.seed_oss.modeling_seed_oss.SeedOssAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.seed_oss.modeling_seed_oss.SeedOssMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "smollm3": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -5684,25 +5104,26 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.smollm3.modeling_smollm3.SmolLM3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.smollm3.modeling_smollm3.SmolLM3MLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
+    },
+    "sensenova_loop": {
+      "definition": "SenseNovaLoopQModel",
+      "reason": "Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification."
+    },
+    "idefics3": {
+      "definition": "Idefics3QModel",
+      "reason": "Projection fusion has not been qualified for the Idefics3 decoder."
     },
     "smolvlm": {
       "definition": "SmolVLMQModel",
@@ -5757,20 +5178,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
@@ -5806,30 +5227,25 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.solar_open.modeling_solar_open.SolarOpenAttention"
+          "parent_type": "gptqmodel.models.ports.native.solar_open.modeling_solar_open.SolarOpenAttention"
         }
       ]
     },
     "solar_open2": {
       "definition": "SolarOpen2QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified."
     },
     "spark2_5": {
       "definition": "Spark2_5QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified."
     },
     "stablelm": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -5852,39 +5268,25 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.stablelm.modeling_stablelm.StableLmAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.stablelm.modeling_stablelm.StableLmMLP"
+          "parent_type": "gptqmodel.models.ports.native.stablelm.modeling_stablelm.StableLmMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "stablelm_epoch": {
       "definition": "LlamaQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Source-matched native Transformers 5 StableLM Epoch adapter; fusion executor has not been qualified."
     },
     "starcoder2": {
       "definition": "Starcoder2QModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -5899,30 +5301,38 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.starcoder2.modeling_starcoder2.Starcoder2Attention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
+    },
+    "step3p5": {
+      "definition": "Step3p5QModel",
+      "reason": "Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified."
+    },
+    "step3p7": {
+      "definition": "Step3p7QModel",
+      "reason": "Package-owned Step-3.7-Flash multimodal hybrid attention/MoE decoder; fusion executor has not been qualified."
+    },
+    "step5": {
+      "definition": "Step5TextQModel",
+      "reason": "Step-5 sparse-indexed MoE decoder has not been qualified for projection fusion."
+    },
+    "step5_vl": {
+      "definition": "Step5VLQModel",
+      "reason": "Step-5 multimodal sparse-indexed MoE decoder has not been qualified for projection fusion."
     },
     "telechat": {
       "definition": "TeleChat2QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified."
     },
     "unlimited_ocr": {
       "definition": "UnlimitedOCRQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Native Transformers 5 Unlimited-OCR conditional generation with SAM/vision encoder and dense or routed/shared MoE decoder; fusion executor has not been qualified."
     },
     "unlimited-ocr": {
       "definition": "UnlimitedOCRQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Native Transformers 5 Unlimited-OCR conditional generation with SAM/vision encoder and dense or routed/shared MoE decoder; fusion executor has not been qualified."
     },
     "voxtral": {
       "definition": "VoxtralGPTQ",
@@ -5930,15 +5340,15 @@
     },
     "xing4_0": {
       "definition": "Xing4_0QModel",
-      "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
+      "reason": "Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified."
     },
     "xverse": {
       "definition": "XverseQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned XVERSE dense/256K and routed/shared MoE decoder; fusion executor has not been qualified."
     },
     "yi": {
       "definition": "LlamaQModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Native Transformers 5 Llama-backed Yi legacy alias; fusion executor has not been qualified."
     },
     "zamba": {
       "definition": "ZambaQModel",
@@ -5950,7 +5360,7 @@
     },
     "zdtaichu5_0": {
       "definition": "ZDTaichu5QModel",
-      "reason": "Custom/remote implementation: no installed native config; executor has not been qualified."
+      "reason": "Package-owned ZDTaichu5 C-RADIO/native Qwen3.5 hybrid multimodal binding; fusion executor has not been qualified."
     },
     "dots3_note": {
       "definition": "Dots3NoteQModel",
@@ -5963,6 +5373,446 @@
     "kimi_linear": {
       "definition": "KimiLinearQModel",
       "reason": "Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction."
+    },
+    "Emu3": {
+      "definition": "Emu3DecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "arcee": {
+      "definition": "ArceeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "aria": {
+      "definition": "AriaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "aria_text": {
+      "definition": "AriaTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "axk1": {
+      "definition": "AXK1QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bamba": {
+      "definition": "BambaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bart": {
+      "definition": "BartQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "beam": {
+      "definition": "BeamQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bert": {
+      "definition": "BertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bert-generation": {
+      "definition": "BertGenerationQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "big_bird": {
+      "definition": "BigBirdDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bigbird_pegasus": {
+      "definition": "BigBirdPegasusQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "biogpt": {
+      "definition": "BioGptQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bitnet": {
+      "definition": "BitNetQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "blenderbot": {
+      "definition": "BlenderbotQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "blenderbot-small": {
+      "definition": "BlenderbotSmallQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "blt": {
+      "definition": "BltQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "camembert": {
+      "definition": "CamembertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "cohere_compass_text": {
+      "definition": "CohereCompassTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "cpmant": {
+      "definition": "CpmAntQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ctrl": {
+      "definition": "CTRLQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "cwm": {
+      "definition": "CwmQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "data2vec-text": {
+      "definition": "Data2VecTextDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "diffllama": {
+      "definition": "DiffLlamaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "doge": {
+      "definition": "DogeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "dory": {
+      "definition": "DoryQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "dots3_note_text": {
+      "definition": "Dots3NoteTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "electra": {
+      "definition": "ElectraDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "emu3_text_model": {
+      "definition": "Emu3DecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ergo": {
+      "definition": "ErgoQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ernie": {
+      "definition": "ErnieDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "exaone_moe": {
+      "definition": "ExaoneMoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "flex_olmo": {
+      "definition": "FlexOlmoQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "fuyu": {
+      "definition": "FuyuQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "git": {
+      "definition": "GitQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "got_ocr2": {
+      "definition": "GotOcr2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "gpt-sw3": {
+      "definition": "GPT2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "gpt_neox_japanese": {
+      "definition": "GPTNeoXJapaneseQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "granite_docling": {
+      "definition": "GraniteDoclingQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "granitemoeshared": {
+      "definition": "GraniteMoeSharedQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "gigachat3_5": {
+      "definition": "GigaChat35QModel",
+      "reason": "Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
+    "gigachat4": {
+      "definition": "GigaChat4QModel",
+      "reason": "Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
+    "hy_v4": {
+      "definition": "HYV4QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "hy_v4_vl": {
+      "definition": "HYV4VLQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "hyperclovax": {
+      "definition": "HyperCLOVAXQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling2": {
+      "definition": "Inkling2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling2_loop_text": {
+      "definition": "Inkling2LoopTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling2_text": {
+      "definition": "Inkling2TextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling_text": {
+      "definition": "InklingTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "internlm3": {
+      "definition": "InternLM3QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "iquestcoder": {
+      "definition": "IQuestCoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "jais2": {
+      "definition": "Jais2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "jetmoe": {
+      "definition": "JetMoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "jev": {
+      "definition": "JevQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "kolibri1": {
+      "definition": "Kolibri1QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "kolibri1_1": {
+      "definition": "Kolibri1_1QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "lara_mini": {
+      "definition": "LaraMiniQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "llava_onevision1_5": {
+      "definition": "LlavaOnevision15QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mamba": {
+      "definition": "MambaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mamba2": {
+      "definition": "Mamba2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "marian": {
+      "definition": "MarianQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mbart": {
+      "definition": "MBartQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "megatron-bert": {
+      "definition": "MegatronBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mellum": {
+      "definition": "MellumQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minicpm5_moe": {
+      "definition": "MiniCPM5MoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minimax_m3_vl_text": {
+      "definition": "MiniMaxM3VLTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ministral": {
+      "definition": "MinistralQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "modernbert-decoder": {
+      "definition": "ModernBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "moshi": {
+      "definition": "MoshiQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "moss_transcribe_diarize": {
+      "definition": "MossTranscribeDiarizeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "musicgen": {
+      "definition": "MusicgenCompositeQModel",
+      "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
+    },
+    "musicgen_melody": {
+      "definition": "MusicgenMelodyCompositeQModel",
+      "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
+    },
+    "musicgen_decoder": {
+      "definition": "MusicgenQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "musicgen_melody_decoder": {
+      "definition": "MusicgenMelodyQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mvp": {
+      "definition": "MvpQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "nanochat": {
+      "definition": "NanoChatQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "nemotron": {
+      "definition": "NemotronQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "omniasr": {
+      "definition": "OmniASRQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "openai-gpt": {
+      "definition": "OpenAIGPTQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "param2moe": {
+      "definition": "Param2MoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "pegasus": {
+      "definition": "PegasusQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "persimmon": {
+      "definition": "PersimmonQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "phi4_multimodal": {
+      "definition": "Phi4MultimodalQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "plbart": {
+      "definition": "PLBartQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "prophetnet": {
+      "definition": "ProphetNetQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "recurrent_gemma": {
+      "definition": "RecurrentGemmaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "reformer": {
+      "definition": "ReformerQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "rembert": {
+      "definition": "RemBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roberta": {
+      "definition": "RobertaDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roberta-prelayernorm": {
+      "definition": "RobertaPreLayerNormDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roc_bert": {
+      "definition": "RoCBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roformer": {
+      "definition": "RoFormerDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "rwkv": {
+      "definition": "RwkvQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "sarvam_mla": {
+      "definition": "SarvamMLAQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "sarvam_moe": {
+      "definition": "SarvamMoEQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "sdar": {
+      "definition": "SDARQModel",
+      "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
+    },
+    "trocr": {
+      "definition": "TrOCRQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "vaultgemma": {
+      "definition": "VaultGemmaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "whisper": {
+      "definition": "WhisperDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xglm": {
+      "definition": "XGLMQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlm": {
+      "definition": "XLMDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlm-roberta": {
+      "definition": "XLMRobertaDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlm-roberta-xl": {
+      "definition": "XLMRobertaXLDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlnet": {
+      "definition": "XLNetDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlstm": {
+      "definition": "xLSTMQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xmod": {
+      "definition": "XmodDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "youtu": {
+      "definition": "YoutuQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "zaya": {
+      "definition": "ZayaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minicpm_sala": {
+      "definition": "MiniCPMSALAQModel",
+      "reason": "Package-owned MiniCPM-SALA hybrid full/Lightning decoder with sparse block selection; fusion executor has not been qualified."
+    },
+    "step_robotics": {
+      "definition": "StepRoboticsQModel",
+      "reason": "Step3-VL-10B multimodal decoder has not been qualified for projection fusion."
     }
   }
 }

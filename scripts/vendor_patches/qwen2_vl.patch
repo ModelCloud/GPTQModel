@@ -1,0 +1,148 @@
+--- a/qwen2_vl/configuration_qwen2_vl.py
++++ b/qwen2_vl/configuration_qwen2_vl.py
+@@ -18,15 +18,18 @@
+ import inspect
+ 
+ from huggingface_hub.dataclasses import strict
++from ...runtime import ConfigBase
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..configuration_vision_geometry import AxialVisionConfig
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
+ @strict
+-class Qwen2VLVisionConfig(ConfigBase):
++class Qwen2VLVisionConfig(AxialVisionConfig, ModelingConfig):
+     model_type = "qwen2_vl_vision"
+     base_config_key = "vision_config"
+     default_rope_type = "axial"
+@@ -48,7 +51,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
+ @strict
+-class Qwen2VLTextConfig(ConfigBase):
++class Qwen2VLTextConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     ```python
+     >>> from transformers import Qwen2VLTextModel, Qwen2VLConfig
+@@ -69,16 +72,16 @@
+     default_theta = 1000000.0
+     # Default tensor parallel plan for base model `Qwen2VL`
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+@@ -89,6 +92,7 @@
+     intermediate_size: int = 29568
+     num_hidden_layers: int = 80
+     num_attention_heads: int = 64
++    head_dim: int | None = None
+     num_key_value_heads: int | None = 8
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 32768
+@@ -137,7 +141,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
+ @strict
+-class Qwen2VLConfig(ConfigBase):
++class Qwen2VLConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+--- a/qwen2_vl/image_processing_pil_qwen2_vl.py
++++ b/qwen2_vl/image_processing_pil_qwen2_vl.py
+@@ -23,9 +23,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl.Qwen2VLImageProcessorKwargs
+--- a/qwen2_vl/image_processing_qwen2_vl.py
++++ b/qwen2_vl/image_processing_qwen2_vl.py
+@@ -30,9 +30,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Qwen2VLImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/qwen2_vl/processing_qwen2_vl.py
++++ b/qwen2_vl/processing_qwen2_vl.py
+@@ -22,8 +22,10 @@
+ Processor class for Qwen2-VL.
+ """
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/qwen2_vl/video_processing_qwen2_vl.py
++++ b/qwen2_vl/video_processing_qwen2_vl.py
+@@ -27,9 +27,14 @@
+ import torchvision.transforms.v2.functional as tvF
+ 
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 // SPDX-License-Identifier: Apache-2.0
 // Contact: qubitium@modelcloud.ai, x.com/qubitium
+// Contract: docs/cpu-block-packing.md#native-pack_block_cpu-extension-contract
 
 #include <ATen/Parallel.h>
 #include <torch/extension.h>
@@ -39,13 +40,15 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
     at::Tensor weight_f = weight.contiguous().to(at::kFloat);
     at::Tensor scales_f = scales.contiguous().to(at::kFloat);
     at::Tensor zeros_i32 = zeros.contiguous().to(at::kInt);
-    at::Tensor g_idx_i32 = g_idx.contiguous().to(at::kInt);
+    // Keep group indices wide until after bounds validation. Narrowing int64
+    // values first wraps large or negative indices into valid groups.
+    at::Tensor g_idx_i64 = g_idx.contiguous().to(at::kLong);
 
     at::Tensor scale_zeros = zeros_i32.to(at::kFloat) * scales_f;
 
     const int64_t out_features = weight_f.size(0);
     const int64_t in_features = weight_f.size(1);
-    TORCH_CHECK(g_idx_i32.size(0) == in_features, "g_idx length mismatch");
+    TORCH_CHECK(g_idx_i64.size(0) == in_features, "g_idx length mismatch");
     TORCH_CHECK(in_features % word_bits == 0, "in_features must be divisible by word_bits");
     TORCH_CHECK(
         out_features % word_bits == 0,
@@ -81,7 +84,7 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
     const float* weight_ptr = weight_f.const_data_ptr<float>();
     const float* scales_ptr = scales_f.const_data_ptr<float>();
     const float* scale_zeros_ptr = scale_zeros.const_data_ptr<float>();
-    const int32_t* gidx_ptr = g_idx_i32.const_data_ptr<int32_t>();
+    const int64_t* gidx_ptr = g_idx_i64.const_data_ptr<int64_t>();
     int32_t* qweight_ptr = qweight.data_ptr<int32_t>();
 
     const int64_t out_stride = in_features;
@@ -110,10 +113,10 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
             for (int out = 0; out < out_features; ++out) {
                 for (int lane = 0; lane < word_bits; ++lane) {
                     const int64_t input_idx = base_input + lane;
-                    const int32_t raw_group = gidx_ptr[input_idx];
-                    int32_t group = raw_group;
+                    const int64_t raw_group = gidx_ptr[input_idx];
+                    int64_t group = raw_group;
                     if (group < 0) {
-                        group += static_cast<int32_t>(groups);
+                        group += groups;
                     }
                     TORCH_CHECK(
                         group >= 0 && group < groups,
@@ -130,9 +133,23 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
                     if (scale == 0.0f) {
                         scale = 1e-6f;
                     }
-                    float qf = std::nearbyint((w + offset) / scale);
-                    qf = std::max<float>(0.0f, std::min<float>(qf, static_cast<float>(max_q)));
-                    int32_t q = static_cast<int32_t>(qf);
+                    const float affine_sum = w + offset;
+                    int32_t q;
+                    if (std::isfinite(affine_sum)) {
+                        float qf = std::nearbyint(affine_sum / scale);
+                        qf = std::max<float>(0.0f, std::min<float>(qf, static_cast<float>(max_q)));
+                        q = static_cast<int32_t>(qf);
+                    } else {
+                        // The reconstruction grid can be finite while the
+                        // centered sum overflows FP32. Re-evaluate the same
+                        // quotient in FP64 so clamping happens after division.
+                        double qf = std::nearbyint(
+                            (static_cast<double>(w) + static_cast<double>(offset)) /
+                            static_cast<double>(scale)
+                        );
+                        qf = std::max(0.0, std::min(qf, static_cast<double>(max_q)));
+                        q = static_cast<int32_t>(qf);
+                    }
                     qvals[lane] = q;
                 }
 

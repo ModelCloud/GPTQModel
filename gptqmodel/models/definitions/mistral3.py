@@ -1,16 +1,26 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from transformers import AutoModelForPreTraining
 
 from ..base import BaseQModel
 from ..fusable import FusableConfig
+from ..local import LocalModelLoader
 from .llama import LlamaQModel
 
 
 class Mistral3GPTQ(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.transformer\.layers\.(\d+)\.self_attn\.", r".transformer.layers.\1.attention."),
+    )
+
     fusable = FusableConfig("mistral3").merge(LlamaQModel.fusable, source_model_type="mistral")
 
-    loader = AutoModelForPreTraining
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+    )
+
+    require_load_processor = True
 
     # The decoder is the verified Mistral/Llama layout, so q/k/v share the post-norm
     # hidden state and gate/up share the MLP input. The tags stay inert until the
@@ -25,8 +35,8 @@ class Mistral3GPTQ(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         }
     ]

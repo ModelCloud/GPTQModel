@@ -1,0 +1,8 @@
+GraniteDocling was developed by IBM and the Docling project. This independent
+implementation uses the page tiling, density routing, pixel-shuffle connector,
+vision-to-text deep-stack residuals and decoder architecture described in the
+GraniteDocling documentation and the published checkpoint configurations.
+
+Architecture: https://huggingface.co/docs/transformers/v5.25.1/model_doc/granite_docling
+500M checkpoint: https://huggingface.co/ibm-granite/granite-for-docling-500m/tree/54ee27705cf09546fe711a6641a30fc65db52bf9
+2B checkpoint: https://huggingface.co/ibm-granite/granite-for-docling-2b/tree/1a542535d21bf6cc423f9b0fa96e94641b65217a

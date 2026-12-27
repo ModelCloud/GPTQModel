@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
+from tests.accelerator_gates import requires_nvidia_cuda
 from tests.benchmark_llama_fusion import (
     assert_fusion_drift_within_ulp,
     assert_greedy_divergence_is_tie_break,
@@ -31,8 +32,10 @@ def test_llama32_1b_fusion_save_reload(method, path, backend, tmp_path):
     path = os.environ.get(f"GPTQMODEL_LLAMA32_FUSION_{method.upper()}", path)
     if not Path(path).is_dir():
         pytest.skip(f"Local Llama 3.2 1B {method} checkpoint unavailable: {path}")
-    if not torch.cuda.is_available():
-        pytest.skip("Real 1B acceptance test requires a CUDA accelerator")
+    if not requires_nvidia_cuda():
+        # AUTO resolves to the Marlin family on an NVIDIA build; HIP has no
+        # Marlin kernel, so the kernel assertion below cannot hold on ROCm.
+        pytest.skip("Real 1B acceptance test requires an NVIDIA CUDA build")
     model = GPTQModel.load(path, backend=backend, device="cuda:0",
                           dtype=torch.float16, attn_implementation="eager")
     assert model._fusion_plan is None
@@ -135,7 +138,7 @@ def test_tiny_llama_fusion_after_fresh_quantization(tmp_path, automatic):
                           attn_implementation="eager")
     assert not model.quantized
     assert model._fusion_plan is None
-    model.quantize(["a b c d " * 16, "d c b a " * 16], backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=["a b c d " * 16, "d c b a " * 16]), backend=BACKEND.GPTQ_TORCH)
     assert model.quantized
     if automatic:
         plan = model.fuse()

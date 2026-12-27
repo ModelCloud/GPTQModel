@@ -10,6 +10,7 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 
+import importlib.util  # noqa: E402
 import os  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
@@ -20,9 +21,12 @@ import torch  # noqa: E402
 import torch.utils.benchmark as benchmark  # noqa: E402
 from logbar import LogBar  # noqa: E402
 from parameterized import parameterized  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402  # ensures monkey patches run before Triton import
+from gptqmodel import (  # noqa: E402  # ensures monkey patches run before Triton import
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
 from tests.accelerator_gates import cuda_only_skip_reason  # noqa: E402
 
 
@@ -74,10 +78,7 @@ def get_model_and_tokenizer(
         dtype: torch.dtype = None,
         **model_kwargs,
 ):
-    tokenizer = AutoTokenizer.from_pretrained(
-        MODEL_ID,
-        use_fast=True,
-    )
+    tokenizer = Tokenizer.load(src=MODEL_ID)
     if not tokenizer.pad_token_id:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
@@ -94,6 +95,8 @@ def get_model_and_tokenizer(
     _TRITON_CUDA_ONLY_SKIP_REASON is not None,
     reason=_TRITON_CUDA_ONLY_SKIP_REASON or "",
 )
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="TritonV2Linear runs on CUDA devices only")
+@pytest.mark.skipif(importlib.util.find_spec("triton") is None, reason="Triton is not installed")
 class TestTriton(unittest.TestCase):
     @parameterized.expand(
         [
@@ -108,10 +111,10 @@ class TestTriton(unittest.TestCase):
             dtype=dtype,
         )
 
-        hidden_size = ref_model.model.model.embed_tokens.weight.shape[1]
+        hidden_size = ref_model.model.model.token_embedding.weight.shape[1]
         test_data = torch.randn((1, 2048, hidden_size), dtype=dtype).cuda()
 
-        qlinear_ref = ref_model.model.model.layers[0].self_attn.q_proj
+        qlinear_ref = ref_model.model.model.layers[0].self_attn.q
         log.info(f"model dtype: {ref_model.model.dtype}")
 
         ref_out = qlinear_ref(test_data)  # noqa: F841

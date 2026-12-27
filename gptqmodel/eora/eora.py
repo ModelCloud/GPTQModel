@@ -16,7 +16,10 @@
 import torch
 from torch import Tensor
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..utils.logger import setup_logger
+from ..utils.metal_linalg import svd as _metal_svd
 from ..utils.rocm import IS_ROCM
 from ..utils.torch import TORCH_GTE_210
 
@@ -41,12 +44,13 @@ def eora_process_input(
 
     batch = inp.shape[0]
     token_count = inp.shape[0] * inp.shape[1]
-    adds = torch.matmul(inp.transpose(1, 2), inp)
-    adds_sum = torch.sum(adds, dim=0).detach()
+    # Flatten batch and sequence before the GEMM. Reducing the per-element
+    # [B, H, H] stack would materialize B hidden x hidden temporaries; one
+    # flattened GEMM produces only the H x H covariance.
+    flat = inp.reshape(-1, inp.shape[-1])
+    contribution = torch.matmul(flat.transpose(0, 1), flat).detach().to(dtype=torch.float32)
 
-    contribution = adds_sum.to(dtype=torch.float32)
-
-    del inp, adds, adds_sum
+    del inp, flat
 
     return batch, contribution, token_count
 
@@ -67,15 +71,17 @@ def eora_compute_lora(
 
     assert w_wq_delta.dtype == torch.float32
 
-    # save this later for SVD
-    raw_scaling_diag_matrix = eigen_scaling_diag_matrix.to(device=device, dtype=torch.float64)
+    # The eigensolve runs in float64. MPS has no float64 tensors, so solve on
+    # the CPU there and move the float32 scaling matrices back to `device`.
+    eigh_device = torch.device("cpu") if torch.device(device).type == "mps" else device
+    raw_scaling_diag_matrix = eigen_scaling_diag_matrix.to(device=eigh_device).to(dtype=torch.float64)
 
     if IS_ROCM and not TORCH_GTE_210:
         # hip cannot resolve linalg ops
         original_backend = torch.backends.cuda.preferred_linalg_library()
         torch.backends.cuda.preferred_linalg_library(backend="magma")
 
-    L, Q = torch.linalg.eigh(raw_scaling_diag_matrix)
+    L, Q = linalg_dispatch("eigh", raw_scaling_diag_matrix)
 
     if not torch.isfinite(L).all():
         raise FloatingPointError(f"EoRA covariance eigensolve produced non-finite eigenvalues for `{name}`.")
@@ -108,16 +114,30 @@ def eora_compute_lora(
     scaling_diag_matrix = Q * sqrtEigenvalues.unsqueeze(0)
     scaling_matrix_inv = invSqrtEigenvalues.unsqueeze(1) * Q.T
 
-    scaling_diag_matrix = scaling_diag_matrix.to(dtype=torch.float32)
-    scaling_matrix_inv = scaling_matrix_inv.to(dtype=torch.float32)
+    scaling_diag_matrix = scaling_diag_matrix.to(device=device, dtype=torch.float32)
+    scaling_matrix_inv = scaling_matrix_inv.to(device=device, dtype=torch.float32)
 
-    delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix)
+    # `eigh` returns ascending eigenvalues, so the discarded (zeroed) columns
+    # are at the front of `scaling_diag_matrix`. NVPL LAPACK, which PyTorch
+    # links on aarch64 (GB10), aborts inside `sgesdd` when a float32 input has
+    # leading all-zero columns: "SLASCL parameter number 4 had an illegal
+    # value" followed by SIGBUS/heap corruption. Move the retained eigenspace
+    # first; a column permutation leaves the singular values and the adapter
+    # unchanged because `scaling_matrix_inv`'s discarded rows are zero.
+    # On Qwen2.5-0.5B this stays within float32 SVD noise of the old layout
+    # (same-input max diff 1.4e-5; wikitext2 PPL 21.8076 vs 21.8062), and
+    # slicing the zeroed columns is not closer to the float64 reference.
+    retained_idx = torch.nonzero(retained, as_tuple=False).flatten()
+    discarded_idx = torch.nonzero(~retained, as_tuple=False).flatten()
+    column_order = torch.cat((retained_idx, discarded_idx)).to(device=scaling_diag_matrix.device)
 
-    U, S, V = torch.linalg.svd(delta_scale, full_matrices=False)
+    delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix[:, column_order])
+
+    U, S, V = _metal_svd(delta_scale, full_matrices=False)
     lowrank_r = rank
     truc_s = S[:lowrank_r]
     truc_u = U[:, :lowrank_r]
-    truc_v = torch.matmul(V[:lowrank_r, :], scaling_matrix_inv)
+    truc_v = torch.matmul(V[:lowrank_r, :], scaling_matrix_inv[column_order, :])
     truc_sigma = torch.diag(truc_s)
 
     sqrtS = torch.sqrt(truc_sigma)

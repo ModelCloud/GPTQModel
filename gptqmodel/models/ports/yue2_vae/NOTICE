@@ -1,0 +1,5 @@
+YuE2 acoustic tokenizer
+Independent PyTorch implementation from published checkpoint configuration,
+tensor headers and black-box comparisons with the public acoustic tokenizer.
+https://huggingface.co/m-a-p/YuE2-Vae/tree/9a63959a7e34304bd31ef7bf9940ba03ee978c51
+https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/docs/source/en/model_doc/yue2_acoustic_tokenizer.md

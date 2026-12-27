@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""ParoQuant replay must use the owning module-tree branch's masks (#4226).
+"""Paro replay must use the owning module-tree branch's masks (#4226).
 
 The fixture in ``tests/module_tree/test_parallel_branch_calibration.py``
 already proves that the *kwargs* replayed for each layer come from that layer's
@@ -21,8 +21,9 @@ import pytest
 import torch
 
 import tests.module_tree.test_parallel_branch_calibration as branch_fixture
+from gptqmodel import CalibrationConfig
 from gptqmodel.looper.input_cache import InputCache
-from gptqmodel.looper.paroquant_processor import ParoQuantProcessor
+from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.quantization.config import ParoConfig
 
 
@@ -30,6 +31,7 @@ pytestmark = [pytest.mark.cpu, pytest.mark.slow]
 
 
 def _quantize_with_mask_recorders(tmp_path, monkeypatch):
+    branch_fixture.install_fixture_loader(monkeypatch)
     vision_masks = []
 
     def vision_forward(self, hidden_states, attention_mask=None, cu_seqlens=None, **kwargs):
@@ -58,7 +60,7 @@ def _quantize_with_mask_recorders(tmp_path, monkeypatch):
         opt_validation_samples=1,
         opt_batch_size=1,
     )
-    model = branch_fixture.ParallelCalibrationQModel.from_pretrained(
+    model = branch_fixture.ParallelCalibrationQModel._load_source(
         str(tmp_path), quantize_config=qcfg, module_tree="auto"
     )
 
@@ -75,9 +77,11 @@ def _quantize_with_mask_recorders(tmp_path, monkeypatch):
     ]
     try:
         model.quantize(
-            branch_fixture._calibration(tokenizer, include_pixel_values=True),
-            batch_size=1,
-            calibration_data_min_length=1,
+            CalibrationConfig(
+                dataset=branch_fixture._calibration(tokenizer, include_pixel_values=True),
+                batch_size=1,
+                min_length=1,
+            ),
         )
     finally:
         for handle in handles:
@@ -129,7 +133,7 @@ def test_processor_records_the_owning_branch_replay_context():
     )
     top_level.branch_first_layer_inputs = {0: text_cache, 2: vision_cache}
 
-    processor = object.__new__(ParoQuantProcessor)
+    processor = object.__new__(ParoProcessor)
     processor.inputs_cache = top_level
     processor._layer_states = {}
     processor._layer_states_lock = threading.Lock()

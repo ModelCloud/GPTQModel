@@ -7,11 +7,13 @@
 import typing
 
 import torch
-from transformers import PreTrainedModel
+
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ...models.module_plan import ModulePlan
 from ...utils.logger import setup_logger
 from ...utils.model import get_module_by_name_prefix
+from ...utils.tied_weights import snapshot_materialized_tied_weights
 from ...utils.torch import torch_empty_cache
 from .hadamard_utils import (
     apply_exact_had_to_linear,
@@ -22,6 +24,38 @@ from .hadamard_utils import (
 
 
 log = setup_logger()
+
+# The model-wide rotation is fused into the saved weights, so it is part of the
+# checkpoint, not a transient augmentation. Draw it from a private generator
+# with a fixed default seed: the process-global RNG is shared with calibration
+# and every other consumer, which made two identical quantization runs write
+# different packed weights (#9689).
+ROTATION_SEED = 0
+
+
+def resolve_head_dim(config) -> typing.Optional[int]:
+    """Return the attention head width, honoring an explicit ``config.head_dim``.
+
+    Transformers Llama (and its siblings) allow ``head_dim`` to differ from
+    ``hidden_size // num_attention_heads``. Rotation must use the declared
+    width, otherwise the V/O transforms reshape with the wrong chunk size.
+    """
+
+    head_dim = getattr(config, "head_dim", None)
+    if isinstance(head_dim, int) and head_dim > 0:
+        return head_dim
+
+    hidden_size = getattr(config, "hidden_size", None)
+    num_heads = getattr(config, "num_attention_heads", None)
+    if (
+        isinstance(hidden_size, int)
+        and hidden_size > 0
+        and isinstance(num_heads, int)
+        and num_heads > 0
+        and hidden_size % num_heads == 0
+    ):
+        return hidden_size // num_heads
+    return None
 
 
 def validate_rotation_dimensions(config, rotation: str) -> None:
@@ -46,6 +80,39 @@ def validate_rotation_dimensions(config, rotation: str) -> None:
                 "No weights were modified."
             )
 
+    # The V/O transforms apply one exact Hadamard per attention head, which
+    # needs a power-of-two width (``apply_exact_had_to_linear`` asserts it).
+    head_dim = resolve_head_dim(config)
+    if head_dim is not None and not (head_dim & (head_dim - 1) == 0):
+        raise ValueError(
+            f"rotation `{rotation}` is not supported for this model: "
+            f"`head_dim`={head_dim} is not a power of two, so the per-head "
+            "Hadamard transform cannot be applied. No weights were modified."
+        )
+
+
+def _validate_norm_fold(layernorm, linears, name):
+    gain = layernorm.weight.detach()
+    gain_min, gain_max = torch.aminmax(gain)
+    max_gain = max(abs(float(gain_min)), abs(float(gain_max)))
+    norm_bias = getattr(layernorm, "bias", None)
+    for linear in linears:
+        weight = linear.weight.detach()
+        weight_min, weight_max = torch.aminmax(weight)
+        max_weight = max(abs(float(weight_min)), abs(float(weight_max)))
+        if not max_gain * max_weight <= torch.finfo(weight.dtype).max:
+            # The conservative bound can overestimate when the largest gain
+            # and weight use different columns or the value rounds inward.
+            candidate = (weight.double() * gain.double()).to(weight.dtype)
+            if not bool(torch.isfinite(candidate).all()):
+                raise ValueError(f"Rotation norm fold for {name} is not representable in {weight.dtype}.")
+        if norm_bias is not None:
+            folded_bias = weight.double() @ norm_bias.detach().double()
+            if linear.bias is not None:
+                folded_bias.add_(linear.bias.detach().double())
+            if not bool(torch.isfinite(folded_bias.to(weight.dtype)).all()):
+                raise ValueError(f"Rotation norm fold bias for {name} is not representable in {weight.dtype}.")
+
 
 def fuse_ln_linear(
         layernorm: torch.nn.Module, linear_layers: typing.Iterable[torch.nn.Linear]
@@ -60,10 +127,10 @@ def fuse_ln_linear(
         W_ = linear.weight.data.double()
         linear.weight.data = (W_ * layernorm.weight.double()).to(linear_dtype)
 
-        if hasattr(layernorm, "bias"):
+        if getattr(layernorm, "bias", None) is not None:
             if linear.bias is None:
                 linear.bias = torch.nn.Parameter(
-                    torch.zeros(linear.out_features, dtype=torch.float64)
+                    torch.zeros(linear.out_features, dtype=torch.float64, device=W_.device)
                 )
             linear.bias.data = linear.bias.data.double() + torch.matmul(
                 W_, layernorm.bias.double()
@@ -117,9 +184,9 @@ def _rotation_parents(plan: ModulePlan):
     return next(iter(attn_parents)), next(iter(mlp_parents))
 
 
-def fuse_layer_norms(model: PreTrainedModel, pre_lm_head_norm_module_name: str, layers_node: str, lm_head_name: str,
-                     plan: ModulePlan = None):
-    layers , _ = get_module_by_name_prefix(model, layers_node)
+def fuse_layer_norms(model: torch.nn.Module, pre_lm_head_norm_module_name: str, layers_node: str, lm_head_name: str,
+                     plan: ModulePlan = None, *, untie_output_head: bool = False):
+    layers, layers_path = get_module_by_name_prefix(model, layers_node)
     plan = plan or _default_rotation_plan()
     norm_roles = tuple(spec.name for spec in plan.specs if not spec.parent and "norm" in spec.flags)
     if len(norm_roles) != 2:
@@ -127,33 +194,52 @@ def fuse_layer_norms(model: PreTrainedModel, pre_lm_head_norm_module_name: str, 
     input_norm, post_norm = norm_roles
     attn_parent, mlp_parent = _rotation_parents(plan)
 
-    # Fuse the linear operations in Layernorm into the adjacent linear blocks.
-    for layer in layers:
-        # fuse the input layernorms into the linear layers
-        fuse_ln_linear(
+    folds = []
+    for index, layer in enumerate(layers):
+        layer_path = f"{layers_path}.{index}"
+        folds.append((
             layer.get_submodule(post_norm),
-            [_resolve_role(layer, plan, mlp_parent, "up"), _resolve_role(layer, plan, mlp_parent, "gate")],
-        )
-        fuse_ln_linear(
+            tuple(_resolve_role(layer, plan, mlp_parent, role) for role in ("up", "gate")),
+            f"{layer_path}.{post_norm}",
+        ))
+        folds.append((
             layer.get_submodule(input_norm),
-            [
-                _resolve_role(layer, plan, attn_parent, "q"),
-                _resolve_role(layer, plan, attn_parent, "k"),
-                _resolve_role(layer, plan, attn_parent, "v"),
-            ],
-        )
-        reset_ln(layer.get_submodule(post_norm))
-        reset_ln(layer.get_submodule(input_norm))
-
+            tuple(_resolve_role(layer, plan, attn_parent, role) for role in ("q", "k", "v")),
+            f"{layer_path}.{input_norm}",
+        ))
     pre_head_layernorm, _ = get_module_by_name_prefix(model, pre_lm_head_norm_module_name)
     lm_head, _ = get_module_by_name_prefix(model, lm_head_name)
+    folds.append((pre_head_layernorm, (lm_head,), pre_lm_head_norm_module_name))
 
-    fuse_ln_linear(pre_head_layernorm, [lm_head])
-    reset_ln(pre_head_layernorm)
+    # A failure in a later layer must leave earlier layers and tied endpoints intact.
+    for norm, linears, name in folds:
+        _validate_norm_fold(norm, linears, name)
+    if untie_output_head and model.config.tie_word_embeddings:
+        log.info("Rotation requires word embeddings to be untied. Untying.")
+        model.config.tie_word_embeddings = False
+        lm_head.weight = torch.nn.Parameter(lm_head.weight.detach().clone())
+        snapshot_materialized_tied_weights(model)
+    for norm, linears, _ in folds:
+        fuse_ln_linear(norm, linears)
+        reset_ln(norm)
     return model
 
 
-def random_orthogonal_matrix(size, device):
+def _rotation_device(device) -> torch.device:
+    """Normalize ``None`` (the config default) to the CPU."""
+
+    return torch.device("cpu") if device is None else torch.device(device)
+
+
+def _rotation_generator(device) -> torch.Generator:
+    """Return a deterministic generator for the model-wide rotation."""
+
+    generator = torch.Generator(device=_rotation_device(device))
+    generator.manual_seed(ROTATION_SEED)
+    return generator
+
+
+def random_orthogonal_matrix(size, device, *, generator=None):
     """
     Generate a random orthogonal matrix of the specified size.
     First, we generate a random matrix with entries from a standard distribution.
@@ -167,17 +253,31 @@ def random_orthogonal_matrix(size, device):
     torch.Tensor: An orthogonal matrix of the specified size.
     """
     torch.cuda.empty_cache()
-    random_matrix = torch.randn(size, size, dtype=torch.float64).to(device)
-    q, r = torch.linalg.qr(random_matrix)
+    if generator is None:
+        generator = _rotation_generator(device)
+    random_matrix = torch.randn(
+        size, size, dtype=torch.float64, device=_rotation_device(device), generator=generator
+    )
+    q, r = linalg_dispatch("qr", random_matrix)
     q *= torch.sign(torch.diag(r)).unsqueeze(0)
     return q
 
 
-def get_orthogonal_matrix(size, mode, device):
+def get_orthogonal_matrix(size, mode, device, *, seed: int = ROTATION_SEED):
+    """Return the model-wide rotation matrix for ``mode``.
+
+    ``seed`` only affects the random draw. ``hadamard`` keeps its fixed Walsh
+    basis but draws its sign vector from the same private generator so it is
+    reproducible too.
+    """
+
     if mode == "random":
-        return random_orthogonal_matrix(size, device)
+        generator = torch.Generator(device=_rotation_device(device))
+        generator.manual_seed(int(seed))
+        return random_orthogonal_matrix(size, device, generator=generator)
     elif mode == "hadamard":
-        return random_hadamard_matrix(size, device)
+        generator = torch.Generator().manual_seed(int(seed))
+        return random_hadamard_matrix(size, device, generator=generator)
     else:
         raise ValueError(f"Unknown mode {mode}")
 
@@ -249,7 +349,7 @@ def rotate_mlp_output(layer, Q, device, plan: ModulePlan = None, mlp_parent: str
     W.online_partial_had = False
     W.had_dim = -1
     had_K, K = get_hadK(W.in_features)
-    W.had_K = had_K
+    W.had_K = None if had_K is None else had_K.to(W.weight)
     W.K = K
 
     if W.bias is not None:
@@ -276,19 +376,24 @@ def rotate_ov_proj(layer, head_num, head_dim, plan: ModulePlan = None, attn_pare
 
 
 @torch.inference_mode()
-def rotate_model(model: PreTrainedModel, rotate_mode: str, device: torch.device, lm_head_name: str,
-                 layers_node: str, Q=None, plan: ModulePlan = None, embedding_name: str = None):
+def rotate_model(model: torch.nn.Module, rotate_mode: str, device: torch.device, lm_head_name: str,
+                 layers_node: str, Q=None, plan: ModulePlan = None, embedding_name: str = None,
+                 seed: int = ROTATION_SEED):
     Q = (
         get_orthogonal_matrix(
-            model.config.hidden_size, rotate_mode, device
+            model.config.hidden_size, rotate_mode, device, seed=seed
         )
         if Q is None
         else Q
     )
     config = model.config
     num_heads = config.num_attention_heads
-    model_dim = config.hidden_size
-    head_dim = model_dim // num_heads
+    head_dim = resolve_head_dim(config)
+    if head_dim is None:
+        raise ValueError(
+            "rotation requires `head_dim` or a divisible "
+            "`hidden_size` / `num_attention_heads` pair"
+        )
 
     rotate_embeddings(model, Q, device, embedding_name=embedding_name)
     rotate_head(model, Q, device, lm_head_name)

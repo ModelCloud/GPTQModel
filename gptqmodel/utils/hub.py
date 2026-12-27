@@ -1,36 +1,16 @@
-# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
-# SPDX-FileCopyrightText: 2024-2026 qubitium@modelcloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-# Contact: qubitium@modelcloud.ai, x.com/qubitium
+"""Compatibility shim for the leaf implementation."""
 
-from __future__ import annotations
-
-import huggingface_hub
-from transformers.utils import hub as transformers_hub
-from transformers.utils import logging as transformers_logging
+from gptqmodel_torch import hub as _impl
 
 
-cached_file = transformers_hub.cached_file
-create_repo = huggingface_hub.create_repo
-has_file = transformers_hub.has_file
-hf_hub_download = huggingface_hub.hf_hub_download
-list_repo_tree = huggingface_hub.list_repo_tree
-snapshot_download = huggingface_hub.snapshot_download
-
-disable_progress_bar = transformers_logging.disable_progress_bar
-
-# Reuse the hub client instance that transformers already exposes so GPT-QModel
-# does not need to import huggingface_hub directly.
-_HF_API = list_repo_tree.__self__
+globals().update({name: value for name, value in vars(_impl).items() if not name.startswith("__") or name == "__all__"})
 
 
-def list_repo_files(*args, **kwargs):
-    return _HF_API.list_repo_files(*args, **kwargs)
+def __getattr__(name):
+    return getattr(_impl, name)
 
 
-def model_info(*args, **kwargs):
-    return _HF_API.model_info(*args, **kwargs)
-
-
-def repo_info(*args, **kwargs):
-    return _HF_API.repo_info(*args, **kwargs)
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))

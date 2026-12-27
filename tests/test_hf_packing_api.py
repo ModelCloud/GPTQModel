@@ -18,6 +18,8 @@ auto-round and other integrators, so the tests assert:
    CPU reference path when CUDA is available
 """
 
+import contextlib
+
 import pytest
 import torch
 import torch.nn as nn
@@ -40,6 +42,7 @@ from gptqmodel.utils.packing import (
     hf_post_init,
     hf_repack_layer,
 )
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 pytestmark = [pytest.mark.cpu]
@@ -145,6 +148,29 @@ def test_feasibility_rejects_cuda_only_kernel_on_cpu():
     )
 
 
+def test_hf_apis_accept_the_same_legacy_aliases_as_quantize_config():
+    """The stable probes must not reject aliases ``QuantizeConfig`` accepts (#9594)."""
+    from gptqmodel.utils.importer import hf_select_quant_linear_v2
+
+    # ``paroquant`` is the pre-#4733 spelling that ``QuantizeConfig`` still
+    # normalizes for old checkpoints.
+    assert QuantizeConfig(bits=4, group_size=128, format="paroquant").format is FORMAT.PARO
+    assert hf_check_packing_feasibility(
+        4, 128, False, True, format="paroquant", quant_method="paro", device=DEVICE.CPU
+    )
+    selected = hf_select_quant_linear_v2(
+        4, 128, False, True, format="paroquant", quant_method="paroquant", device_map="cpu"
+    )
+    assert FORMAT.PARO in selected.SUPPORTS_FORMATS
+
+    # ``marlin``/``bitblas`` name a GPTQ storage layout, not a quant method.
+    assert hf_check_packing_feasibility(
+        4, 32, False, True, format="gptq", quant_method="marlin", device=DEVICE.CPU
+    ) == hf_check_packing_feasibility(
+        4, 32, False, True, format="gptq", quant_method="gptq", device=DEVICE.CPU
+    )
+
+
 def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypatch):
     """The stable ``hf_`` APIs keep accepting the pre-refactor kernel names."""
     from gptqmodel.nn_modules.qlinear.machete import MacheteLinear
@@ -188,6 +214,8 @@ def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypat
             quant_method=METHOD.GPTQ,
             backend=gptq_legacy,
             pack=False,
+            in_features=128,
+            out_features=128,
         )
         awq_cls = hf_select_quant_linear_v2(
             bits=4,
@@ -198,6 +226,8 @@ def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypat
             quant_method=METHOD.AWQ,
             backend=awq_legacy,
             pack=False,
+            in_features=128,
+            out_features=128,
         )
 
         assert gptq_cls is gptq_kernel
@@ -213,6 +243,281 @@ def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypat
             4, 128, False, False, format=FORMAT.GEMM, quant_method=METHOD.AWQ,
             backend=awq_legacy, device=DEVICE.CPU, repack=True,
         )
+
+
+def test_hf_bridges_forward_one_select_contract(monkeypatch):
+    """v1 and v2 share one selector body; only v2 reads ``dtype``/``meta["pack_dtype"]``.
+
+    Record (without replacing) each bridge's ``select_quant_linear`` call. For
+    the same GPTQ request both must forward the identical contract; v1 keeps
+    int32 words despite the meta and only sees the CPU AUTO default dtype
+    (#6169). Each keeps its own bad-format error text.
+    """
+
+    from gptqmodel.utils import importer
+
+    calls = []
+    real_select = importer.select_quant_linear
+    monkeypatch.setattr(importer, "select_quant_linear", lambda **kw: calls.append(kw) or real_select(**kw))
+    common = {"bits": 4, "group_size": 128, "desc_act": False, "sym": True, "pack": False,
+              "device_map": "cpu", "in_features": 256, "out_features": 256}
+    gptq = {"format": "gptq", "quant_method": "gptq"}
+    int16_meta = {"pack_dtype": "int16"}
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        v1 = importer.hf_select_quant_linear(checkpoint_format="GPTQ", meta=int16_meta, **common)
+        v2 = importer.hf_select_quant_linear_v2(**gptq, **common)
+        with contextlib.suppress(NotImplementedError, ValueError):  # only the contract matters
+            importer.hf_select_quant_linear_v2(**gptq, dtype="float16", meta=int16_meta, **common)
+    finally:
+        torch.set_default_dtype(previous_dtype)
+
+    assert v1 is v2
+    assert calls[0] == calls[1]
+    assert (calls[0]["format"], calls[0]["pack_dtype"], calls[0]["dtype"]) == (
+        FORMAT.GPTQ, torch.int32, torch.bfloat16
+    )
+    assert (calls[2]["pack_dtype"], calls[2]["dtype"]) == (torch.int16, torch.float16)
+    with pytest.raises(ValueError, match="'bogus' is not a valid FORMAT"):
+        importer.hf_select_quant_linear(checkpoint_format="bogus", **common)
+    with pytest.raises(ValueError, match="Unknown quantization format: `bogus`"):
+        importer.hf_select_quant_linear_v2(format="bogus", quant_method="gptq", **common)
+
+
+@pytest.mark.parametrize("bridge", ["v1", "v2"])
+def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge):
+    """The bridge must validate a caller-supplied width instead of guessing (#6149).
+
+    Transformers/Optimum select one kernel class before they build any layer, so
+    the caller has to pass the width it is about to construct. Without it,
+    the bridge cannot prove Marlin's ``in_features % group_size == 0`` contract
+    (SmolLM2 hidden 576 with ``group_size=128``), so it returns a per-layer
+    dispatcher: the AUTO kernel for a complete group and the auto-padding
+    kernel for a partial group (#6336). With an explicit width, Marlin is
+    skipped for the partial-group layers and kept for the divisible ones.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+
+    # A two-kernel AUTO registry keeps the ordering deterministic on any host:
+    # Marlin outranks the portable Torch kernel, and its real ``validate`` (the
+    # in_features/group_size contract) still runs.
+    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    monkeypatch.setattr(
+        MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
+    )
+    monkeypatch.setattr(
+        MarlinLinear, "validate_device", classmethod(lambda cls, _device: None)
+    )
+    monkeypatch.setattr(
+        importer,
+        "AUTO_BACKEND_KERNEL_MAPPING",
+        {METHOD.GPTQ: {FORMAT.GPTQ: {BACKEND.MARLIN: MarlinLinear, BACKEND.GPTQ_TORCH: TorchLinear}}},
+        raising=False,
+    )
+    # Record the width each validation actually receives: the bridge must
+    # forward the caller's ``in_features`` rather than dropping it.
+    validated_widths = []
+    real_validate = MarlinLinear.validate.__func__
+
+    def recording_validate(cls, **kwargs):
+        validated_widths.append(kwargs.get("in_features"))
+        return real_validate(cls, **kwargs)
+
+    monkeypatch.setattr(MarlinLinear, "validate", classmethod(recording_validate))
+    importer.clear_validation_cache()
+
+    def select(**extra):
+        if bridge == "v1":
+            return importer.hf_select_quant_linear(
+                bits=4,
+                group_size=128,
+                desc_act=False,
+                sym=True,
+                checkpoint_format="gptq",
+                device_map={"": "cuda:0"},
+                pack=False,
+                **extra,
+            )
+        return importer.hf_select_quant_linear_v2(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format="gptq",
+            quant_method="gptq",
+            device_map={"": "cuda:0"},
+            pack=False,
+            **extra,
+        )
+
+    # Shape-blind selection is safe per layer: the aligned width keeps Marlin,
+    # the partial group is built with the auto-padding kernel.
+    shape_blind = select()
+    assert shape_blind.kernel_for_width(896) is MarlinLinear
+    assert shape_blind.kernel_for_width(576) is TorchLinear
+    assert select(in_features=896) is MarlinLinear
+    assert select(in_features=576) is not MarlinLinear
+    assert 896 in validated_widths
+    assert 576 in validated_widths
+
+
+@pytest.mark.parametrize("bridge", ["v1", "v2"])
+@pytest.mark.parametrize(
+    ("backend", "kernel_name"),
+    [("marlin", "MarlinLinear"), ("exllama_v2", "ExllamaV2Linear")],
+)
+def test_hf_bridge_packs_with_a_packable_kernel_for_an_inference_backend_6191(
+    monkeypatch, bridge, backend, kernel_name
+):
+    """#6191: the HF bridge must not pack with an inference-only kernel.
+
+    Transformers/Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 consume
+    already-packed tensors and have no pack API, so forwarding the request to
+    ``pack=True`` raised only after the whole calibration had finished. The
+    bridge must pack with a kernel that can pack, while ``pack=False`` still
+    selects the requested kernel for inference.
+    """
+
+    from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+    from gptqmodel.utils.importer import _supports_pack_api
+
+    kernels = {"MarlinLinear": MarlinLinear, "ExllamaV2Linear": ExllamaV2Linear}
+    inference_kernel = kernels[kernel_name]
+
+    # These kernels are CUDA-only; make them selectable on this CPU test host.
+    for kernel_cls in kernels.values():
+        monkeypatch.setattr(kernel_cls, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+        monkeypatch.setattr(
+            kernel_cls, "cached_validate_once", classmethod(lambda cls: (True, None))
+        )
+        monkeypatch.setattr(
+            kernel_cls, "validate_device", classmethod(lambda cls, _device: None)
+        )
+    importer.clear_validation_cache()
+
+    warnings = []
+    monkeypatch.setattr(
+        importer.log,
+        "warning",
+        lambda message, *args, **kwargs: warnings.append(
+            message % args if args else message
+        ),
+    )
+
+    def select(pack):
+        # #6149: a shape-blind call refuses a grouped inference kernel, so
+        # supply a width that satisfies ``in_features % group_size == 0``.
+        # The #6191 contract under test is the pack-vs-inference backend split.
+        if bridge == "v1":
+            return importer.hf_select_quant_linear(
+                bits=4,
+                group_size=128,
+                desc_act=False,
+                sym=True,
+                checkpoint_format="gptq_v2",
+                device_map={"": "cpu"},
+                backend=backend,
+                in_features=128,
+                out_features=128,
+                pack=pack,
+            )
+        return importer.hf_select_quant_linear_v2(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format=FORMAT.GPTQ_V2,
+            quant_method=METHOD.GPTQ,
+            device_map={"": "cpu"},
+            backend=backend,
+            in_features=128,
+            out_features=128,
+            pack=pack,
+        )
+
+    # The requested backend still wins for inference/loading.
+    assert select(pack=False) is inference_kernel
+
+    # Packing uses a kernel with a pack API instead of raising after calibration.
+    packing_kernel = select(pack=True)
+
+    assert packing_kernel is not inference_kernel
+    assert _supports_pack_api(packing_kernel)
+    assert len(warnings) == 1
+    assert "cannot pack" in warnings[0]
+
+
+def test_hf_bridge_rejects_an_inference_backend_that_cannot_serve_the_contract_6191(
+    monkeypatch,
+):
+    """An unsatisfiable explicit backend still fails clearly, not silently.
+
+    Falling back to the method default for packing is only safe when the
+    requested backend can actually serve the contract on reload. Marlin has no
+    3-bit kernel, so ``backend="marlin"`` must raise before calibration instead
+    of packing a checkpoint the saved config cannot load.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+
+    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    monkeypatch.setattr(
+        MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
+    )
+    monkeypatch.setattr(
+        MarlinLinear, "validate_device", classmethod(lambda cls, _device: None)
+    )
+    importer.clear_validation_cache()
+
+    with pytest.raises(ValueError, match="only supports"):
+        importer.hf_select_quant_linear_v2(
+            bits=3,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format=FORMAT.GPTQ_V2,
+            quant_method=METHOD.GPTQ,
+            device_map={"": "cpu"},
+            backend="marlin",
+            pack=True,
+        )
+
+
+@pytest.mark.parametrize("format_value", ["llm-awq", "LLM-AWQ", "Llm-AwQ", FORMAT.LLM_AWQ])
+def test_hf_select_quant_linear_v2_llm_awq_format_is_case_insensitive(format_value):
+    """The normalized ``format`` must also drive the LLM_AWQ int16 pack override.
+
+    ``hf_select_quant_linear_v2`` accepts case-insensitive format strings, but
+    the LLM_AWQ override compared the raw argument, so an uppercase spelling
+    fell through to the int32 default and failed the kernel's pack-dtype
+    validation (#5352).
+    """
+    from gptqmodel.nn_modules.qlinear.gemv_fast_awq import LLMAwqTorchLinear
+    from gptqmodel.utils.importer import hf_select_quant_linear_v2
+
+    kernel = hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=format_value,
+        quant_method="awq",
+        dtype=torch.float16,
+        pack=False,
+        device_map={"": "cpu"},
+        backend="awq_torch",
+        in_features=128,
+        out_features=128,
+    )
+
+    assert kernel is LLMAwqTorchLinear
 
 
 def test_feasibility_repack_targets_include_plain_gptq_kernels():
@@ -916,8 +1221,8 @@ def _cuda_device(index: int = 0) -> str:
 
 @pytest.mark.cuda
 def test_gpu_feasibility_and_best_format():
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required for GPU feasibility checks")
+    if not requires_nvidia_cuda():
+        pytest.skip("an NVIDIA CUDA device is required for GPU feasibility checks")
 
     device = _cuda_device()
     # Marlin has no raw-weight packer; it is a repack target that consumes
@@ -928,8 +1233,23 @@ def test_gpu_feasibility_and_best_format():
     assert hf_check_packing_feasibility(
         4, 32, False, True, backend=BACKEND.MARLIN, device=device, repack=True
     )
-    assert not hf_check_packing_feasibility(
+    # Asymmetric GPTQ checkpoints are repack targets too: #5924 added the
+    # uint4/uint8 native zero-point kernels, so a symmetric-only expectation
+    # is stale. Activation order (desc_act) still has no asymmetric image, so
+    # a validated layer geometry must reject that combination.
+    assert hf_check_packing_feasibility(
         4, 32, False, False, backend=BACKEND.MARLIN, device=device, repack=True
+    )
+    assert not hf_check_packing_feasibility(
+        4,
+        32,
+        True,
+        False,
+        backend=BACKEND.MARLIN,
+        device=device,
+        repack=True,
+        in_features=128,
+        out_features=64,
     )
 
     best = hf_check_best_packing_format(4, 32, False, True, device=device)
@@ -1072,3 +1392,25 @@ def test_hf_packing_api_accepts_device_enum_and_ordinal():
 
     assert isinstance(target, MarlinLinear)
     assert target.qweight.device == torch.device("cuda:2")
+
+
+def test_transformers_awq_replacement_calls_inbound_selector():
+    from transformers import AwqConfig
+    from transformers.integrations.awq import replace_with_awq_linear
+
+    model = nn.Sequential(nn.Linear(128, 64, bias=False))
+    config = AwqConfig(bits=4, group_size=32, backend="torch_awq", format="gemm")
+    replace_with_awq_linear(model, quantization_config=config, device_map={"": "cpu"})
+    assert isinstance(model[0], AwqTorchLinear)
+    assert (model[0].in_features, model[0].out_features) == (128, 64)
+
+
+def test_peft_distinguishes_awq_and_gptq_layers():
+    other = pytest.importorskip("peft.utils.other")
+    if not hasattr(other, "is_gptqmodel_awq_layer"):
+        pytest.skip("PEFT version predates GPT-QModel AWQ dispatch")
+    gptq = _make_gptq_module()
+    awq = _make_awq_module()
+    assert other.is_gptqmodel_quant_linear(gptq)
+    assert not other.is_gptqmodel_awq_layer(gptq)
+    assert other.is_gptqmodel_awq_layer(awq)

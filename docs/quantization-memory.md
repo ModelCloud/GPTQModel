@@ -107,7 +107,7 @@ flowchart LR
     style NEWREF fill:#f6ffed,stroke:#389e0d
 ```
 
-`_build_chunked_reference_outputs` (`gptqmodel/looper/awq_processor.py:2370`)
+`_build_chunked_reference_outputs` (`gptqmodel/looper/awq_processor.py:3834`)
 still streams the replay batch by batch, so the reference is materialized once
 rather than once per grid step. Peak device memory is unchanged, because the full
 reference is resident during the grid either way.
@@ -256,6 +256,143 @@ host. On a 2-layer EXAONE 4 decoder at 70B dimensions (h8192/i28672, 64 heads,
 Five captures per layer (q/k/v plus gate/up) collapse to two. The wall time of
 that comparison moved in both directions across repeated runs (25.9/34.5 s vs
 32.1/38.1 s in one pair, 45.2 s vs 36.6 s in another), so it is not evidence.
+
+## 6. No caller pins the task Hessian across `quantize()`
+
+`GPTQProcessor.process()` must not hold a reference to the task's accumulator
+while `g.quantize()` runs (#5026). `GPTAQ`/`FOEM` hand their `[C, C]` Hessian to
+the quantizer (`H = self.H; del self.H`) and rebind `H` to the activation-order
+permuted copy, so a caller local (`g_h`, kept for a device assert) was the last
+reference to the original unpermuted fp32 tensor and held it for the whole
+quantize, including the peak where `H`, `dXXT`, the inverse and the native-delta
+product are all live. The device check now reads `g.H.device` through the task.
+
+The same accumulator is released when `quantize()` fails: `process()` calls
+`GPTQ.release_hessian_state()` before re-raising, so a failed or cancelled
+module does not pin `[C, C]` until the processor is torn down. `free()` keeps
+using the same helper, so the success path and the failure path cannot diverge.
+
+Isolated measurement, one 4096 -> 128 `nn.Linear` on an NVIDIA PG506 (fp16,
+4 x 128 calibration tokens; one fp32 `[4096, 4096]` Hessian is 64 MiB), peak
+device allocation for the `quantize()` call:
+
+| Method | Caller holds `g_h` (before) | Reads through the task (after) |
+| --- | --- | --- |
+| GPTAQ | 327.1 MiB | **263.1 MiB** (-64.0) |
+| FOEM | 329.1 MiB | **265.1 MiB** (-64.0) |
+
+The saving is exactly one `4 * C^2` accumulator per module, so it grows with the
+width: 784 MiB on an 8B `down_proj` (C = 14336) and 1.25 GiB at C = 18432.
+Checkpoints stay bitwise identical (GPTQ, GPTAQ and FOEM `state_dict` SHA-256
+equal before and after on the same tiny model).
+
+## 7. The activation-order permutation is not a second weight copy
+
+`W = W[:, perm]` is how `desc_act` and `act_group_aware` reorder the block pass.
+The gather allocated a copy the size of the FP32 working weight, and the
+original stayed referenced until the block pass began, so the duplicate was
+still resident when the Hessian inverse ran. For a projection whose input width
+dwarfs its output -- `down_proj` is the canonical case -- that duplicate is not
+free: the inverse is already the largest transient, and it was holding
+`W` twice.
+
+The gather is now chunked by rows into one bounded scratch
+(`_PERMUTE_CHUNK_VALUES`, 8 Mi values) and written back in place. A column
+permutation never moves a value between rows, so each row chunk can be
+gathered independently; the scratch is allocated before anything is mutated, so
+a failure still leaves the weight unpermuted for the existing CPU fallback
+(issue #4464).
+
+Isolated measurement on M5 Ultra (fp16 weight, 4-bit, group 128, `desc_act`),
+peak live MPS allocation for `quantize()`:
+
+| Projection | Before | After | Peak | Wall time |
+| --- | ---: | ---: | ---: | ---: |
+| 11008 -> 4096 | 1768 MiB | **1652 MiB** | -6.6% | 404 -> 402 ms |
+| 16384 -> 8192 | 5122 MiB | **3842 MiB** | -25% | 1135 -> 957 ms |
+
+The saving grows with the weight: the duplicate is what the Hessian inverse no
+longer shares the device with, and dropping it also removes the large
+allocation the MPS allocator had to grow around, which is why the wider shape
+gets faster as well. Layers where the block pass already dominates (square
+`8192 -> 8192`, and `4096 -> 11008` where `out > in`) keep the same peak -- the
+permutation was never their high-water mark.
+
+Checkpoints stay bitwise identical: GPTQ with `desc_act`, `act_group_aware` and
+no ordering produce the same `qweight` SHA-256 before and after.
+
+## 8. An embedding table keeps two copies, not four
+
+`_quantize_embedding` needs the permuted table to quantize and the unpermuted
+one to report the per-column error. It used to hold both, plus the quantized
+buffer in both frames: a large vocabulary paid for four table-sized buffers at
+the peak.
+
+The error is the same sum in either frame -- `(W[:, p] - Q[:, p])` is
+`(W - Q)[:, p]` elementwise -- so it is now measured in the permuted frame and
+scattered back with the inverse permutation. That lets the unpermuted clone go
+before the quantized buffer is un-permuted, which drops one full table.
+
+Isolated measurement, one `nn.Embedding` on M5 Ultra (4-bit, group 128,
+`desc_act`):
+
+| Table | Before | After | Peak |
+| --- | ---: | ---: | ---: |
+| 65536 x 2048 (512 MiB) | 2059 MiB | **1547 MiB** | -25% |
+| 131072 x 2048 (1 GiB) | 4118 MiB | **3094 MiB** | -25% |
+
+Wall time is unchanged (the scatter is one vector). Checkpoints stay bitwise
+identical: `qweight`, `scales`, `qzeros`, `g_idx` and `avg_loss` match the
+previous implementation exactly for `desc_act`, `act_group_aware` and natural
+order.
+
+## 9. QQQ reduces its loss inside each block
+
+QQQ writes every block's loss columns before reading them, and the final
+`loss_sum` is only a scalar. The eager and fused block paths therefore do not
+need a full `rows x columns` loss matrix.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before"]
+        O1["full W-sized zeros_like"] --> O2["write block loss slice"]
+        O2 --> O3["repeat every block"]
+        O3 --> O4["sum the full matrix once"]
+    end
+    subgraph NEW["After"]
+        N1["block-sized float32 scratch"] --> N2["write block loss columns"]
+        N2 --> N3["add block sum to device scalar"]
+        N3 --> N4["read one scalar loss_sum"]
+    end
+    style O1 fill:#fff1f0,stroke:#d4380d
+    style O4 fill:#fff1f0,stroke:#d4380d
+    style N1 fill:#d9f7be,stroke:#237804
+    style N4 fill:#d9f7be,stroke:#237804
+```
+
+The quantized output `Q` is also fully overwritten block by block, so it uses
+`empty_like(W)` rather than paying another W-sized zero-fill. MLX returns its
+loss scalar directly and keeps its existing path.
+
+Isolated RTX 4090 measurement, one 4096 x 4096 FP32 linear, QQQ 4-bit group
+128, `blocksize=128`, median of three warm calls:
+
+| Version | Peak allocated | Median layer time |
+| --- | ---: | ---: |
+| full loss matrix | 389.15 MiB | 24.22 ms |
+| block loss scratch | **336.06 MiB** | 24.59 ms |
+
+The removed loss tensor is exactly 64 MiB. This shape measured a 53.08 MiB
+lower allocator peak because another transient determines part of the overall
+high-water mark. The layer time difference is within the observed noise. The
+quantized weight, scales, zero points, group indices, and channel scales are
+SHA-256 identical. The per-block sum changes only the FP32 reduction order:
+`avg_loss` measured `0.648596048` before and `0.648596108` after, a
+`6.1e-8` absolute difference.
+
+The regression extends `tests/test_block_loss_scratch_5734.py`: QQQ must make no
+W-shaped `zeros_like` call, and its reported loss must match an independently
+summed diagonal-Hessian oracle.
 
 ## Related reading
 

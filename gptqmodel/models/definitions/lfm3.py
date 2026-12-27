@@ -6,19 +6,52 @@
 from typing import Any
 
 import torch
-from transformers.masking_utils import (
+
+from gptqmodel.models.ports.runtime import (
     create_causal_mask,
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
 )
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
-from ..base import BaseQModel
+from ..base import BaseQModel, outer_replay_key
+from ..local import LocalModelLoader
 
 
-_RAW_ATTENTION_MASK = "__gptqmodel_lfm3_attention_mask"
-_POSITION_IDS = "__gptqmodel_lfm3_position_ids"
+_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_POSITION_IDS = outer_replay_key("position_ids")
+
+
+def import_lfm3_key(name: str) -> str:
+    """Map released LFM3 checkpoint names onto canonical runtime names."""
+    name = import_lfm_mlp_key(name)
+    return (
+        name.replace(".embed_tokens.", ".token_embedding.")
+        .replace(".self_attn.q_proj.", ".self_attn.q.")
+        .replace(".self_attn.k_proj.", ".self_attn.k.")
+        .replace(".self_attn.v_proj.", ".self_attn.v.")
+        .replace(".self_attn.o_proj.", ".self_attn.out.")
+        .replace(".self_attn.out_proj.", ".self_attn.out.")
+        .replace(".feed_forward.w1.", ".mlp.gate.")
+        .replace(".feed_forward.w3.", ".mlp.up.")
+        .replace(".feed_forward.w2.", ".mlp.down.")
+    )
+
+
+def export_lfm3_key(name: str) -> str:
+    """Publish LFM3 checkpoint names expected by plain Transformers."""
+    name = export_lfm_mlp_key(name)
+    output_projection = "out_proj" if name.startswith("model.vision_tower.") else "o_proj"
+    return (
+        name.replace(".token_embedding.", ".embed_tokens.")
+        .replace(".self_attn.q.", ".self_attn.q_proj.")
+        .replace(".self_attn.k.", ".self_attn.k_proj.")
+        .replace(".self_attn.v.", ".self_attn.v_proj.")
+        .replace(".self_attn.out.", f".self_attn.{output_projection}.")
+        .replace(".mlp.", ".feed_forward.")
+    )
 
 
 class LFM3QModel(BaseQModel):
@@ -35,18 +68,26 @@ class LFM3QModel(BaseQModel):
     (`prepare_layer_replay_kwargs`) has to rebuild them from the captured
     `position_ids` and raw `attention_mask`.
 
-    The checkpoint is a remote-code (`auto_map`) Transformers model, therefore
-    the loader requires `trust_remote_code=True`.
+    Transformers 5 owns the native implementation, including conversion of
+    checkpoint `self_attn.gate` weights to native `self_attn.g_proj`.
     """
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=import_lfm3_key,
+    )
+    checkpoint_key_for_load = staticmethod(import_lfm3_key)
+    checkpoint_key_for_save = staticmethod(export_lfm3_key)
 
     pre_lm_head_norm_module = "model.embedding_norm"
     rotary_embedding = "model.rotary_emb"
 
-    require_trust_remote_code = True
-
     # Conv layers have no `self_attn`, and attention layers have no `conv`;
     # the per-layer module sets therefore differ.
     layer_modules_strict = False
+
+    # The outer loop's raw mask and positions, from which replay rebuilds them.
+    replay_outer_kwargs = ("attention_mask", "position_ids")
 
     module_tree = [
         "model",
@@ -55,23 +96,37 @@ class LFM3QModel(BaseQModel):
         {
             "operator_norm": ("operator_norm:!",),
             "post_operator_norm": ("post_operator_norm:!:postnorm",),
-            "conv": ("in_proj:0", "out_proj:1"),
+            "conv": {
+                "in_proj": ("in_proj:0:nosrc",),
+                "conv": ("conv:!:nosrc",),
+                "out_proj": ("out_proj:1",),
+            },
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
-                "v_proj:0",
-                # `gate_proj` is a per-head sigmoid gate (`num_attention_heads`
-                # outputs); keep it in its source dtype.
-                "gate_proj:!",
-                "o_proj:1",
+                # Both gate names describe consumers of the same norm as Q/K/V.
+                # End the block with V, which exists even when the gate is off.
+                # Its no-source flag keeps the next stage's out plain.
+                "g_proj:!:nosrc",
+                "gate:!:nosrc",
+                "v:0:nosrc",
+                "out:1:nosrc",
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
-            "feed_forward": ("w1:0", "w3:0", "w2:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
+
+    def awq_fold_declarations(self, layer):
+        # Only the input norms are fold sources (no ``w3 -> w2``). An attention
+        # layer's ``operator_norm`` also feeds the non-quantized gate
+        # projection; compensating that fold rewrites the gate, so only
+        # ``ffn_norm`` is folded there.
+        sources = ("ffn_norm",) if layer.is_attention_layer else ("ffn_norm", "operator_norm")
+        return [fold for fold in super().awq_fold_declarations(layer) if fold.source in sources]
 
     def _language_model(self):
         return self.model.model
@@ -93,33 +148,6 @@ class LFM3QModel(BaseQModel):
         if layer_index is None or not 0 <= layer_index < len(layer_types):
             return None
         return layer_types[layer_index]
-
-    def _start_outer_input_capture(self) -> None:
-        """Capture the outer text-loop mask/positions before first-layer early stop."""
-
-        self._stop_outer_input_capture()
-        language_model = self._language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            setattr(module, _RAW_ATTENTION_MASK, kwargs.get("attention_mask"))
-            setattr(module, _POSITION_IDS, kwargs.get("position_ids"))
-
-        self._lfm3_input_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_outer_input_capture(self) -> None:
-        handle = getattr(self, "_lfm3_input_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_lfm3_input_capture_handle")
-
-        language_model = self._language_model()
-        for name in (_RAW_ATTENTION_MASK, _POSITION_IDS):
-            if hasattr(language_model, name):
-                delattr(language_model, name)
 
     def _materialize_rotary(self):
         rotary, _ = get_module_by_name_prefix(self.model, [self.rotary_embedding])
@@ -239,28 +267,10 @@ class LFM3QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self._language_model()
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
         self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.device)
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_outer_input_capture()
-
-    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Persist the outer-loop mask/positions for isolated replay."""
-
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            batch_device,
-            layer_input_kwargs,
-        )
-        language_model = self._language_model()
-        for name in (_RAW_ATTENTION_MASK, _POSITION_IDS):
-            value = getattr(language_model, name, None)
-            layer_input_kwargs[name] = nested_move_to(value, device=batch_device)
-        return layer_input_kwargs
+        super().pre_quantize_generate_hook_start()
 
 
 __all__ = ["LFM3QModel"]

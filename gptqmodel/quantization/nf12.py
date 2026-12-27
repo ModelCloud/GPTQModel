@@ -21,14 +21,25 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
 
+from ..models.ports.runtime import Conv1D
 from ..utils import nf12_codec
+from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
 
 
 log = setup_logger()
+
+# GB10 can stall in an unchunked pageable CUDA device-to-host copy. Stage the
+# Torch-codec host copy through the same bounded pinned buffer the W4A layer
+# offload uses (``models/base.py::post_quantize``), keeping each copy small.
+_HOST_COPY_CHUNK_BYTES = 1024 * 1024
+
+
+def _to_cpu_matrix(weight: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Return a contiguous CPU matrix using bounded staging on GB10."""
+    return to_cpu(weight, dtype=dtype, chunk_bytes=_HOST_COPY_CHUNK_BYTES).contiguous()
 
 
 def _encode_weight(
@@ -65,7 +76,7 @@ def _encode_weight(
             except Exception:  # noqa: BLE001 - optional accelerator
                 pass
 
-    matrix = weight.detach().to(device="cpu", dtype=dtype).contiguous()
+    matrix = _to_cpu_matrix(weight.detach(), dtype)
     return nf12_codec.encode_weight(matrix, dtype=dtype, exp_base=exp_base)
 
 
@@ -119,13 +130,36 @@ class NF12QuantResult:
         return self.packed.numel() + self.escapes.numel() * 2 + 1
 
 
+def _views_are_allowed(tensor: torch.Tensor) -> bool:
+    """Whether taking a view (slice, transpose, flatten) of ``tensor`` is legal.
+
+    Lazy checkpoint materialization runs under ``torch.inference_mode()``. A
+    tensor that passes through that path can keep a disabled autograd version
+    counter while reporting ``is_inference() == False``; every view of it then
+    raises "Inference tensors do not track version counter". Direct-pack
+    encoders slice rows out of this matrix, so the guard detects the state
+    before any view is taken.
+    """
+
+    try:
+        tensor._version
+    except RuntimeError:
+        return False
+    return True
+
+
 def weight_to_matrix(module: nn.Module) -> torch.Tensor:
     """Return a module weight as the NF12 ``[out_features, in_features]`` matrix."""
 
     weight = module.weight.detach()
+    if not _views_are_allowed(weight):
+        # Copy outside the inference context: a no-counter tensor cannot be
+        # sliced or transposed, and this copy gets an ordinary version counter.
+        with torch.inference_mode(False):
+            weight = weight.clone()
     if isinstance(module, _ConvNd):
         weight = weight.flatten(1)
-    elif isinstance(module, transformers.pytorch_utils.Conv1D):
+    elif isinstance(module, Conv1D):
         weight = weight.T
     return weight
 
@@ -173,7 +207,7 @@ class NF12Quantizer:
     def __init__(self, module: nn.Module, name: str | None = None):
         if not isinstance(
             module,
-            (nn.Linear, _ConvNd, transformers.pytorch_utils.Conv1D),
+            (nn.Linear, _ConvNd, Conv1D),
         ):
             raise NotImplementedError(
                 "NF12 supports nn.Linear, transformers.Conv1D, and ConvNd modules, "

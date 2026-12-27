@@ -1,0 +1,5 @@
+Emu3 was developed by BAAI. The independently implemented discrete-token
+decoder uses local Llama components and the published Emu3 architecture.
+Paper: https://arxiv.org/abs/2409.18869
+Release configuration and tensor index: https://huggingface.co/BAAI/Emu3-Gen
+Model documentation: https://huggingface.co/docs/transformers/v5.25.1/model_doc/emu3

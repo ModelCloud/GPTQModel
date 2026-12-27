@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import torch
 
+from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_projection_name
+
 from ...quantization.activation_floatx import (
     fp8_token_qdq,
     nvfp4_block_qdq,
@@ -74,8 +76,11 @@ def _replay_linear_forward(self, x):
     if getattr(self, "_w4a_replay_disabled", False):
         return self._w4a_replay_original_forward(x)
     if not self._w4a_replay_custom_forward:
-        result = torch.nn.functional.linear(x.float(), self.weight.float(),
-                                             self.bias.float() if self.bias is not None else None)
+        # The operand already carries decoded W4A values in FP32.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            result = torch.nn.functional.linear(
+                x.float(), self.weight.float(), self.bias.float() if self.bias is not None else None
+            )
     else:
         # QAD's native-INT4/scale wrappers implement their own FP32 group
         # arithmetic and remain differentiable through the decoded operand.
@@ -104,10 +109,11 @@ def set_w4a_replay_enabled(module: torch.nn.Module, enabled: bool) -> None:
 
 def _replay_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
     """Create the down-projection operand after Hadamard and round it once."""
-    gate = self.gate_proj(x)
-    up = self.up_proj(x)
+    names = self._w4a_replay_projection_names
+    gate = getattr(self, names["gate"])(x)
+    up = getattr(self, names["up"])(x)
     product = self.act_fn(gate) * up
-    down = self.down_proj
+    down = getattr(self, names["down"])
     online_full_had = bool(getattr(down, "online_full_had", False))
     online_partial_had = bool(getattr(down, "online_partial_had", False))
     if online_full_had or online_partial_had:
@@ -121,12 +127,19 @@ def _replay_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
             K=getattr(down, "K", 1),
             had_dim=getattr(down, "had_dim", -1),
         )
-    if (not getattr(down, "_w4a_headroom_probe", False)
-            and not getattr(self, "_w4a_replay_disabled", False)):
-        product = round_w4a_replay_operand(
-            product, self._w4a_replay_mode, self._w4a_replay_recipe,
-            getattr(down, "_w4a_activation_global_scale", None),
-        )
+    if not getattr(self, "_w4a_replay_disabled", False):
+        if getattr(down, "_w4a_headroom_probe", False):
+            # The probe skips the QDQ, but not the replay carrier: the down
+            # projection is a single-dtype kernel stand-in, and the capture
+            # pass that follows feeds it the FP32 replay operand. Leaving the
+            # probe operand at the model dtype locks the stand-in to BF16 and
+            # turns the capture pass into a forward-dtype contract violation.
+            product = product.float()
+        else:
+            product = round_w4a_replay_operand(
+                product, self._w4a_replay_mode, self._w4a_replay_recipe,
+                getattr(down, "_w4a_activation_global_scale", None),
+            )
     return down(product)
 
 
@@ -196,7 +209,7 @@ def _replay_norm(norm: torch.nn.Module, pristine: torch.Tensor, rounded: torch.T
 
 
 def _replay_layer_forward(self, hidden_states: torch.Tensor,
-                          attention_mask=None, position_ids=None, past_key_values=None,
+                          attention_mask=None, position_ids=None, cache=None,
                           use_cache=False, position_embeddings=None, **kwargs) -> torch.Tensor:
     mode = self._w4a_replay_mode
     recipe = self._w4a_replay_recipe
@@ -213,7 +226,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         x = self.input_layernorm(x)
         x, _ = self.self_attn(
             hidden_states=x, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=past_key_values, use_cache=use_cache,
+            cache=cache, use_cache=use_cache,
             position_embeddings=position_embeddings, **kwargs,
         )
         x = residual + x
@@ -227,8 +240,14 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
     # Attention and MLP boundaries may carry different policies, so each is
     # resolved independently.
     pristine = hidden_states.float()
-    attention_consumers = (self.self_attn.q_proj, self.self_attn.k_proj, self.self_attn.v_proj)
-    mlp_consumers = (self.mlp.gate_proj, self.mlp.up_proj)
+    attention_names = self._w4a_replay_attention_names
+    mlp_names = self._w4a_replay_mlp_names
+    attention_consumers = tuple(
+        getattr(self.self_attn, attention_names[role]) for role in ("q", "k", "v")
+    )
+    mlp_consumers = tuple(
+        getattr(self.mlp, mlp_names[role]) for role in ("gate", "up")
+    )
     # Rebuild the incoming carrier only when the norm actually reuses its
     # codes. Its scale belongs to the residual producer, not the normalized
     # Q/K/V operand; headroom consumer scales are applied by _replay_norm.
@@ -246,7 +265,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
     )
     x, _ = self.self_attn(
         hidden_states=x, attention_mask=attention_mask, position_ids=position_ids,
-        past_key_values=past_key_values, use_cache=use_cache,
+        cache=cache, use_cache=use_cache,
         position_embeddings=position_embeddings, **kwargs,
     )
     summed = pristine + x.float()
@@ -306,8 +325,31 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
     layers = getattr(decoder, "layers", None)
     if layers is None or not layers or layers[0].__class__.__name__ != "LlamaDecoderLayer":
         raise ValueError("The W4A activation stream currently requires a Llama decoder model.")
-    required = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
+    def projection_layout(layer):
+        attention_names = {}
+        for role in ("q", "k", "v", "out"):
+            name = resolve_projection_name(layer.self_attn, role)
+            if name is None:
+                raise ValueError(f"W4A replay cannot resolve the Llama self_attn.{role} projection.")
+            attention_names[role] = name
+        mlp_names = {}
+        for role in ("gate", "up", "down"):
+            name = resolve_projection_name(layer.mlp, role)
+            if name is None:
+                raise ValueError(f"W4A replay cannot resolve the Llama mlp.{role} projection.")
+            mlp_names[role] = name
+        paths = {f"self_attn.{name}": role for role, name in attention_names.items()}
+        paths.update({f"mlp.{name}": role for role, name in mlp_names.items()})
+        return attention_names, mlp_names, paths
+
+    attention_names, mlp_names, layer_paths = projection_layout(layers[0])
+    required = tuple(layer_paths)
+    out_path = next(path for path, role in layer_paths.items() if role == "out")
+    down_path = next(path for path, role in layer_paths.items() if role == "down")
+    norm_preapplied_paths = {
+        path for path, role in layer_paths.items()
+        if role in ("q", "k", "v", "gate", "up")
+    }
     selected = []
     for index, layer in enumerate(layers):
         paths = [f"model.layers.{index}.{name}" for name in required]
@@ -321,14 +363,22 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
                     raise ValueError("W4A replay requires every selected projection output width divisible by 128.")
         selected.append(all(chosen))
     if global_scales is not None:
-        from .w4a_boundary import nvfp4_producer_specs, validate_producer_scales
+        from .w4a_boundary import (
+            normalize_producer_scales,
+            nvfp4_producer_specs,
+            validate_producer_scales,
+        )
 
+        global_scales = normalize_producer_scales(layers, global_scales)
         validate_producer_scales(
             nvfp4_producer_specs(layers, selected, attention_mode=attention_mode, mode=mode,
                                  recipe=recipe, mlp_fp8_layers=mlp_fp8_layers),
             global_scales,
         )
-    model_dtype = decoder.embed_tokens.weight.dtype
+    embedding_name = resolve_embedding_name(decoder)
+    if embedding_name is None:
+        raise ValueError("W4A replay cannot resolve the Llama token embedding.")
+    model_dtype = getattr(decoder, embedding_name).weight.dtype
     replay_handles = []
     for index, (layer, enabled) in enumerate(zip(layers, selected)):
         if not enabled:
@@ -346,6 +396,9 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
         layer._w4a_replay_attention_recipe = attention_recipe
         layer._w4a_replay_mlp_mode = layer_mlp_mode
         layer._w4a_replay_mlp_recipe = layer_mlp_recipe
+        layer._w4a_replay_attention_names = dict(attention_names)
+        layer._w4a_replay_mlp_names = dict(mlp_names)
+        layer.mlp._w4a_replay_projection_names = dict(mlp_names)
         layer._w4a_attention_preserve_norm_codes = (
             fused_norms and attention_mode == "w4a_nvfp4"
             and not nvfp4_uses_headroom(attention_recipe)
@@ -382,7 +435,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
                 else (layer_mlp_mode, layer_mlp_recipe)
             )
             producer_key = f"model.layers.{index}.{path}.input"
-            if (global_scales is not None and path in {"self_attn.o_proj", "mlp.down_proj"}
+            if (global_scales is not None and path in {out_path, down_path}
                     and producer_key in global_scales):
                 # A boundary promoted to FP8 owns no calibrated NVFP4 scale.
                 linear._w4a_activation_global_scale = global_scales[producer_key]
@@ -409,9 +462,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
 
             replay_handles.append(linear.register_forward_pre_hook(before))
             linear._w4a_replay_input_hook_active = True
-            linear._w4a_norm_preapplied = path in {
-                "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj"
-            }
+            linear._w4a_norm_preapplied = path in norm_preapplied_paths
             linear._w4a_stream_replay_mode = linear_mode
             linear._w4a_stream_replay_recipe = linear_recipe
             linear._w4a_replay_model_dtype = model_dtype
@@ -428,7 +479,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
             _bind_forward(linear, _replay_linear_forward)
             # The MLP wrapper handles rotation (when enabled) and quantization.
             # Even an identity rotation must not trigger a second input QDQ.
-            if path == "mlp.down_proj":
+            if path == down_path:
                 linear._w4a_rotation_preapplied = True
     if selected[-1]:
         # Runtime's final norm consumes the compute-precision residual through
@@ -459,7 +510,10 @@ _REPLAY_LAYER_ATTRS = (
     "_w4a_replay_global_scales", "_w4a_replay_input_global_scale",
     "_w4a_replay_round_input", "_w4a_replay_boundary_dtype",
     "_w4a_attention_preserve_norm_codes", "_w4a_mlp_preserve_norm_codes",
+    "_w4a_replay_attention_names", "_w4a_replay_mlp_names",
 )
+
+_REPLAY_MLP_ATTRS = ("_w4a_replay_projection_names",)
 
 
 def uninstall_w4a_llama_replay(model: torch.nn.Module) -> None:
@@ -481,6 +535,9 @@ def uninstall_w4a_llama_replay(model: torch.nn.Module) -> None:
         for attr in _REPLAY_LAYER_ATTRS:
             if hasattr(layer, attr):
                 delattr(layer, attr)
+        for attr in _REPLAY_MLP_ATTRS:
+            if hasattr(layer.mlp, attr):
+                delattr(layer.mlp, attr)
     norm = getattr(decoder, "norm", None)
     if norm is not None and hasattr(norm, "_w4a_replay_boundary_dtype"):
         delattr(norm, "_w4a_replay_boundary_dtype")

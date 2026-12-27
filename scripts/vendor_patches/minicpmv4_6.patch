@@ -1,0 +1,123 @@
+--- a/minicpmv4_6/configuration_minicpmv4_6.py
++++ b/minicpmv4_6/configuration_minicpmv4_6.py
+@@ -17,14 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
+ @strict
+-class MiniCPMV4_6VisionConfig(ConfigBase):
++class MiniCPMV4_6VisionConfig(ModelingConfig):
+     r"""
+     insert_layer_id (`int`, *optional*, defaults to 6):
+         Vision encoder layer index after which the window-attention merger is applied.
+@@ -59,7 +59,7 @@
+ 
+ @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
+ @strict
+-class MiniCPMV4_6Config(ConfigBase):
++class MiniCPMV4_6Config(ModelingConfig):
+     r"""
+     insert_layer_id (`int`, *optional*, defaults to 6):
+         Vision encoder layer index after which the window-attention merger is applied.
+@@ -81,7 +81,7 @@
+ 
+     model_type = "minicpmv4_6"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen3_5_text"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen3_5_text"),
+         "vision_config": MiniCPMV4_6VisionConfig,
+     }
+ 
+--- a/minicpmv4_6/image_processing_minicpmv4_6.py
++++ b/minicpmv4_6/image_processing_minicpmv4_6.py
+@@ -21,9 +21,14 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import divide_to_patches, group_images_by_shape, reorder_images
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+--- a/minicpmv4_6/image_processing_pil_minicpmv4_6.py
++++ b/minicpmv4_6/image_processing_pil_minicpmv4_6.py
+@@ -22,9 +22,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+ from ...runtime import divide_to_patches
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+--- a/minicpmv4_6/processing_minicpmv4_6.py
++++ b/minicpmv4_6/processing_minicpmv4_6.py
+@@ -17,9 +17,12 @@
+ import numpy as np
+ 
+ from ...runtime import ImageInput, make_flat_list_of_images
+-from ...runtime import BatchFeature, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import BatchFeature, ProcessorMixin
++from ...runtime import ProcessingKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import VideoInput, make_batched_videos
+ 
+ 
+--- a/minicpmv4_6/video_processing_minicpmv4_6.py
++++ b/minicpmv4_6/video_processing_minicpmv4_6.py
+@@ -27,15 +27,15 @@
+ 
+ from ...runtime import BatchFeature
+ from ...runtime import divide_to_patches
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    PILImageResampling,
+-    SizeDict,
+-    validate_kwargs,
+-)
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring, is_torch_available, logging
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling, validate_kwargs
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
++from ...runtime import logging
++from ...runtime import TensorType
+ from ...runtime import BaseVideoProcessor
+ from ...runtime import VideoInput, VideoMetadata, group_videos_by_shape, reorder_videos
+ 

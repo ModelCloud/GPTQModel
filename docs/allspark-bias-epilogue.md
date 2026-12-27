@@ -49,9 +49,9 @@ loader preserves the same width when it loads a low-precision checkpoint.
 
 | Path | Mechanism before | Mechanism now |
 | --- | --- | --- |
-| HIP native (`M <= 16`) | `out = out + self.bias` on the returned FP16/BF16 tensor in `gptqmodel/nn_modules/qlinear/allspark.py` and `allspark_awq.py` | `C_bias_ptr` added to `c0[j]`/`c1[j]` in the FP32 epilogue of `gptqmodel_ext/allspark_hip/allspark_hip.cu` |
+| HIP native (`M <= 256` or `N <= 8192`) | `out = out + self.bias` on the returned FP16/BF16 tensor in `gptqmodel/nn_modules/qlinear/allspark.py` and `allspark_awq.py` | `C_bias_ptr` added to `c0[j]`/`c1[j]` in the FP32 epilogue of `gptqmodel_ext/allspark_hip/allspark_hip.cu` |
 | HIP split-K reduce | `splitk_reduce_kernel` cast the FP32 sum straight to `OType` | the reduce kernel adds the bias to the FP32 sum before the cast |
-| HIP prefill (`M > 16`) | unpack + `torch.matmul`, bias added by the module | unpack + `torch.addmm`, or an FP32 product for a wider stored bias |
+| HIP prefill (`M > 256` and `N > 8192`) | unpack + `torch.matmul`, bias added by the module | unpack + `torch.addmm`, or an FP32 product for a wider stored bias |
 | CUDA fused MMA | `stg` narrowed `C_frag` to `FType`, then the module added the bias | the bias is added to `C_frag` in `stg`, then narrowed once |
 | CUDA non-fused split-K | `f16_gemm_splitk_reduce` narrowed the FP32 sum | the bias is added to the FP32 sum before the cast |
 | CUDA cuBLAS fallback (`M > 1024`) | dequant + `cublasGemmEx` straight into the FP16/BF16 output | biased calls write an FP32 `cublasGemmEx` result and `add_bias_cast_kernel` adds the bias before the cast |

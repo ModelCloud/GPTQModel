@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import weakref
+from contextlib import nullcontext
+from functools import partial
 
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.nn_modules.qlinear.fp8 as fp8_module
 from gptqmodel.quantization.dtype import available_float8_dtype_names
+from tests.fp8_test_utils import pack_fp8_module, quantize_fp8_weight
 
 
 def _available_fp8_quant_formats():
@@ -32,15 +36,53 @@ def _make_fp8_kernel(*, in_features: int = 64, out_features: int = 64) -> fp8_mo
         weight_block_size=None,
         register_buffers=False,
     )
-    kernel.pack_original(linear=linear, scales=None, zeros=None)
+    pack_fp8_module(kernel, linear)
     return kernel.eval()
 
 
-def _weight_only_oracle(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tensor:
+def _narrows_weight(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> bool:
+    """Whether this forward narrows the decoded weight before the matmul.
+
+    The #5173 lean epilogue keeps the exact FP8 codes and moves the scale into
+    an FP32 output epilogue. It is always available on CUDA, and on a HIP build
+    only when the measured native FP8 cast is bit-exact (#5429). Every other
+    HIP build keeps the dequantize -> narrow -> matmul path, and block scales
+    always decode here, so the oracle follows the module's own gate instead of
+    assuming the accelerator family. A payload that is not range-safe for the
+    activation dtype keeps the FP32 wide dequant, which does not narrow.
+    """
+
+    if kernel.weight_scale_method == "block":
+        return True
+    if kernel._lean_epilogue_eligible(x):
+        return False
+    return kernel._native_gemm_eligible(x)
+
+
+def _weight_only_oracle(
+    kernel: fp8_module.TorchFP8Linear,
+    x: torch.Tensor,
+    *,
+    narrow: bool | None = None,
+) -> torch.Tensor:
     """Decode the packed FP8 payload with independent FP64 arithmetic.
 
     This does not call ``dequantize_weight`` or any other code under test.
+    For range-safe row/tensor scales the native W8A16 GEMM casts the exact FP8
+    codes and applies the scale to an FP32 output (#5146), so the oracle keeps
+    the decoded weight un-narrowed. Block scales still divide the exact codes
+    into the activation dtype (FP32 opmath, one rounding), so that oracle keeps
+    the same weight narrowing as the kernel.
+
+    ``narrow`` follows the forward path instead of the accelerator family: the
+    dequantize-then-matmul path rounds the decoded weight into the activation
+    dtype, while the lean epilogue keeps the exact codes. A HIP build whose
+    native FP8 cast probe rejects the device keeps the narrowing path (#5325
+    B3), so the default asks the module's gate.
     """
+
+    if narrow is None:
+        narrow = _narrows_weight(kernel, x)
 
     codes = kernel.weight.to(torch.float64)
     scale = kernel.weight_scale_inv.to(torch.float64)
@@ -66,6 +108,8 @@ def _weight_only_oracle(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> t
             scale[:, None, :, None],
         ).reshape(kernel.out_features, kernel.in_features)
 
+    if narrow:
+        decoded = decoded.to(x.dtype).to(torch.float64)
     output = x.to(torch.float64) @ decoded.t()
     if kernel.bias is not None:
         output = output + kernel.bias.to(torch.float64)
@@ -87,7 +131,7 @@ def test_fp8_empty_cuda_forward_preserves_scaled_mm_for_later_tokens(monkeypatch
         format="float8_e4m3fn", weight_scale_method="tensor",
         activation_quant_method="per_token",
     )
-    module.pack_original(linear, scales=None, zeros=None)
+    pack_fp8_module(module, linear)
     module = module.eval().to(device="cuda")
     x = torch.randn(*prefix, 64, device="cuda", dtype=dtype)
     empty = x[:0]
@@ -152,9 +196,9 @@ def test_fp8_pack_matches_reference_quantizer(fmt: str, weight_scale_method: str
         weight_block_size=block_size,
         register_buffers=False,
     )
-    kernel.pack_original(linear=linear, scales=None, zeros=None)
+    pack_fp8_module(kernel, linear)
 
-    expected_weight, expected_scale_inv = fp8_module.quantize_fp8_weight(
+    expected_weight, expected_scale_inv = quantize_fp8_weight(
         linear.weight.detach().to(torch.float32),
         format=fmt,
         weight_scale_method=weight_scale_method,
@@ -187,7 +231,7 @@ def test_fp8_pack_rejects_e8m0fnu(weight_scale_method: str):
     )
 
     with pytest.raises(ValueError, match="dequantization of existing checkpoints"):
-        kernel.pack_original(linear=linear, scales=None, zeros=None)
+        pack_fp8_module(kernel, linear)
 
 
 @pytest.mark.parametrize("fmt", _available_fp8_quant_formats())
@@ -212,7 +256,7 @@ def test_fp8_forward_matches_dequantized_reference(fmt: str, weight_scale_method
         weight_block_size=block_size,
         register_buffers=False,
     )
-    kernel.pack_original(linear=linear, scales=None, zeros=None)
+    pack_fp8_module(kernel, linear)
     kernel = kernel.to(device=device).eval()
 
     x_dtype = torch.float32 if device == "cpu" else torch.float16
@@ -237,6 +281,7 @@ def _packed_gpu_kernel(
     *,
     fmt: str = "float8_e4m3fn",
     weight_scale_method: str = "tensor",
+    weight_scale_semantics: str = "inverse",
     bias: bool = True,
     activation_quant_method: str | None = None,
 ) -> fp8_module.TorchFP8Linear:
@@ -258,10 +303,11 @@ def _packed_gpu_kernel(
         format=fmt,
         weight_scale_method=weight_scale_method,
         weight_block_size=block_size,
+        weight_scale_semantics=weight_scale_semantics,
         register_buffers=False,
         **kwargs,
     )
-    kernel.pack_original(linear=linear, scales=None, zeros=None)
+    pack_fp8_module(kernel, linear)
     return kernel.eval()
 
 
@@ -285,7 +331,403 @@ def test_fp8_default_forward_is_w8a16(fmt: str, weight_scale_method: str, dtype:
 
     oracle = _weight_only_oracle(kernel, x)
     assert out.dtype == dtype
+    # The oracle follows the module's own path. The lean epilogue keeps the
+    # weight un-narrowed; the dequantize -> narrow -> matmul path (the only
+    # path on a HIP build whose native cast probe rejects the device, #5325
+    # B3) rounds it into the activation dtype first. With the weight narrowing
+    # matched, only the FP32-vs-FP64 reduction and the final output rounding
+    # remain. Half a bf16 ulp at unity is 2^-9 ~= 2e-3, which is the bound
+    # this tolerance allows; an oracle built from the other weight narrowing
+    # differs by a full bf16 ulp (2^-8) and still fails here.
     torch.testing.assert_close(out, oracle.to(dtype), rtol=2e-3, atol=2e-3)
+
+
+class _CPUWideMatmul(TorchDispatchMode):
+    """Use the CPU FP32 GEMM for the accelerator-only wide-output overload."""
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func is torch.ops.aten.mm.dtype and len(args) == 3:
+            left, right, out_dtype = args
+            return torch.mm(left.to(out_dtype), right.to(out_dtype))
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required"))],
+)
+@pytest.mark.parametrize(
+    "weight_scale_method,weight_scale_semantics,scale",
+    [("row", "inverse", 512.0), ("tensor", "multiplier", 2.0**-9)],
+    ids=["row-inverse", "tensor-multiplier"],
+)
+@pytest.mark.parametrize("with_bias", [False, True], ids=["mixed-range", "bias-cancellation"])
+def test_fp8_w8a16_bf16_extreme_activation_does_not_overflow_unscaled_gemm(
+    device: str, weight_scale_method: str, weight_scale_semantics: str, scale: float, with_bias: bool
+):
+    """Keep tiny terms and add bias before the final rounding on extreme BF16 rows."""
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        in_features=128,
+        out_features=32,
+        bias=with_bias,
+        format="float8_e4m3fn",
+        weight_scale_method=weight_scale_method,
+        weight_scale_semantics=weight_scale_semantics,
+    )
+    large_columns = 4 if with_bias else 1
+    kernel.weight.zero_()
+    kernel.weight[:16, :large_columns] = 256.0
+    kernel.weight[16:, large_columns] = 256.0
+    kernel.weight_scale_inv.fill_(scale)
+    if with_bias:
+        kernel.bias.zero_()
+        kernel.bias[:16] = -(2.0**127)
+    kernel = kernel.to(device).eval()
+    kernel._invalidate_compiled()
+
+    x = torch.zeros((7, 128), dtype=torch.bfloat16)
+    x[:, :large_columns] = torch.tensor(
+        [2.0**119, 2.0**120, -(2.0**120), 0.0, 2.0**127, 2.0**125, 3.0], dtype=x.dtype
+    ).unsqueeze(1)
+    # These terms remain normal BF16 after applying the decoded weight of 0.5,
+    # but round to zero if the large lanes choose one BF16 shift for the row.
+    x[4:, large_columns] = torch.tensor([2.0**-125, -(2.0**-125), 4.0], dtype=x.dtype)
+
+    decoded = torch.zeros((32, 128), dtype=torch.float64)
+    decoded[:16, :large_columns] = 0.5
+    decoded[16:, large_columns] = 0.5
+    expected = x.double() @ decoded.t()
+    if with_bias:
+        # The first 16 outputs on row 4 have a product of 2^128 and a bias
+        # of -2^127. The result is finite even though the product overflows FP32.
+        expected[:, :16] -= 2.0**127
+    expected = expected.to(torch.bfloat16)
+    assert torch.isfinite(expected).all()
+
+    with torch.inference_mode():
+        if device == "cpu":
+            with _CPUWideMatmul():
+                out = kernel._forward_lean_scaled_matmul(x, bias=kernel.bias)
+        else:
+            x = x.to(device)
+            if not kernel._lean_epilogue_eligible(x):
+                pytest.skip("the lean W8A16 epilogue is unavailable on this device")
+            out = kernel(x)
+
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required"))],
+)
+@pytest.mark.parametrize("scale_method", ["row", "tensor"])
+def test_bf16_deferred_scale_keeps_a_finite_product(monkeypatch, device, scale_method):
+    kernel = _packed_gpu_kernel(
+        weight_scale_method=scale_method, weight_scale_semantics="multiplier", bias=False
+    )
+    kernel.weight.zero_()
+    kernel.weight[:, 0] = 2.0
+    kernel.weight_scale_inv.fill_(2.0**127)
+    kernel = kernel.to(device)
+    kernel.post_init()
+    x = torch.zeros((2, kernel.in_features), dtype=torch.bfloat16, device=device)
+    x[0, 0] = 2.0**-120
+
+    if device == "cpu":
+        eligible = partial(kernel._native_gemm_eligible, device_type="cuda")
+        monkeypatch.setattr(kernel, "_native_gemm_eligible", eligible)
+        monkeypatch.setattr(fp8_module, "_native_fp8_cast_supported", lambda *_: True)
+        context = _CPUWideMatmul()
+    else:
+        if not torch.cuda.is_bf16_supported() or not fp8_module._native_fp8_cast_supported(
+            x.device, kernel.fp8_dtype, x.dtype
+        ):
+            pytest.skip("native BF16 FP8 cast unavailable for this format")
+        context = nullcontext()
+
+    # The decoded weight is 2**128, and its product with the first row is 2**8.
+    expected = torch.zeros((2, kernel.out_features), dtype=x.dtype, device=device)
+    expected[0, :] = 256.0
+    with torch.inference_mode(), context:
+        actual = kernel(x)
+
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_hip_dequant_path_selects_the_narrowed_weight_oracle(monkeypatch):
+    """#5325 B3: simulate a HIP build that cannot use the lean epilogue.
+
+    ``_lean_epilogue_eligible`` measures the native FP8 cast on HIP (#5429).
+    A build that fails that probe keeps the dequantize -> narrow -> matmul
+    path, where the un-narrowed oracle is one bf16 output ulp away. The same
+    gate must select the wide oracle when the probe accepts the device.
+    """
+
+    kernel = _packed_gpu_kernel(weight_scale_method="row")
+    x = torch.randn(5, 64, dtype=torch.bfloat16)
+    monkeypatch.setattr(fp8_module, "IS_ROCM", True)
+    monkeypatch.setattr(fp8_module, "_NATIVE_FP8_CAST_SUPPORT", {})
+    monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: False)
+    # The CPU tensor stands in for a GPU activation: only the cast gate below
+    # should decide between the lean and dequant paths.
+    monkeypatch.setattr(kernel, "_native_gemm_eligible", lambda *args, **kwargs: True)
+
+    monkeypatch.setattr(
+        fp8_module, "_probe_native_fp8_cast", lambda *args: torch.tensor(False)
+    )
+    assert _narrows_weight(kernel, x)
+    narrowed = _weight_only_oracle(kernel, x, narrow=True)
+    wide = _weight_only_oracle(kernel, x, narrow=False)
+    torch.testing.assert_close(_weight_only_oracle(kernel, x), narrowed, rtol=0, atol=0)
+    assert (wide.float() - narrowed.float()).abs().max() > 2e-3
+
+    monkeypatch.setattr(fp8_module, "_NATIVE_FP8_CAST_SUPPORT", {})
+    monkeypatch.setattr(
+        fp8_module, "_probe_native_fp8_cast", lambda *args: torch.tensor(True)
+    )
+    assert not _narrows_weight(kernel, x)
+    torch.testing.assert_close(_weight_only_oracle(kernel, x), wide, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+@pytest.mark.parametrize("weight_scale_method", ["tensor", "row"])
+def test_fp8_per_token_forward_matches_the_dense_contract(dtype, weight_scale_method):
+    """W8A8 output is correct whether or not the native path is usable (#5174).
+
+    Some devices accept the row-wise ``_scaled_mm`` layout and return a result
+    ~1e3x off without raising (sm_121, torch 2.11.0+cu130, ``float16`` output),
+    so the module must fall back to dequantize + matmul instead of trusting it.
+    """
+
+    kernel = _packed_gpu_kernel(
+        bias=False,
+        weight_scale_method=weight_scale_method,
+        activation_quant_method="per_token",
+    ).to("cuda")
+    x = torch.randn(7, 64, device="cuda", dtype=dtype)
+    with torch.inference_mode():
+        out = kernel(x)
+        codes, scale_a = kernel._quantize_input_for_scaled_mm(x)
+        dense = (codes.to(dtype) * scale_a.to(dtype)) @ kernel.dequantize_weight(
+            device="cuda", dtype=dtype
+        )
+
+    torch.testing.assert_close(out, dense, rtol=5e-2, atol=5e-2)
+
+
+@pytest.mark.parametrize("weight_scale_method", ["tensor", "row"])
+@pytest.mark.parametrize("case", ["decoded_weight", "autocast", "bias"])
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+def test_fp8_w8a8_wide_fallback_keeps_range(monkeypatch, weight_scale_method, case, device):
+    kernel = _packed_gpu_kernel(
+        bias=case == "bias",
+        weight_scale_method=weight_scale_method,
+        activation_quant_method="per_token",
+    )
+    code = 2.0**-9 if case == "autocast" else 1.0
+    weight = torch.zeros(kernel.weight.shape)
+    weight[:, 0] = code
+    scales = torch.full_like(kernel.weight_scale_inv, 2.0**-130)
+    if weight_scale_method == "row":
+        scales[1::2] = 2.0**-127
+    state = {"weight": weight.to(kernel.fp8_dtype), "weight_scale_inv": scales}
+    if kernel.bias is not None:
+        state["bias"] = torch.full_like(kernel.bias, -(2.0**127))
+    kernel.load_state_dict(state)
+    if device == "cpu":
+        # Simulate the hardware gate so CPU can exercise the same fallback.
+        monkeypatch.setattr(kernel, "_can_use_scaled_mm", lambda _: True)
+
+    magnitude = 2.0**-2 if case == "bias" else 2.0**-16
+    x = torch.zeros((3, kernel.in_features), dtype=torch.bfloat16)
+    x[:, 0] = torch.tensor([1.03125, 0.5, 0.0]) * magnitude
+    x[:, 1] = torch.tensor([3.5, 1.75, 0.0]) * magnitude
+    # The row maxima in column 1 give exact power-of-two activation scales.
+    # E4M3FN rounds 132 to 128 in the first row's contributing column.
+    activation = torch.tensor([[1.0], [0.5], [0.0]], dtype=torch.float64) * magnitude
+    expected = activation * (code / scales.double())
+    if kernel.bias is not None:
+        expected = expected + state["bias"].double()
+    expected = expected.expand(-1, kernel.out_features).to(x.dtype)
+
+    if device == "cuda":
+        kernel = kernel.to(device)
+        x = x.to(device)
+        if not kernel._can_use_scaled_mm(x):
+            pytest.skip("Native FP8 rowwise scaled matmul unavailable for this layer")
+
+    weight_scratch = []
+
+    class TrackWeightScratch(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if isinstance(result, torch.Tensor) and result.shape == weight.shape and result.dtype == torch.float32:
+                weight_scratch.append(weakref.ref(result))
+            return result
+
+    with (
+        torch.inference_mode(),
+        torch.autocast(device, dtype=torch.float16, enabled=case == "autocast"),
+        TrackWeightScratch(),
+    ):
+        out = kernel(x)
+        repeated = kernel(x)
+
+    assert not kernel._scaled_mm_hard_disabled
+    assert out.dtype == x.dtype
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(repeated.cpu(), expected, rtol=0, atol=0)
+    assert weight_scratch and all(ref() is None for ref in weight_scratch)
+
+
+@pytest.mark.parametrize("execution", ["warm_capture", "capture", "inference_capture", "compile"])
+def test_fp8_w8a8_uses_current_scale_after_warmup(monkeypatch, execution):
+    kernel = _packed_gpu_kernel(
+        bias=False, weight_scale_method="tensor", activation_quant_method="per_token"
+    )
+    weight = torch.zeros(kernel.weight.shape)
+    weight[:, 0] = 2.0**-9
+    kernel.weight.copy_(weight.to(kernel.fp8_dtype))
+    warm_scale = 2.0**-128 + 2.0**-149
+    with torch.inference_mode():
+        if execution == "inference_capture":
+            kernel.weight_scale_inv = kernel.weight_scale_inv.clone()
+        kernel.weight_scale_inv.fill_(warm_scale)
+    assert kernel._scaled_mm_weight_scale_is_finite(device=kernel.weight.device)
+    inverse_scale = warm_scale
+    if execution != "warm_capture":
+        # Load the final scale bytes into the same buffer before the first forward.
+        inverse_scale = 2.0**-130
+        with torch.inference_mode():
+            kernel.weight_scale_inv.fill_(inverse_scale)
+        assert torch.isinf(kernel.weight_scale_inv.reciprocal())
+        if execution == "inference_capture":
+            kernel._clear_runtime_weight_cache()
+
+    calls = []
+
+    def scaled_mm(x, weight, *, scale_a, scale_b, out_dtype):
+        calls.append(1)
+        return ((x.float() @ weight.float()) * scale_a * scale_b).to(out_dtype)
+
+    monkeypatch.setattr(kernel, "_can_use_scaled_mm", lambda _: True)
+    monkeypatch.setattr(torch, "_scaled_mm", scaled_mm)
+    if execution != "compile":
+        monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: True)
+        run = kernel
+    else:
+        run = torch.compile(kernel, fullgraph=True, backend="eager")
+
+    x = torch.zeros((1, kernel.in_features), dtype=torch.bfloat16)
+    x[:, 0] = 2.0**-16
+    expected = torch.full((1, kernel.out_features), 2.0**-25 / inverse_scale, dtype=x.dtype)
+    with torch.inference_mode():
+        result = run(x)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert len(calls) == (1 if execution == "warm_capture" else 0)
+
+
+def test_fp8_w8a8_fallback_failure_keeps_native_dispatch_enabled(monkeypatch):
+    kernel = _packed_gpu_kernel(bias=False, activation_quant_method="per_token")
+    kernel.weight_scale_inv.fill_(2.0**-130)
+    monkeypatch.setattr(kernel, "_can_use_scaled_mm", lambda _: True)
+
+    def fail(_):
+        raise torch.OutOfMemoryError("W8A8 fallback allocation failed")
+
+    x = torch.zeros((1, kernel.in_features), dtype=torch.bfloat16)
+    with monkeypatch.context() as patch:
+        patch.setattr(kernel, "_forward_quantized_wide_matmul", fail)
+        with pytest.raises(torch.OutOfMemoryError, match="W8A8 fallback allocation failed"):
+            kernel(x)
+    assert not kernel._scaled_mm_hard_disabled
+    torch.testing.assert_close(kernel(x), torch.zeros((1, kernel.out_features), dtype=x.dtype))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("weight_scale_method", ["tensor", "row"])
+@pytest.mark.parametrize(
+    "inverse_scale", [2.0**-127, 2.0**-128, 2.0**-130], ids=["2^-127", "2^-128", "2^-130"]
+)
+def test_fp8_w8a8_inverse_scale_reciprocal_overflow(weight_scale_method, inverse_scale):
+    """W8A8 must not hand ``_scaled_mm`` an infinite FP32 multiplier.
+
+    An inverse scale such as ``2**-128`` has an overflowing FP32 reciprocal,
+    even when every decoded weight and the output are representable. The
+    module keeps per-token activation quantization and returns the finite
+    product. The ``2**-127`` control exercises the native path.
+    """
+
+    code = 2.0**-9
+    in_features, out_features = 128, 32
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        format="float8_e4m3fn",
+        weight_scale_method=weight_scale_method,
+        weight_scale_semantics="inverse",
+        activation_quant_method="per_token",
+    )
+    weight = torch.zeros((out_features, in_features), dtype=torch.float32)
+    weight[:, 0] = code
+    scale_shape = (out_features,) if weight_scale_method == "row" else ()
+    kernel.load_state_dict(
+        {
+            "weight": weight.to(torch.float8_e4m3fn),
+            "weight_scale_inv": torch.full(scale_shape, inverse_scale, dtype=torch.float32),
+        }
+    )
+    kernel = kernel.to("cuda").eval()
+    kernel.post_init()
+
+    levels = [2.0**-16, -2.0**-16, 0.0]
+    x_cpu = torch.zeros((len(levels), in_features), dtype=torch.bfloat16)
+    x_cpu[:, 0] = torch.tensor(levels, dtype=torch.bfloat16)
+    x = x_cpu.to("cuda")
+
+    # The trigger: the stored scale is finite, but its FP32 reciprocal is not.
+    stored = torch.tensor(inverse_scale, dtype=torch.float32)
+    assert torch.isfinite(stored)
+    assert bool(torch.isfinite(torch.reciprocal(stored))) == (inverse_scale == 2.0**-127)
+
+    if not kernel._can_use_scaled_mm(x):
+        pytest.skip("Native FP8 rowwise scaled matmul unavailable on this GPU")
+    # The decision is warmed eagerly, so ``forward`` need not synchronise.
+    assert kernel._scaled_mm_weight_scale_is_finite(device=x.device) == (inverse_scale == 2.0**-127)
+
+    decoded = weight.double()
+    if weight_scale_method == "row":
+        decoded = decoded / torch.full((out_features, 1), inverse_scale, dtype=torch.double)
+    else:
+        decoded = decoded / inverse_scale
+    expected = (x_cpu.double() @ decoded.t()).to(x_cpu.dtype).to(x.device)
+
+    with torch.inference_mode():
+        out = kernel(x)
+
+    assert not kernel._scaled_mm_hard_disabled
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    # The zero token stays zero instead of inheriting ``0 * inf``.
+    assert torch.equal(out[2], torch.zeros_like(out[2]))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
@@ -317,7 +759,13 @@ def test_fp8_w8a8_is_opt_in_and_uses_per_token_scales():
     outlier = torch.full((1, 64), 2000.0, device="cuda", dtype=torch.float16)
 
     assert not default._can_use_scaled_mm(rows)
-    assert opted._can_use_scaled_mm(rows)
+    # The method is the switch; whether the device's rowwise `_scaled_mm` is
+    # usable is the second gate. Some devices accept the layout and return a
+    # wrong result without raising, so the module measures the contract instead
+    # of trusting it (#5174).
+    assert opted._can_use_scaled_mm(rows) is fp8_module._scaled_mm_row_scale_supported(
+        rows.device, opted._scaled_mm_out_dtype(rows)
+    )
 
     with torch.inference_mode():
         codes_alone, scale_alone = opted._quantize_input_for_scaled_mm(rows)
@@ -333,7 +781,9 @@ def test_fp8_w8a8_is_opt_in_and_uses_per_token_scales():
 
     # The method is the switch; the default module never takes the path.
     default.set_activation_quant_method("per_token")
-    assert default._can_use_scaled_mm(rows)
+    assert default._can_use_scaled_mm(rows) is fp8_module._scaled_mm_row_scale_supported(
+        rows.device, default._scaled_mm_out_dtype(rows)
+    )
     default.set_activation_quant_method("none")
     assert not default._can_use_scaled_mm(rows)
     with pytest.raises(ValueError, match="activation quantization"):
@@ -520,7 +970,7 @@ def test_fp8_scaled_mm_matches_dense_reference(fmt: str, weight_scale_method: st
         activation_quant_method="per_token",
         register_buffers=False,
     )
-    kernel.pack_original(linear=linear, scales=None, zeros=None)
+    pack_fp8_module(kernel, linear)
     kernel = kernel.to(device="cuda").eval()
 
     x = torch.randn(7, 64, device="cuda", dtype=torch.float16)

@@ -1,0 +1,14 @@
+GigaChat 4 port for GPT-QModel
+==============================
+
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
+
+The implementation is compatible with the format of the published
+ai-sage/GigaChat4-37B-A4B checkpoint (revision
+1b4ca599016ae8171b67e288811146219c93eea7): it reads the same config.json fields and
+state-dict keys. Model weights and publisher tokenizer assets are not part of this
+repository and remain under the terms their publisher distributes them with (Copyright
+(c) 2026 Giga, Giga Noncommercial License 1.0).

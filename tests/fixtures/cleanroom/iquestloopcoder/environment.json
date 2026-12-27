@@ -1,0 +1,10 @@
+{
+  "huggingface_hub": "1.31.0",
+  "numpy": "2.5.3",
+  "pypcre": "0.9.2",
+  "python": "3.14.7",
+  "safetensors": "0.8.0",
+  "tokenicer": "0.1.14",
+  "tokenizers": "0.23.3",
+  "torch": "2.13.0+cpu"
+}

@@ -20,7 +20,10 @@ oracle is a pure-Python bit writer and the reconstruction oracle walks the
 codebooks with explicit element indexing.
 """
 
+import copy
+import gc
 import math
+import sys
 import threading
 from pathlib import Path
 
@@ -35,7 +38,7 @@ from transformers import PreTrainedTokenizerFast
 from transformers.models.gpt2.modeling_gpt2 import GPT2Config, GPT2LMHeadModel
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.nn_modules.qlinear import vptq_torch as vptq_torch_module
 from gptqmodel.nn_modules.qlinear.vptq_cuda import (
@@ -294,8 +297,12 @@ def oracle_weighted_kmeans(data, num_centroids, weights, *, iters, tol, seed):
         counts = torch.zeros(
             num_centroids, dtype=data.dtype, device=data.device
         ).index_add_(0, assignment, weights)
-        updated = sums / counts.clamp_min(_ORACLE_EPS).unsqueeze(1)
+        # Independent reference for the weighted mean: divide by the bucket's
+        # real total weight, never an epsilon floor, and keep `inf`/`nan` out
+        # of the empty buckets, which retain their previous centroid.
         empty = counts <= 0
+        divisor = torch.where(empty, torch.ones_like(counts), counts)
+        updated = sums / divisor.unsqueeze(1)
         if bool(empty.any()):
             updated[empty] = centroids[empty]
         centroids = updated
@@ -461,7 +468,7 @@ def oracle_vptq_quantize(weight, hessian, qcfg, target_dtype=torch.float32):
     hessian = hessian.to(device=weight.device, dtype=torch.float64).clone()
     dead = torch.diagonal(hessian) == 0
     if bool(dead.any()):
-        hessian[dead, dead] = 1.0
+        hessian[dead, dead] = hessian.diag()[~dead].mean()
         weight[:, dead] = 0.0
 
     mean_diag = torch.diagonal(hessian).mean()
@@ -482,12 +489,15 @@ def oracle_vptq_quantize(weight, hessian, qcfg, target_dtype=torch.float32):
     kmeans_weight = None
     if qcfg.kmeans_mode == "hessian":
         kmeans_weight = (
-            torch.diagonal(hessian)
+            torch.diagonal(hessian).masked_fill(dead, 0)
             .to(weight.dtype)
             .unsqueeze(0)
             .expand(weight.shape[0], weight.shape[1])
             .contiguous()
         )
+
+    if kmeans_weight is not None and qcfg.enable_norm and int(qcfg.norm_dim) == 0:
+        kmeans_weight = (kmeans_weight.double() * weight_scale.double().square()).to(weight.dtype)
 
     perm = None
     if qcfg.enable_perm:
@@ -682,6 +692,154 @@ def test_vptq_backend_mapping_separates_torch_and_cuda_implementations():
     assert VPTQCudaLinear.SUPPORTS_BACKENDS == [BACKEND.VPTQ_CUDA]
 
 
+def _vptq_auto_select(device, *, dtype=torch.float16, backend=BACKEND.AUTO):
+    from gptqmodel.utils.importer import select_quant_linear
+
+    return select_quant_linear(
+        bits=2,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        device=device,
+        backend=backend,
+        format=FORMAT.VPTQ,
+        quant_method=METHOD.VPTQ,
+        dtype=dtype,
+        pack_dtype=torch.int32,
+    )
+
+
+def test_vptq_cuda_ranks_above_torch_for_auto_selection():
+    """AUTO must rank the native kernel first; ROCm falls back on ``validate_once``.
+
+    Ranking is what decides the tie: both kernels declare ``FORMAT.VPTQ``, and
+    the selector's stable sort keeps registry order for equal ranks, which lists
+    the portable kernel first. Without a higher rank, every AUTO-loaded VPTQ
+    checkpoint decoded on the reference implementation (issue #4591).
+    """
+
+    assert VPTQCudaLinear.auto_select_priority(FORMAT.VPTQ) > VPTQLinear.auto_select_priority(FORMAT.VPTQ)
+
+    from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
+
+    order = list(get_auto_backend_kernel_mapping()[METHOD.VPTQ][FORMAT.VPTQ])
+    assert order.index(BACKEND.VPTQ_CUDA) < order.index(BACKEND.VPTQ_TORCH)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_vptq_auto_selects_cuda_kernel_on_nvidia(monkeypatch, dtype):
+    """On an NVIDIA host with the extension available, AUTO resolves the CUDA kernel."""
+
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("AUTO resolves the CUDA kernel only on an NVIDIA CUDA host")
+
+    from gptqmodel.utils import importer
+
+    monkeypatch.setattr(importer, "IS_ROCM", False)
+    VPTQCudaLinear.cached_validate_once.cache_clear()
+    importer.clear_validation_cache()
+    try:
+        ok, error = VPTQCudaLinear.cached_validate_once()
+        if not ok:
+            pytest.skip(f"VPTQ_CUDA is unavailable on this host: {error}")
+        selected = _vptq_auto_select(torch.device("cuda:0"), dtype=dtype)
+    finally:
+        VPTQCudaLinear.cached_validate_once.cache_clear()
+        importer.clear_validation_cache()
+
+    assert selected is VPTQCudaLinear
+
+
+def test_vptq_auto_selects_portable_kernel_on_rocm(monkeypatch):
+    """A ROCm host must keep the portable kernel even though CUDA outranks it."""
+
+    from gptqmodel.models import _const as model_const
+    from gptqmodel.nn_modules.qlinear import vptq_cuda as vptq_cuda_module
+    from gptqmodel.utils import importer
+
+    monkeypatch.setattr(model_const, "IS_ROCM", True)
+    monkeypatch.setattr(importer, "IS_ROCM", True)
+    monkeypatch.setattr(vptq_cuda_module, "IS_ROCM", True)
+    VPTQCudaLinear.cached_validate_once.cache_clear()
+    importer.clear_validation_cache()
+    try:
+        selected = _vptq_auto_select(model_const.DEVICE.ROCM, dtype=torch.float16)
+    finally:
+        VPTQCudaLinear.cached_validate_once.cache_clear()
+        importer.clear_validation_cache()
+
+    assert selected is VPTQLinear
+
+
+def test_vptq_auto_falls_back_when_the_cuda_extension_cannot_build(monkeypatch):
+    """A failed JIT probe must select the portable kernel, not fail the load.
+
+    This is what makes the higher AUTO rank safe on an NVIDIA host without a
+    CUDA toolchain: the selector has to reject the native kernel up front
+    instead of raising on the first forward.
+    """
+
+    from gptqmodel.nn_modules.qlinear import vptq_cuda as vptq_cuda_module
+    from gptqmodel.utils import importer
+
+    monkeypatch.setattr(vptq_cuda_module, "IS_ROCM", False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(vptq_cuda_module, "vptq_cuda_runtime_available", lambda: False)
+    monkeypatch.setattr(
+        vptq_cuda_module,
+        "vptq_cuda_runtime_error",
+        lambda: "VPTQ CUDA requires an NVIDIA CUDA device: its torch.ops extension is built from CUDA sources.",
+    )
+    monkeypatch.setattr(importer, "IS_ROCM", False)
+    VPTQCudaLinear.cached_validate_once.cache_clear()
+    importer.clear_validation_cache()
+    try:
+        ok, error = VPTQCudaLinear.cached_validate_once()
+        assert ok is False
+        assert isinstance(error, ImportError)
+        assert "NVIDIA CUDA device" in str(error)
+        selected = _vptq_auto_select(torch.device("cuda:0"), dtype=torch.float16)
+    finally:
+        VPTQCudaLinear.cached_validate_once.cache_clear()
+        importer.clear_validation_cache()
+
+    assert selected is VPTQLinear
+
+
+def test_vptq_cuda_post_init_requires_a_gpu_resident_layer(monkeypatch):
+    """The native kernel cannot run ``post_init`` on a CPU-offloaded layer.
+
+    An FP16/BF16 checkpoint whose device map keeps some layers on CPU still
+    routes those layers through ``post_init`` on CPU, where the native kernel
+    has nothing to execute on. The declaration is what keeps AUTO on the
+    portable kernel for that load.
+    """
+
+    from gptqmodel.models._const import DEVICE
+    from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear as cuda_cls
+    from gptqmodel.utils.importer import select_quant_linear
+
+    assert VPTQCudaLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
+    assert VPTQCudaLinear.SUPPORTS_CPU_OFFLOAD is False
+
+    monkeypatch.setattr(cuda_cls, "cached_validate_once", classmethod(lambda cls: (True, None)))
+    monkeypatch.setattr(cuda_cls, "validate_device", classmethod(lambda cls, _device: None))
+    selected = select_quant_linear(
+        bits=2,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        device=torch.device("cuda:0"),
+        backend=BACKEND.AUTO,
+        format=FORMAT.VPTQ,
+        quant_method=METHOD.VPTQ,
+        dtype=torch.float16,
+        pack_dtype=torch.int32,
+        cpu_offload=True,
+    )
+    assert selected is VPTQLinear
+
+
 def synthetic_problem(out_features=48, in_features=64, seed=0):
     """Return a small `(weight, hessian)` pair with a well conditioned Hessian."""
 
@@ -858,6 +1016,77 @@ def test_vptq_pack_rejects_index_streams_wider_than_a_word():
     assert torch.equal(unpacked, indices)
     with pytest.raises(ValueError):
         unpack_vptq_indices(packed, 33, 2)
+
+
+def _peak_rss_kib(field: str) -> int:
+    with open("/proc/self/status", encoding="utf-8") as handle:
+        for line in handle:
+            if line.startswith(field + ":"):
+                return int(line.split()[1])
+    raise KeyError(field)
+
+
+def _reset_peak_rss() -> bool:
+    # Writing 5 to clear_refs resets VmHWM to the current RSS (Linux >= 4.0).
+    try:
+        with open("/proc/self/clear_refs", "w", encoding="ascii") as handle:
+            handle.write("5")
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc/self peak-RSS reset")
+def test_vptq_pack_streams_words_without_per_bit_expansion():
+    """Packing must not materialize one int64 per index bit (#5034).
+
+    Expanding every index into `total_bits` int64 lanes allocates
+    `2 * 8 * total_bits` bytes per index (256 B at the default 12+4 bits), and
+    VPTQ finalizers run concurrently on the CPU worker pool, so a 8B
+    `down_proj` crossed 5 GiB host RSS. The word-at-a-time packer needs a
+    couple of int64 words per index instead; this bounds the peak so the
+    regression cannot come back silently.
+    """
+
+    index_bits, res_bits = 12, 4
+    total_bits = index_bits + res_bits
+    # 4.2M indices: the shape of a 8B `down_proj` index set at vector_len 8,
+    # scaled down so the test stays cheap once the fix is in place.
+    rows, num_elements = 4096, 1024
+    generator = torch.Generator().manual_seed(5034)
+    indices = torch.randint(
+        0, 1 << index_bits, (rows, num_elements), generator=generator, dtype=torch.int64
+    )
+    res_indices = torch.randint(
+        0, 1 << res_bits, (rows, num_elements), generator=generator, dtype=torch.int64
+    )
+
+    gc.collect()
+    if not _reset_peak_rss():
+        pytest.skip("/proc/self/clear_refs is not writable")
+    before = _peak_rss_kib("VmRSS")
+    packed = pack_vptq_indices(
+        indices, index_bits, res_indices=res_indices, res_bits=res_bits
+    )
+    extra = (_peak_rss_kib("VmHWM") - before) * 1024
+
+    output_bytes = packed.numel() * packed.element_size()
+    # The per-bit expansion needed ~1.1 GiB here (2 * 8 * total_bits per index);
+    # the streaming packer measures ~76 MiB, dominated by its int64 accumulator.
+    # 384 MiB keeps ~5x headroom over the streaming path and still fails the
+    # expansion by 3x.
+    assert extra < 384 * 2**20, (
+        f"pack_vptq_indices raised peak RSS by {extra / 2**20:.1f} MiB for a "
+        f"{output_bytes / 2**20:.1f} MiB output over {rows * num_elements} "
+        f"indices at {total_bits} bits"
+    )
+
+    # The memory bound is only meaningful if the words are still correct.
+    unpacked, unpacked_res = unpack_vptq_indices(
+        packed, index_bits, num_elements, res_bits=res_bits
+    )
+    assert torch.equal(unpacked, indices)
+    assert torch.equal(unpacked_res, res_indices)
 
 
 def test_vptq_group_layout():
@@ -1322,10 +1551,10 @@ def test_vptq_forward_dequantizes_per_call_without_dense_cache(monkeypatch):
     calls = 0
     dequantize = module.dequantize
 
-    def counted_dequantize():
+    def counted_dequantize(*args, **kwargs):
         nonlocal calls
         calls += 1
-        return dequantize()
+        return dequantize(*args, **kwargs)
 
     monkeypatch.setattr(module, "dequantize", counted_dequantize)
 
@@ -1336,11 +1565,6 @@ def test_vptq_forward_dequantizes_per_call_without_dense_cache(monkeypatch):
     assert calls == 2
     assert not hasattr(module, "_dense_weight_cache")
     torch.testing.assert_close(second, first, rtol=0, atol=0)
-
-    module.to(dtype=torch.float16)
-    with torch.inference_mode():
-        output = module(x.to(torch.float16))
-    assert output.dtype == torch.float16
 
 
 VPTQ_ORACLE_VARIANTS = [
@@ -1479,6 +1703,199 @@ def test_vptq_norm_scale_clamp_matches_independent_oracle():
         rtol=1e-6,
         atol=1e-6,
     )
+
+
+@pytest.mark.parametrize("norm_dim", [0, 1])
+def test_vptq_norm_rejects_unrepresentable_fp16_span(norm_dim):
+    """Finite FP16 endpoints must not overflow the stored normalization scale."""
+
+    weight = torch.zeros((8, 16), dtype=torch.float16)
+    if norm_dim == 1:
+        weight[:, 0] = -65504.0
+        weight[:, 1] = 65504.0
+    else:
+        weight[0, :] = -65504.0
+        weight[1, :] = 65504.0
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=norm_dim,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16)
+
+    with pytest.raises(ValueError, match="normalization scale cannot be represented"):
+        quantizer.quantize_weight(weight, hessian, target_dtype=torch.float16)
+
+
+@pytest.mark.parametrize("norm_dim", [0, 1])
+def test_vptq_norm_rejects_fp16_scale_underflow(norm_dim):
+    """A zero span clamped to FP16 must fail instead of dividing by zero."""
+
+    weight = torch.zeros((8, 16), dtype=torch.float16)
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=norm_dim,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16)
+
+    with pytest.raises(ValueError, match="normalization scale cannot be represented"):
+        quantizer.quantize_weight(weight, hessian, target_dtype=torch.float16)
+
+
+@pytest.mark.parametrize("norm_dim", [0, 1])
+def test_vptq_norm_accepts_max_representable_fp16_span(norm_dim):
+    """The largest representable FP16 span must still quantize and pack cleanly."""
+
+    weight = (
+        torch.linspace(-1.0, 1.0, 8 * 16, dtype=torch.float32)
+        .reshape(8, 16)
+        .to(torch.float16)
+    )
+    if norm_dim == 1:
+        weight[:, 0] = -32752.0
+        weight[:, 1] = 32752.0
+    else:
+        weight[0, :] = -32752.0
+        weight[1, :] = 32752.0
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        num_res_centroids=[-1, -1],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=norm_dim,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16, use_fallback=False)
+    result, loss = quantizer.quantize_weight(
+        weight, hessian, target_dtype=torch.float16
+    )
+
+    assert math.isfinite(loss)
+    assert torch.isfinite(result.quantized_weight).all()
+    assert torch.isfinite(result.weight_scale).all()
+    assert bool((result.weight_scale > 0).all())
+    assert torch.isfinite(result.weight_bias).all()
+    assert torch.isfinite(result.centroids[1]).all()
+
+    module = build_module(qcfg, 16, 8, dtype=torch.float16, register_buffers=False)
+    module.pack(linear=quantizer.layer, vptq_result=result)
+    assert torch.isfinite(module.weight_scale).all()
+    assert torch.isfinite(module.dequantize()).all()
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), -float("inf")])
+def test_vptq_rejects_nonfinite_weight(bad_value):
+    """Non-finite source weights must fail before quantization can hide them."""
+
+    weight = torch.randn(8, 16)
+    weight[0, 0] = bad_value
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=False,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg)
+
+    with pytest.raises(ValueError, match="weight contains non-finite values"):
+        quantizer.quantize_weight(weight, hessian)
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), -float("inf")])
+def test_vptq_rejects_nonfinite_hessian(bad_value):
+    """Non-finite calibration Hessians must fail instead of silently falling back."""
+
+    weight = torch.randn(8, 16)
+    hessian = torch.eye(16, dtype=torch.float64)
+    hessian[0, 1] = bad_value
+    hessian[1, 0] = bad_value
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=False,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg)
+
+    with pytest.raises(ValueError, match="Hessian contains non-finite values"):
+        quantizer.quantize_weight(weight, hessian)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("weight_scale", "weight_scale"),
+        ("weight_bias", "weight_bias"),
+        ("codebook", "codebook for group 1"),
+        ("quantized_weight", "quantized_weight"),
+        ("loss", "loss.*must be finite"),
+    ],
+)
+def test_vptq_pack_rejects_nonfinite_result_without_mutating_module(field, message):
+    """Directly constructed non-finite results must not replace packed buffers."""
+
+    generator = torch.Generator().manual_seed(901)
+    weight = torch.randn(8, 16, generator=generator).to(torch.float16) * 0.1
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        num_res_centroids=[-1, -1],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=1,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16)
+    result, loss = quantizer.quantize_weight(
+        weight, hessian, target_dtype=torch.float16
+    )
+    result.stats["loss"] = loss
+
+    module = build_module(qcfg, 16, 8, dtype=torch.float16)
+    module.pack(linear=quantizer.layer, vptq_result=result)
+    before = {
+        name: tensor.detach().clone()
+        for name, tensor in module.named_buffers()
+    }
+
+    bad = copy.deepcopy(result)
+    if field == "weight_scale":
+        bad.weight_scale = bad.weight_scale.clone()
+        bad.weight_scale[0] = float("inf")
+    elif field == "weight_bias":
+        bad.weight_bias = bad.weight_bias.clone()
+        bad.weight_bias[0] = float("inf")
+    elif field == "codebook":
+        bad.centroids[1] = bad.centroids[1].clone()
+        bad.centroids[1][0, 0] = float("inf")
+    elif field == "quantized_weight":
+        bad.quantized_weight = bad.quantized_weight.clone()
+        bad.quantized_weight[0, 0] = float("inf")
+    elif field == "loss":
+        bad.stats["loss"] = float("inf")
+    else:
+        raise AssertionError(f"unknown field {field}")
+
+    with pytest.raises(ValueError, match=message):
+        module.pack(linear=quantizer.layer, vptq_result=bad)
+
+    for name, tensor in module.named_buffers():
+        assert torch.equal(tensor, before[name]), name
 
 
 def test_vptq_codebook_larger_than_available_vectors():
@@ -1652,6 +2069,114 @@ def test_vptq_hessian_usability_rejects_zero_and_nonfinite():
     assert not VPTQ._hessian_is_usable(inf_hessian)
 
 
+def test_vptq_weighted_kmeans_tiny_weights_keep_their_mean():
+    """A non-empty bucket must divide by its real total weight, not `_EPS`.
+
+    Scaling every sample weight by the same positive constant cannot change
+    the minimizer. Clamping the divisor to `_EPS` broke that: one sample per
+    bucket with weight `1e-14` became `1e-14 * x / 1e-12 = 0.01 * x` instead
+    of `x`.
+    """
+
+    data = torch.tensor([[1.0], [3.0]])
+    # seed 17 draws `permutation == [1, 0]`, so centroid 0 starts at `3.0`
+    # and keeps the sample `3.0`, while centroid 1 keeps `1.0`.
+    expected = [3.0, 1.0]
+
+    for scale in (1.0, 1e-9, 1e-14, 1e-20):
+        centroids, assignment = _weighted_kmeans(
+            data,
+            2,
+            torch.full((2,), scale),
+            iters=1,
+            tol=0.0,
+            seed=17,
+        )
+        assert assignment.tolist() == [1, 0]
+        assert centroids.flatten().tolist() == expected, f"weight scale {scale}"
+
+    # The same invariance must hold for buckets that mix several vectors.
+    generator = torch.Generator().manual_seed(7)
+    data = torch.randn(64, 4, generator=generator) * 10.0
+    weights = torch.rand(64, generator=generator) + 0.5
+    reference, reference_assignment = _weighted_kmeans(
+        data, 8, weights, iters=6, tol=0.0, seed=3
+    )
+    for scale in (1e-8, 1e-14, 1e-20):
+        scaled, scaled_assignment = _weighted_kmeans(
+            data, 8, weights * scale, iters=6, tol=0.0, seed=3
+        )
+        assert torch.equal(scaled_assignment, reference_assignment)
+        torch.testing.assert_close(scaled, reference, rtol=1e-5, atol=1e-5)
+
+
+def test_vptq_weighted_kmeans_keeps_empty_buckets_and_handles_subnormals():
+    """Zero-weight buckets keep their centroid; subnormal weights stay finite."""
+
+    data = torch.tensor([[1.0], [3.0]])
+
+    # All weights zero: every bucket is empty and must retain its initialized
+    # centroid instead of producing a NaN or collapsing to zero.
+    initialized, _ = _weighted_kmeans(data, 2, None, iters=1, tol=0.0, seed=17)
+    centroids, _ = _weighted_kmeans(
+        data, 2, torch.zeros(2), iters=4, tol=0.0, seed=17
+    )
+    assert torch.equal(centroids, initialized)
+    assert torch.isfinite(centroids).all()
+
+    # A subnormal total weight would underflow `w * x` before the division
+    # could cancel the scale; the bucket must still report its own samples.
+    subnormal = [3.0, 1.0]
+    for scale in (1e-40, 1e-44):
+        centroids, _ = _weighted_kmeans(
+            data, 2, torch.full((2,), scale), iters=1, tol=0.0, seed=17
+        )
+        assert torch.isfinite(centroids).all()
+        assert centroids.flatten().tolist() == subnormal, f"weight scale {scale}"
+
+
+def test_vptq_tiny_hessian_group_keeps_exact_vectors():
+    """The full quantizer must not shrink a group whose Hessian is tiny.
+
+    The global Hessian mean is normalized to one, so a group with a tiny but
+    positive diagonal keeps tiny k-means weights even though the layer as a
+    whole looks ordinary. With one vector per centroid the codebook must
+    reproduce the weight exactly and the loss must stay zero.
+    """
+
+    weight = torch.tensor([[1.0, 3.0, 5.0, 7.0]]).repeat(4, 1)
+    qcfg = VPTQConfig(
+        vector_lens=[-1, 4],
+        num_centroids=[-1, 2],
+        num_res_centroids=[-1, -1],
+        group_size=2,
+        kmeans_mode="hessian",
+        enable_norm=False,
+        enable_perm=False,
+        kmeans_iters=1,
+        kmeans_tol=1e-9,
+        kmeans_seed=17,
+        block_size=4,
+        percdamp=0.01,
+    )
+
+    for diagonal in ([1.0, 1.0, 1.0, 1.0], [1e-14, 1e-14, 1.0, 1.0]):
+        hessian = torch.diag(torch.tensor(diagonal, dtype=torch.float64))
+        result, loss = build_quantizer(weight, qcfg).quantize_weight(weight, hessian)
+        assert result.stats["fallback"] is False
+        torch.testing.assert_close(result.quantized_weight, weight, rtol=1e-6, atol=1e-6)
+        assert loss == 0.0, f"diagonal {diagonal}"
+
+        # The tiny group's codebook must hold the samples themselves.
+        assert result.centroids[1] is not None
+        torch.testing.assert_close(
+            result.centroids[1].sort(dim=0).values,
+            torch.tensor([[1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 3.0, 3.0]]),
+            rtol=1e-6,
+            atol=1e-6,
+        )
+
+
 def test_vptq_weighted_kmeans_defers_inertia_read_until_after_update():
     """The convergence read must not block the independent centroid update."""
 
@@ -1681,6 +2206,154 @@ def test_vptq_weighted_kmeans_defers_inertia_read_until_after_update():
     # the deterministic reduction no longer uses ``index_add_``.
     centroid_update = ops.index("aten.index_put_.default")
     assert inertia_read > centroid_update
+
+
+def _legacy_weighted_kmeans(data, num_centroids, weights, *, iters, tol, seed):
+    """The pre-fix Lloyd update: a separate segment sum for sums and counts.
+
+    Kept as the reference for the shared-plan refactor. It reuses the same
+    public :func:`_deterministic_segment_sum` primitive but builds the stable
+    sort and ``bincount`` for every reduction, so any change in the reduction
+    order or bucket arithmetic shows up as a bitwise difference.
+    """
+
+    num_rows = data.shape[0]
+    generator = torch.Generator(device=data.device)
+    generator.manual_seed(int(seed))
+    permutation = torch.randperm(num_rows, generator=generator, device=data.device)
+    if num_centroids <= num_rows:
+        init_index = permutation[:num_centroids]
+    else:
+        repeats = (num_centroids + num_rows - 1) // num_rows
+        init_index = permutation.repeat(repeats)[:num_centroids]
+    centroids = data[init_index].clone()
+
+    if weights is None:
+        weights = torch.ones(num_rows, dtype=data.dtype, device=data.device)
+    else:
+        weights = weights.to(dtype=data.dtype, device=data.device)
+
+    previous_inertia = None
+    for _ in range(max(1, int(iters))):
+        assignment, residual = _chunked_assign(data, centroids)
+        inertia = (residual.double() * weights.double()).sum()
+
+        counts = vptq_module._deterministic_segment_sum(num_centroids, assignment, weights)
+        empty = counts <= 0
+        divisor = torch.where(empty, torch.ones_like(counts), counts)
+        tiny = ~empty & (counts < torch.finfo(counts.dtype).tiny)
+        if bool(tiny.any()):
+            factor = torch.where(
+                tiny,
+                divisor.reciprocal().clamp(max=torch.finfo(counts.dtype).max),
+                torch.ones_like(counts),
+            )
+            weighted = data * (weights * factor[assignment]).unsqueeze(1)
+            divisor = divisor * factor
+        else:
+            weighted = data * weights.unsqueeze(1)
+        sums = vptq_module._deterministic_segment_sum(num_centroids, assignment, weighted)
+        updated = sums / divisor.unsqueeze(1)
+        centroids = torch.where(empty.unsqueeze(1), centroids, updated)
+
+        inertia = float(inertia.item())
+        if previous_inertia is not None:
+            denominator = max(abs(previous_inertia), vptq_module._EPS)
+            if abs(previous_inertia - inertia) <= tol * denominator:
+                break
+        previous_inertia = inertia
+
+    return centroids, assignment
+
+
+def test_vptq_weighted_kmeans_builds_one_segment_plan_per_iteration():
+    """Both Lloyd reductions must share one stable sort and one ``bincount``.
+
+    ``sums`` and ``counts`` reduce the same assignment, so the second reduction
+    used to re-sort the index and recount the buckets for nothing. The op
+    counts pin the sharing, and the bitwise comparison pins that the shared plan
+    did not change the reduction order.
+    """
+
+    ops = []
+
+    class Recorder(torch.utils._python_dispatch.TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            ops.append(str(func))
+            return func(*args, **(kwargs or {}))
+
+    generator = torch.Generator().manual_seed(0)
+    data = torch.randn(4096, 4, generator=generator)
+    weights = torch.rand(4096, generator=generator)
+    iters = 2
+
+    with Recorder():
+        centroids, assignment = _weighted_kmeans(
+            data, 32, weights, iters=iters, tol=0.0, seed=0
+        )
+
+    # ``argsort(stable=True)`` lowers to ``aten.sort.stable`` on some Torch
+    # builds, so both spellings count as the single stable sort.
+    sorts = sum(
+        op.startswith("aten.argsort") or op == "aten.sort.stable" for op in ops
+    )
+    counts = ops.count("aten.bincount.default")
+    reductions = ops.count("aten.segment_reduce.default")
+    assert sorts == iters, f"{sorts} sorts for {iters} iterations: {ops}"
+    assert counts == iters, f"{counts} bincounts for {iters} iterations: {ops}"
+    assert reductions == 2 * iters
+
+    reference_centroids, reference_assignment = _legacy_weighted_kmeans(
+        data, 32, weights, iters=iters, tol=0.0, seed=0
+    )
+    assert torch.equal(centroids, reference_centroids)
+    assert torch.equal(assignment, reference_assignment)
+
+
+@pytest.mark.parametrize("num_centroids", [16, 32, 64, 257])
+@pytest.mark.parametrize("with_weights", [False, True])
+def test_vptq_weighted_kmeans_matches_legacy_reduction_bitwise(num_centroids, with_weights):
+    """Shared-plan k-means must be bitwise identical to the two-reduction path."""
+
+    generator = torch.Generator().manual_seed(7)
+    data = torch.randn(2048, 4, generator=generator)
+    weights = torch.rand(2048, generator=generator) if with_weights else None
+
+    centroids, assignment = _weighted_kmeans(
+        data, num_centroids, weights, iters=6, tol=1e-9, seed=3
+    )
+    legacy_centroids, legacy_assignment = _legacy_weighted_kmeans(
+        data, num_centroids, weights, iters=6, tol=1e-9, seed=3
+    )
+
+    assert centroids.shape == (num_centroids, 4)
+    assert torch.equal(centroids, legacy_centroids)
+    assert torch.equal(assignment, legacy_assignment)
+
+
+def test_vptq_segment_plan_reuses_one_sort_for_both_reductions():
+    """The plan primitive must reproduce both standalone reductions exactly."""
+
+    generator = torch.Generator().manual_seed(11)
+    index = torch.randint(0, 97, (3000,), generator=generator)
+    vectors = torch.randn(3000, 4, generator=generator)
+    weights = torch.rand(3000, generator=generator)
+
+    plan = vptq_module._segment_plan(97, index)
+    assert torch.equal(
+        vptq_module._segment_sum_with_plan(plan, vectors),
+        vptq_module._deterministic_segment_sum(97, index, vectors),
+    )
+    assert torch.equal(
+        vptq_module._segment_sum_with_plan(plan, weights),
+        vptq_module._deterministic_segment_sum(97, index, weights),
+    )
+
+    empty_plan = vptq_module._segment_plan(5, torch.empty(0, dtype=torch.long))
+    assert torch.equal(
+        vptq_module._segment_sum_with_plan(empty_plan, torch.empty(0, 4)),
+        torch.zeros(5, 4),
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA/HIP device")
@@ -1844,6 +2517,61 @@ def test_vptq_residual_reduces_hessian_error():
     assert residual_loss < base_loss
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_screen_uses_its_bound_precision_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator(device=device).manual_seed(8441)
+    centers = torch.randn(4096, 8, device=device, generator=generator)
+    spans = torch.randn(4096, 8, device=device, generator=generator) * 0.04
+    codebook = torch.stack((centers - spans, centers + spans), dim=1).reshape(-1, 8).bfloat16().float()
+    vectors = centers[:160] + spans[:160] * 0.012
+    expected = (vectors.double()[:, None] - codebook.double()[None]).square().sum(-1).argmin(-1)
+    source = torch.nn.Linear(1, vectors.numel(), bias=False, device=device)
+    solver = VPTQ(source, VPTQConfig(vector_lens=[-1, 8], num_centroids=[-1, 8192]))
+    solver._outlier_size = 0
+    solver._group_size = 1
+
+    for enabled in (False, True):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            quantized, _, indices, _ = solver._vptq_pass(
+                weight=vectors.reshape(-1, 1),
+                inv_hessian=torch.eye(1, device=device),
+                group_bounds=[(0, 0), (0, 1)],
+                vector_lens=(-1, 8),
+                centroids={1: codebook},
+                res_centroids=None,
+                enable_residual=False,
+            )
+        torch.testing.assert_close(indices[1][:, 0], expected, rtol=0, atol=0)
+        torch.testing.assert_close(quantized.reshape_as(vectors), codebook[expected], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_feedback_retains_fp32_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator(device=device).manual_seed(47)
+    weight = torch.randn(16, 3, generator=generator, device=device)
+    factor = torch.tensor([[1.0, 0.219, 0.413], [0.0, 1.0, 0.619], [0.0, 0.0, 1.0]], device=device)
+    centroids = torch.randn(8, 4, generator=generator, device=device)
+    source = torch.nn.Linear(3, 16, bias=False, device=device)
+    solver = VPTQ(source, VPTQConfig(vector_lens=[-1, 4], num_centroids=[-1, 8], block_size=2))
+    solver._outlier_size = 0
+    solver._group_size = 3
+
+    def run(enabled):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            quantized, errors, indices, _ = solver._vptq_pass(
+                weight=weight, inv_hessian=factor, group_bounds=[(0, 0), (0, 3)], vector_lens=(-1, 4),
+                centroids={1: centroids}, res_centroids=None, enable_residual=False,
+            )
+        return quantized, errors, indices[1]
+
+    for actual, expected in zip(run(True), run(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_vptq_nearest_centroid_tie_breaks_to_lower_index():
     """An exact tie must pick the lower codebook index; one ULP must not."""
 
@@ -1878,6 +2606,229 @@ def test_vptq_chunked_assign_returns_true_squared_distance():
     exact_assignment, exact_residual = _chunked_assign(centroids[:2], centroids)
     assert exact_assignment.tolist() == [0, 1]
     assert torch.allclose(exact_residual, torch.zeros(2), atol=1e-6)
+
+
+def direct_assign_oracle(data, centroids):
+    """Independent nearest centroid from direct float64 differences."""
+
+    difference = data.to(torch.float64).unsqueeze(1) - centroids.to(
+        torch.float64
+    ).unsqueeze(0)
+    distance = difference.square().sum(dim=2)
+    return distance.argmin(dim=1), distance.min(dim=1).values
+
+
+def direct_distance_oracle(row, centroids):
+    """Full float64 squared distance from one row to every centroid."""
+
+    difference = row.to(torch.float64).unsqueeze(0) - centroids.to(
+        torch.float64
+    )
+    return difference.square().sum(dim=1)
+
+
+def one_ulp_pair(vector_len, dtype):
+    """The reported fixture: an exact match and its one-ULP neighbour."""
+
+    exact = torch.ones(vector_len, dtype=dtype)
+    neighbour = exact.clone()
+    neighbour[0] = torch.nextafter(
+        neighbour[0], torch.tensor(float("inf"), dtype=dtype)
+    )
+    return exact, neighbour
+
+
+@pytest.mark.parametrize("vector_len", [8, 16, 32], ids=["len8", "len16", "len32"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_vptq_exact_centroid_beats_its_one_ulp_neighbour(vector_len, dtype):
+    """An exact codebook entry must win against a neighbour one storage ULP away.
+
+    The distance was scored as `||c||^2 - 2 x.c` in float32. Both terms are of
+    the order of the row magnitude and they cancel, so the true gap between the
+    exact entry and its neighbour rounded away and the neighbour won. Float64
+    direct differences give the true distance, and they are the oracle here.
+    """
+
+    exact, neighbour = one_ulp_pair(vector_len, dtype)
+    data = exact.float().unsqueeze(0)
+
+    for codebook in (
+        torch.stack([neighbour, exact]),
+        torch.stack([exact, neighbour]),
+    ):
+        centroids = codebook.float()
+        distances = direct_distance_oracle(data[0], centroids)
+        # The fixture is a real non-tie: the exact entry has zero distance and
+        # the neighbour is strictly farther away.
+        assert float(distances.min()) == 0.0
+        assert float(distances.max()) > 0.0
+        expected_index = int(distances.argmin())
+        assert float(distances[expected_index]) == 0.0
+        assert torch.equal(centroids[expected_index], data[0])
+
+        assignment, residual = _chunked_assign(data, centroids)
+        assert int(assignment[0]) == expected_index
+        assert float(residual[0]) == 0.0
+
+
+@pytest.mark.parametrize("vector_len", [4, 16, 32], ids=["len4", "len16", "len32"])
+def test_vptq_far_outlier_codebooks_keep_the_exact_match(vector_len):
+    """A codebook spanning far outliers must not lose the exact entry.
+
+    Mean-centring the screen removes the component shared by the row and its
+    neighbours, but a codebook whose outliers are orders of magnitude larger
+    still cancels: the reference point is pulled far away and the float32 score
+    of the two close entries rounds to the same value. Only the direct pass can
+    decide this row.
+    """
+
+    row = torch.ones(vector_len, dtype=torch.float16).float().unsqueeze(0)
+    exact, neighbour = one_ulp_pair(vector_len, torch.float16)
+    for far in (10.0, 1e3, 3e4, 6e4):
+        for count in (1, 8, 512):
+            far_rows = torch.full((count, vector_len), far, dtype=torch.float16)
+            centroids = torch.cat(
+                [neighbour.unsqueeze(0), exact.unsqueeze(0), far_rows]
+            ).float()
+            distances = direct_distance_oracle(row[0], centroids)
+            assert int(distances.argmin()) == 1
+            assert float(distances.min()) == 0.0
+
+            assignment, residual = _chunked_assign(row, centroids)
+            assert int(assignment[0]) == 1
+            assert float(residual[0]) == 0.0
+
+
+def test_vptq_assignment_separates_a_true_tie_from_a_one_ulp_offset():
+    """Ties must pick the lowest index; a strictly nearer entry must not tie."""
+
+    centroids = torch.tensor([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]])
+    cases = {
+        "tie01": torch.tensor([[0.5, 0.0]]),
+        "tie12": torch.tensor([[1.5, 0.0]]),
+        "tie23": torch.tensor([[2.5, 0.0]]),
+        "below01": torch.tensor([[0.5 - 1e-7, 0.0]]),
+        "above01": torch.tensor([[0.5 + 1e-7, 0.0]]),
+        "exact0": torch.tensor([[0.0, 0.0]]),
+        "exact3": torch.tensor([[3.0, 0.0]]),
+    }
+
+    import itertools
+
+    for order in itertools.permutations(range(4)):
+        codebook = centroids[list(order)]
+        for name, row in cases.items():
+            distances = direct_distance_oracle(row[0], codebook)
+            expected_index = int(distances.argmin())
+            assignment, residual = _chunked_assign(row, codebook)
+            assert int(assignment[0]) == expected_index, (name, order)
+            assert torch.allclose(
+                residual.double(), distances.min(), rtol=1e-6, atol=1e-6
+            ), (name, order)
+            if name.startswith("exact"):
+                # An exact entry has zero distance and cannot be beaten.
+                assert float(residual[0]) == 0.0
+            if name.startswith("tie"):
+                # Equal distance keeps the lower codebook index: the first of the
+                # two permuted positions that hold the tied entries.
+                tied = distances == distances.min()
+                assert int(tied.sum()) == 2, (name, order)
+                assert int(assignment[0]) == int(tied.nonzero().min())
+
+
+@pytest.mark.parametrize("chunk_rows", [1, 2, 3, 7])
+def test_vptq_assignment_chunk_boundaries_keep_the_exact_match(chunk_rows):
+    """Chunk boundaries must not change which entry wins.
+
+    The chunk is expressed in bytes, so the same data is cut differently from
+    the direct-pass row tile. Both shapes must reproduce the float64 oracle.
+    """
+
+    generator = torch.Generator().manual_seed(23)
+    base = torch.randn(32, 8, generator=generator) * 0.02
+    centroids = base.repeat_interleave(4, dim=0).contiguous()
+    exact_rows = centroids[torch.randint(0, centroids.shape[0], (24,), generator=generator)]
+    neighbour = torch.nextafter(
+        centroids[:8], torch.full_like(centroids[:8], float("inf"))
+    )
+    data = torch.cat([exact_rows, neighbour, centroids[:8]])
+    chunk_bytes = chunk_rows * centroids.shape[0] * data.element_size()
+
+    expected_index, expected_distance = direct_assign_oracle(data, centroids)
+    assignment, residual = _chunked_assign(data, centroids, chunk_bytes=chunk_bytes)
+    assert torch.equal(assignment, expected_index)
+    assert torch.allclose(
+        residual.double(), expected_distance, rtol=1e-6, atol=1e-6
+    )
+    # Duplicated codebooks leave an exact match at distance zero.
+    assert torch.all(residual >= 0)
+    assert float(residual[:8].max()) == 0.0
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_vptq_weighted_kmeans_separates_a_one_ulp_pair(seed):
+    """Two centres must represent two vectors that differ by one storage ULP.
+
+    Both vectors were assigned to the same centre, so the training inertia could
+    never reach zero even though a zero-error codebook exists.
+    """
+
+    first = torch.ones(16, dtype=torch.float16)
+    second = first.clone()
+    second[0] = torch.nextafter(
+        second[0], torch.tensor(float("inf"), dtype=torch.float16)
+    )
+    data = torch.stack([first, second]).float()
+
+    centroids, assignment = _weighted_kmeans(
+        data, 2, None, iters=10, tol=0.0, seed=seed
+    )
+    reconstructed = centroids[assignment].double()
+    sse = float((data.double() - reconstructed).square().sum())
+    assert sse == 0.0
+    assert sorted(int(index) for index in assignment.tolist()) == [0, 1]
+
+
+@pytest.mark.parametrize("vector_len", [16, 32], ids=["len16", "len32"])
+def test_vptq_quantize_column_stores_the_exact_index(vector_len):
+    """The stored index and the packed column must agree with the distance.
+
+    The reported defect was visible downstream: the wrong index was stored for a
+    column that had an exact codebook match, and the reported residual did not
+    show it.
+    """
+
+    exact, neighbour = one_ulp_pair(vector_len, torch.float16)
+    column = torch.ones(vector_len, dtype=torch.float16).float()
+    codebook = torch.stack([neighbour, exact]).float()
+    qcfg = VPTQConfig(
+        vector_lens=[-1, vector_len],
+        num_centroids=[-1, 2],
+        num_res_centroids=[-1, -1],
+    )
+    quantizer = VPTQ(
+        module=torch.nn.Linear(vector_len, vector_len, bias=False), qcfg=qcfg
+    )
+    quantizer._outlier_size = 0
+    quantizer._group_size = vector_len
+    quantizer._group_num = 1
+
+    assignment, _ = _chunked_assign(column.unsqueeze(0), codebook)
+    assert int(assignment[0]) == 1
+
+    quantized, index, res_index = quantizer._quantize_column(
+        column.unsqueeze(1),
+        0,
+        group_bounds=[(0, 1)],
+        vector_lens=[-1, vector_len],
+        centroids={1: codebook},
+        res_centroids={1: None},
+    )
+    assert index is not None
+    assert index.flatten().tolist() == [1]
+    assert res_index is None
+    sse = float((column.double() - quantized.double().squeeze(1)).square().sum())
+    assert sse == 0.0
 
 
 @pytest.mark.parametrize(
@@ -2213,6 +3164,9 @@ def test_vptq_inference_matches_torch_oracle(dtype):
 
     module = build_module(qcfg, weight.shape[1], weight.shape[0], dtype=dtype)
     module.pack(linear=quantizer.layer, vptq_result=result)
+    # One activation dtype per module (contracts/kernel/forward-dtype.md):
+    # the FP32 arithmetic check below uses its own copy.
+    fp32_module = copy.deepcopy(module)
 
     generator = torch.Generator().manual_seed(7)
     activations = torch.randn(5, 64, generator=generator).to(dtype)
@@ -2226,7 +3180,7 @@ def test_vptq_inference_matches_torch_oracle(dtype):
     assert float(drift.max()) <= 2e-3
 
     # fp32 arithmetic comparison, separate from the mandatory output rounding
-    fp32_actual = module(activations.to(torch.float32))
+    fp32_actual = fp32_module(activations.to(torch.float32))
     assert fp32_actual.dtype == torch.float32
     fp32_oracle = activations.to(torch.float64) @ oracle_weight.t()
     fp32_drift = (fp32_actual.to(torch.float64) - fp32_oracle).abs()
@@ -2544,13 +3498,13 @@ def test_tiny_qwen3_vptq_quantization_smoke(tmp_path: Path):
         device="cpu",
     )
     model = GPTQModel.load(str(native_dir), quantize_config=qcfg, backend=BACKEND.VPTQ_TORCH)
-    model.quantize(calibration, batch_size=1, backend=BACKEND.VPTQ_TORCH, calibration_data_min_length=1)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     expected_modules = [
         f"model.model.layers.0.self_attn.{projection}"
-        for projection in ("q_proj", "k_proj", "v_proj", "o_proj")
+        for projection in ("q", "k", "v", "out")
     ] + [
-        f"model.model.layers.0.mlp.{projection}" for projection in ("gate_proj", "up_proj", "down_proj")
+        f"model.model.layers.0.mlp.{projection}" for projection in ("gate", "up", "down")
     ]
     for name in expected_modules:
         module = dict(model.named_modules())[name]
@@ -2629,14 +3583,19 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
         device="cpu",
     )
     model = GPTQModel.load(str(native_dir), quantize_config=qcfg, backend=BACKEND.VPTQ_TORCH)
-    model.quantize(calibration, batch_size=1, backend=BACKEND.VPTQ_TORCH, calibration_data_min_length=1)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     expected_modules = {
-        "model.transformer.h.0.attn.c_attn": (32, 96),
-        "model.transformer.h.0.attn.c_proj": (32, 32),
-        "model.transformer.h.0.mlp.c_fc": (32, 128),
-        "model.transformer.h.0.mlp.c_proj": (128, 32),
+        "model.transformer.h.0.self_attn.fused_qkv": (32, 96),
+        "model.transformer.h.0.self_attn.out": (32, 32),
+        "model.transformer.h.0.mlp.up": (32, 128),
+        "model.transformer.h.0.mlp.down": (128, 32),
     }
+    wide_bias_name = "model.transformer.h.0.self_attn.fused_qkv"
+    wide_bias_module = dict(model.named_modules())[wide_bias_name]
+    assert wide_bias_module.bias is not None
+    wide_bias_module.bias.data[0] = -65537.0
+
     for name, (in_features, out_features) in expected_modules.items():
         module = dict(model.named_modules())[name]
         assert isinstance(module, VPTQLinear), name
@@ -2647,10 +3606,6 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
 
     prompt = "tiny vptq calibration sample"
     inputs = tokenizer(prompt, return_tensors="pt")
-    wide_bias_name = "model.transformer.h.0.attn.c_attn"
-    wide_bias_module = dict(model.named_modules())[wide_bias_name]
-    assert wide_bias_module.bias is not None
-    wide_bias_module.bias.data[0] = -65537.0
     model.save(quantized_dir)
 
     for load_dtype in (torch.float16, torch.bfloat16):
@@ -2695,7 +3650,7 @@ def test_tiny_qwen3_vptq_grouped_checkpoint_roundtrip(tmp_path: Path):
         device="cpu",
     )
     model = GPTQModel.load(str(native_dir), quantize_config=qcfg, backend=BACKEND.VPTQ_TORCH)
-    model.quantize(calibration, batch_size=1, backend=BACKEND.VPTQ_TORCH, calibration_data_min_length=1)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     grouped = {
         name: module for name, module in model.named_modules() if isinstance(module, VPTQLinear)
@@ -2752,9 +3707,9 @@ def test_tiny_qwen3_vptq_cuda_smoke(tmp_path: Path):
         backend=BACKEND.VPTQ_TORCH,
         dtype=torch.bfloat16,
     )
-    model.quantize(calibration, batch_size=1, backend=BACKEND.VPTQ_TORCH, calibration_data_min_length=1)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
-    module = dict(model.named_modules())["model.model.layers.0.self_attn.q_proj"]
+    module = dict(model.named_modules())["model.model.layers.0.self_attn.q"]
     assert isinstance(module, VPTQLinear)
     # packed modules are created on CPU and moved to the accelerator afterwards
     module = module.to("cuda")
@@ -2762,13 +3717,83 @@ def test_tiny_qwen3_vptq_cuda_smoke(tmp_path: Path):
 
     dense = module.dequantize()
     activations = torch.randn(2, module.in_features, dtype=torch.bfloat16, device=dense.device)
-    assert module(activations).dtype == torch.bfloat16
+    output = module(activations)
+    # The model runs in BF16, so the module serves BF16 only
+    # (contracts/kernel/forward-dtype.md); compare against the BF16-rounded oracle.
+    assert output.dtype == torch.bfloat16
     assert torch.allclose(
-        module(activations.float()),
-        activations.float() @ dense.float().t(),
-        atol=1e-4,
-        rtol=1e-4,
+        output.float(),
+        (activations.float() @ dense.float().t()).to(torch.bfloat16).float(),
+        atol=2e-2,
+        rtol=2e-2,
     )
+
+
+@pytest.mark.cuda
+@pytest.mark.slow
+def test_tiny_qwen3_vptq_cuda_auto_reload_uses_the_native_kernel(tmp_path: Path):
+    """An AUTO reload of a saved checkpoint must run the fused CUDA kernel.
+
+    The end-to-end assertion the tie missed: the checkpoint round trip under
+    AUTO has to load ``VPTQCudaLinear`` modules, and greedy decode must stay
+    label-identical to the portable kernel on the same checkpoint.
+    """
+
+    from gptqmodel.utils import importer
+
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("CUDA is required for VPTQ AUTO reload coverage (VPTQ_CUDA is CUDA-only)")
+
+    VPTQCudaLinear.cached_validate_once.cache_clear()
+    importer.clear_validation_cache()
+    try:
+        ok, error = VPTQCudaLinear.cached_validate_once()
+        if not ok:
+            pytest.skip(f"VPTQ_CUDA is unavailable on this host: {error}")
+    finally:
+        VPTQCudaLinear.cached_validate_once.cache_clear()
+
+    native_dir = tmp_path / "native"
+    quantized_dir = tmp_path / "quantized"
+    native_dir.mkdir()
+    _, tokenizer = _build_tiny_qwen3_fixture(native_dir)
+    calibration = _build_calibration_dataset(tokenizer)
+
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 64],
+        num_res_centroids=[-1, 8],
+        vector_lens=[-1, 8],
+        kmeans_iters=8,
+    )
+    model = GPTQModel.load(str(native_dir), quantize_config=qcfg, backend=BACKEND.VPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
+    model.save(quantized_dir)
+
+    importer.clear_validation_cache()
+    try:
+        auto_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.AUTO, dtype=torch.float16, device="cuda:0")
+        auto_modules = [
+            (name, module) for name, module in auto_model.named_modules() if isinstance(module, VPTQLinear)
+        ]
+        assert auto_modules, "the AUTO reload produced no VPTQ layers"
+        for name, module in auto_modules:
+            assert isinstance(module, VPTQCudaLinear), (name, type(module).__name__)
+
+        inputs = tokenizer("tiny vptq calibration sample", return_tensors="pt").to("cuda:0")
+        with torch.no_grad():
+            auto_tokens = auto_model.model.generate(**inputs, max_new_tokens=4, do_sample=False)
+        del auto_model
+        torch.cuda.empty_cache()
+
+        reference = GPTQModel.load(
+            str(quantized_dir), backend=BACKEND.VPTQ_TORCH, dtype=torch.float16, device="cuda:0"
+        )
+        with torch.no_grad():
+            reference_tokens = reference.model.generate(**inputs, max_new_tokens=4, do_sample=False)
+    finally:
+        importer.clear_validation_cache()
+
+    assert torch.equal(auto_tokens, reference_tokens)
 
 
 def test_vptq_pack_preserves_fp32_bias_range():
@@ -3191,13 +4216,15 @@ def test_norm_dim0_error_feedback_uses_channel_scaled_hessian(monkeypatch):
     )
     quantizer = build_quantizer(weight, qcfg)
     captured = []
-    original_pass = quantizer._vptq_pass
+    original_inverse = quantizer._inverse_hessian_cholesky
 
-    def spy(**kwargs):
-        captured.append(kwargs["hessian"].detach().clone())
-        return original_pass(**kwargs)
+    def spy(hessian):
+        # `_vptq_pass` no longer recomputes the inverse itself; the matrix it
+        # consumes is the argument to the single factorization per module.
+        captured.append(hessian.detach().clone())
+        return original_inverse(hessian)
 
-    monkeypatch.setattr(quantizer, "_vptq_pass", spy)
+    monkeypatch.setattr(quantizer, "_inverse_hessian_cholesky", spy)
     quantizer.quantize_weight(weight, hessian)
 
     assert captured, "the quantizer never ran the error-feedback pass"
@@ -3212,3 +4239,307 @@ def test_norm_dim0_error_feedback_uses_channel_scaled_hessian(monkeypatch):
         * channel_scale.unsqueeze(1)
     )
     assert torch.allclose(captured[0], expected, rtol=1e-5, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# free-threaded compilation
+# ---------------------------------------------------------------------------
+def _compile_probe_config():
+    return VPTQConfig(
+        vector_lens=[-1, 4],
+        num_centroids=[-1, 4],
+        num_res_centroids=[-1, -1],
+        kmeans_iters=2,
+        enable_norm=False,
+        enable_perm=False,
+        group_num=4,
+    )
+
+
+def test_vptq_per_layer_compile_is_skipped_when_the_gil_is_disabled(monkeypatch):
+    """#5228: one code object traced per layer is not safe under free-threading.
+
+    A per-module wrapper of ``VPTQLinear.dequantize`` makes dynamo trace and
+    guard the same code object once per layer; a compiled call on one layer can
+    then read the cache entry another thread is tracing and return silently
+    wrong tensors. The eager method must stay reachable and ``optimize()`` must
+    still report success.
+    """
+
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        calls.append(fn)
+        return fn
+
+    monkeypatch.setattr(vptq_torch_module, "has_gil_disabled", lambda: True)
+    monkeypatch.setattr(vptq_torch_module, "torch_compile", fake_compile)
+
+    module = build_module(_compile_probe_config(), 64, 8, dtype=torch.float32)
+    module.optimize()
+
+    assert module.optimized is True
+    assert calls == []
+    assert module.dequantize.__func__ is VPTQLinear.dequantize
+
+
+def test_vptq_per_layer_compile_runs_when_the_gil_is_enabled(monkeypatch):
+    """The skip is scoped to free-threaded processes; a GIL build still compiles."""
+
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        calls.append(fn)
+        return fn
+
+    monkeypatch.setattr(vptq_torch_module, "has_gil_disabled", lambda: False)
+    monkeypatch.setattr(vptq_torch_module, "torch_compile", fake_compile)
+
+    module = build_module(_compile_probe_config(), 64, 8, dtype=torch.float32)
+    module.optimize()
+
+    assert module.optimized is True
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for the large-codebook screening path")
+def test_vptq_prepares_one_screen_per_fixed_codebook_group(monkeypatch):
+    """Two distinct fixed codebooks should each be prepared once for the pass."""
+    device = torch.device("cuda")
+    rows, cols, vector_len, group_size = 576, 12, 8, 6
+    layer = torch.nn.Linear(cols, rows, bias=False, device=device)
+    solver = VPTQ(layer, VPTQConfig(vector_lens=[-1, vector_len], num_centroids=[-1, 8192]))
+    solver._outlier_size = 0
+    solver._group_size = group_size
+    generator = torch.Generator(device=device).manual_seed(8374)
+    codebooks = {
+        group: torch.randn((8192, vector_len), generator=generator, device=device)
+        for group in (1, 2)
+    }
+    expected = torch.arange(rows // vector_len, device=device)[:, None] + torch.arange(cols, device=device)
+    weight = torch.cat([
+        codebooks[group][expected[:, (group - 1) * group_size : group * group_size]]
+        .transpose(1, 2).reshape(rows, group_size)
+        for group in (1, 2)
+    ], dim=1)
+    calls = []
+    prepare = vptq_module._screen_setup
+
+    def record(centroids, data):
+        calls.append(centroids.data_ptr())
+        return prepare(centroids, data)
+
+    monkeypatch.setattr(vptq_module, "_screen_setup", record)
+    actual, _, indices, _ = solver._vptq_pass(
+        weight=weight,
+        inv_hessian=torch.eye(cols, device=device),
+        group_bounds=[(0, 0), (0, group_size), (group_size, cols)],
+        vector_lens=(-1, vector_len),
+        centroids=codebooks,
+        res_centroids=None,
+        enable_residual=False,
+    )
+
+    torch.testing.assert_close(actual, weight, rtol=0, atol=0)
+    torch.testing.assert_close(torch.cat((indices[1], indices[2]), dim=1), expected, rtol=0, atol=0)
+    assert calls == [codebooks[group].data_ptr() for group in (1, 2)]
+
+
+@pytest.mark.parametrize(("index_bits", "res_bits"), [(4, 0), (12, 4), (13, 3), (5, 3), (17, 15), (7, 3)])
+def test_vptq_aligned_unpack_reads_each_word_without_index_gathers(index_bits, res_bits):
+    total_bits = index_bits + res_bits
+    num_elements = 11
+    num_words = (num_elements * total_bits + 31) // 32
+    stream_words = [(-1 if i % 2 else -19088744) + i for i in range(num_words)]
+    packed = torch.tensor([stream_words], dtype=torch.int32)
+    stream = sum((word & 0xFFFFFFFF) << (32 * i) for i, word in enumerate(stream_words))
+    base = [(stream >> (i * total_bits)) & ((1 << index_bits) - 1) for i in range(num_elements)]
+    residual = [
+        (stream >> (i * total_bits + index_bits)) & ((1 << res_bits) - 1)
+        for i in range(num_elements)
+    ]
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        got_base, got_residual = unpack_vptq_indices(packed, index_bits, num_elements, res_bits=res_bits)
+    assert got_base.tolist() == [base]
+    if res_bits:
+        assert got_residual.tolist() == [residual]
+    else:
+        assert got_residual is None
+    gathers = sum(evt.count for evt in profile.key_averages() if evt.key == "aten::index")
+    assert gathers == (0 if 32 % total_bits == 0 else 2)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_vptq_row_normalized_assignments_minimize_stored_codebook_error(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8019)
+    gains = torch.tensor([0.01, 4.0, 0.02, 8.0, 0.03, 12.0, 0.04, 16.0])
+    weight = (torch.randn(8, 32, generator=generator) * gains[:, None]).to(device=device, dtype=dtype)
+    layer = torch.nn.Linear(32, 8, bias=False, dtype=dtype, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=12, group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    packed = build_module(config, 32, 8, dtype=dtype)
+    packed.pack(linear=layer, vptq_result=result)
+    torch.testing.assert_close(packed.dequantize().to(device), result.quantized_weight, rtol=0, atol=0)
+
+    scale = result.weight_scale.to(dtype).double().reshape(4, 2)
+    bias = result.weight_bias.to(dtype).double().reshape(4, 2)
+    candidates = result.centroids[1].double().unsqueeze(0) * scale.unsqueeze(1) + bias.unsqueeze(1)
+    indices = result.indices[1].long()
+    replay = candidates.gather(1, indices.unsqueeze(-1).expand(-1, -1, 2))
+    replay = replay.transpose(1, 2).reshape_as(weight).to(dtype)
+    torch.testing.assert_close(replay, result.quantized_weight, rtol=1e-6, atol=2e-6)
+
+    target_vectors = weight.double().reshape(4, 2, 32).transpose(1, 2)
+    distances = (target_vectors.unsqueeze(2) - candidates.unsqueeze(1)).square().sum(-1)
+    chosen = distances.gather(-1, indices.unsqueeze(-1)).squeeze(-1)
+    torch.testing.assert_close(chosen, distances.amin(dim=-1), rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_row_normalized_codebook_fit_minimizes_stored_weight_error(device):
+    """Codebook training must use the same row scales as assignment and decode."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8020)
+    gains = torch.tensor([1.0, 1000.0] * 4, device=device)
+    base = torch.rand(8, 32, generator=generator).to(device)
+    weight = (base * gains[:, None]).float()
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=30, kmeans_tol=1e-8,
+        group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    # Independent FP64 oracle: one weighted Lloyd assignment + centroid mean
+    # step in the stored weight space. A codebook trained on the true objective
+    # is already stationary, so this step cannot materially reduce its SSE.
+    centroids = result.centroids[1].to(device=device, dtype=torch.float64)
+    scale = result.weight_scale.to(device=device, dtype=torch.float64)
+    bias = result.weight_bias.to(device=device, dtype=torch.float64)
+    normalized = (weight.to(torch.float64) - bias[:, None]) / scale[:, None]
+    vectors, _ = _matrix_to_vectors(normalized, 2)
+    component_scale, _ = _matrix_to_vectors(scale.unsqueeze(1), 2)
+    component_scale = component_scale.repeat(32, 1)
+
+    distance = (
+        (vectors[:, None, :] - centroids[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1)
+    before, assignment = distance.min(dim=1)
+    refined = centroids.clone()
+    for index in range(centroids.shape[0]):
+        members = assignment == index
+        if bool(members.any()):
+            member_weights = component_scale[members].square()
+            refined[index] = (
+                (vectors[members] * member_weights).sum(dim=0)
+                / member_weights.sum(dim=0)
+            )
+    after = (
+        (vectors[:, None, :] - refined[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1).min(dim=1).values
+    improvement = float((before.sum() - after.sum()) / before.sum())
+    assert improvement <= 0.01, (
+        "row-normalized codebook is not stationary under the stored-weight "
+        f"objective: one weighted Lloyd step reduces SSE by {improvement:.3%}"
+    )
+
+
+def test_vptq_weighted_kmeans_weights_centroid_update_by_component_scale():
+    """The centroid update must minimize the same scaled objective as assignment."""
+
+    data = torch.tensor([[0.0, 0.0], [2.0, 0.0]])
+    component_scale = torch.tensor([[1.0, 1.0], [3.0, 1.0]])
+    centroids, assignment = _weighted_kmeans(
+        data,
+        1,
+        None,
+        iters=2,
+        tol=0.0,
+        seed=0,
+        component_scale=component_scale,
+    )
+    assert assignment.tolist() == [0, 0]
+    # Weighted mean is (1*0 + 9*2) / (1 + 9) = 1.8, not the unweighted 1.0.
+    torch.testing.assert_close(
+        centroids, torch.tensor([[1.8, 0.0]]), rtol=1e-6, atol=1e-6
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_row_normalized_codebook_fit_weights_centroids_by_row_scale(device):
+    """Row blocks with different scales must weight the centroid update."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8020)
+    gains = torch.tensor(
+        [1.0, 1.0, 1000.0, 1000.0, 1.0, 1.0, 1000.0, 1000.0], device=device
+    )
+    base = torch.rand(8, 32, generator=generator).to(device)
+    weight = (base * gains[:, None]).float()
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=30, kmeans_tol=1e-8,
+        group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    # Independent FP64 oracle: one weighted Lloyd assignment + weighted mean
+    # step. The component scale is squared because the stored-weight objective
+    # is sum_j (s_j * (x_j - c_j))^2.
+    centroids = result.centroids[1].to(device=device, dtype=torch.float64)
+    scale = result.weight_scale.to(device=device, dtype=torch.float64)
+    bias = result.weight_bias.to(device=device, dtype=torch.float64)
+    normalized = (weight.to(torch.float64) - bias[:, None]) / scale[:, None]
+    vectors, _ = _matrix_to_vectors(normalized, 2)
+    component_scale, _ = _matrix_to_vectors(scale.unsqueeze(1), 2)
+    component_scale = component_scale.repeat(32, 1)
+    component_weights = component_scale.square()
+
+    distance = (
+        (vectors[:, None, :] - centroids[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1)
+    before, assignment = distance.min(dim=1)
+    refined = centroids.clone()
+    for index in range(centroids.shape[0]):
+        members = assignment == index
+        if bool(members.any()):
+            member_weights = component_weights[members]
+            refined[index] = (
+                (vectors[members] * member_weights).sum(dim=0)
+                / member_weights.sum(dim=0)
+            )
+    after = (
+        (vectors[:, None, :] - refined[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1).min(dim=1).values
+    improvement = float((before.sum() - after.sum()) / before.sum())
+    assert improvement <= 0.01, (
+        "row-normalized codebook is not stationary under the stored-weight "
+        f"objective: one weighted Lloyd step reduces SSE by {improvement:.3%}"
+    )

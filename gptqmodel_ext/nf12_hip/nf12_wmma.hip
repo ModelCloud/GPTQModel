@@ -290,8 +290,15 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
     //
     // The transpose is self-inverse, so undoing it on the address is
     // equivalent: dword d of lane l's chunk (h,q) belongs to dword (lane&3) of
-    // chunk (d + 4q) in row (lane>>2) + 8h. That is 16 STS.32 whose bank is
-    // 4*(lane>>2) + (lane&3) + const, i.e. all 32 banks exactly once.
+    // chunk (d + 4q) in row (lane>>2) + 8h.
+    //
+    // With padding, the 144-byte row stride rotates the bank by four per row,
+    // so the 16 STS.32 hit all 32 banks once. Without padding the row stride
+    // is exactly 32 banks, so consecutive rows alias the same banks and the
+    // stores become 8-way conflicted. XOR the 16-byte chunk index with the row
+    // number instead: chunk and row then still cover all 32 banks once, and
+    // the B-fragment load below applies the same permutation, keeping its
+    // 16-byte accesses conflict-free at the unpadded footprint.
     const int64_t row0 = int64_t(lane >> 2);
     const int64_t col0 = int64_t(lane & 3) * 2;  // dword position, in bf16
 #pragma unroll
@@ -302,8 +309,12 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
         const uint32_t* const w = reinterpret_cast<const uint32_t*>(&v);
 #pragma unroll
         for (int d = 0; d < 4; ++d) {
+          int chunk = d + 4 * q;
+          if constexpr (!kPad) {
+            chunk ^= static_cast<int>(row0);
+          }
           *reinterpret_cast<uint32_t*>(
-              dst + (row0 + 8 * h) * kLd + (d + 4 * q) * 8 + col0) = w[d];
+              dst + (row0 + 8 * h) * kLd + chunk * 8 + col0) = w[d];
         }
       }
     }
@@ -318,7 +329,14 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
   auto do_mma = [&](__hip_bfloat16* sh, int64_t kb) {
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-      const WmmaA b = wmma_row_frag(sh + 16 * j, kLd, lane);
+      WmmaA b;
+      if constexpr (kPad) {
+        b = wmma_row_frag(sh + 16 * j, kLd, lane);
+      } else {
+        const int row = lane & 15;
+        const int chunk = (2 * j + (lane >> 4)) ^ (row & 7);
+        b = *reinterpret_cast<const WmmaA*>(sh + row * kLd + chunk * 8);
+      }
 #pragma unroll
       for (int t = 0; t < kMt; ++t) {
         const int64_t tr = max(int64_t(0), min(m0 + int64_t(t) * 16, m - 16));
@@ -690,11 +708,13 @@ static hipError_t linear_wmma_impl(const uint8_t* packed, const uint4* escapes,
   // N=11008 regressed 184 -> 289 us). Each tile count therefore instantiates
   // exactly one of the two variants, so the kernel count is unchanged.
   //
-  // The padded shared stride (36 KiB/CTA instead of 32) costs one resident CTA
-  // per CU. That is free while the whole launch fits under three CTAs per CU
-  // and a loss beyond it, so the launcher picks the variant from the grid size.
-  const bool pad = n_blocks * m_blocks <= 96;
+  // The padded shared stride costs 2 KiB per buffer.  Double-buffered CTAs
+  // (<= 6 tiles, 36 vs 32 KiB) drop from four to three resident CTAs per CU,
+  // so they only pay while the whole launch fits under three CTAs per CU.
+  // Single-buffered CTAs (> 6 tiles, 18 vs 16 KiB) are already limited by
+  // their VGPR count, so padding is free at every grid size.
   const int64_t ctas = n_blocks * m_blocks * splits;
+  const bool pad = tiles > 6 || n_blocks * m_blocks <= 96;
   const int lds_kib = pad ? 36 : 32;
   const int64_t waves = (ctas + kCtasPerWave - 1) / kCtasPerWave;
   const bool lds_starved = waves > 128 / lds_kib && waves <= 4;

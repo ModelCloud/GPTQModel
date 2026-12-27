@@ -1,0 +1,199 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Qwen 2 decoder and task heads."""
+
+import torch
+from torch import nn
+from ...runtime import DynamicCache
+from ...runtime import GenerationMixin
+from ...runtime import create_causal_mask, create_sliding_window_causal_mask
+
+from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
+from gptqmodel_torch.attention import qwen_eager_attention as eager_attention_forward
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
+
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+    can_return_tuple,
+    capture_outputs,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+    slice_logits_to_keep,
+)
+from ..auto import NativeModelBase
+from ..decoder_forward import PreNormDecoderForward
+from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_mlp import DenseDecoderMLP
+from .configuration_qwen2 import Qwen2Config
+
+
+class Qwen2RotaryEmbedding(DecoderRotaryEmbedding):
+    pass
+
+
+class Qwen2Attention(nn.Module):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.head_dim = config.head_dim
+        self.scaling = self.head_dim ** -0.5
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.attention_dropout = config.attention_dropout
+        self.layer_type = config.layer_types[layer_idx]
+        self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
+        self.is_causal = True
+        query_width = config.attention_heads * self.head_dim
+        kv_width = config.key_value_heads * self.head_dim
+        self.q = nn.Linear(config.hidden_size, query_width, bias=True)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=True)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=True)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=False)
+
+    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
+        batch, length, _ = hidden_states.shape
+        shape = (batch, length, -1, self.head_dim)
+        q = self.q(hidden_states).reshape(shape).transpose(1, 2)
+        k = self.k(hidden_states).reshape(shape).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
+        q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
+                                     sliding_window=self.sliding_window,
+                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
+        return self.out(context.reshape(batch, length, -1)), weights
+
+
+class Qwen2MLP(DenseDecoderMLP):
+    pass
+
+
+class Qwen2RMSNorm(LlamaRMSNorm):
+    pass
+
+
+class Qwen2DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.hidden_size = config.hidden_size
+        self.self_attn = Qwen2Attention(config, layer_idx)
+        self.mlp = Qwen2MLP(config)
+        self.input_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
+
+
+class Qwen2ModelBase(NativeModelBase):
+    config_class = Qwen2Config
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["Qwen2DecoderLayer"]
+    _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
+    _can_compile_fullgraph = _supports_attention_backend = True
+    _can_record_outputs = {"hidden_states": Qwen2DecoderLayer, "attentions": Qwen2Attention}
+
+
+class Qwen2Model(Qwen2ModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.padding_idx = config.pad_token_id
+        self.vocab_size = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.layers_hidden))
+        self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = Qwen2RotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.has_sliding_layers = "sliding_attention" in config.layer_types
+        self.post_init()
+
+    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
+                use_cache=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        if position_ids is None:
+            start = cache.get_seq_length() if cache is not None else 0
+            position_ids = (torch.arange(hidden.size(1), device=hidden.device) + start).unsqueeze(0)
+        masks = attention_mask
+        if not isinstance(masks, dict):
+            mask_args = (self.config, hidden, attention_mask, cache, position_ids)
+            masks = {"full_attention": create_causal_mask(*mask_args)}
+            if self.has_sliding_layers:
+                masks["sliding_attention"] = create_sliding_window_causal_mask(*mask_args)
+        rotary = self.rotary_emb(hidden, position_ids)
+        for layer in self.layers:
+            hidden = layer(hidden, attention_mask=masks[layer.self_attn.layer_type], position_ids=position_ids, cache=cache,
+                           use_cache=use_cache, position_embeddings=rotary, **kwargs)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
+
+
+class Qwen2ForCausalLM(Qwen2ModelBase, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _tp_plan = {"lm_head": "colwise_gather_output"}
+    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    _fsdp_plan = {"lm_head": "keep_full_weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Qwen2Model(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
+                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
+        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs) if labels is not None else None
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
+                                      hidden_states=output.hidden_states, attentions=output.attentions)
+
+
+class Qwen2ForSequenceClassification(GenericForSequenceClassification, Qwen2ModelBase):
+    def __init__(self, config):
+        Qwen2ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Qwen2Model(config)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
+        self.post_init()
+
+
+class Qwen2ForTokenClassification(GenericForTokenClassification, Qwen2ModelBase):
+    def __init__(self, config):
+        Qwen2ModelBase.__init__(self, config)
+        self.num_labels = config.labels
+        self.model = Qwen2Model(config)
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.score = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+
+class Qwen2ForQuestionAnswering(GenericForQuestionAnswering, Qwen2ModelBase):
+    base_model_prefix = "transformer"
+
+    def __init__(self, config):
+        Qwen2ModelBase.__init__(self, config)
+        self.transformer = Qwen2Model(config)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+
+__all__ = ["Qwen2RMSNorm", "Qwen2Model", "Qwen2ModelBase", "Qwen2ForCausalLM",
+           "Qwen2ForSequenceClassification", "Qwen2ForTokenClassification", "Qwen2ForQuestionAnswering"]

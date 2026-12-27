@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 import uuid
+import weakref
 
 import torch
 
@@ -230,6 +231,64 @@ def _resolve_eos_token_ids(model, tokenizer) -> list[int]:
     return list(dict.fromkeys(ids))
 
 
+def _flatten_content_parts(content) -> str:
+    """Return the plain text of one OpenAI ``content`` field.
+
+    The Chat Completions API accepts either a string or an array of content
+    parts (``[{"type": "text", "text": "..."}]``). Chat templates consume plain
+    text, so the parts are concatenated in order. Passing the array straight to
+    ``apply_chat_template`` either raised ``can only concatenate str (not
+    "list") to str`` on templates that interpolate ``message.content`` (Qwen2.5)
+    or rendered the Python repr of the list into the prompt (Llama-3.x), which
+    silently inflated the prompt and conditioned the model on text the caller
+    never sent (#6378).
+
+    A non-text part is rejected: this server is text-only, and dropping an
+    image silently would answer a different question than the caller asked.
+    """
+
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, (list, tuple)):
+        raise ValueError(
+            "`messages[].content` must be a string or an array of content parts."
+        )
+
+    texts = []
+    for part in content:
+        if isinstance(part, str):
+            texts.append(part)
+            continue
+        if not isinstance(part, dict):
+            raise ValueError(
+                "`messages[].content` parts must be objects with a `type` field."
+            )
+        part_type = part.get("type", "text")
+        if part_type != "text":
+            raise ValueError(
+                f"Unsupported content part type `{part_type}`: this server accepts text parts only."
+            )
+        text = part.get("text")
+        if not isinstance(text, str):
+            raise ValueError("A `text` content part needs a string `text` field.")
+        texts.append(text)
+    return "".join(texts)
+
+
+def _normalize_chat_messages(messages) -> list:
+    """Flatten every message's ``content`` into the text a template expects."""
+
+    normalized = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Each entry of `messages` must be an object.")
+        content = _flatten_content_parts(message.get("content"))
+        normalized.append({**message, "content": content})
+    return normalized
+
+
 def _capture_rng_state():
     """Capture the CPU RNG state plus the accelerator state when it exists.
 
@@ -304,24 +363,80 @@ def _coerce_generation_results(outputs) -> list:
     )
 
 
+class _EndpointState:
+    """Small mutable holder shared with the FastAPI endpoint closures.
+
+    FastAPI classifies every registered endpoint through process-wide
+    ``lru_cache``s keyed by the endpoint callable itself, so the endpoint
+    functions are never released while the process lives. Closing over
+    ``OpenAiServer`` would therefore pin the served model and its weights for
+    the rest of the process. The endpoints close over this holder instead;
+    ``release()`` empties the heavy references on shutdown, leaving only this
+    tiny object in FastAPI's caches.
+    """
+
+    __slots__ = (
+        "model",
+        "tokenizer",
+        "model_id_or_path",
+        "generation_lock",
+        "batcher",
+        "api_keys",
+        "api_tokens",
+        "server_ref",
+    )
+
+    def __init__(self, server, model):
+        self.model = model
+        self.tokenizer = model.tokenizer
+        self.model_id_or_path = server.model_id_or_path
+        # One generation at a time: the endpoint runs in the threadpool, and a
+        # single device cannot serve two concurrent generations.
+        self.generation_lock = threading.Lock()
+        self.batcher = None
+        self.api_keys = server.api_keys
+        self.api_tokens = server.api_tokens
+        # A weak reference keeps the server reachable for the `/shutdown`
+        # endpoint without making the cached endpoint pin the server.
+        self.server_ref = weakref.ref(server)
+
+    def release(self):
+        self.model = None
+        self.tokenizer = None
+        batcher, self.batcher = self.batcher, None
+        if batcher is not None:
+            batcher.close()
+
+    def token_matches(self, authorization: str) -> bool:
+        return _bearer_token_matches(authorization, self.api_tokens)
+
+
 class OpenAiServer:
-    def __init__(self, model, api_key: str = None, allowed_hosts: list = None):
+    def __init__(self, model, api_key: str = None, allowed_hosts: list = None, continuous_batching: bool = False):
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model
         self.tokenizer = model.tokenizer
-        self.model_id_or_path = model.config.name_or_path
+        # A quantized load from an older checkpoint may carry an empty or stale
+        # ``_name_or_path``; the wrapper still knows the checkpoint it loaded.
+        self.model_id_or_path = str(
+            model.config.name_or_path or getattr(model, "model_local_path", "") or ""
+        )
         self.api_keys = _resolve_api_keys(api_key)
         self.api_tokens = _token_digests(self.api_keys)
         self.allowed_hosts_override = list(allowed_hosts) if allowed_hosts is not None else None
         self._host_validation_installed = False
-        # One generation at a time: the endpoint runs in the threadpool, and a
-        # single device cannot serve two concurrent generations.
-        self._generation_lock = threading.Lock()
+        # Endpoints close over this holder rather than over `self`: FastAPI's
+        # process-wide callable caches never release an endpoint, so a closure
+        # over `self` would pin the model forever.
+        self._endpoint_state = _EndpointState(self, model)
+        self._generation_lock = self._endpoint_state.generation_lock
         self.app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
         if self.api_keys:
             self.app.add_middleware(AuthenticationMiddleware, tokens=self.api_keys)
         self.setup_routes()
+        if continuous_batching:
+            self._endpoint_state.batcher = model.continuous_batcher()
 
     def _token_matches(self, authorization: str) -> bool:
         return _bearer_token_matches(authorization, self.api_tokens)
@@ -337,6 +452,8 @@ class OpenAiServer:
             return False
 
     def setup_routes(self):
+        state = self._endpoint_state
+
         class OpenAiRequest(BaseModel):
             model_config = {"extra": "forbid"}
 
@@ -399,7 +516,7 @@ class OpenAiServer:
         def create_completion(request: OpenAiRequest):
             # A plain `def` endpoint runs in the threadpool, so a long generation
             # cannot stall the event loop and starve `/health` or `/shutdown`.
-            # `_generation_lock` keeps the model itself single-entry: one GPU
+            # `state.generation_lock` keeps the model itself single-entry: one GPU
             # cannot run two generations concurrently, and letting the threadpool
             # call into it in parallel would raise VRAM use until it OOMs.
             # Authentication is enforced by AuthenticationMiddleware for /v1 paths.
@@ -409,6 +526,22 @@ class OpenAiServer:
             if not request.messages:
                 raise HTTPException(status_code=400, detail="`messages` must not be empty.")
 
+            # The SDK lets `content` be a string or an array of content parts;
+            # templates only understand text, so flatten before templating.
+            try:
+                messages = _normalize_chat_messages(request.messages)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            # Keep strong locals for the whole request so a concurrent
+            # `shutdown()` can drop the server's references without breaking a
+            # generation that already started.
+            batcher = state.batcher
+            model = state.model
+            tokenizer = state.tokenizer
+            if model is None or tokenizer is None:
+                raise HTTPException(status_code=503, detail="Server is shutting down.")
+
             max_tokens = (
                 request.max_completion_tokens
                 if request.max_completion_tokens is not None
@@ -416,18 +549,18 @@ class OpenAiServer:
             )
 
             try:
-                model_inputs = self.tokenizer.apply_chat_template(
-                    request.messages,
+                model_inputs = tokenizer.apply_chat_template(
+                    messages,
                     add_generation_prompt=True,
                     return_tensors='pt',
                 )
 
                 if isinstance(model_inputs, torch.Tensor):
-                    model_inputs = model_inputs.to(self.model.device)
+                    model_inputs = model_inputs.to(model.device)
                     generate_inputs = {"inputs": model_inputs}
                     prompt_length = model_inputs.size(-1)
                 else:
-                    model_inputs = model_inputs.to(self.model.device)
+                    model_inputs = model_inputs.to(model.device)
                     input_ids = model_inputs["input_ids"]
                     generate_inputs = dict(model_inputs)
                     prompt_length = input_ids.size(-1)
@@ -435,7 +568,7 @@ class OpenAiServer:
                 stop_strings = _stop_list(request.stop)
                 do_sample = request.temperature != 0.0
 
-                eos_ids = _resolve_eos_token_ids(self.model, self.tokenizer)
+                eos_ids = _resolve_eos_token_ids(model, tokenizer)
                 eos_arg = eos_ids if len(eos_ids) > 1 else (eos_ids[0] if eos_ids else None)
 
                 generate_kwargs = {
@@ -444,7 +577,7 @@ class OpenAiServer:
                 }
                 if eos_arg is not None:
                     generate_kwargs["eos_token_id"] = eos_arg
-                if request.seed is not None and getattr(self.model, "_runtime_generate", None) is not None:
+                if request.seed is not None and getattr(model, "_runtime_generate", None) is not None:
                     generate_kwargs["seed"] = request.seed
                 if do_sample:
                     generate_kwargs["temperature"] = request.temperature
@@ -461,10 +594,10 @@ class OpenAiServer:
                     generate_kwargs["num_return_sequences"] = request.n
 
                 if stop_strings:
-                    if getattr(self.model, "_runtime_generate", None) is None:
+                    if getattr(model, "_runtime_generate", None) is None:
                         # Transformers 5.x raises unless the tokenizer is passed alongside `stop_strings`.
                         generate_kwargs["stop_strings"] = stop_strings
-                        generate_kwargs["tokenizer"] = self.tokenizer
+                        generate_kwargs["tokenizer"] = tokenizer
                     else:
                         # External runtime adapters accept the OpenAI-style `stop` argument.
                         generate_kwargs["stop"] = stop_strings
@@ -474,29 +607,58 @@ class OpenAiServer:
                 # a concurrent request overwrite the seed before the model reads
                 # it, and leaving it applied would move every later caller onto
                 # this request's random stream. Capture, seed, generate and
-                # restore therefore all happen while `_generation_lock` is held.
-                seeded = request.seed is not None and getattr(self.model, "_runtime_generate", None) is None
+                # restore therefore all happen while the generation lock is held.
+                seeded = request.seed is not None and getattr(model, "_runtime_generate", None) is None
                 rng_state = None
-                with self._generation_lock:
-                    if seeded:
-                        rng_state = _capture_rng_state()
-                        torch.manual_seed(request.seed)
-                    try:
-                        with torch.inference_mode():
-                            outputs = self.model.generate(**generate_kwargs, **generate_inputs)
-                    finally:
-                        # Restore before releasing the lock: otherwise the next
-                        # request can seed and start generating, and this
-                        # request's restore then overwrites its RNG state.
-                        if rng_state is not None:
-                            _restore_rng_state(rng_state)
+                if batcher is not None:
+                    if do_sample or request.n != 1 or stop_strings:
+                        raise HTTPException(status_code=400, detail="Native continuous batching supports greedy "
+                                            "single-choice requests with EOS or a token limit.")
+                    ids = generate_inputs.get("input_ids", generate_inputs.get("inputs"))
+                    if ids.ndim != 2 or ids.size(0) != 1 or set(generate_inputs) - {"input_ids", "inputs", "attention_mask"}:
+                        raise HTTPException(status_code=400, detail="Expected one tokenized text prompt.")
+                    prompt = ids[0]
+                    mask = generate_inputs.get("attention_mask")
+                    if mask is not None:
+                        prompt = prompt[mask[0].bool()]
+                    extra = {}
+                    if getattr(getattr(batcher, "dispatcher", None), "requires_source", False) is True:
+                        config = model.model.config
+                        start = getattr(model.model.generation_config, "decoder_start_token_id", None)
+                        if start is None:
+                            start = getattr(config, "decoder_start_token_id", None)
+                        if start is None:
+                            raise HTTPException(status_code=400, detail="The decoder needs a start token.")
+                        source = {"input_ids": ids}
+                        if mask is not None:
+                            source["attention_mask"] = mask
+                        extra["processor_inputs"] = source
+                        prompt = ids.new_tensor([start])
+                    tokens = batcher.submit(
+                        prompt.tolist(), max_new_tokens=max_tokens, eos_token_ids=eos_ids, **extra,
+                    ).result()
+                    outputs = torch.cat((ids, ids.new_tensor([tokens])), dim=1)
+                else:
+                    with state.generation_lock:
+                        if seeded:
+                            rng_state = _capture_rng_state()
+                            torch.manual_seed(request.seed)
+                        try:
+                            with torch.inference_mode():
+                                outputs = model.generate(**generate_kwargs, **generate_inputs)
+                        finally:
+                            # Restore before releasing the lock: otherwise the next
+                            # request can seed and start generating, and this
+                            # request's restore then overwrites its RNG state.
+                            if rng_state is not None:
+                                _restore_rng_state(rng_state)
 
-                pad_token_id = self.tokenizer.pad_token_id
-                eos_token_id = eos_ids or self.tokenizer.eos_token_id
+                pad_token_id = tokenizer.pad_token_id
+                eos_token_id = eos_ids or tokenizer.eos_token_id
 
                 if torch.is_tensor(outputs):
                     generated_ids = outputs[:, prompt_length:]
-                    generated_texts = self.tokenizer.batch_decode(
+                    generated_texts = tokenizer.batch_decode(
                         generated_ids,
                         skip_special_tokens=True,
                     )
@@ -545,7 +707,7 @@ class OpenAiServer:
                 return OpenAiResponse(
                     id=f"{uuid.uuid4()}",
                     created=int(time.time()),
-                    model=self.model_id_or_path,
+                    model=state.model_id_or_path,
                     choices=choices,
                     usage=usage,
                 )
@@ -569,15 +731,17 @@ class OpenAiServer:
             # the only accepted credential: a loopback peer is not authorization,
             # because any page open on the host can issue a cross-site GET here.
             # Loopback is only sufficient while the server has no key at all.
-            if self.api_keys:
-                allowed = self._token_matches(authorization)
+            if state.api_keys:
+                allowed = state.token_matches(authorization)
                 detail = "`/shutdown` requires a valid API key."
             else:
-                allowed = self._is_loopback(request)
+                allowed = OpenAiServer._is_loopback(request)
                 detail = "`/shutdown` requires a loopback caller when no API key is configured."
             if not allowed:
                 raise HTTPException(status_code=403, detail=detail)
-            self.shutdown()
+            server = state.server_ref()
+            if server is not None:
+                server.shutdown()
             return {"message": "Server is shutting down..."}
 
     @staticmethod
@@ -632,7 +796,12 @@ class OpenAiServer:
         self.uvicorn_server = uvicorn.Server(config)
 
         def run_server():
-            self.uvicorn_server.run()
+            try:
+                self.uvicorn_server.run()
+            finally:
+                # Uvicorn can also stop without going through shutdown() (for
+                # example when should_exit is set directly); release either way.
+                self._release()
 
         if async_mode:
             thread = threading.Thread(target=run_server, daemon=False)
@@ -646,6 +815,23 @@ class OpenAiServer:
         if self.uvicorn_server is not None:
             self.uvicorn_server.should_exit = True
             print("GPT-QModel OpenAi Server is shutting down...")
+        self._release()
+
+    def _release(self):
+        """Drop the references that keep a served model resident.
+
+        Idempotent: called from both ``shutdown()`` and the ``/shutdown``
+        endpoint. The FastAPI caches still hold the endpoint closures, but
+        those close over ``_EndpointState``, which no longer owns the model or
+        tokenizer after this call.
+        """
+        state = self._endpoint_state
+        if state is not None:
+            state.release()
+            self._endpoint_state = None
+        self.model = None
+        self.tokenizer = None
+        self.app = None
 
     def wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
         if self.uvicorn_server is None:

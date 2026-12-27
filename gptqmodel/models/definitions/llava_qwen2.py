@@ -3,11 +3,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import torch
+
+from ...utils.model import MODALITY
 from ..base import BaseQModel
+from ..local import LocalModelLoader
+from ..ports.llava_qwen2.multimodal import IMAGE_TOKEN_INDEX
 
 
 class LlavaQwen2QModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.llava_qwen2.configuration_llava_qwen2.LlavaConfig",
+        model_class="gptqmodel.models.ports.llava_qwen2.modeling_llava_qwen2.LlavaQwen2ForCausalLM",
+        processor_class="gptqmodel.models.ports.llava_qwen2.processing_llava_qwen2.LlavaQwen2Processor",
+    )
+    require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
+    modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     pre_lm_head_norm_module = "model.norm"
+    rotary_embedding = "model.rotary_emb"
+    modules_with_direct_meta_tensors = ["model"]
+
+    def _sanitize_input_ids_for_embeddings(self, input_ids):
+        image_mask = input_ids == IMAGE_TOKEN_INDEX
+        sanitized = super()._sanitize_input_ids_for_embeddings(input_ids.masked_fill(image_mask, 0))
+        return torch.where(image_mask, IMAGE_TOKEN_INDEX, sanitized)
 
     module_tree = [
         "model",
@@ -15,8 +36,8 @@ class LlavaQwen2QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]

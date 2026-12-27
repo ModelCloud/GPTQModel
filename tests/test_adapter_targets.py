@@ -16,8 +16,12 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch import nn
 
+from gptqmodel import CalibrationConfig
 from gptqmodel.adapter.adapter import AdapterCache, Lora
-from gptqmodel.adapter.targeting import module_matches_targets
+from gptqmodel.adapter.targeting import (
+    module_matches_targets,
+    module_matches_targets_with_aliases,
+)
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.model import (
     apply_dense_module_adapters,
@@ -113,6 +117,28 @@ def test_exclude_modules_wins_over_a_target_match():
     )
 
 
+def test_canonical_projection_names_match_published_peft_aliases():
+    """Native ``q``/``v`` slots accept PEFT's ``q_proj``/``v_proj`` targets."""
+
+    assert module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.q", ["q_proj", "v_proj"]
+    )
+    assert module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.v", ["q_proj", "v_proj"]
+    )
+    assert not module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.k", ["q_proj", "v_proj"]
+    )
+    # The reverse direction keeps legacy checkpoints that register q_proj.
+    assert module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.q_proj", ["q", "v"]
+    )
+    # Exclusion still wins over any spelling.
+    assert not module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.q", ["q_proj"], ["q_proj"]
+    )
+
+
 def test_create_quant_module_attaches_adapter_only_to_targeted_modules(tmp_path):
     """A partial PEFT LoRA must not be attached to k_proj (the crash source)."""
 
@@ -175,6 +201,38 @@ def test_targeted_module_without_tensors_gets_no_adapter(tmp_path):
     assert not adapter.has_weights("k_proj")
     assert adapter.has_weights("q_proj")
     assert adapter.has_weights("v_proj")
+
+
+def test_sibling_module_suffix_does_not_bind_another_projection(tmp_path):
+    """#7882: ``q_proj`` must not match ``zq_proj``'s tensor keys."""
+
+    (tmp_path / "adapter_config.json").write_text(
+        json.dumps(
+            {"r": 1, "lora_alpha": 1, "target_modules": ["q_proj", "zq_proj"]}
+        ),
+        encoding="utf-8",
+    )
+    weights = {}
+    for name, value in (("q_proj", 2.0), ("zq_proj", 9.0)):
+        for tag in ("A", "B"):
+            weights[f"base_model.model.{name}.lora_{tag}.weight"] = torch.full(
+                (1, 1), value, dtype=torch.float16
+            )
+    save_file(weights, str(tmp_path / "adapter_model.safetensors"))
+
+    adapter = Lora(rank=1, path=str(tmp_path))
+    assert adapter.has_weights("q_proj")
+    assert adapter.has_weights("zq_proj")
+
+    adapter.post_init("q_proj", CPU)
+    assert adapter.lora_A.item() == 2.0
+    assert adapter.lora_B.item() == 2.0
+
+    # The cache still holds every tensor, so the sibling binds its own pair.
+    sibling = Lora(rank=1, path=str(tmp_path))
+    sibling.post_init("zq_proj", CPU)
+    assert sibling.lora_A.item() == 9.0
+    assert sibling.lora_B.item() == 9.0
 
 
 def test_partial_lora_post_init_skips_uncovered_modules(tmp_path):
@@ -307,8 +365,8 @@ def _write_tiny_llama_tokenizer(model_dir):
     return fast, texts
 
 
-def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
-    """Quantize a tiny Llama, then load it with the two adapters from #4210."""
+def _quantize_tiny_llama(tmp_path):
+    """Quantize a one-layer Llama and return ``(quantized_dir, hidden, vocab)``."""
 
     from transformers import LlamaConfig, LlamaForCausalLM
 
@@ -344,12 +402,23 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         backend=BACKEND.TORCH,
     )
     model.quantize(
-        calibration,
-        batch_size=1,
+        CalibrationConfig(
+            dataset=calibration,
+            batch_size=1,
+            min_length=1,
+        ),
         backend=BACKEND.TORCH,
-        calibration_data_min_length=1,
     )
     model.save(quantized)
+    return quantized, hidden, vocab
+
+
+def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
+    """Quantize a tiny Llama, then load it with the two adapters from #4210."""
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    quantized, hidden, vocab = _quantize_tiny_llama(tmp_path)
 
     # (a) PEFT's default Llama target is q_proj/v_proj. Loading used to assert
     # on k_proj/o_proj because the adapter was attached to every quant module.
@@ -371,10 +440,12 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         device="cpu",
     )
     modules = dict(loaded.model.named_modules())
-    assert modules["model.layers.0.self_attn.q_proj"].adapter is not None
-    assert modules["model.layers.0.self_attn.v_proj"].adapter is not None
-    assert modules["model.layers.0.self_attn.k_proj"].adapter is None
-    assert modules["model.layers.0.self_attn.o_proj"].adapter is None
+    # The native decoder registers the canonical short names; the PEFT export
+    # still spells them q_proj/v_proj (#7845).
+    assert modules["model.layers.0.self_attn.q"].adapter is not None
+    assert modules["model.layers.0.self_attn.v"].adapter is not None
+    assert modules["model.layers.0.self_attn.k"].adapter is None
+    assert modules["model.layers.0.self_attn.out"].adapter is None
 
     # (b) lm_head stays dense. Its adapter used to be dropped silently; it must
     # now be attached and change the logits.
@@ -404,3 +475,121 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
     with torch.inference_mode():
         dense_logits = dense_model.model(input_ids).logits
     assert not torch.allclose(dense_logits, base_logits)
+
+
+def test_peft_projection_aliases_bind_to_canonical_native_slots(tmp_path):
+    """#7845: a PEFT q_proj/v_proj LoRA must change a native Llama's logits.
+
+    The native decoder registers ``self_attn.q``/``v``/``k``/``out``; the PEFT
+    export keeps the Hugging Face ``q_proj``/``v_proj`` spelling. Comparing a
+    forward against the bare model keeps this regression independent of the
+    internal projection names: silently dropping the adapter yields identical
+    logits.
+    """
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    quantized, hidden, vocab = _quantize_tiny_llama(tmp_path)
+    partial = tmp_path / "partial"
+    _write_adapter(
+        partial,
+        target_modules=["q_proj", "v_proj"],
+        module_keys=[
+            "model.layers.0.self_attn.q_proj",
+            "model.layers.0.self_attn.v_proj",
+        ],
+        in_features=hidden,
+        out_features=hidden,
+    )
+
+    AdapterCache.reset()
+    base = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    input_ids = torch.tensor([[1, 2, 3, 4, 5]])
+    with torch.inference_mode():
+        base_logits = base.model(input_ids).logits.clone()
+
+    AdapterCache.reset()
+    loaded = GPTQModel.load(
+        str(quantized),
+        adapter=Lora(rank=2, path=str(partial)),
+        backend=BACKEND.TORCH,
+        device="cpu",
+    )
+    with torch.inference_mode():
+        adapted_logits = loaded.model(input_ids).logits
+
+    assert (adapted_logits - base_logits).abs().max().item() > 0.0
+
+
+def test_legacy_lowercase_targets_attach_when_the_tensors_match(tmp_path):
+    """Legacy EoRA exports used lowercase targets and tensor keys (#5418)."""
+
+    _write_adapter(
+        tmp_path,
+        target_modules=["wqkv"],
+        module_keys=["transformer.blocks.0.antn.wqkv"],
+    )
+    adapter = Lora(rank=2, path=str(tmp_path))
+
+    assert adapter.targets_module("transformer.blocks.0.antn.Wqkv")
+    assert adapter.has_weights("transformer.blocks.0.antn.Wqkv")
+
+
+def test_legacy_lowercase_targets_need_the_matching_tensor_pair(tmp_path):
+    """The compatibility match is tensor-confirmed; a bare target is not enough."""
+
+    _write_adapter(
+        tmp_path,
+        target_modules=["wqkv"],
+        module_keys=["transformer.blocks.0.antn.other"],
+    )
+    adapter = Lora(rank=2, path=str(tmp_path))
+
+    assert not adapter.targets_module("transformer.blocks.0.antn.Wqkv")
+
+
+def test_canonical_targets_stay_case_sensitive(tmp_path):
+    _write_adapter(
+        tmp_path,
+        target_modules=["Wqkv"],
+        module_keys=["transformer.blocks.0.antn.Wqkv"],
+    )
+    adapter = Lora(rank=2, path=str(tmp_path))
+
+    assert adapter.targets_module("transformer.blocks.0.antn.Wqkv")
+    assert not adapter.targets_module("transformer.blocks.0.antn.wqkv")
+
+
+def test_legacy_lowercase_adapter_attaches_in_create_quant_module(tmp_path):
+    _write_adapter(tmp_path, target_modules=["wqkv"], module_keys=["wqkv"])
+    adapter = Lora(rank=2, path=str(tmp_path))
+    captured = {}
+
+    class DummyQuantLinear(nn.Module):
+        @classmethod
+        def validate(cls, **kwargs):
+            return True, None
+
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.bias = None
+            captured[kwargs["name"]] = kwargs.get("adapter")
+
+    root = _dense_root("Wqkv")
+    create_quant_module(
+        name="Wqkv",
+        linear_cls=DummyQuantLinear,
+        bits=4,
+        desc_act=False,
+        dynamic=None,
+        group_size=32,
+        module=root,
+        submodule=root.Wqkv,
+        sym=True,
+        device="cpu",
+        lm_head_name="lm_head",
+        pack_dtype=torch.int32,
+        adapter=adapter,
+    )
+
+    assert captured["Wqkv"] is not None

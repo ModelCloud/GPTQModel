@@ -4,6 +4,7 @@
 import gc
 import os
 import statistics
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -73,6 +74,77 @@ def _available_fp8_formats() -> list[str]:
     return list(available_float8_dtype_names())
 
 
+def _clear_cpu_floatx_host_cache(dtype_module) -> None:
+    detect_cpu_count = getattr(dtype_module, "_detect_cpu_count", None)
+    if detect_cpu_count is not None:
+        detect_cpu_count.cache_clear()
+
+
+def test_cpu_floatx_threads_reuses_host_limit(monkeypatch):
+    import gptqmodel.quantization.dtype as dtype_module
+    from gptqmodel.utils.kernel import KernelConfig
+
+    _clear_cpu_floatx_host_cache(dtype_module)
+
+    calls = 0
+
+    def cpu_count():
+        nonlocal calls
+        calls += 1
+        return 12
+
+    configured = {"threads": None}
+    monkeypatch.setattr(os, "cpu_count", cpu_count)
+    monkeypatch.setattr(
+        dtype_module,
+        "get_kernel_config",
+        lambda: KernelConfig(floatx_cpu_threads=configured["threads"]),
+    )
+
+    try:
+        assert dtype_module._cpu_floatx_threads(1024) == 8
+        assert calls == 1
+        assert dtype_module._cpu_floatx_threads(64 * 1024 * 1024, enable_large_threads=True) == 12
+
+        configured["threads"] = 64
+        assert dtype_module._cpu_floatx_threads(1024) == 12
+        configured["threads"] = 4
+        assert dtype_module._cpu_floatx_threads(64 * 1024 * 1024, enable_large_threads=True) == 4
+        assert calls == 1
+    finally:
+        _clear_cpu_floatx_host_cache(dtype_module)
+
+
+def test_cpu_floatx_threads_retries_unavailable_host_count(monkeypatch):
+    import gptqmodel.quantization.dtype as dtype_module
+    from gptqmodel.utils.kernel import KernelConfig
+
+    _clear_cpu_floatx_host_cache(dtype_module)
+    calls = 0
+
+    def cpu_count():
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else 12
+
+    monkeypatch.setattr(os, "cpu_count", cpu_count)
+    monkeypatch.setattr(
+        dtype_module,
+        "get_kernel_config",
+        lambda: KernelConfig(floatx_cpu_threads=None),
+    )
+
+    try:
+        assert dtype_module._cpu_floatx_threads(1024) == 1
+        assert calls == 1
+        assert dtype_module._cpu_floatx_threads(1024) == 8
+        assert calls == 2
+        assert dtype_module._cpu_floatx_threads(1024) == 8
+        assert calls == 2
+    finally:
+        _clear_cpu_floatx_host_cache(dtype_module)
+
+
 def _rss_bytes() -> int:
     if psutil is not None:
         return int(psutil.Process(os.getpid()).memory_info().rss)
@@ -119,6 +191,24 @@ def _benchmark_cpu_impl(fn, *, warmup: int = 1, iters: int = 4):
         "output_mib": _tensor_mib(result),
     }
     return result, stats
+
+
+def _time_median_seconds(fn, *, iters: int = 10, warmup: int = 2, cuda: bool = False):
+    """Return ``(last_result, median_seconds)`` for repeated, synchronized calls."""
+    synchronize = torch.cuda.synchronize if cuda else (lambda: None)
+    for _ in range(warmup):
+        fn()
+    synchronize()
+
+    samples = []
+    result = None
+    for _ in range(iters):
+        synchronize()
+        start = time.perf_counter()
+        result = fn()
+        synchronize()
+        samples.append(time.perf_counter() - start)
+    return result, float(statistics.median(samples))
 
 
 def _synthetic_fp8_benchmark_source() -> tuple[torch.Tensor, torch.Tensor, str, int, int]:
@@ -337,6 +427,68 @@ def test_device_dtype_support_reports_arch_mapping(monkeypatch):
     _force_cuda_runtime(monkeypatch)
 
 
+@pytest.mark.timeout(20)
+def test_indexless_cuda_support_cache_is_per_current_device(monkeypatch):
+    """An indexless ``cuda`` device belongs to the calling thread's GPU.
+
+    Two workers on different GPUs must not share one capability entry (#9608).
+    The second thread waits for the first to publish its cache entry, so a
+    cache keyed only by ``device.type`` deterministically returns the first
+    thread's capability.
+    """
+
+    _DTYPE_SUPPORT_CACHE.clear()
+    _force_cuda_runtime(monkeypatch)
+    capabilities = {0: (8, 9), 4: (12, 0)}
+    state = threading.local()
+
+    def current_device():
+        return getattr(state, "device", 0)
+
+    def device_capability(device=None):
+        index = (
+            device.index
+            if device is not None and device.index is not None
+            else current_device()
+        )
+        return capabilities[index]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", current_device)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", device_capability)
+
+    first_done = threading.Event()
+    results = {}
+    errors = []
+
+    def worker(index, wait_for_first):
+        try:
+            state.device = index
+            if wait_for_first and not first_done.wait(timeout=10):
+                raise TimeoutError("the first thread never published its entry")
+            support = get_device_dtype_support(torch.device("cuda"))
+            results[index] = (support.device, support.capability)
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            errors.append(exc)
+        finally:
+            if not wait_for_first:
+                first_done.set()
+
+    first = threading.Thread(target=worker, args=(0, False), daemon=True)
+    second = threading.Thread(target=worker, args=(4, True), daemon=True)
+    first.start()
+    second.start()
+    first.join(timeout=10)
+    second.join(timeout=10)
+
+    assert not first.is_alive() and not second.is_alive(), "worker thread hung"
+    assert not errors, errors
+    assert results == {
+        0: (torch.device("cuda", 0), (8, 9)),
+        4: (torch.device("cuda", 4), (12, 0)),
+    }
+
+
 @pytest.mark.skipif(not hasattr(torch, "float8_e4m3fn"), reason="float8 dtype not available")
 @pytest.mark.parametrize("target_dtype", [torch.bfloat16, torch.float16], ids=["bf16", "fp16"])
 def test_dequantize_f8_e4m3_scalar_simd_matches_reference(monkeypatch, target_dtype: torch.dtype):
@@ -550,23 +702,19 @@ def test_dequantize_f8_e4m3_cpu_vs_gpu_benchmark():
     fp8 = src.to(torch.float8_e4m3fn)
     scale_inv = torch.rand(rows // 128, cols // 128, dtype=torch.float32) * 0.5
 
-    # Warmup
-    dequantize_f8_e4m3(fp8, scale_inv=scale_inv, axis=None, target_dtype=torch.bfloat16)
-
-    start = time.perf_counter()
-    cpu_result = dequantize_f8_e4m3(fp8, scale_inv=scale_inv, axis=None, target_dtype=torch.bfloat16)
-    cpu_time = time.perf_counter() - start
+    # Median over synchronized iterations: a single sample is dominated by scheduling noise
+    # whenever another process shares the GPU.
+    cpu_result, cpu_time = _time_median_seconds(
+        lambda: dequantize_f8_e4m3(fp8, scale_inv=scale_inv, axis=None, target_dtype=torch.bfloat16)
+    )
 
     fp8_gpu = fp8.cuda()
     scale_inv_gpu = scale_inv.cuda()
 
-    dequantize_f8_e4m3(fp8_gpu, scale_inv=scale_inv_gpu, axis=None, target_dtype=torch.bfloat16)
-    torch.cuda.synchronize()
-
-    start = time.perf_counter()
-    gpu_result = dequantize_f8_e4m3(fp8_gpu, scale_inv=scale_inv_gpu, axis=None, target_dtype=torch.bfloat16)
-    torch.cuda.synchronize()
-    gpu_time = time.perf_counter() - start
+    gpu_result, gpu_time = _time_median_seconds(
+        lambda: dequantize_f8_e4m3(fp8_gpu, scale_inv=scale_inv_gpu, axis=None, target_dtype=torch.bfloat16),
+        cuda=True,
+    )
 
     diff = torch.max(torch.abs(cpu_result - gpu_result.cpu())).item()
     _print_accuracy(
@@ -579,8 +727,14 @@ def test_dequantize_f8_e4m3_cpu_vs_gpu_benchmark():
     )
     assert torch.allclose(cpu_result, gpu_result.cpu(), atol=1e-3, rtol=1e-3)
 
-    # GPU should not be dramatically slower than CPU
-    assert gpu_time <= cpu_time * 2, f"GPU dequant slower than expected (cpu={cpu_time:.4f}s, gpu={gpu_time:.4f}s)"
+    # Smoke bound, not a performance contract: a shared GPU can add milliseconds of
+    # scheduling noise, so allow a generous multiple of the CPU median plus a fixed
+    # floor well above launch jitter. The accuracy assertion above is the real check.
+    timing_budget = max(cpu_time * 10.0, 5e-3)
+    assert gpu_time <= timing_budget, (
+        f"GPU dequant slower than expected (cpu_median={cpu_time:.6f}s, "
+        f"gpu_median={gpu_time:.6f}s, budget={timing_budget:.6f}s)"
+    )
 
 
 @pytest.mark.parametrize("target_dtype", [torch.bfloat16, torch.float16], ids=["bf16", "fp16"])

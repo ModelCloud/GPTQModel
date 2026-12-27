@@ -7,21 +7,21 @@ description: Qualify AWQ source/consumer relationships, scale-search objectives,
 
 # AWQ model-onboarding safety gate
 
-Apply this skill before adding any model type/alias or changing model paths,
-tags, layout/config variants, AWQ overrides, grouping, replay, search, or folds.
-Use it alongside `gptqmodel-model-plan-tests`; passing the module-plan inventory
-is necessary, but is **not AWQ qualification**. General model support must state
-its AWQ policy even when the motivating feature uses another quantizer.
+## At a glance
 
-This is a source-review and regression-test gate, not an automatic data-flow
-proof. Width equality, module order, live binding, replay containment, and
-observing every declared target cannot establish the true producer or discover
-an undeclared consumer. Do not claim arbitrary architectures are now safe.
+For every new model/alias, definition variant, or grouping/search/replay/fold
+change, qualify each layout against native forward code or use tested plain
+quantization. A passing [module plan](../gptqmodel-model-plan-tests/SKILL.md),
+matching widths, live bindings and observing all declared targets cannot reveal
+an undeclared consumer. State the AWQ policy even for non-AWQ onboarding.
+
+Start in `gptqmodel/models/definitions/` and `gptqmodel/looper/awq_processor.py`;
+use the [evidence matrix](references/regressions.md). Architecture names and generation quality alone are insufficient.
 
 ## 1. Establish the native execution relationships
 
 Read the actual modeling implementation for each supported layout/config
-variant, including Defuser conversions and forward helpers. Record the source
+variant, including package-owned expert defusing and forward helpers. Record the source
 version/revision and forward locations in the PR. Use real tiny CPU models for
 execution tests; meta models only establish structural coverage. A tree-generated
 fake model or mocked forward cannot qualify a real architecture.
@@ -68,10 +68,10 @@ or add increasingly broad global name/width guesses to admit a new model.
   filtering low-sample/missing-feature groups or choosing fallback. Filtering
   one side must not hide an unsafe surviving fold.
 
-Keep `BaseQModel.awq_get_modules_for_scaling`,
-`AWQProcessor._validate_scale_group_conflicts`, and
-`AWQProcessor._validate_scale_group` consistent. Passing these guards is not a
-substitute for the native execution evidence above.
+Fold legality lives in one place, `gptqmodel/quantization/awq/fold_rules.py`,
+shared by the planner filter, declared folds, and the processor's conflict
+and replay checks; extend it there, not at a call site. Passing these guards
+is not a substitute for the native execution evidence above.
 
 ## 3. Preserve candidate coordinates and native replay
 
@@ -105,62 +105,7 @@ Temporary candidate weights and observation hooks must be restored in
 
 ## 4. Required regression evidence
 
-Add model-specific tests in the same PR; do not just rerun generic tests.
-Cover each applicable row below, or explain precisely why it is inapplicable.
-
-| Invariant | Required evidence |
-| --- | --- |
-| Native ownership and grouping | Real model class plus normal conversion, live `state_dict()` owners, paths/tags and aliases/variants per the model-plan skill; compare inferred groups with native forward relationships. |
-| Neutral final folds | For every usable group, apply non-unit, non-uniform channel scales **without quantization**, compare full decoder/model outputs with a fresh native baseline, and restore state between groups. A local target-only comparison misses omitted siblings. Assert groups were actually exercised; zero groups is not a preservation pass. |
-| Neutral candidate search | With identity quantization, every candidate preserves outputs and router logits/selected experts. Check intermediate candidates, not only the selected scale or final fold. |
-| Correct search objective | Compare candidate losses/selected scales with a separately transformed computation using actual quantization and all affected branches. The oracle must not call the search implementation to generate expected values. |
-| Complete replay | Verify every declared target executes. Include a negative incomplete-branch/unobserved-expert case and assert configured fallback/error; do not disable observation guards to make MoE tests pass. |
-| Context and chunk parity | Compare replay with native forwards and candidate loss/selected scale across chunked and legacy search, unchunked and micro-batched replay, distinct per-sample padding, head layouts and partial final chunks. Perturb future tokens and check earlier causal outputs remain unchanged. |
-| Rollback | Inject reference, quantizer and candidate-forward failures; assert exact weight restoration and hook cleanup on success and failure. |
-| Unsafe/ambiguous cases | Regress wrong-source width collisions, nonlinear/residual boundaries, conflicting sources, overlapping/tied targets, and filtering that could hide conflicts where relevant to the model/change. |
-| Safe degradation | Test permitted fallback and `fallback=None`, plus architecture-level no-group modes. Confirm **all** supported linears still quantize and pack; empty groups must not finalize an unquantized layer. |
-
-Use non-degenerate inputs, non-identity scales, deterministic seeds, native
-evaluation mode, and dtype-appropriate measured tolerances. Include FP32 and
-supported low-precision replay dtypes where applicable; use the numerical
-oracle skill for quantization-math changes. Tiny native configs need no trained
-checkpoint download for these invariants. Generation or low perplexity alone
-does not replace them; checkpoint smoke tests are complementary evidence.
-
-Useful working references (extend the relevant patterns, not their expected
-outputs):
-
-- `tests/module_tree/test_awq_relationships.py`: native full-output neutral
-  folds, parallel branches, nonlinear boundaries, nested/shared consumers.
-- `tests/test_awq_scale_search_safety.py`: identity candidates, independent
-  folded-model objective, rollback, observation, and pre-filter conflicts.
-- `tests/test_awq_moe_router_scaling.py`: real MoE routing and compensation.
-- `tests/test_bloom_awq_replay.py` and
-  `tests/module_tree/test_bloom_awq_relationships.py`: native causal/padding
-  context, packed-head chunking, residual variants, and CPU quantization.
-
-Run the new/updated model-specific tests **and** this CPU regression baseline:
-
-```bash
-python -m pytest -q \
-  tests/test_awq_scale_search_safety.py \
-  tests/test_awq_moe_router_scaling.py \
-  tests/test_awq_empty_groups.py \
-  tests/test_awq_position_kwargs.py \
-  tests/test_awq_scale_search_memory.py \
-  tests/test_bloom_awq_replay.py \
-  tests/module_tree/test_awq_relationships.py \
-  tests/module_tree/test_bloom_awq_relationships.py \
-  tests/module_tree/test_registered_module_plans.py \
-  tests/module_tree/test_definition_subset_ordering.py
-```
-
-Run additional affected folding, norm, scaling-group, and math tests as needed.
-Record interpreter/dependency versions, exact commands, pass/skip counts, test
-nodes, and coverage limits. CPU is sufficient for these structural/native
-replay invariants; it does not qualify a GPU kernel. An unavailable modeling
-implementation may skip with a precise reason, but registry checks still run
-and the skipped variant is **unverified**, not AWQ-qualified.
+Apply the [AWQ evidence matrix](references/regressions.md) to every change.
 
 ## 5. Qualification and failure contract
 

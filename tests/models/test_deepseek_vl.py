@@ -18,7 +18,7 @@ from transformers import AutoConfig, AutoModelForImageTextToText
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_vl import DeepSeekVLQModel
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/deepseek-vl-1.3b-chat")
@@ -28,7 +28,7 @@ def test_deepseek_vl_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="deepseek_vl")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/deepseek-vl") is DeepSeekVLQModel
 
@@ -40,27 +40,29 @@ def test_deepseek_vl_module_tree_covers_llama_decoder_paths():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    assert DeepSeekVLQModel.layer_modules_strict is False
+    # Vision/aligner modules live outside the decoder layers, so the decoder
+    # tree is exhaustive and keeps the strict base-class default.
+    assert DeepSeekVLQModel.layer_modules_strict is True
     assert DeepSeekVLQModel.require_load_processor is True
     assert DeepSeekVLQModel.support_batch_quantize is False
     assert DeepSeekVLQModel.pre_lm_head_norm_module == "model.language_model.norm"
     assert DeepSeekVLQModel.rotary_embedding == "model.language_model.rotary_emb"
     assert DeepSeekVLQModel.extract_layers_node() == ["model.language_model.layers"]
 
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
 
 
 def test_deepseek_vl_base_modules_include_vision_aligner_and_language_roots():
     class _LanguageModel(nn.Module):
         def __init__(self):
             super().__init__()
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.layers = nn.ModuleList([nn.Identity()])
             self.norm = nn.LayerNorm(4)
             self.rotary_emb = nn.Identity()
@@ -81,7 +83,7 @@ def test_deepseek_vl_base_modules_include_vision_aligner_and_language_roots():
 
     assert "model.vision_model" in base_modules
     assert "model.aligner" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.norm" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
 
@@ -90,7 +92,7 @@ def test_deepseek_vl_pre_quantize_hook_materializes_base_modules():
     model = nn.Module()
     model.model = nn.Module()
     model.model.language_model = nn.Module()
-    model.model.language_model.embed_tokens = nn.Embedding(4, 4)
+    model.model.language_model.token_embedding = nn.Embedding(4, 4)
     model.model.language_model.norm = nn.LayerNorm(4)
     model.model.language_model.rotary_emb = nn.Identity()
     model.model.vision_model = nn.Linear(4, 4)
@@ -102,20 +104,21 @@ def test_deepseek_vl_pre_quantize_hook_materializes_base_modules():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
-        materialized.append((module, device))
+    def shell_module_materialize(module, device, module_path=None):
+        materialized.append((module, device, module_path))
         return module
 
     qmodel.shell_module_materialize = shell_module_materialize
 
     qmodel.pre_quantize_generate_hook_start()
 
+    cpu = torch.device("cpu")
     assert materialized == [
-        (model.model.language_model.embed_tokens, torch.device("cpu")),
-        (model.model.language_model.norm, torch.device("cpu")),
-        (model.model.language_model.rotary_emb, torch.device("cpu")),
-        (model.model.vision_model, torch.device("cpu")),
-        (model.model.aligner, torch.device("cpu")),
+        (model.model.language_model.token_embedding, cpu, "model.language_model.token_embedding"),
+        (model.model.language_model.norm, cpu, "model.language_model.norm"),
+        (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
+        (model.model.vision_model, cpu, "model.vision_model"),
+        (model.model.aligner, cpu, "model.aligner"),
     ]
 
 
@@ -154,7 +157,10 @@ def test_prepare_deepseek_vl_dataset_reuses_shared_dataset(monkeypatch):
     ]
 
 
+@pytest.mark.skipif(not MODEL_PATH.exists(), reason="DeepSeek-VL model not found")
 def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
+    from gptqmodel.weight_loader import init_empty_weights
+
     checkpoint_tensors = {
         "model.vision_model.vision_model.embeddings.patch_embedding.weight": torch.zeros(2, 2),
     }
@@ -193,18 +199,29 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
             self.model = _CoreModel()
 
     shell = _Wrapper()
-    turtle = LazyTurtle.maybe_create(
+
+    # The nested `vision_model.vision_model` rename is a scoped Transformers
+    # conversion rule: it is carried by the SigLIP submodule's config, which a
+    # plain `nn.Module` shell cannot express. Derive the map from the real
+    # native shell so the test mirrors the production load path.
+    config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
+    with init_empty_weights(include_buffers=True):
+        reference_shell = AutoModelForImageTextToText.from_config(config, trust_remote_code=False)
+    conversion_map = DeepSeekVLQModel.resolve_hf_conversion_map_reversed(target_model=reference_shell)
+    assert conversion_map is not None
+
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=DeepSeekVLQModel.module_tree,
-        hf_conversion_map_reversed=DeepSeekVLQModel.resolve_hf_conversion_map_reversed(),
+        hf_conversion_map_reversed=conversion_map,
         target_model=shell,
     )
 
     assert turtle is not None
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_model.embeddings.patch_embedding",
             "weight",
         )
@@ -214,7 +231,7 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="DeepSeek-VL model not found")
 def test_deepseek_vl_native_shell_matches_definition_tree():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):

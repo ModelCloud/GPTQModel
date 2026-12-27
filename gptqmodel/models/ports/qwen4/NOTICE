@@ -1,0 +1,3 @@
+Behavioral references for the independent GPT-QModel implementation:
+Hugging Face Transformers c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c, src/transformers/models/qwen4 and qwen4_exp.
+Qwen/Qwen4-35B-A3B, revision 849378c8db0d4537b7c6731738147378729d8920, original model config and checkpoint.

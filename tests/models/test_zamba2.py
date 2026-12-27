@@ -2,7 +2,14 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
+import pytest
 from model_test import ModelTest
+
+
+# Zamba2QModel declares these as required packages; without them the loader
+# raises before the model can be built.
+pytest.importorskip("mamba_ssm", reason="Zamba2 requires mamba_ssm>=2.3.1")
+pytest.importorskip("causal_conv1d", reason="Zamba2 requires causal_conv1d>=1.2.0")
 
 
 class TestZamba2(ModelTest):

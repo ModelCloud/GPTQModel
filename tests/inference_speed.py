@@ -17,9 +17,9 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 import unittest
 
 from logbar import LogBar
-from transformers import AutoTokenizer
 
 from gptqmodel import GPTQModel
+from gptqmodel.utils.hf import load_hf_tokenizer
 
 
 logger = LogBar.shared()
@@ -48,7 +48,7 @@ class InferenceSpeed(unittest.TestCase):
         if device == "cuda" and torch.cuda.is_available():
             device = f"cuda:{torch.cuda.current_device()}"
 
-        model = GPTQModel.from_quantized(
+        model = GPTQModel.load(
             model_path,
             backend=backend,
             device=device,
@@ -57,7 +57,7 @@ class InferenceSpeed(unittest.TestCase):
         if optimize:
             model.optimize(fullgraph=fullgraph)
 
-        tokenizer = AutoTokenizer.from_pretrained(model_path)
+        tokenizer = load_hf_tokenizer(model_path)
         tokenizer.pad_token_id = tokenizer.eos_token_id
         inp = tokenizer(self.PROMPTS, padding=True, truncation=True, return_tensors="pt", padding_side='left').to(
             model.device)

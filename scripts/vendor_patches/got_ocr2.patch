@@ -1,0 +1,103 @@
+--- a/got_ocr2/configuration_got_ocr2.py
++++ b/got_ocr2/configuration_got_ocr2.py
+@@ -17,14 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="facebook/sam-vit-huge")
+ @strict
+-class GotOcr2VisionConfig(ConfigBase):
++class GotOcr2VisionConfig(ModelingConfig):
+     r"""
+     output_channels (`int`, *optional*, defaults to 256):
+         Dimensionality of the output channels in the Patch Encoder.
+@@ -64,7 +64,7 @@
+ 
+ @auto_docstring(checkpoint="facebook/sam-vit-huge")
+ @strict
+-class GotOcr2Config(ConfigBase):
++class GotOcr2Config(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -85,7 +85,7 @@
+     attribute_map = {"image_token_id": "image_token_index"}
+     sub_configs_defaults = {
+         "text_config": SubConfigSpec(
+-            config_class=AutoConfig,
++            config_class=NativeConfig,
+             model_type="qwen2",
+             init_kwargs={
+                 "vocab_size": 151860,
+--- a/got_ocr2/image_processing_got_ocr2.py
++++ b/got_ocr2/image_processing_got_ocr2.py
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class GotOcr2ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/got_ocr2/image_processing_pil_got_ocr2.py
++++ b/got_ocr2/image_processing_pil_got_ocr2.py
+@@ -22,17 +22,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+ from ...runtime import to_channel_dimension_format
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    PILImageResampling,
+-    SizeDict,
+-    get_image_size,
+-    infer_channel_dimension_format,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension, infer_channel_dimension_format
++from ...runtime import PILImageResampling, get_image_size
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2.GotOcr2ImageProcessorKwargs
+--- a/got_ocr2/processing_got_ocr2.py
++++ b/got_ocr2/processing_got_ocr2.py
+@@ -20,9 +20,12 @@
+ 
+ from ...runtime import BatchFeature
+ from ...runtime import ImageInput, get_image_size, is_valid_image
+-from ...runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin, TextKwargs, Unpack
++from ...runtime import ProcessorMixin
++from ...runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, TextKwargs
++from ...runtime import Unpack
+ from ...runtime import PreTokenizedInput, TextInput
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 

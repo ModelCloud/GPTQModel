@@ -51,9 +51,20 @@ class BACKEND(str, Enum):
     # method and checkpoint format select the concrete GPTQ or AWQ implementation.
     SWORDFISH = "swordfish"  # Blackwell (sm100/sm110) w4a16/w8a16 GEMM kernel
 
+    # Humming kernels
+    # Humming is an external JIT-compiled CUDA GEMM library for W<8-bit weights
+    # (github.com/vllm-project/humming, PyPI `humming-kernels`). It is the same
+    # optional dependency vLLM and SGLang consume, so nothing is vendored here.
+    # A single backend covers both the GPTQ and AWQ sub-kernels; the checkpoint
+    # method/format selects the concrete implementation.
+    HUMMING = "humming"  # SM75+ w2/w4/w8 a16 GEMM (dense; 3/5/6/7-bit layouts unsupported)
+
     # QQQ kernels
     QQQ = "qqq"  # marlin-based qqq kernel
     QQQ_TORCH = "qqq_torch"
+
+    # TWLA ternary kernel
+    TWLA_TORCH = "twla_torch"
 
     # AWQ kernels
     AWQ_GEMM = "awq_gemm"
@@ -69,9 +80,9 @@ class BACKEND(str, Enum):
     AWQ_BITBLAS = "awq_bitblas"
     AWQ_EXLLAMA_V2 = "awq_exllama_v2"
 
-    # ParoQuant kernels
-    PAROQUANT_CUDA = "paroquant_cuda"
-    PAROQUANT_TRITON = "paroquant_triton"
+    # Paro kernels
+    PARO_CUDA = "paro_cuda"
+    PARO_TRITON = "paro_triton"
 
     # FP8 kernels
     FP8_TORCH = "fp8_torch"
@@ -80,12 +91,28 @@ class BACKEND(str, Enum):
     VPTQ_TORCH = "vptq_torch"
     VPTQ_CUDA = "vptq_cuda"
 
+    # Tetra kernels
+    TETRA_TORCH = "tetra_torch"
+    LLVQ_TORCH = "llvq_torch"
+    TETRA_TRITON = "tetra_triton"
+
+    # FITQ trellis kernels
+    FITQ_TORCH = "fitq_torch"
+    FITQ_CPU = "fitq_cpu"
+    FITQ_CUDA = "fitq_cuda"
+    FTQ = "ftq"
+    FTQ_TORCH = "ftq_torch"
+
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
+    CPTC = "cptc"
 
     # MACaQ MXFP4 kernels
     MACAQ_TORCH = "macaq_torch"
     MACAQ_TRITON = "macaq_triton"
+
+    # NVFP4 weight-only kernels
+    NVFP4_TORCH = "nvfp4_torch"
 
     # GGUF kernels / engines
     GGUF_TORCH = "gguf_torch"
@@ -119,7 +146,13 @@ class BACKEND(str, Enum):
     TORCH_FUSED_AWQ = "torch_fused_awq"
     TORCH_AWQ = "torch_awq"
     BITBLAS_AWQ = "bitblas_awq"
-    PARO = "paroquant"
+    PARO = "paro"
+
+
+#: Backends that own Tenstorrent chips through TT-Metal instead of the PJRT
+#: runtime. They stage checkpoint tensors on CPU and upload packed weights on
+#: demand, so device selection and host staging must treat them alike.
+NATIVE_TTNN_BACKENDS = frozenset({BACKEND.GPTQ_TTNN, BACKEND.GPTQ_TT_BF8})
 
 
 class PROFILE(str, Enum):
@@ -154,8 +187,8 @@ _LEGACY_BACKEND_BY_METHOD = {
         BACKEND.BITBLAS_AWQ: BACKEND.AWQ_BITBLAS,
         BACKEND.EXLLAMA_V2: BACKEND.AWQ_EXLLAMA_V2,
     },
-    "paroquant": {
-        BACKEND.PARO: BACKEND.PAROQUANT_CUDA,
+    "paro": {
+        BACKEND.PARO: BACKEND.PARO_CUDA,
     },
     "fp8": {
         BACKEND.TORCH: BACKEND.FP8_TORCH,
@@ -167,15 +200,40 @@ _LEGACY_BACKEND_BY_METHOD = {
     "vptq": {
         BACKEND.TORCH: BACKEND.VPTQ_TORCH,
     },
+    "llvq": {BACKEND.TORCH: BACKEND.LLVQ_TORCH},
+    "tetra": {
+        BACKEND.TORCH: BACKEND.TETRA_TORCH,
+        BACKEND.TRITON: BACKEND.TETRA_TRITON,
+    },
+    "fitq": {
+        BACKEND.TORCH: BACKEND.FITQ_TORCH,
+    },
+    "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "nf12": {
         BACKEND.TORCH: BACKEND.NF12,
+    },
+    "cptc": {
+        BACKEND.TORCH: BACKEND.CPTC,
+    },
+    # SINQ reuses the GPTQ-shaped packed layout and the portable Torch
+    # decoder. The generic ``torch`` alias must resolve to the GPTQ kernel
+    # family so explicit backend requests cannot fall through to another
+    # method's Torch kernel.
+    "sinq": {
+        BACKEND.TORCH: BACKEND.GPTQ_TORCH,
     },
     "macaq": {
         BACKEND.TORCH: BACKEND.MACAQ_TORCH,
         BACKEND.TRITON: BACKEND.MACAQ_TRITON,
     },
+    "nvfp4": {
+        BACKEND.TORCH: BACKEND.NVFP4_TORCH,
+    },
     "qqq": {
         BACKEND.TORCH: BACKEND.QQQ_TORCH,
+    },
+    "twla": {
+        BACKEND.TORCH: BACKEND.TWLA_TORCH,
     },
     # GGUF owns four engines, so the generic aliases must name the matching
     # engine explicitly. They cannot reach the GPTQ-only ``TorchLinear``:
@@ -201,6 +259,8 @@ _LEGACY_BACKEND_ALIASES = {
     "awq_machete": BACKEND.MACHETE,
     "gptq_swordfish": BACKEND.SWORDFISH,
     "awq_swordfish": BACKEND.SWORDFISH,
+    "gptq_humming": BACKEND.HUMMING,
+    "awq_humming": BACKEND.HUMMING,
 }
 
 _PROFILE_BY_INDEX = {
@@ -255,13 +315,17 @@ def awq_gemm_pack_backend(
     device_type: str,
     is_rocm: bool,
     weight_only: bool,
+    bits: int,
 ) -> BACKEND:
     """Return the AWQ GEMM backend used to pack quantized weights.
 
     The native AWQ GEMM extension is CUDA-only: its sources include
     ``cusparse.h`` and CUDA-specific inline asm, so it cannot be built on
-    ROCm/XPU/NPU/CPU hosts.  Those hosts pack with the portable torch kernel
-    instead, which emits the identical AWQ GEMM layout for in-range codes.
+    ROCm/XPU/NPU/CPU hosts.  It also packs only the 4-bit layout; 2/3/8-bit
+    GEMM checkpoints use the portable torch kernel, which emits the identical
+    AWQ GEMM layout for in-range codes.  Selecting ``AWQ_GEMM`` for another
+    global width would fail the model-wide ``select_quant_linear(..., pack=True)``
+    gate before calibration (#6135).
 
     Every ROCm host -- CDNA (gfx950/gfx942) as well as RDNA4 (gfx1200/gfx1201/
     gfx1250) -- takes ``AWQ_TORCH``.  RDNA4's hipBLASLt Tensile libraries exist
@@ -274,27 +338,58 @@ def awq_gemm_pack_backend(
         is_rocm: Whether the CUDA namespace is backed by the HIP runtime.
         weight_only: Whether the quantization lifecycle is weight-only
             (RTN->AWQ export), which always stays on the portable kernel.
+        bits: Global quantization width. Only 4-bit runs use the native
+            extension; every other supported width packs with ``AWQ_TORCH``.
     """
 
-    if weight_only or is_rocm or device_type != "cuda":
+    if bits != 4 or weight_only or is_rocm or device_type != "cuda":
         return BACKEND.AWQ_TORCH
     return BACKEND.AWQ_GEMM
 
 
-def awq_gemv_pack_backend(*, is_rocm: bool) -> BACKEND:
-    """Return the AWQ GEMV backend used to pack quantized weights.
+def awq_gemv_pack_backend(*, device_type: str = "cuda", is_rocm: bool) -> BACKEND:
+    """Return the AWQ GEMV backend used to pack and run quantized weights.
 
     The native AWQ GEMV extension (``gemv_forward``/``gemmv2_forward``) is
     CUDA-only: its sources include ``cuda_fp16.h`` and CUDA-only inline asm, and
     its hipified warp-sync reduction rejects wave32.  ``AWQ_GEMV_TRITON`` reads
     the identical packed GEMV layout with a portable Triton kernel, so ROCm
-    packs with that kernel instead of selecting a CUDA-only class.
+    packs with that kernel instead of selecting a CUDA-only class.  A CPU-only
+    host has neither accelerator kernel; it packs and runs with the portable
+    Torch GEMV reader (``AwqGEMVTorchLinear``) so ``quantize()`` -> ``save()``
+    still produces the requested GEMV checkpoint (issue #4554).
 
     Args:
+        device_type: Runtime type of the quantization device (``"cuda"``,
+            ``"rocm"``, ``"cpu"``, ...).
         is_rocm: Whether the CUDA namespace is backed by the HIP runtime.
     """
 
+    if device_type == "cpu":
+        return BACKEND.AWQ_TORCH
     return BACKEND.AWQ_GEMV_TRITON if is_rocm else BACKEND.AWQ_GEMV
+
+
+def awq_gemv_fast_pack_backend(*, device_type: str = "cuda", is_rocm: bool) -> BACKEND:
+    """Return the AWQ GEMV_FAST / LLM_AWQ backend used to pack the weights.
+
+    The native GEMV_FAST extension (``gemv_fast_forward_decode`` /
+    ``gemm_fast_forward_prefill``) is CUDA-only: hipcc rejects its sources, so
+    ROCm has never had a backend for these two layouts (issue #5109). The
+    portable Torch readers (``AwqGEMVFastTorchLinear``/``LLMAwqTorchLinear``)
+    read and write the identical interleaved INT16 layout, so a host without
+    the extension packs with ``BACKEND.AWQ_TORCH`` instead of refusing before
+    calibration. That mirrors what #4753 did for a CPU-only host.
+
+    Args:
+        device_type: Runtime type of the quantization device (``"cuda"``,
+            ``"rocm"``, ``"cpu"``, ...).
+        is_rocm: Whether the CUDA namespace is backed by the HIP runtime.
+    """
+
+    if device_type == "cpu" or is_rocm:
+        return BACKEND.AWQ_TORCH
+    return BACKEND.AWQ_GEMV_FAST
 
 
 def backend_for_activation(activation_mode: Optional[str], backend: Optional[BACKEND]) -> Optional[BACKEND]:

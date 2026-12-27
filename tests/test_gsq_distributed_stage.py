@@ -33,6 +33,12 @@ import torch.distributed as dist
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ in ("__main__", "__mp_main__"):
+    # torchrun puts this file's directory first on sys.path. `tests/kernels`
+    # would then shadow the installed `kernels` package that transformers
+    # imports. The worker needs the repo root, not the test helper directory.
+    _here = str(Path(__file__).resolve().parent)
+    sys.path[:] = [entry for entry in sys.path if entry not in ("", _here)]
 sys.path.insert(0, str(ROOT))
 from gptqmodel.quantization import gsq_training as stage
 from scripts.gsq_paper.bench_distributed_stage import (

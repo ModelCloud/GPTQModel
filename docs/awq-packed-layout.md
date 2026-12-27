@@ -140,3 +140,17 @@ hardcoded width.
 
 Introduced in [PR #3993](https://github.com/ModelCloud/GPTQModel/pull/3993) for
 [issue #3974](https://github.com/ModelCloud/GPTQModel/issues/3974).
+
+## Classic field selection
+
+`pack_awq_columns` applies the lane order while reading a strided input slice.
+The previous packer built a complete masked matrix and a complete
+interleaved matrix before reducing either to packed words.
+
+```mermaid
+flowchart LR
+    A["pack_awq_columns"] --> B["Select the ordered input lane"]
+    B --> C["Mask and shift just that lane"]
+    C --> D["OR into the output words"]
+    D --> E["Return the same packed layout"]
+```

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
 import queue
@@ -29,8 +30,10 @@ from .. import DEBUG_ON
 from ..utils import torch as torch_utils
 from ..utils.ctx import ctx
 from ..utils.device_telemetry import capture_device_telemetry
+from ..utils.kernel import get_kernel_config
 from ..utils.logger import setup_logger
-from ..utils.torch import HAS_NPU, torch_empty_cache_any
+from ..utils.torch import HAS_NPU, accelerator_context_claimed, torch_empty_cache_any
+from .python import has_gil_disabled
 
 
 log = setup_logger()
@@ -91,12 +94,18 @@ def _coerce_device(d: DeviceLike) -> torch.device:
     interpret as accelerator indices if present, otherwise map to CPU/MPS.
     """
     if isinstance(d, torch.device):
+        # torch reports an MPS tensor as ``mps:0``; normalize the indexless
+        # spelling too so pool workers and module tensors compare equal.
+        if d.type == "mps" and d.index is None:
+            return torch.device("mps", 0)
         return d
     # ``DEVICE.ROCM`` (and the other DEVICE members) are support-family enums;
     # their value is not necessarily a torch device type. Resolve to the
     # runtime family (ROCm -> ``cuda``) so family-wide locks keep working.
     family = getattr(d, "type", None)
     if isinstance(family, str) and hasattr(d, "to_torch_device"):
+        if family == "mps":
+            return torch.device("mps", 0)
         return torch.device(family)
     if isinstance(d, int):
         if torch.cuda.is_available():
@@ -106,10 +115,13 @@ def _coerce_device(d: DeviceLike) -> torch.device:
         if HAS_NPU:
             return torch.device("npu", d)
         if _mps_available():
-            return torch.device("mps")
+            return torch.device("mps", 0)
         return torch.device("cpu")
     # Accept strings like 'cuda:0', 'xpu:1', 'npu:2', 'cpu', 'mps'
-    return torch.device(d)
+    device = torch.device(d)
+    if device.type == "mps" and device.index is None:
+        return torch.device("mps", 0)
+    return device
 
 
 @contextlib.contextmanager
@@ -414,6 +426,394 @@ def split_intraop_threads(worker_count: int, total: Optional[int] = None) -> int
     return max(1, int(total) // count)
 
 
+_INTRAOP_SCOPE_LOCK = threading.RLock()
+
+
+# --------------------------- CPU process pool ---------------------------
+# CPU-side packing (CPTC/GGUF/BnB checkpoint assembly) is pure Python plus
+# single-threaded native encoders, so with the GIL enabled a thread pool only
+# interleaves the work instead of running it in parallel. Independent
+# per-module packing is therefore dispatched to worker *processes*.
+#
+# Requirements that shaped this helper:
+#   * deterministic: ``map`` returns results in input order and the caller
+#     merges them by module name, so a fixed checkpoint always produces the
+#     same state dict;
+#   * no oversubscription: each worker caps its own intra-op team, because
+#     ``torch.get_num_threads()`` is inherited from the parent;
+#   * safe start method: macOS ``fork`` deadlocks once torch/MLX/Metal have
+#     spawned their threads, so the default there is ``spawn`` (Linux uses
+#     ``forkserver`` for cheap, thread-free worker startup).
+
+_CPU_PROCESS_POOL_LOCK = threading.Lock()
+_CPU_PROCESS_POOL: Optional["CpuProcessPool"] = None
+
+
+def cpu_pack_workers(total: Optional[int] = None, *, workers: Optional[int] = None) -> int:
+    """Return the process count for CPU packing (``0`` means run serially).
+
+    ``KernelConfig.cpu_pack_workers`` (or an explicit ``workers`` argument)
+    overrides the policy (``0`` disables the pool, ``1`` forces the serial
+    path). Free-threaded builds keep the serial path by default: without the
+    GIL a thread pool is cheaper than processes.
+
+    A worker also gets its own intra-op team (:func:`cpu_pack_threads`), so a
+    small pool of multi-threaded workers beats one single-threaded process per
+    core: a CPTC encode scales about 2x from 1 to 4 threads, while every extra
+    worker costs a full interpreter and competes for the same cache.
+    """
+
+    configured = get_kernel_config().cpu_pack_workers if workers is None else workers
+    if configured is not None:
+        return max(0, configured)
+    if has_gil_disabled():
+        return 0
+    if total is None:
+        total = os.cpu_count() or 1
+    total = int(total)
+    if total < 4:
+        return 0
+    # Leave headroom for the quantizing thread, torch's own intra-op team and
+    # the sampler/progress threads. Finalize batches are bounded by a layer's
+    # module count (at most a handful of experts), so a wide pool mostly adds
+    # startup cost.
+    return max(2, min(8, total // 4))
+
+
+def cpu_pack_threads(workers: Optional[int] = None, total: Optional[int] = None) -> int:
+    """Return the intra-op thread budget for one packing worker.
+
+    Sized so ``workers * cpu_pack_threads()`` stays near the core count. The
+    per-worker team matters because a single large module is encoded alone in
+    one worker while the rest of the batch waits.
+    """
+
+    if workers is None:
+        workers = cpu_pack_workers(total)
+    workers = int(workers)
+    if workers <= 1:
+        return 1
+    if total is None:
+        total = os.cpu_count() or 1
+    return max(1, min(8, -(-int(total) // workers)))
+
+
+def cpu_pack_enabled(total: Optional[int] = None, *, workers: Optional[int] = None) -> bool:
+    """Whether CPU packing should run in worker processes on this build."""
+
+    return cpu_pack_workers(total, workers=workers) > 1
+
+
+def _cpu_pack_default_start_method(start_method: Optional[str] = None) -> str:
+    configured = get_kernel_config().cpu_pack_start_method if start_method is None else start_method
+    if configured:
+        return configured
+    if sys.platform == "darwin" or sys.platform.startswith("win"):
+        return "spawn"
+    return "forkserver"
+
+
+def _cpu_pack_worker_init(intraop_threads: int) -> None:
+    """Cap each worker's intra-op team so N processes do not open N * T threads."""
+
+    try:
+        torch.set_num_threads(max(1, int(intraop_threads)))
+    except Exception:  # pragma: no cover - defensive
+        pass
+
+
+class CpuProcessPool:
+    """Deterministic process pool for GIL-bound CPU packing.
+
+    ``map`` keeps the input order (``multiprocessing.Pool.map`` semantics), so
+    callers can zip results back onto the sorted module list and merge in a
+    stable order. Worker functions must be importable module-level callables:
+    ``spawn`` re-imports the module instead of inheriting the parent's memory.
+    """
+
+    def __init__(
+        self,
+        workers: Optional[int] = None,
+        *,
+        start_method: Optional[str] = None,
+        intraop_threads: int = 1,
+        maxtasksperchild: Optional[int] = None,
+    ):
+        import multiprocessing as mp
+
+        resolved = cpu_pack_workers() if workers is None else max(1, int(workers))
+        method = _cpu_pack_default_start_method(start_method)
+        self.workers = resolved
+        self.start_method = method
+        self.intraop_threads = max(1, int(intraop_threads))
+        self._ctx = mp.get_context(method)
+        self._pool = self._ctx.Pool(
+            processes=resolved,
+            initializer=_cpu_pack_worker_init,
+            initargs=(self.intraop_threads,),
+            maxtasksperchild=maxtasksperchild,
+        )
+
+    def map(self, fn: Callable[..., Any], items: Iterable[Any], *, chunksize: int = 1) -> List[Any]:
+        """Apply ``fn`` to every item and return the results in input order."""
+
+        return self._pool.map(fn, list(items), chunksize=max(1, int(chunksize)))
+
+    def starmap(self, fn: Callable[..., Any], items: Iterable[Iterable[Any]], *, chunksize: int = 1) -> List[Any]:
+        return self._pool.starmap(fn, [tuple(item) for item in items], chunksize=max(1, int(chunksize)))
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
+
+    def join(self) -> None:
+        if self._pool is not None:
+            self._pool.join()
+
+    def terminate(self) -> None:
+        if self._pool is not None:
+            self._pool.terminate()
+
+    def shutdown(self, wait: bool = True) -> None:
+        pool, self._pool = self._pool, None
+        if pool is None:
+            return
+        try:
+            pool.terminate() if not wait else pool.close()
+        finally:
+            if wait:
+                pool.join()
+
+    def __enter__(self) -> "CpuProcessPool":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self.shutdown(wait=True)
+        return False
+
+
+def get_cpu_process_pool(
+    workers: Optional[int] = None, *, start_method: Optional[str] = None
+) -> Optional[CpuProcessPool]:
+    """Return the lazily built process-wide packing pool (``None`` = serial).
+
+    One pool is reused across layers so worker startup (which re-imports torch
+    under ``spawn``) is paid once per quantize instead of once per layer.
+    """
+
+    global _CPU_PROCESS_POOL
+    resolved = cpu_pack_workers() if workers is None else max(0, int(workers))
+    if resolved <= 1:
+        return None
+    intraop_threads = cpu_pack_threads(resolved)
+    method = _cpu_pack_default_start_method(start_method)
+    with _CPU_PROCESS_POOL_LOCK:
+        pool = _CPU_PROCESS_POOL
+        if (
+            pool is not None
+            and pool.workers == resolved
+            and pool.start_method == method
+            and pool.intraop_threads == intraop_threads
+            and pool._pool is not None
+        ):
+            return pool
+        if pool is not None:
+            pool.shutdown(wait=True)
+        _CPU_PROCESS_POOL = CpuProcessPool(
+            workers=resolved,
+            start_method=method,
+            intraop_threads=intraop_threads,
+        )
+        return _CPU_PROCESS_POOL
+
+
+def shutdown_cpu_process_pool(wait: bool = True) -> None:
+    global _CPU_PROCESS_POOL, _PREWARM_THREAD
+    with _PREWARM_LOCK:
+        _PREWARM_THREAD = None
+        with _CPU_PROCESS_POOL_LOCK:
+            pool, _CPU_PROCESS_POOL = _CPU_PROCESS_POOL, None
+    if pool is not None:
+        pool.shutdown(wait=wait)
+
+
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_THREAD: Optional[threading.Thread] = None
+
+
+def _cpu_pack_warmup_task(token: int) -> int:
+    """Warm one worker: finish the package import and load the CPTC CPU encoder.
+
+    A worker imports the package on its first job, not when the pool is built,
+    and the first CPTC encode then pays for loading (or, on a fresh cache,
+    building) the JIT extension. Both are paid once per process, so touching
+    them here keeps the first real finalize batch free of that latency.
+    """
+
+    try:
+        from .cptc_cpu import cpu_ops
+
+        cpu_ops()
+    except Exception:  # pragma: no cover - optional acceleration
+        pass
+    return token
+
+
+def prewarm_cpu_process_pool(
+    warm_cptc_encoder: bool = False,
+    *,
+    workers: Optional[int] = None,
+    start_method: Optional[str] = None,
+) -> bool:
+    """Build the packing pool in the background so worker startup is off the critical path.
+
+    Workers re-import the package (seconds each). Starting them while the
+    quantizer is still calibrating hides that cost instead of paying it at the
+    first finalize batch.
+
+    With ``warm_cptc_encoder`` the CPTC CPU extension is loaded once here
+    before the workers start, so they reuse the cached binary instead of racing
+    to build the same extension. Returns whether a warm-up is running.
+    """
+
+    global _PREWARM_THREAD
+    if cpu_pack_workers(workers=workers) <= 1:
+        return False
+    with _PREWARM_LOCK:
+        if _PREWARM_THREAD is not None and _PREWARM_THREAD.is_alive():
+            return True
+
+        def _warm() -> None:
+            try:
+                if warm_cptc_encoder:
+                    # One load (or build) in this process; the workers below
+                    # then just map the cached .so.
+                    from .cptc_cpu import cpu_ops
+
+                    cpu_ops()
+                with _PREWARM_LOCK:
+                    # A run can finish while the worker is still loading its
+                    # extension. Do not publish a pool after its teardown.
+                    if _PREWARM_THREAD is not threading.current_thread():
+                        return
+                    pool = get_cpu_process_pool(workers, start_method=start_method)
+                if pool is not None:
+                    pool.map(_cpu_pack_warmup_task, range(pool.workers), chunksize=1)
+            except Exception:  # pragma: no cover - optional acceleration
+                pass
+
+        _PREWARM_THREAD = threading.Thread(
+            target=_warm, name="gptqmodel-cpu-pack-prewarm", daemon=True
+        )
+        _PREWARM_THREAD.start()
+    return True
+
+
+atexit.register(shutdown_cpu_process_pool)
+
+
+def cpu_parallel_map(
+    fn: Callable[..., Any],
+    items: Iterable[Any],
+    *,
+    workers: Optional[int] = None,
+    chunksize: int = 1,
+    start_method: Optional[str] = None,
+) -> List[Any]:
+    """Map ``fn`` over ``items`` in processes when that is worth it.
+
+    Falls back to ``list(map(...))`` for small batches, when the pool is
+    disabled, or on free-threaded builds. Order is preserved in both paths.
+
+    Typical per-module packing use (caller merges in the same sorted order it
+    submitted, so the resulting state dict is deterministic)::
+
+        jobs = sorted(jobs, key=lambda job: job.name)
+        packed = cpu_parallel_map(_pack_one_module, jobs)
+        for job, result in zip(jobs, packed):
+            install_buffers(job.name, result)
+    """
+
+    items = list(items)
+    pool = get_cpu_process_pool(workers, start_method=start_method)
+    if pool is None or len(items) <= 1:
+        return [fn(item) for item in items]
+    return pool.map(fn, items, chunksize=chunksize)
+
+
+def _restore_global_intraop_threads(ambient: int) -> None:
+    """Restore the process-global intra-op budget from a helper thread.
+
+    ``torch.set_num_threads`` rewrites the calling thread's intra-op ICV as
+    well as the process-global value, so a worker cannot restore the global
+    itself without undoing the budget it just installed. This short-lived
+    thread changes only the global, which is the value later threads read when
+    they initialize their own team (#4796).
+    """
+
+    for _ in range(3):
+        try:
+            with torch_utils.model_global_state_write_guard():
+                torch.set_num_threads(int(ambient))
+            return
+        except Exception:  # pragma: no cover - defensive
+            continue
+    log.warn.once(
+        "Could not restore the process intra-op thread count to %s; threads "
+        "created later may inherit the pool worker budget.",
+        ambient,
+    )
+
+
+def install_worker_intraop_threads(target: Optional[int]) -> None:
+    """Give the calling pool worker its own intra-op team, leaving the process alone.
+
+    libtorch reads the process-global ``num_threads`` only when a thread
+    initializes its intra-op team, at its first ATen call. Installing the
+    worker budget with ``torch.set_num_threads`` for the duration of a task
+    therefore pinned every thread whose first torch op ran while a task was
+    active, for the rest of that thread's life (#4796). Instead each worker
+    installs the budget once, at startup, and the global is restored
+    immediately from a helper thread: this worker keeps its team, every other
+    thread keeps reading the ambient value, and pool tasks never touch the
+    global at all. The pool waits for that install before construction
+    returns, so the transient value is only visible to threads that start
+    while the pool itself is being built.
+    """
+
+    if target is None or int(target) <= 0:
+        return
+    target = int(target)
+
+    with _INTRAOP_SCOPE_LOCK:
+        ambient = torch.get_num_threads()
+        if ambient == target:
+            return
+        try:
+            # ``num_threads`` is part of dynamo's GLOBAL_STATE guard, so a
+            # trace in another thread may restore the value it captured
+            # when the trace started (#5390). Hold the writer for the
+            # transient write so no in-flight trace straddles it.
+            with torch_utils.model_global_state_write_guard():
+                torch.set_num_threads(target)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warn.once(
+                "Could not set intra-op threads to %s for this pool worker (%s); "
+                "the worker keeps the inherited pool.",
+                target,
+                exc,
+            )
+            return
+        restorer = threading.Thread(
+            target=_restore_global_intraop_threads,
+            args=(ambient,),
+            name="threadx-intraop-restore",
+            daemon=True,
+        )
+        restorer.start()
+        restorer.join()
+
+
 class _DeviceWorker:
     """
     Single worker thread bound to one device.
@@ -434,12 +834,17 @@ class _DeviceWorker:
         cpu_core: Optional[int] = None,
         warmup_plan: Optional[Tuple[_WorkerWarmupState, ...]] = None,
         intraop_threads: Optional[int] = None,
+        on_task_cancelled: Optional[Callable[[str], None]] = None,
         *,
         key_override: Optional[str] = None,
     ):
         self.device = device
         self.rwlock = rwlock
         self._on_task_finished = on_task_finished
+        # A task cancelled while it sat in the queue never runs, so it releases
+        # its in-flight slot without advancing the completion counters. The
+        # fallback keeps direct constructions (tests, older callers) working.
+        self._on_task_cancelled = on_task_cancelled or on_task_finished
         self._on_worker_exit = on_worker_exit
         self._pending_warmups = warmup_plan or ()
         # Torch/OpenMP intra-op budget for work executed on this thread.
@@ -462,6 +867,10 @@ class _DeviceWorker:
         self._inference_mode = inference_mode
         self._target_cpu_core = cpu_core
         self._affinity_applied = False
+        # Set once the intra-op budget is installed and the process-global
+        # value is ambient again, so the pool can avoid handing back control
+        # (or running tasks) during that transient window (#4796).
+        self._intraop_ready = threading.Event()
         self._thread = threading.Thread(target=self._run, name=self.name, daemon=True)
         self._thread.start()
         if DEBUG_ON: log.debug(f"Spawned worker '{self.name}' for {self.key}")
@@ -469,6 +878,12 @@ class _DeviceWorker:
     def submit(self, fn: Callable[..., Any], /, *args, **kwargs) -> Future:
         """
         Enqueue a callable and return a Future that resolves with its result/exception.
+
+        The future follows the `concurrent.futures` state contract: it stays
+        PENDING until this worker starts the task, so `cancel()` succeeds only
+        while the task is still queued, and the worker then skips it. Once the
+        task is running, `cancel()` returns False and the future is resolved
+        with the task's result or exception.
         """
         fut = Future()
         self._q.put((True, fn, args, kwargs, fut))
@@ -490,38 +905,6 @@ class _DeviceWorker:
         """
         if DEBUG_ON: log.debug(f"{self.name}: joining thread")
         self._thread.join()
-
-    def _apply_intraop_threads(self) -> None:
-        """Give this worker thread its own Torch intra-op pool size.
-
-        libgomp creates one OpenMP team per pthread that enters a parallel
-        region, sized from that thread's intra-op count. Without a per-worker
-        value every pool worker duplicates the spawning thread's full team:
-        the default pool on a 320-CPU host held 2622 OS threads (issue #4356).
-
-        ``torch.set_num_threads`` is thread-local for the intra-op pool, so the
-        caller's pool is unchanged (see ``pytorch_gil_0_compat.md``). This runs
-        before the worker's first Torch call, including its warmup, because the
-        team is materialized on that first parallel region.
-        """
-
-        target = self._intraop_threads
-        if target is None or target <= 0:
-            return
-        try:
-            if torch.get_num_threads() == int(target):
-                return
-            torch.set_num_threads(int(target))
-        except Exception as exc:  # pragma: no cover - defensive
-            log.warn.once(
-                "Could not set intra-op threads to %s for %s (%s); the worker keeps the inherited pool.",
-                target,
-                self.name,
-                exc,
-            )
-            return
-        if DEBUG_ON:
-            log.debug(f"{self.name}: intra-op threads set to {target}")
 
     def _apply_cpu_affinity(self) -> None:
         if self._affinity_applied or self._target_cpu_core is None:
@@ -580,8 +963,15 @@ class _DeviceWorker:
         Workers default to inference mode for throughput but individual tasks
         may override via `inference_mode`.
         """
-        self._apply_cpu_affinity()
-        self._apply_intraop_threads()
+        # Install the worker's intra-op budget once, before this thread's first
+        # ATen call, so tasks run with it while the process-global value stays
+        # ambient for every other thread (#4796). The event is set even when
+        # startup fails so the pool does not block on a dead worker.
+        try:
+            self._apply_cpu_affinity()
+            install_worker_intraop_threads(self._intraop_threads)
+        finally:
+            self._intraop_ready.set()
         # Exit on the sentinel, not on `_stop`. `stop()` enqueues its sentinel
         # after every task the pool already accepted, so reaching the sentinel
         # means the queue is drained and every accepted future is resolved.
@@ -593,6 +983,25 @@ class _DeviceWorker:
                 if not is_task:
                     if DEBUG_ON: log.debug(f"{self.name}: sentinel received; queue drained, exiting")
                     break
+                # Move PENDING -> RUNNING before doing any work. A future the
+                # caller cancelled while it sat in this queue must not run:
+                # executing it burns a device slot and leaves the side effects
+                # of work the caller already abandoned. The transition also
+                # makes `cancel()` return False for the rest of the task, so a
+                # caller that tries to cancel mid-run cannot cause the result
+                # or the exception below to be dropped.
+                try:
+                    started = fut.set_running_or_notify_cancel()
+                except BaseException as exc:  # pragma: no cover - future state bug
+                    if DEBUG_ON: log.debug(f"{self.name}: future transition failed: {exc!r}")
+                    started = False
+                if not started:
+                    # The task never ran, so release its in-flight slot without
+                    # counting a completion; queue order for the tasks around
+                    # it is preserved because this item is consumed in place.
+                    self._on_task_cancelled(self.key)
+                    if DEBUG_ON: log.debug(f"{self.name}: task cancelled before start; skipped")
+                    continue
                 if DEBUG_ON: log.debug(f"{self.name}: task begin; qsize={self._q.qsize()}")
 
                 try:
@@ -605,8 +1014,7 @@ class _DeviceWorker:
                     # shared warmup state caches the error, so later tasks on
                     # this worker fail with the same exception.
                     self._on_task_finished(self.key)
-                    if not fut.cancelled():
-                        fut.set_exception(exc)
+                    fut.set_exception(exc)
                     if DEBUG_ON: log.debug(f"{self.name}: warmup exception: {exc!r}")
                     continue
 
@@ -616,7 +1024,7 @@ class _DeviceWorker:
                 )
                 use_inference = self._inference_mode if override_inference is None else bool(override_inference)
 
-                # Tasks take a **read** lock so janitor's write lock can't interleave
+                # Tasks take a **read** lock so janitor's write lock can't interleave.
                 with ctx(self.rwlock.reader(), _device_ctx(self.device)):
                     inference_ctx = torch.inference_mode() if use_inference else contextlib.nullcontext()
                     with inference_ctx:
@@ -626,14 +1034,12 @@ class _DeviceWorker:
                 # Counters must be updated before resolving futures to prevent
                 # tests reading stats mid-transition and seeing stale totals.
                 self._on_task_finished(self.key)
-                if not fut.cancelled():
-                    fut.set_result(result)
+                fut.set_result(result)
                 if DEBUG_ON: log.debug(f"{self.name}: task done")
             except BaseException as exc:
                 # Even on exception we must decrement inflight and update totals.
                 self._on_task_finished(self.key)
-                if not fut.cancelled():
-                    fut.set_exception(exc)
+                fut.set_exception(exc)
                 if DEBUG_ON: log.debug(f"{self.name}: task exception: {exc!r}")
             finally:
                 self._q.task_done()
@@ -661,17 +1067,25 @@ class _SyncWorker:
         on_task_finished: Callable[[str], None],
         on_worker_exit: Callable[[str, "_SyncWorker"], None],
         inference_mode: bool = False,
+        on_task_cancelled: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.key = key
         self.device = device
         self.rwlock = rwlock
         self._on_task_finished = on_task_finished
+        self._on_task_cancelled = on_task_cancelled or on_task_finished
         self._on_worker_exit = on_worker_exit
         self._inference_mode = inference_mode
         self.name = f"DPWorker-{key}#sync"
 
     def submit(self, fn: Callable[..., Any], /, *args, cuda_event=None, **kwargs) -> Future:
         fut = Future()
+        # Same future-state contract as `_DeviceWorker`: a cancelled future is
+        # skipped, and a task that starts is resolved even if the caller tries
+        # to cancel it concurrently.
+        if not fut.set_running_or_notify_cancel():
+            self._on_task_cancelled(self.key)
+            return fut
         try:
             event = cuda_event
             override_inference = _pop_public_kwarg(
@@ -686,12 +1100,10 @@ class _SyncWorker:
                         event.synchronize()
                     result = fn(*args, **kwargs)
             self._on_task_finished(self.key)
-            if not fut.cancelled():
-                fut.set_result(result)
+            fut.set_result(result)
         except BaseException as exc:
             self._on_task_finished(self.key)
-            if not fut.cancelled():
-                fut.set_exception(exc)
+            fut.set_exception(exc)
         return fut
 
     def stop(self) -> None:
@@ -801,6 +1213,13 @@ class DeviceThreadPool:
             if include_cpu:
                 discovered.append(torch.device("cpu"))
             devices = discovered
+
+        # ``devices`` is declared as an ``Iterable`` and is traversed several
+        # times below (affinity planning, the default intra-op budget, worker
+        # registration). A one-shot iterator such as a generator would be
+        # exhausted by the first pass and the pool would register no workers,
+        # so materialize it once up front (#4476).
+        devices = tuple(devices)
 
         # Locks and device registry (keyed by "type[:index]" strings like 'cuda:0').
         self._locks: Dict[str, _RWLock] = {}
@@ -1043,6 +1462,26 @@ class DeviceThreadPool:
 
         self._family_keys = fam_map
 
+    def set_warmup_devices(self, warmup_devices: Optional[Iterable[DeviceLike]]) -> None:
+        """Replace the eager-warmup allow-list of a retained pool.
+
+        Worker threads and their installed kernel policy survive a load, but the
+        allow-list is consumed only by the one-shot warmup submitted at
+        construction. A retained pool must apply this load's filtered pool for
+        the echoed no-op warmups; devices outside it stay unactivated.
+        """
+
+        if warmup_devices is None:
+            keys = None
+        else:
+            keys = {self._key(_coerce_device(device)) for device in warmup_devices}
+        # A freshly built pool already submitted these warmups in __init__;
+        # resubmitting them would only enqueue duplicate no-ops.
+        if keys == self._warmup_device_keys:
+            return
+        self._warmup_device_keys = keys
+        self._kick_worker_warmups()
+
     def _kick_worker_warmups(self) -> None:
         """
         Start accelerator warmups during pool construction instead of blocking
@@ -1235,6 +1674,7 @@ class DeviceThreadPool:
             device=dev,
             rwlock=self._locks[key],
             on_task_finished=self._on_task_finished,
+            on_task_cancelled=self._on_task_cancelled,
             on_worker_exit=self._on_worker_exit,
             name=name,
             inference_mode=self._inference_mode,
@@ -1243,6 +1683,16 @@ class DeviceThreadPool:
             intraop_threads=self._intraop_threads_per_worker,
             key_override=key,
         )
+        # A worker publishes its budget to the process-global intra-op value
+        # for a moment while installing it. Do not return from construction
+        # (or start running tasks) until it has restored the ambient value, so
+        # threads started after the pool exists cannot latch the worker budget.
+        if not w._intraop_ready.wait(timeout=60):
+            log.warn.once(
+                "Pool worker %s did not install its intra-op budget within 60s; "
+                "threads started now may inherit it.",
+                name or key,
+            )
         return w
 
     def _on_worker_exit(self, key: str, worker: _DeviceWorker) -> None:
@@ -1275,6 +1725,13 @@ class DeviceThreadPool:
         """
         Asynchronously schedule work on the given device; returns a Future.
         Optional (CUDA): pass `cuda_event=` to ensure work waits for the recorded event.
+
+        The returned future can be cancelled with `future.cancel()` until a
+        worker starts the task. A task cancelled while still queued is skipped
+        without calling `fn`; it keeps its position in the queue, so the tasks
+        submitted before and after it are neither reordered nor dropped. Once
+        the task is running, `cancel()` returns False and the future resolves
+        with the task's result or exception.
         """
         key = self._resolve_device_key(device)
         dev = self._devices_by_key[key]
@@ -1590,6 +2047,13 @@ class DeviceThreadPool:
     # --------------- Internals ---------------
 
     def _key(self, dev: torch.device) -> str:
+        # CPU and MPS are single-device families: torch reports an MPS tensor as
+        # ``mps:0`` while a config or the pool's discovery says plain ``mps``.
+        # Both name the same device, so collapse the ordinal here; keeping them
+        # distinct made a pool built from ``mps`` reject every ``mps:0`` submit
+        # ("Device not in pool") and broke MPS quantization entirely.
+        if dev.type in ("cpu", "mps"):
+            return dev.type
         idx = "" if dev.index is None else f":{dev.index}"
         return f"{dev.type}{idx}"
 
@@ -1854,6 +2318,18 @@ class DeviceThreadPool:
             if DEBUG_ON: log.debug(f"inflight[{key}] -- -> {self._inflight[key]}")
             if self._inflight[key] == 0:
                 cv.notify_all()
+
+    def _on_task_cancelled(self, key: str) -> None:
+        """
+        Release the slot of a task that was cancelled before its worker started.
+
+        The task never ran, so it must not advance the completion counters that
+        drive the janitor's GC thresholds or ``stats()``. In-flight still has to
+        drop: ``wait()`` and the shutdown drain track accepted work, and a
+        cancelled task is resolved -- as cancelled -- without producing a
+        result, so leaving its slot marked would hang both waiters.
+        """
+        self._mark_finished(key)
 
     def _on_task_finished(self, key: str) -> None:
         """
@@ -2266,8 +2742,10 @@ class DeviceThreadPool:
                     self._last_consumed_gc_generation = max(self._last_consumed_gc_generation, current_generation)
                 continue
 
-            # A single trigger runs a full accelerator sweep so memory pressure is
-            # normalized across all active devices under the janitor's exclusive pass.
+            # A trigger runs a full sweep over the devices that actually hold a
+            # context so memory pressure is normalized across the active pool.
+            # `empty_cache` creates the primary context of an untouched device,
+            # which claimed an excluded GPU the run never used (issue #4653).
             sweep_targets: List[str] = []
             seen_targets: Set[str] = set()
             for candidate in self._ordered_keys:
@@ -2278,6 +2756,8 @@ class DeviceThreadPool:
                 if dev is None or dev.type not in ("cuda", "xpu", "npu", "mps"):
                     continue
                 if physical not in self._locks:
+                    continue
+                if not accelerator_context_claimed(dev.type, dev.index):
                     continue
                 seen_targets.add(physical)
                 sweep_targets.append(physical)

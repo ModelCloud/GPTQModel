@@ -43,13 +43,13 @@ per-branch calibration added for
 ## Discovery flow
 
 `GPTQModel.load(..., module_tree="auto")` reaches
-`ModelLoader.from_pretrained`, which calls `_apply_requested_module_tree`
+`ModelLoader._load_source`, which calls `_apply_requested_module_tree`
 after the dense model is loaded and before `BaseQModel.__init__` resolves the
 tree.
 
 ```mermaid
 flowchart TD
-    L["GPTQModel.load(..., module_tree='auto')"] --> FP["ModelLoader.from_pretrained()"]
+    L["GPTQModel.load(..., module_tree='auto')"] --> FP["ModelLoader._load_source()"]
     FP --> ML["HF model loaded on CPU"]
     ML --> A["_apply_requested_module_tree()"]
     A --> D["BaseQModel._auto_detect_module_tree()"]
@@ -236,8 +236,8 @@ decoder's `attention_mask` instead of its own `cu_seqlens`.
 flowchart TD
     A["module_tree='auto'"] --> B{"quantize_config present?"}
     B -->|no| E1["ValueError:<br/>method unknown"]
-    B -->|yes| C{"unquantized from_pretrained path?"}
-    C -->|no| E2["ValueError:<br/>explicit tree required for from_quantized"]
+    B -->|yes| C{"unquantized load path?"}
+    C -->|no| E2["ValueError:<br/>explicit tree required for _load_quantized"]
     C -->|yes| D["_auto_detect_module_tree()"]
     D --> F{"any branch resolved?"}
     F -->|no| E3["ValueError:<br/>no quantizable decoder branch"]
@@ -262,7 +262,7 @@ flowchart TD
 | `module_tree="auto"`, one stack | Returns the historical flat tree; early-stop capture unchanged. |
 | `module_tree="auto"`, N stacks | Returns N complete variants with full prefixes. |
 | `module_tree="auto"`, no stack | `ValueError` naming the model type and the two remedies. |
-| `module_tree="auto"` on `from_quantized` | `ValueError`; quantized weights no longer expose dense `Linear` leaves. |
+| `module_tree="auto"` on `_load_quantized` | `ValueError`; quantized weights no longer expose dense `Linear` leaves. |
 | Several variants share one decoder prefix | Falls back to the historical merged declaration instead of picking one alternative. |
 | Explicit list/tuple `module_tree` | Attached to the loaded model before tree resolution. |
 | Calibration forward never reaches a branch first layer | `ValueError` naming the branch and batch; no branch is calibrated on another branch's activations. |
@@ -272,11 +272,11 @@ flowchart TD
 Unregistered model with concurrent text and vision stacks:
 
 ```python
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, GPTQConfig
 
 model = GPTQModel.load(
-    "path-or-repo",
-    quantize_config=QuantizeConfig(bits=4, group_size=128, device="cuda:0"),
+    src="path-or-repo",
+    quantize_config=GPTQConfig(bits=4, group_size=128, device="cuda:0"),
     backend=BACKEND.AUTO,
     module_tree="auto",
 )
@@ -297,7 +297,7 @@ module_tree = [
                                      "mlp": ("fc1:0", "fc2:1")}],
 ]
 
-model = GPTQModel.load("path-or-repo", quantize_config=..., module_tree=module_tree)
+model = GPTQModel.load(src="path-or-repo", quantize_config=..., module_tree=module_tree)
 ```
 
 The same tree can be attached directly to a loaded model before the wrapper is
@@ -310,7 +310,7 @@ model.gptqmodel_effective_module_tree = module_tree
 ## Not supported
 
 - **Quantized checkpoints.** `module_tree="auto"` requires the dense source
-  model; pass an explicit tree to `from_quantized`.
+  model; pass an explicit tree to `_load_quantized`.
 - **Unreachable branches.** A branch whose first layer is never executed by the
   calibration forward is rejected. Provide calibration data that exercises it,
   or remove the branch from the tree.

@@ -8,6 +8,7 @@ import argparse
 import json
 from collections import defaultdict
 from contextlib import ExitStack, nullcontext
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 
 import torch
@@ -42,15 +43,13 @@ def trace_heldout(checkpoint: Path, variant: str, calibration: Path, output: Pat
     if output.exists():
         raise FileExistsError(output)
     partitions, data = load_calibration_artifact(calibration)
-    import transformers
-    from transformers import AutoTokenizer
-
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
+    from gptqmodel.utils.hf import load_hf_tokenizer
 
     from .w4a_nvfp4_norm_qat import _calibration_ids
 
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids(tokenizer, calibration, rows, sequence_length, partition="selection")
     positions = [probe_positions(len(ids), probes) for ids in samples]
     backend = BACKEND.GPTQ_TRITON if variant == "w4a16" else BACKEND.GPTQ_W4A_NVFP4
@@ -121,7 +120,8 @@ def trace_heldout(checkpoint: Path, variant: str, calibration: Path, output: Pat
     report = {"version": 1, "variant": variant, "checkpoint": str(checkpoint.resolve()),
               "weight_file_sha256": file_digest(checkpoint / "model.safetensors"),
               "quantize_config_sha256": file_digest(checkpoint / "quantize_config.json"),
-              "runtime_versions": {"torch": str(torch.__version__), "transformers": transformers.__version__},
+              "runtime_versions": {"torch": str(torch.__version__),
+                                   "transformers": distribution_version("transformers")},
               "data_manifest_sha256": data["manifest_sha256"], "partition": "selection",
               "sequence_length": sequence_length, "probe_limit": probes,
               "probe_policy": "uniform_including_first_excluding_last_v1",

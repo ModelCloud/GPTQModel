@@ -1,0 +1,6 @@
+ModelCloud independently implemented this port from Amazon's Ergo model card,
+configuration and tensor metadata at revision 746d7568105afa62f08e88f7632cef007897e1be
+of https://huggingface.co/Amazon-FMR/Ergo and the published architecture
+description at https://huggingface.co/docs/transformers/v5.25.1/model_doc/ergo.
+The Transformers v5.25.1 Ergo model served as a black-box numerical oracle.
+The Amazon Ergo Open Weight License applies to the publisher's weights.

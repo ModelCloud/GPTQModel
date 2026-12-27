@@ -225,7 +225,7 @@ void fast_hadamard_transform_kernel(HadamardParamsBase params) {
         }
     }
 
-    store_output<kNChunks, kNElts, input_t>(out, x_vals, params.dim, params.scale);
+    store_output<kNChunks, kNElts, Ktraits::N, input_t>(out, x, x_vals, params.dim, params.scale);
 }
 
 template<int kNThreads, int kLogN, typename input_t>

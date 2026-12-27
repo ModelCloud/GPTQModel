@@ -1,0 +1,55 @@
+--- a/granitemoe_swa/configuration_granitemoe_swa.py
++++ b/granitemoe_swa/configuration_granitemoe_swa.py
+@@ -14,15 +14,16 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
++from ...runtime import auto_docstring
+ 
+-from ...runtime import ConfigBase
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring
++from ..decoder_geometry import InferredHeadDim
+ 
+ 
+ @auto_docstring(checkpoint="ibm-granite/granite-swash-3b-a600m")
+ @strict
+-class GraniteMoeSWAConfig(ConfigBase):
++class GraniteMoeSWAConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     shared_intermediate_size (`int`, *optional*, defaults to 0):
+         intermediate size for shared experts. Defaults to `0`, which disables the shared experts.
+@@ -53,17 +54,17 @@
+ 
+     model_type = "granitemoe_swa"
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
+         "layers.*.self_attn.sinks": "colwise",
+         "layers.*.self_attn": "local_params",
+     }
+     base_model_ep_plan = {
+-        "layers.*.block_sparse_moe.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.block_sparse_moe.experts.down_proj": "grouped_gemm",
+-        "layers.*.block_sparse_moe.experts": "ep_dispatch_experts",
++        "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
++        "layers.*.mlp.experts": "ep_dispatch_experts",
+     }
+ 
+     vocab_size: int = 32000
+@@ -71,6 +72,7 @@
+     intermediate_size: int = 11008
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
++    head_dim: int | None = None
+     num_key_value_heads: int | None = None
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 2048

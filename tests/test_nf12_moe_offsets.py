@@ -12,7 +12,7 @@ import torch
 
 
 def _moe_weight(offsets):
-    from gptqmodel_nf12.moe import NF12MoEWeight
+    from gptqmodel_nfx.nf12.moe import NF12MoEWeight
 
     return NF12MoEWeight(
         packed=torch.zeros((1, 16, 96), dtype=torch.uint8),

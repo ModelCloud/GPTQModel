@@ -15,28 +15,78 @@ from gptqmodel.quantization.activation_calibration import (
     measure_nvfp4_producers,
 )
 from gptqmodel.quantization.config import QuantizeConfig
+from tests.accelerator_gates import requires_nvidia_cuda
 from tests.kernels.test_w4a_stream import _independent_nvfp4_qdq
 from tests.w4a_hardware_marks import GLUON_FP8, NVFP4_HARDWARE
 
 
 # Cases that build W4ANVFP4Linear are gated to GB10 / SM 12.1 by the module's
-# own constructor. The packer-only cases stay on any CUDA device: E4M3 block
-# scale rounding is architecture independent, and the oracle tests here are
-# what keep it that way. The FP8 lane lives in the Ada+ test files.
+# own constructor. The packer-only cases stay on any NVIDIA CUDA device: E4M3
+# block scale rounding is architecture independent, and the oracle tests here
+# are what keep it that way. The FP8 lane lives in the Ada+ test files.
 
 
 def test_maximum_scale_fp32_and_zero():
     maximum = BoundaryMaximum()
     with pytest.raises(ValueError, match="unobserved"):
         maximum.scale("nvidia")
+    with pytest.raises(ValueError, match="nonempty"):
+        maximum.observe(torch.zeros(128))
+    with pytest.raises(ValueError, match="nonempty"):
+        maximum.observe(torch.zeros(0, 128))
     maximum.observe(torch.zeros(2, 128))
     assert maximum.scale("nvidia") == 1
     maximum.observe(torch.full((3, 128), 6 * 448, dtype=torch.float32))
     assert maximum.scale("nvidia") == 1
     assert maximum.scale("least_squares") == 1.5
     assert maximum.tokens == 5
+    assert maximum.calls == 2
+    maximum.observe(torch.full((1, 128), float("nan")))
     with pytest.raises(ValueError, match="finite"):
-        maximum.observe(torch.full((1, 128), float("nan")))
+        maximum.scale("nvidia")
+    with pytest.raises(ValueError, match="finite"):
+        _ = maximum.amax
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_maximum_propagates_nonfinite_across_subsequent_finite_samples(bad_value):
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    maximum = BoundaryMaximum()
+    maximum.observe(torch.ones((2, 128), dtype=torch.bfloat16, device=device))
+    bad = torch.ones((2, 128), dtype=torch.bfloat16, device=device)
+    bad[1, 17] = bad_value
+    maximum.observe(bad)
+    maximum.observe(torch.full((2, 128), 10.0, dtype=torch.bfloat16, device=device))
+    assert maximum.tokens == 6
+    assert maximum.calls == 3
+    with pytest.raises(ValueError, match="finite"):
+        maximum.scale("nvidia")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_maximum_cuda_defers_host_scalar_sync_until_scale():
+    from gptqmodel.quantization.activation_floatx import nvfp4_global_scale
+
+    generator = torch.Generator(device="cuda").manual_seed(8232)
+    samples = [
+        torch.randn(512, 4096, generator=generator, dtype=torch.bfloat16, device="cuda")
+        for _ in range(32)
+    ]
+    maximum = BoundaryMaximum()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:
+        for value in samples:
+            maximum.observe(value)
+        scale = maximum.scale("nvidia")
+        observed_amax = maximum.amax
+    scalar_reads = sum(
+        event.count for event in prof.key_averages() if event.key == "aten::_local_scalar_dense"
+    )
+    assert scalar_reads <= 4
+    expected_amax = torch.stack([value.abs().amax() for value in samples]).amax().item()
+    assert observed_amax == expected_amax
+    assert scale == float(nvfp4_global_scale(expected_amax, recipe="nvidia"))
+    assert maximum.tokens == 32 * 512
+    assert maximum.calls == 32
 
 
 def test_move_moves_the_reference_with_the_carrier():
@@ -72,8 +122,8 @@ def test_fp32_global_scales_serialize_without_bf16_rounding(tmp_path):
     config = QuantizeConfig(bits=4, group_size=128, desc_act=False, sym=True, rotation="hadamard",
                             activation={"mode": "w4a_nvfp4",
                                         "global_scales": {"model.layers.0.input": value}})
-    config.save_pretrained(str(tmp_path))
-    restored = QuantizeConfig.from_pretrained(str(tmp_path))
+    config.save(str(tmp_path))
+    restored = QuantizeConfig.load(str(tmp_path))
     assert restored.activation_global_scales == {"model.layers.0.input": value}
     quantizer = NVFP4BoundaryQuantizer("model.layers.0.input", "cpu", value).bfloat16()
     assert quantizer.global_scale.item() == value
@@ -82,7 +132,7 @@ def test_fp32_global_scales_serialize_without_bf16_rounding(tmp_path):
 
 
 @GLUON_FP8
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 @pytest.mark.parametrize("rows,width", [(1, 128), (33, 256), (129, 128)])
 def test_fixed_producer_scale_matches_independent_oracle(rows, width):
     generator = torch.Generator(device="cuda").manual_seed(840 + rows)
@@ -95,7 +145,7 @@ def test_fixed_producer_scale_matches_independent_oracle(rows, width):
     torch.testing.assert_close(actual.decode(torch.float32), expected, rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 def test_fixed_producer_scale_preserves_exact_representable_codes():
     palette = torch.tensor([0., .5, 1., 1.5, 2., 3., 4., 6., -.5, -1., -1.5, -2., -3., -4., -6.],
                            device="cuda")
@@ -927,8 +977,8 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
         assert row["recipe"] == effective
     for name, value in core.state_dict().items():
         torch.testing.assert_close(value, weights[name], rtol=0, atol=0)
-    qcfg.save_pretrained(str(tmp_path))
-    restored_config = QuantizeConfig.from_pretrained(str(tmp_path))
+    qcfg.save(str(tmp_path))
+    restored_config = QuantizeConfig.load(str(tmp_path))
     restored = _tiny_packed_nvfp4(dtype=dtype)
     install_w4a_llama_stream(
         restored, restored_config.activation_mode, restored_config.activation_recipe,
@@ -943,7 +993,7 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
     torch.testing.assert_close(actual, expected_logits, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("rows,width", [(1, 128), (33, 2048), (3, 8192)])
 def test_experimental_token_energy_matches_independent_nvfp4_oracle(dtype, rows, width):

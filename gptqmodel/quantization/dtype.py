@@ -114,7 +114,15 @@ def decode_e8m0_scale(scale: torch.Tensor) -> torch.Tensor:
     else:
         raise TypeError(f"E8M0 scale must use uint8 or float8_e8m0fnu storage, got {scale.dtype}.")
     exponent = encoded.to(torch.int32) - 127
-    decoded = torch.ldexp(torch.ones_like(encoded, dtype=torch.float32), exponent)
+    # ``pow(2, exponent)`` rather than ``ldexp``: ``torch.ldexp`` launches on
+    # the *current* device and faults with an illegal memory access when its
+    # inputs live on another GPU (#5263). ``2**exponent`` is bit-exact for the
+    # whole E8M0 range, including the denormal 2**-127 that ``exp2`` rounds one
+    # ulp low on CUDA.
+    # The exponent is widened to float32 first: a Python float base with an
+    # *integer* tensor follows the process default dtype, so a concurrent fp16
+    # ``from_pretrained`` would decode most scales to 0/inf (#5297).
+    decoded = torch.pow(2.0, exponent.to(torch.float32))
     return torch.where(encoded == 255, torch.full_like(decoded, float("nan")), decoded)
 
 
@@ -163,11 +171,29 @@ def is_fp4_packed_dtype(dtype: torch.dtype) -> bool:
     return dtype in _FLOAT4_PACKED_DTYPES
 
 
+@lru_cache(maxsize=1)
+def _detect_cpu_count() -> Optional[int]:
+    count = os.cpu_count()
+    if count is None or count <= 0:
+        return None
+    return count
+
+
+def _cpu_floatx_host_limit() -> int:
+    """Resolve the host CPU limit once without caching a failed probe."""
+
+    count = _detect_cpu_count()
+    if count is None:
+        _detect_cpu_count.cache_clear()
+        return 1
+    return count
+
+
 def _cpu_floatx_threads(numel: Optional[int] = None, *, enable_large_threads: bool = False) -> int:
     default_value = 32 if enable_large_threads and numel is not None and numel >= 64 * 1024 * 1024 else 8
     configured = get_kernel_config().floatx_cpu_threads
     value = configured if configured is not None else default_value
-    return max(1, min(value, 32, os.cpu_count() or 1))
+    return max(1, min(value, 32, _cpu_floatx_host_limit()))
 
 
 def _can_use_fast_path(
@@ -287,6 +313,21 @@ def _fast_scale_arg(
         else 0.0
     )
     return scale_tensor, 1 if max_abs <= 1.0 else 2
+
+
+def _native_axis_arg(axis: Optional[int], ndim: int) -> tuple[int, bool]:
+    """Normalize a negative axis for native CPU dequantization.
+
+    Out-of-range values are left unchanged so the native validator rejects
+    them for the scale layouts that consume the axis.
+    """
+
+    if axis is None:
+        return 0, True
+    resolved = int(axis)
+    if resolved < 0:
+        resolved += ndim
+    return resolved, False
 
 
 def _expand_scale(
@@ -425,6 +466,8 @@ def _dequantize_f4_reference(
         result[..., 0::2] = lookup[(packed & 0x0F).to(torch.long)]
         result[..., 1::2] = lookup[(packed >> 4).to(torch.long)]
 
+    if target_dtype == torch.float64:
+        result = result.double()
     if scale is not None:
         scale_tensor = _expand_scale(scale.to(result.dtype), result, axis_hint=axis)
         result = result * scale_tensor
@@ -465,7 +508,13 @@ class DeviceDTypeSupport:
 
 
 def _normalize_device(device: Optional[torch.device]) -> torch.device:
-    """Resolve ``device`` into a concrete torch device."""
+    """Resolve ``device`` into a concrete torch device.
+
+    An indexless accelerator device means "the calling thread's current
+    device". Resolve it to that ordinal before the result becomes a cache key:
+    the current device is thread-local, so two threads on different GPUs must
+    not share one ``DeviceDTypeSupport`` entry (#9608).
+    """
 
     if device is None:
         if torch.cuda.is_available():
@@ -475,7 +524,20 @@ def _normalize_device(device: Optional[torch.device]) -> torch.device:
         if HAS_NPU:
             return torch.device("npu", torch.npu.current_device())
         return torch.device("cpu")
-    return torch.device(device)
+    resolved = torch.device(device)
+    if resolved.index is not None:
+        return resolved
+    if resolved.type == "cuda" and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    if (
+        resolved.type == "xpu"
+        and hasattr(torch, "xpu")
+        and torch.xpu.is_available()
+    ):
+        return torch.device("xpu", torch.xpu.current_device())
+    if resolved.type == "npu" and HAS_NPU:
+        return torch.device("npu", torch.npu.current_device())
+    return resolved
 
 
 def _cuda_capability(device: torch.device) -> Optional[tuple[int, int]]:
@@ -784,13 +846,14 @@ def dequantize_f8_e4m3(
                     hasattr(torch, "float8_e4m3fn") and
                     tensor.dtype is torch.float8_e4m3fn
                 )
+                axis_arg, axis_is_none = _native_axis_arg(axis, tensor.ndim)
                 source = tensor.contiguous().view(torch.uint8)
                 return ops.dequantize_fp8_cpu(
                     source,
                     fast_scale,
                     scale_mode,
-                    0 if axis is None else int(axis),
-                    axis is None,
+                    axis_arg,
+                    axis_is_none,
                     _TARGET_DTYPE_CODES[target_dtype],
                     int(format_code),
                     _cpu_floatx_threads(tensor.numel(), enable_large_threads=enable_large_threads),
@@ -854,6 +917,7 @@ def dequantize_f4_e2m1(
         ops = _load_floatx_cpu_ops()
         if ops is not None:
             fast_scale, scale_mode = _fast_scale_arg(scale=scale, scale_inv=scale_inv)
+            axis_arg, axis_is_none = _native_axis_arg(axis, tensor.ndim)
             source = tensor.contiguous()
             if source.dtype is not torch.uint8:
                 source = source.view(torch.uint8)
@@ -861,8 +925,8 @@ def dequantize_f4_e2m1(
                 source,
                 fast_scale,
                 scale_mode,
-                0 if axis is None else int(axis),
-                axis is None,
+                axis_arg,
+                axis_is_none,
                 _TARGET_DTYPE_CODES[target_dtype],
                 _cpu_floatx_threads(source.numel() * 2),
                 get_kernel_config().floatx_cpu_simd_level,

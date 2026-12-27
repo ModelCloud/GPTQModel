@@ -5,20 +5,22 @@
 
 import copy
 import random
+from collections.abc import Mapping, Sized
 from functools import partial
 from typing import Callable, Dict, List, Optional
 
 import torch
 from torch import LongTensor, Tensor
 from torch.utils.data import DataLoader
-from transformers import PreTrainedTokenizer
+
+from ..models.ports.runtime import TokenizerBase
 
 
 def make_data_block(
     samples: Dict[str, List[str]],
     prompt_col_name: str,
     label_col_name: str,
-    tokenizer: PreTrainedTokenizer,
+    tokenizer: TokenizerBase,
     preprocess_fn: Optional[Callable] = None,
     sample_max_len: int = 1024,
     block_max_len: int = 2048,
@@ -61,7 +63,6 @@ def make_data_block(
     tokenized_labels = tokenizer(labels, truncation=False)["input_ids"]
 
     # filter tokenized samples by length
-    dropped_indices = []
     for idx, (tokenized_prompt, tokenized_label) in enumerate(zip(tokenized_prompts, tokenized_labels)):
         if add_eos_token:
             tokenized_label += [tokenizer.eos_token_id]
@@ -84,12 +85,12 @@ def make_data_block(
                 tokenized_label = tokenized_label[:keep_label]
         tokenized_prompts[idx] = tokenized_prompt
         tokenized_labels[idx] = tokenized_label
-        if not tokenized_label:
-            dropped_indices.append(idx)
 
     # make data blocks of samples
+    # A rejected sample has an empty label after truncation; filtering on that
+    # directly keeps the pass linear (#7809).
     tokenized_samples = sorted(
-        [(p, l) for idx, (p, l) in enumerate(zip(tokenized_prompts, tokenized_labels)) if idx not in dropped_indices],
+        [(p, l) for p, l in zip(tokenized_prompts, tokenized_labels) if l],
         key=lambda x: (len(x[0]) + len(x[1])) if merge_prompt_label else len(x[0]),
     )
     sample_blocks = []
@@ -180,13 +181,20 @@ def collate_data(
     # Flatten rows across all items in the outer batch
     rows_ids = []
     rows_mask = []
+    rows_labels = []
+    has_labels = any("labels" in item for item in batch)
 
     for item in batch:
         ids_list = item["input_ids"]
         msk_list = item["attention_mask"]
+        lbl_list = item.get("labels") if has_labels else None
 
         # sanity check shapes per row
         assert len(ids_list) == len(msk_list), "input_ids and attention_mask row counts must match"
+        # A tensor-backed label column has no usable truth value, so test for
+        # absence explicitly (#7888).
+        if has_labels and (lbl_list is None or len(lbl_list) != len(ids_list)):
+            raise ValueError("input_ids and labels row counts must match")
 
         for r in range(len(ids_list)):
             ids = torch.as_tensor(ids_list[r], dtype=torch.long)
@@ -198,6 +206,8 @@ def collate_data(
 
             rows_ids.append(ids)
             rows_mask.append(msk)
+            if has_labels:
+                rows_labels.append(torch.as_tensor(lbl_list[r], dtype=torch.long))
 
     # Compute global max length
     max_len = max(t.numel() for t in rows_ids) if rows_ids else 0
@@ -242,17 +252,37 @@ def collate_data(
     input_ids = torch.stack(padded_ids, dim=0) if padded_ids else torch.empty((0, 0), dtype=torch.long)
     attention_mask = torch.stack(padded_msk, dim=0) if padded_msk else torch.empty((0, 0), dtype=torch.bool)
 
-    return {
+    result = {
         "input_ids": input_ids,
         "attention_mask": attention_mask,
     }
+    if has_labels:
+        # Labels carry their own length: an unmerged prompt's label is shorter
+        # than the row, so pad to the label maximum, not the row maximum (#7808).
+        # Pad on the same side as the inputs so a causal target stays aligned
+        # with its prediction position (#7887), on the label's own device so an
+        # accelerator batch does not round-trip through the host (#7889).
+        max_label_len = max(t.numel() for t in rows_labels) if rows_labels else 0
+
+        def pad_label(label: torch.Tensor) -> torch.Tensor:
+            pad_len = max_label_len - label.numel()
+            if pad_len <= 0:
+                return label
+            fill = torch.full((pad_len,), -100, dtype=label.dtype, device=label.device)
+            return torch.cat((fill, label) if padding_side == "left" else (label, fill), dim=0)
+
+        padded_labels = [pad_label(t) for t in rows_labels]
+        result["labels"] = (
+            torch.stack(padded_labels, dim=0) if padded_labels else torch.empty((0, 0), dtype=torch.long)
+        )
+    return result
 
 
 def get_dataloader(
     data_path_or_name: str,
     prompt_col_name: str,
     label_col_name: str,
-    tokenizer: PreTrainedTokenizer,
+    tokenizer: TokenizerBase,
     load_fn: Optional[Callable] = None,
     preprocess_fn: Optional[Callable] = None,
     num_samples: int = 128,
@@ -272,7 +302,7 @@ def get_dataloader(
     :param label_col_name: str, see `make_data_block`
     :param tokenizer: str, see `make_data_block`
     :param load_fn: Optional[Callable], defaults to None, function used to load dataset, if not specified,
-        use `datasets.load_dataset`
+        use `gptqmodel.utils.dataset_loader.load_dataset`
     :param preprocess_fn: Optional[Callable], see `make_data_block`
     :param num_samples: int, defaults to 128, total samples used to evaluation
     :param sample_max_len: int, see `make_data_block`
@@ -281,7 +311,7 @@ def get_dataloader(
     :param truncate_prompt: bool, see `make_data_block`
     :param merge_prompt_label: bool, see `make_data_block`
     :param load_fn_kwargs: Optional[dict], defaults to None, keyword arguments used
-        for `load_fn` or `datasets.load_dataset`
+        for `load_fn` or `gptqmodel.utils.dataset_loader.load_dataset`
     :param preprocess_fn_kwargs: Optional[dict], defaults to None, keyword arguments used
         for `preprocess_fn`
     :param kwargs: additional keyword arguments will be passed to torch's `DataLoader` initialization,
@@ -292,7 +322,8 @@ def get_dataloader(
     supported because the sampling and packing pipeline needs random access and
     a known length; materialize the split before calling this helper.
     """
-    from datasets import DatasetDict, IterableDataset, IterableDatasetDict, load_dataset
+
+    from gptqmodel.utils.dataset_loader import load_dataset
 
     if not load_fn_kwargs:
         load_fn_kwargs = {}
@@ -304,7 +335,7 @@ def get_dataloader(
     else:
         ds = load_dataset(data_path_or_name, **load_fn_kwargs)
 
-    if isinstance(ds, (DatasetDict, IterableDatasetDict)):
+    if isinstance(ds, Mapping):
         if "evaluation" in ds:
             ds = ds["evaluation"]
         elif "test" in ds:
@@ -312,7 +343,7 @@ def get_dataloader(
         else:
             ds = ds["train"]
 
-    if isinstance(ds, IterableDataset):
+    if not isinstance(ds, Sized):
         raise TypeError(
             "get_dataloader does not support streaming/IterableDataset inputs "
             f"(got {type(ds).__name__}); materialize the split first, for example "

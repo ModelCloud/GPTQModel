@@ -7,11 +7,12 @@ import torch
 
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.qlinear import BaseQuantLinear
-from ..nn_modules.qlinear.paroquant import ParoLinear
+from ..nn_modules.qlinear.paro import ParoLinear
 from ..quantization.config import resolve_quant_format, serialize_quant_bits
 from ..quantization.module_config import ModuleConstructorConfig, module_constructor_config
 from ..utils.importer import get_auto_backend_kernel_mapping
 from .checkpoint_store import CheckpointError
+from .checkpoint_tensor_schema import capture_tensor_schema, restore_tensor_schema
 
 
 def is_packed_module(module):
@@ -45,6 +46,19 @@ def _deserialize_pack_dtype(value, default):
     return dtype
 
 
+def _deserialize_float_dtype(value, *, kind):
+    if not isinstance(value, str):
+        raise CheckpointError(f"invalid packed {kind} dtype")
+    dtype = {
+        "torch.float16": torch.float16,
+        "torch.bfloat16": torch.bfloat16,
+        "torch.float32": torch.float32,
+    }.get(value)
+    if dtype is None:
+        raise CheckpointError(f"invalid packed {kind} dtype")
+    return dtype
+
+
 def _kernel_path(kernel):
     return f"{kernel.__module__}.{kernel.__qualname__}"
 
@@ -65,7 +79,7 @@ def _resolve_checkpoint_kernel(checkpoint_kernel, default_kernel, config, format
     )
 
 
-def packed_module_config(module, config, *, module_name=None):
+def packed_module_config(module, config, *, module_name=None, tensor_schema=None):
     dimensions = {
         "in_features": module.in_features,
         "out_features": module.out_features,
@@ -100,6 +114,13 @@ def packed_module_config(module, config, *, module_name=None):
     # rebuild matches the bundle instead of tripping the schema comparison.
     if isinstance(bias, torch.Tensor):
         module_config["bias_dtype"] = str(bias.dtype)
+    # AWQ keeps the source scale width (fp16/bf16) through ``pack()``, while
+    # the restore template allocates ``scales`` at fp16. Record any other width
+    # so the rebuild matches the bundle instead of tripping the schema
+    # comparison (#6153). FP16 needs no entry: it is the template default.
+    scales = getattr(module, "scales", None)
+    if isinstance(scales, torch.Tensor) and scales.dtype != torch.float16:
+        module_config["scales_dtype"] = str(scales.dtype)
     if constructor.kind is not None:
         module_config["kind"] = constructor.kind
     if constructor.options:
@@ -115,6 +136,25 @@ def packed_module_config(module, config, *, module_name=None):
         module_config["compute_dtype"] = str(module.quant_config.torch_dtype)
     if constructor.kind == "qqq":
         module_config["group_scales"] = "s_group" in module.state_dict()
+    escapes = getattr(module, "nf12_escapes", None)
+    if isinstance(escapes, torch.Tensor):
+        # NF12's escape table is data-dependent: the kernel allocates an empty
+        # `(0, 8)` table and `pack()` fills as many rows as the weights need,
+        # so the restore template cannot reproduce the shape from the config
+        # alone (#4792).
+        module_config["escape_rows"] = int(escapes.shape[0])
+    if constructor.kind == "macaq":
+        # `BH`/`pre_scale` are allocated at the run's compute dtype, which is
+        # not the source config's dtype; record it so the restore template
+        # matches the bundle instead of tripping the schema comparison (#4792).
+        module_config["compute_dtype"] = str(module.compute_dtype)
+    if tensor_schema is None:
+        tensor_schema = capture_tensor_schema(module)
+    if tensor_schema is not None:
+        # The descriptor is the complete persistent layout of the packed
+        # state. It is authoritative on restore; the per-field hints above
+        # remain for readers of previously committed generations.
+        module_config["tensor_schema"] = tensor_schema
     return module_config
 
 
@@ -140,14 +180,18 @@ def restore_packed_module(module_config, *, name, config, kernel, lm_head_name):
                 },
             )
         module_config = dict(module_config)
+        schema_config = dict(module_config)
         kind = module_config.pop("kind", None)
         group_scales = module_config.pop("group_scales", True)
         checkpoint_kernel = module_config.pop("kernel", None)
         checkpoint_pack_dtype = module_config.pop("pack_dtype", None)
         checkpoint_format = module_config.pop("format", None)
+        checkpoint_tensor_schema = module_config.pop("tensor_schema", None)
         has_compute_dtype = "compute_dtype" in module_config
         dtype_name = module_config.pop("compute_dtype", None)
+        escape_rows = module_config.pop("escape_rows", None)
         checkpoint_bias_dtype = module_config.pop("bias_dtype", None)
+        checkpoint_scales_dtype = module_config.pop("scales_dtype", None)
         quant_state_shape = module_config.pop("quant_state_shape", None)
         if kind == "paro":
             kernel = ParoLinear
@@ -185,30 +229,27 @@ def restore_packed_module(module_config, *, name, config, kernel, lm_head_name):
         if has_compute_dtype and dtype_name is None:
             kwargs["dtype"] = None
         elif dtype_name is not None:
-            dtype = {
-                "torch.float16": torch.float16,
-                "torch.bfloat16": torch.bfloat16,
-                "torch.float32": torch.float32,
-            }.get(dtype_name)
-            if dtype is None:
-                raise CheckpointError("invalid packed compute dtype")
-            kwargs["dtype"] = dtype
+            kwargs["dtype"] = _deserialize_float_dtype(dtype_name, kind="compute")
         module = kernel(**module_config, **kwargs)
         if checkpoint_bias_dtype is not None:
             # The kernel allocates its bias placeholder at its default width.
             # Restore the bundle's width so the tensor schema matches.
             bias = getattr(module, "bias", None)
             if isinstance(bias, torch.Tensor):
-                bias_dtype = {
-                    "torch.float16": torch.float16,
-                    "torch.bfloat16": torch.bfloat16,
-                    "torch.float32": torch.float32,
-                }.get(checkpoint_bias_dtype)
-                if bias_dtype is None:
-                    raise CheckpointError("invalid packed bias dtype")
+                bias_dtype = _deserialize_float_dtype(checkpoint_bias_dtype, kind="bias")
                 if bias.dtype != bias_dtype:
                     module.bias = bias.to(bias_dtype)
                     module.bias_dtype = bias_dtype
+        if checkpoint_scales_dtype is not None:
+            # The kernel allocates ``scales`` at fp16; restore the width the
+            # bundle stores so the tensor schema matches (#6153).
+            scales = getattr(module, "scales", None)
+            if isinstance(scales, torch.Tensor):
+                scales_dtype = _deserialize_float_dtype(checkpoint_scales_dtype, kind="scale")
+                if scales.dtype != scales_dtype:
+                    module.scales = torch.empty(
+                        scales.shape, dtype=scales_dtype, device=scales.device
+                    )
         if quant_state_shape is not None:
             if (
                 len(quant_state_shape) != 1
@@ -219,7 +260,25 @@ def restore_packed_module(module_config, *, name, config, kernel, lm_head_name):
             module.weight_quant_state = torch.empty(
                 quant_state_shape, dtype=torch.uint8, device="meta"
             )
+        if escape_rows is not None:
+            if type(escape_rows) is not int or escape_rows < 0:
+                raise CheckpointError("invalid packed NF12 escape row count")
+            escapes = getattr(module, "nf12_escapes", None)
+            if isinstance(escapes, torch.Tensor):
+                module.nf12_escapes = torch.empty(
+                    (escape_rows, *escapes.shape[1:]),
+                    dtype=escapes.dtype,
+                    device=escapes.device,
+                )
         if kind == "qqq" and not group_scales:
             # QQQ's pack path omits this optional buffer for per-channel scales.
             del module.s_group
+        if checkpoint_tensor_schema is not None:
+            restore_tensor_schema(
+                module,
+                checkpoint_tensor_schema,
+                kernel=kernel,
+                module_config=schema_config,
+                name=name,
+            )
         return module

@@ -44,6 +44,15 @@ import mlx.core as mx
 # ``qmm_splitk`` first diverts to a NAX kernel with a different split-K
 # formula. Neither assumption survives the change, so stop steering the
 # dispatcher instead of padding batches the new heuristics already handle.
+#
+# Only steer the exact release the padding rules were measured against. The
+# 0.32.2 build shipped on the M5 Ultra dispatches these shapes differently:
+# there ``split_k = 1`` (33 rows) is *slower* than ``split_k = 2/3`` (12-32
+# rows), so padding a batch to dodge split-K adds rows and a kernel switch for
+# no gain. On a 5120x6144 projection, 16 rows run at 0.47 ms unpadded versus
+# 0.55 ms padded; at 10 rows the gap is 1.5x. Restricting the mirror to
+# 0.32.4 keeps the tuned behaviour where it was validated and leaves every
+# other build on MLX's own dispatch.
 _MIRRORED_DISPATCH = (0, 32, 4)
 
 
@@ -60,7 +69,7 @@ def _dispatch_version():
 def _mirrors_installed_dispatch():
     """True when the installed MLX still uses the dispatch mirrored here."""
     version = _dispatch_version()
-    return version is not None and version <= _MIRRORED_DISPATCH
+    return version == _MIRRORED_DISPATCH
 
 
 # Keep these in sync with mlx/backend/metal/quantized.cpp.

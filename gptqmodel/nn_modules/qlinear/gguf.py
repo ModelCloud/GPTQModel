@@ -4,18 +4,13 @@
 from __future__ import annotations
 
 import math
-import platform
-import sys
-import time
 from contextlib import nullcontext
-from functools import lru_cache
+from typing import Optional
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import transformers
-from torch.nn.modules.conv import _ConvNd
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -29,12 +24,18 @@ from ...quantization.config import (
     _normalize_quant_bits,
 )
 from ...quantization.fallback_smooth import smooth_block
+from ...quantization.mlx_gguf import MLX_GGUF_QTYPES
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import cpu_bf16x3_matmul
+from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
+from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization_available
+from ...utils.tensor import _weight_to_matrix
+from ...utils.torch import _torch_left_shift, _torch_right_shift
 from . import WeightOnlyQuantLinear
-from ._numerics import matmul_fp32_reduce
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import linear_wide_bias, matmul_fp32_reduce, repair_nonfinite_linear_output
 from ._runtime_cache import tensor_cache_key
 
 
@@ -88,6 +89,8 @@ _GGUF_TYPE_INFO = {
     "I32": {"bits": 32, "block_size": 1, "type_size": 4},
     "I64": {"bits": 64, "block_size": 1, "type_size": 8},
     "F64": {"bits": 64, "block_size": 1, "type_size": 8},
+    # OCP FP8 E4M3 scalar type added in ggml 1.0 (one byte per element).
+    "F8_E4M3": {"bits": 8, "block_size": 1, "type_size": 1},
 }
 _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE = {
     "q1_0": "Q1_0",
@@ -190,6 +193,7 @@ _GGUF_TENSOR_QTYPE_BY_VALUE = {
     40: "NVFP4",
     PRISM_Q1_0_G128_VALUE: PRISM_Q1_0_G128_NAME,
     42: "Q2_0",
+    43: "F8_E4M3",
 }
 _GGUF_SIGN_ONLY_LUT = (
     np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1, bitorder="little").astype(np.int8) * 2 - 1
@@ -198,24 +202,14 @@ _GGUF_SIGN_ONLY_TORCH_LUT: dict[str, torch.Tensor] = {}
 _MLX_GGUF_MIN_ELEMENTS = 2 * 1024 * 1024
 
 
-@lru_cache(maxsize=1)
-def _mlx_quantization_available() -> bool:
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        return False
-    try:
-        import mlx.core  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 def _gguf_quantize_weight_mlx_to_torch(weight: torch.Tensor, tensor_qtype: str) -> torch.Tensor:
-    import mlx.core as mx
+
+    from gptqmodel_torch.linalg._bridge import array_to_torch, to_mx
 
     from ...quantization.mlx_gguf import gguf_quantize_weight_mlx
 
-    packed = gguf_quantize_weight_mlx(mx.from_dlpack(weight), tensor_qtype)
-    return torch.from_dlpack(packed).cpu().contiguous()
+    packed = gguf_quantize_weight_mlx(to_mx(weight), tensor_qtype)
+    return array_to_torch(packed).contiguous()
 
 
 def _normalize_gguf_bits(bits) -> tuple[GGUFBits, str]:
@@ -244,11 +238,76 @@ def gguf_tensor_qtype(bits) -> str:
     return _normalize_gguf_bits(bits)[1]
 
 
+#: llama.cpp's ``fallback_type_for``: a type whose block does not divide a
+#: tensor's column count falls back to the block-32 type with the closest
+#: quality. Types without a row here (``Q8_K``, the FP4 types) have no
+#: in-tree equivalent and keep the padded-row behaviour.
+_GGUF_BLOCK_FALLBACK_QTYPE = {
+    "IQ1_S": "IQ4_NL",
+    "IQ1_M": "IQ4_NL",
+    "IQ2_XXS": "IQ4_NL",
+    "IQ2_XS": "IQ4_NL",
+    "IQ2_S": "IQ4_NL",
+    "IQ3_XXS": "IQ4_NL",
+    "IQ3_S": "IQ4_NL",
+    "IQ4_XS": "IQ4_NL",
+
+    "Q2_0": "Q4_0",
+    "Q2_K": "Q4_0",
+    "Q3_K": "Q4_0",
+    "TQ1_0": "Q4_0",
+    "TQ2_0": "Q4_0",
+    "Q4_K": "Q5_0",
+    "Q5_K": "Q5_1",
+    "Q6_K": "Q8_0",
+}
+
+#: The canonical ``dynamic`` alias recorded for a fallback type. The alias
+#: fixes both the width and the layout, so a reload resolves the same kernel.
+_GGUF_QTYPE_TO_ALIAS = {
+    "IQ4_NL": "iq4_nl",
+    "Q4_0": "q4_0",
+    "Q5_0": "q5_0",
+    "Q5_1": "q5_1",
+    "Q8_0": "q8_0",
+}
+
+
+def gguf_block_fallback_alias(bits_alias: str, in_features: int) -> Optional[str]:
+    """Return the block-32 alias llama.cpp would quantize this row with.
+
+    A K-quant or IQ type packs rows in blocks of 256 (``Q2_0`` and friends in
+    blocks of 64/128), so a projection whose input width is not a multiple of
+    that block cannot be packed without padding the row. llama.cpp demotes
+    such tensors to the block-32 type with the closest quality instead
+    (``llama-quant.cpp`` ``tensor_type_fallback``), and this mirrors that
+    table so the checkpoint stores a type every GGUF loader understands.
+
+    ``None`` means "no fallback applies": either the width already divides,
+    the type is already block 32, or the 32-element fallback does not divide
+    either. The caller keeps the existing padded-row behaviour in that case.
+    """
+
+    qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(str(bits_alias).strip().lower())
+    if qtype is None:
+        return None
+    block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+    if block_size <= 32 or in_features % block_size == 0:
+        return None
+    fallback_qtype = _GGUF_BLOCK_FALLBACK_QTYPE.get(qtype)
+    if fallback_qtype is None:
+        return None
+    if in_features % _GGUF_TYPE_INFO[fallback_qtype]["block_size"] != 0:
+        return None
+    return _GGUF_QTYPE_TO_ALIAS[fallback_qtype]
+
+
 def _apply_optional_smoother(
     weight: torch.Tensor,
     *,
     smooth: SmoothMethod | None,
     group_size: int,
+    maxq: int | None = None,
 ) -> torch.Tensor:
     if smooth is None:
         return weight
@@ -270,6 +329,7 @@ def _apply_optional_smoother(
             smoothed[:, start:end],
             fallback,
             group_size=effective_group_size,
+            maxq=maxq,
         )
         if scale_factor is not None:
             raise ValueError(
@@ -280,6 +340,31 @@ def _apply_optional_smoother(
     return smoothed
 
 
+# Smallest positive FP16 subnormal. A nonzero FP32 scale below this casts to
+# zero in FP16 and erases the whole block: K-quant superblock bases (#5628)
+# and the simple block formats below both clamp it and rebuild their codes.
+_FP16_MIN_SUBNORMAL = np.float16(2.0**-24)
+# Largest block peak whose nearest representable value is zero: half the
+# smallest FP16 subnormal, the smallest nonzero magnitude a stored scale encodes.
+_FP16_ZERO_NEAREST_PEAK = np.float32(2.0**-25)
+
+
+def _clamp_fp16_scale(scale: np.ndarray) -> np.ndarray:
+    """Keep a nonzero FP32 scale representable in FP16 before codes are built.
+
+    A simple block stores its scale as a bare FP16 field. Casting a nonzero
+    FP32 scale below the smallest FP16 subnormal produces zero, and every code
+    then decodes to zero. Raise such a scale to the smallest subnormal in FP32
+    so the codes are computed against the value that will be stored. Zero stays
+    zero (an all-zero block) and the sign is preserved.
+    """
+
+    scale = np.asarray(scale, dtype=np.float32)
+    minimum = np.float32(_FP16_MIN_SUBNORMAL)
+    underflow = (scale != 0) & (np.abs(scale) < minimum)
+    return np.where(underflow, np.sign(scale) * minimum, scale).astype(np.float32)
+
+
 def _gguf_quantize_q4_0(blocks: np.ndarray) -> np.ndarray:
     n_blocks = blocks.shape[0]
     block_size = _GGUF_TYPE_INFO["Q4_0"]["block_size"]
@@ -287,7 +372,7 @@ def _gguf_quantize_q4_0(blocks: np.ndarray) -> np.ndarray:
     imax = np.abs(blocks).argmax(axis=-1, keepdims=True)
     max_vals = np.take_along_axis(blocks, imax, axis=-1)
 
-    d = max_vals / -8.0
+    d = _clamp_fp16_scale(max_vals / -8.0)
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
 
@@ -301,6 +386,29 @@ def _gguf_quantize_q4_0(blocks: np.ndarray) -> np.ndarray:
     return np.concatenate([d, qs], axis=-1)
 
 
+def _gguf_quantize_q4_1(blocks: np.ndarray) -> np.ndarray:
+    n_blocks = blocks.shape[0]
+    block_size = _GGUF_TYPE_INFO["Q4_1"]["block_size"]
+
+    max_vals = blocks.max(axis=-1, keepdims=True)
+    min_vals = blocks.min(axis=-1, keepdims=True)
+
+    # block_q4_1 = { fp16 d, fp16 m, uint8 qs[16] }; value = d * q + m.
+    d = _clamp_fp16_scale((max_vals - min_vals) / 15.0)
+    m = _clamp_fp16_scale(min_vals)
+    with np.errstate(divide="ignore"):
+        inv_d = np.where(d == 0, 0, 1.0 / d)
+
+    qs = np.trunc((blocks.astype(np.float64) - m.astype(np.float64)) * inv_d.astype(np.float64) + 0.5)
+    qs = np.clip(qs, 0, 15).astype(np.uint8)
+    qs = qs.reshape((n_blocks, 2, block_size // 2))
+    qs = qs[:, 0, :] | (qs[:, 1, :] << np.uint8(4))
+
+    d = d.astype(np.float16).view(np.uint8)
+    m = m.astype(np.float16).view(np.uint8)
+    return np.concatenate([d, m, qs], axis=-1)
+
+
 def _gguf_quantize_q5_0(blocks: np.ndarray) -> np.ndarray:
     n_blocks = blocks.shape[0]
     block_size = _GGUF_TYPE_INFO["Q5_0"]["block_size"]
@@ -308,7 +416,7 @@ def _gguf_quantize_q5_0(blocks: np.ndarray) -> np.ndarray:
     imax = np.abs(blocks).argmax(axis=-1, keepdims=True)
     max_vals = np.take_along_axis(blocks, imax, axis=-1)
 
-    d = max_vals / -16.0
+    d = _clamp_fp16_scale(max_vals / -16.0)
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
 
@@ -325,23 +433,110 @@ def _gguf_quantize_q5_0(blocks: np.ndarray) -> np.ndarray:
     return np.concatenate([d, qh, qs], axis=-1)
 
 
-def _gguf_quantize_q8_0(blocks: np.ndarray) -> np.ndarray:
-    d = np.abs(blocks).max(axis=-1, keepdims=True) / 127.0
+def _gguf_quantize_q5_1(blocks: np.ndarray) -> np.ndarray:
+    n_blocks = blocks.shape[0]
+    block_size = _GGUF_TYPE_INFO["Q5_1"]["block_size"]
+
+    max_vals = blocks.max(axis=-1, keepdims=True)
+    min_vals = blocks.min(axis=-1, keepdims=True)
+
+    # block_q5_1 = { fp16 d, fp16 m, uint8 qh[4], uint8 qs[16] };
+    # value = d * q + m with q in [0, 31].
+    d = _clamp_fp16_scale((max_vals - min_vals) / 31.0)
+    m = _clamp_fp16_scale(min_vals)
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
-    qs = np.round(blocks * inv_d).astype(np.int8).view(np.uint8)
+
+    q = np.trunc((blocks.astype(np.float64) - m.astype(np.float64)) * inv_d.astype(np.float64) + 0.5)
+    q = np.clip(q, 0, 31).astype(np.uint8)
+
+    qs = q.reshape((n_blocks, 2, block_size // 2))
+    qs = (qs[:, 0, :] & np.uint8(0x0F)) | (qs[:, 1, :] << np.uint8(4))
+    qh = np.packbits((q >> np.uint8(4)).astype(np.uint8), axis=-1, bitorder="little").reshape(n_blocks, 4)
+
+    d = d.astype(np.float16).view(np.uint8)
+    m = m.astype(np.float16).view(np.uint8)
+    return np.concatenate([d, m, qh, qs], axis=-1)
+
+
+def _gguf_quantize_q8_0(blocks: np.ndarray) -> np.ndarray:
+    d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True) / 127.0)
+    with np.errstate(divide="ignore"):
+        inv_d = np.where(d == 0, 0, 1.0 / d)
+    # ggml's Q8_0 reference rounds ties away from zero, not to nearest-even.
+    # The optional `gguf` package packs Q8_0 with that rule, so the fallback
+    # must emit the same bytes when that dependency is missing.
+    qs = _gguf_roundf(blocks * inv_d).astype(np.int8).view(np.uint8)
+    d = d.astype(np.float16).view(np.uint8)
+    return np.concatenate([d, qs], axis=-1)
+
+
+_IQ4_NL_VALUES = np.array(
+    (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113),
+    dtype=np.float64,
+)
+_IQ4_NL_MIDPOINTS = np.float64(0.5) * (_IQ4_NL_VALUES[:-1] + _IQ4_NL_VALUES[1:])
+
+
+def _gguf_quantize_iq4_nl(blocks: np.ndarray) -> np.ndarray:
+    n_blocks = blocks.shape[0]
+    block_size = _GGUF_TYPE_INFO["IQ4_NL"]["block_size"]
+
+    imax = np.abs(blocks).argmax(axis=-1, keepdims=True)
+    max_vals = np.take_along_axis(blocks, imax, axis=-1)
+
+    # block_iq4_nl = { fp16 d, uint8 qs[16] }; value = d * kvalues[code].
+    # ggml picks d = -max / 127 before searching the codebook.
+    d = _clamp_fp16_scale(max_vals / -127.0)
+    with np.errstate(divide="ignore"):
+        inv_d = np.where(d == 0, 0, 1.0 / d)
+
+    scaled = blocks.astype(np.float64) * inv_d.astype(np.float64)
+    codes = np.searchsorted(_IQ4_NL_MIDPOINTS, scaled).astype(np.uint8)
+    qs = codes.reshape((n_blocks, 2, block_size // 2))
+    qs = qs[:, 0, :] | (qs[:, 1, :] << np.uint8(4))
+
     d = d.astype(np.float16).view(np.uint8)
     return np.concatenate([d, qs], axis=-1)
 
 
 def _gguf_quantize_sign_only(blocks: np.ndarray, *, block_size: int) -> np.ndarray:
-    scales = np.mean(np.abs(blocks), axis=-1).astype(np.float16, copy=False)
+    # block_q1_0 = { fp16 d, uint8 qs[16] }; value = sign(bit) * d. The stored
+    # scale is the block's mean magnitude, so a nonzero block whose mean is
+    # below the smallest FP16 subnormal would publish d = 0 and decode to all
+    # zeros. Clamp before the cast so the signs stay readable.
+    scales = _clamp_fp16_scale(np.mean(np.abs(blocks), axis=-1)).astype(np.float16, copy=False)
     sign_bits = np.packbits((blocks >= 0).astype(np.uint8, copy=False), axis=-1, bitorder="little")
 
     packed = np.empty((blocks.shape[0], 2 + (block_size // 8)), dtype=np.uint8)
     packed[:, :2] = scales.view(np.uint8).reshape(-1, 2)
     packed[:, 2:] = sign_bits
     return packed
+
+
+def _pad_sign_only_tail(
+    weight: torch.Tensor,
+    *,
+    padded_in_features: int,
+    block_size: int,
+) -> torch.Tensor:
+    """Zero-pad a sign-only weight without diluting its final partial block.
+
+    ``_gguf_quantize_sign_only`` stores one scale per block: the mean magnitude
+    over all ``block_size`` columns. Filling the synthetic tail with the real
+    tail's mean magnitude keeps that mean unchanged, so the packed scale is the
+    least-squares optimum over the real columns. Forward paths always zero-pad
+    activations, so the filled columns never contribute to a result.
+    """
+    padding = padded_in_features - weight.shape[1]
+    if padding <= 0:
+        return weight
+    tail_columns = weight.shape[1] % block_size
+    if tail_columns == 0:  # pragma: no cover - padding implies a partial block
+        tail_scale = weight.new_zeros((weight.shape[0], 1))
+    else:
+        tail_scale = weight[:, -tail_columns:].abs().mean(dim=1, keepdim=True)
+    return torch.cat((weight, tail_scale.expand(-1, padding)), dim=1)
 
 
 def _gguf_roundf(values: np.ndarray) -> np.ndarray:
@@ -351,7 +546,7 @@ def _gguf_roundf(values: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_q2_0(blocks: np.ndarray) -> np.ndarray:
-    d = np.abs(blocks).max(axis=-1, keepdims=True)
+    d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True))
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
     qs = np.clip(_gguf_roundf(blocks * inv_d).astype(np.int8) + 1, 0, 3).astype(np.uint8)
@@ -361,7 +556,7 @@ def _gguf_quantize_q2_0(blocks: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_tq1_0(blocks: np.ndarray) -> np.ndarray:
-    d = np.abs(blocks).max(axis=-1, keepdims=True)
+    d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True))
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
     qs = (_gguf_roundf(blocks * inv_d).astype(np.int8) + 1).astype(np.uint8)
@@ -383,7 +578,7 @@ def _gguf_quantize_tq1_0(blocks: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_tq2_0(blocks: np.ndarray) -> np.ndarray:
-    d = np.abs(blocks).max(axis=-1, keepdims=True)
+    d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True))
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
     qs = (_gguf_roundf(blocks * inv_d).astype(np.int8) + 1).astype(np.uint8)
@@ -451,27 +646,58 @@ def _unpack_q4_k_scale_min_torch(scales: torch.Tensor) -> tuple[torch.Tensor, to
     return sc, mins
 
 
-def _torch_shift_factor(shifts: int | torch.Tensor, device: torch.device) -> int | torch.Tensor:
-    if torch.is_tensor(shifts):
-        shifts_i64 = shifts.to(device=device, dtype=torch.int64)
-        return torch.pow(torch.full_like(shifts_i64, 2), shifts_i64)
-    return 1 << int(shifts)
+def _stored_k_base(base: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Cast a superblock base to FP16 without erasing a nonzero block.
+
+    Returns ``(stored, underflow)``. ``underflow`` marks rows whose FP32 base
+    is positive but rounds to zero in FP16; those rows are clamped to the
+    smallest positive FP16 subnormal so their scale codes can be rebuilt.
+    """
+
+    stored = base.astype(np.float16)
+    underflow = (base > 0) & (stored == 0)
+    stored = np.where(underflow, _FP16_MIN_SUBNORMAL, stored).astype(np.float16)
+    return stored, underflow
 
 
-def _torch_right_shift(values: torch.Tensor, shifts: int | torch.Tensor) -> torch.Tensor:
-    if values.device.type != "npu":
-        return torch.bitwise_right_shift(values, shifts)
+def _rebuild_underflow_scale_codes(
+    subblocks: np.ndarray,
+    base: np.ndarray,
+    *,
+    maxq: int,
+    scale_quant_max: int,
+    signed: bool,
+    eff_min: np.ndarray | None = None,
+) -> np.ndarray:
+    """Pick the scale code that best reconstructs a clamped-base superblock.
 
-    shifted = torch.floor_divide(values.to(torch.int64), _torch_shift_factor(shifts, values.device))
-    return shifted.to(values.dtype)
+    The normal path derives the scale codes from the FP32 base. When the base
+    had to be clamped to the smallest FP16 subnormal, those codes can erode to
+    zero or overflow ``maxq`` and saturate the values. Search every
+    representable scale code instead and keep the grid with the smallest
+    reconstruction error (#5628).
+    """
 
-
-def _torch_left_shift(values: torch.Tensor, shifts: int | torch.Tensor) -> torch.Tensor:
-    if values.device.type != "npu":
-        return torch.bitwise_left_shift(values, shifts)
-
-    shifted = values.to(torch.int64) * _torch_shift_factor(shifts, values.device)
-    return shifted.to(values.dtype)
+    base = base.astype(np.float32)
+    best_error = np.full(subblocks.shape[:2], np.inf, dtype=np.float64)
+    best_code = np.ones(subblocks.shape[:2], dtype=np.int32)
+    # Score one candidate code at a time so the temporaries stay proportional
+    # to the block instead of the number of candidate codes.
+    for code in range(1, scale_quant_max + 1):
+        eff_scale = base[:, :, None] * np.float32(code)
+        if signed:
+            q = np.clip(np.rint(subblocks / eff_scale), -32, 31)
+            reconstructed = q * eff_scale
+        else:
+            assert eff_min is not None
+            shifted = subblocks + eff_min[..., None]
+            q = np.clip(np.rint(shifted / eff_scale), 0, maxq)
+            reconstructed = q * eff_scale - eff_min[..., None]
+        error = np.abs(reconstructed - subblocks).sum(axis=-1)
+        better = error < best_error
+        best_error[better] = error[better]
+        best_code[better] = code
+    return best_code
 
 
 def _quantize_k_subblocks(
@@ -483,37 +709,86 @@ def _quantize_k_subblocks(
 ) -> tuple[np.ndarray, ...]:
     if signed:
         scale = np.abs(subblocks).max(axis=-1) / maxq
-        base = scale.max(axis=-1, keepdims=True) / scale_quant_max
+        base_f32 = scale.max(axis=-1, keepdims=True) / scale_quant_max
+        base, underflow = _stored_k_base(base_f32)
         with np.errstate(divide="ignore", invalid="ignore"):
-            quant_scales = np.where(base > 0, np.rint(scale / base), 0.0)
+            quant_scales = np.where(base_f32 > 0, np.rint(scale / base_f32), 0.0)
         quant_scales = np.clip(quant_scales, 0, scale_quant_max).astype(np.int32)
-        eff_scale = base * quant_scales.astype(np.float32)
+        underflow_rows = np.flatnonzero(underflow.reshape(-1))
+        if underflow_rows.size:
+            quant_scales[underflow_rows] = _rebuild_underflow_scale_codes(
+                subblocks[underflow_rows],
+                base[underflow_rows],
+                maxq=maxq,
+                scale_quant_max=scale_quant_max,
+                signed=True,
+            )
+        effective_base = np.where(underflow, base.astype(np.float32), base_f32)
+        eff_scale = effective_base * quant_scales.astype(np.float32)
         with np.errstate(divide="ignore", invalid="ignore"):
             q = np.where(eff_scale[..., None] > 0, np.rint(subblocks / eff_scale[..., None]), 0.0)
         q = np.clip(q, -32, 31).astype(np.int8)
-        return base.astype(np.float16), quant_scales.astype(np.int8), q
+        return base, quant_scales.astype(np.int8), q
 
     mins = np.maximum(-subblocks.min(axis=-1), 0.0)
     scale = (subblocks.max(axis=-1) + mins) / maxq
 
-    base = scale.max(axis=-1, keepdims=True) / scale_quant_max
-    min_base = mins.max(axis=-1, keepdims=True) / scale_quant_max
+    base_f32 = scale.max(axis=-1, keepdims=True) / scale_quant_max
+    min_base_f32 = mins.max(axis=-1, keepdims=True) / scale_quant_max
+    base, underflow = _stored_k_base(base_f32)
+    min_base, min_underflow = _stored_k_base(min_base_f32)
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        quant_scales = np.where(base > 0, np.rint(scale / base), 0.0)
-        quant_mins = np.where(min_base > 0, np.rint(mins / min_base), 0.0)
+        quant_scales = np.where(base_f32 > 0, np.rint(scale / base_f32), 0.0)
+        quant_mins = np.where(min_base_f32 > 0, np.rint(mins / min_base_f32), 0.0)
 
     quant_scales = np.clip(quant_scales, 0, scale_quant_max).astype(np.uint8)
     quant_mins = np.clip(quant_mins, 0, scale_quant_max).astype(np.uint8)
 
-    eff_scale = base * quant_scales.astype(np.float32)
-    eff_min = min_base * quant_mins.astype(np.float32)
+    min_underflow_rows = np.flatnonzero(min_underflow.reshape(-1))
+    if min_underflow_rows.size:
+        # Rebuild the minimum codes against the clamped base so a nonzero
+        # minimum does not erode to zero either (#5628).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rebuilt_mins = np.where(
+                min_base[min_underflow_rows].astype(np.float32) > 0,
+                np.rint(
+                    mins[min_underflow_rows]
+                    / min_base[min_underflow_rows].astype(np.float32)
+                ),
+                0.0,
+            )
+        quant_mins[min_underflow_rows] = np.clip(
+            rebuilt_mins, 0, scale_quant_max
+        ).astype(np.uint8)
+
+    effective_base = np.where(underflow, base.astype(np.float32), base_f32)
+    effective_min_base = np.where(
+        min_underflow, min_base.astype(np.float32), min_base_f32
+    )
+    eff_min = effective_min_base * quant_mins.astype(np.float32)
+
+    underflow_rows = np.flatnonzero(underflow.reshape(-1))
+    if underflow_rows.size:
+        quant_scales[underflow_rows] = _rebuild_underflow_scale_codes(
+            subblocks[underflow_rows],
+            base[underflow_rows],
+            maxq=maxq,
+            scale_quant_max=scale_quant_max,
+            signed=False,
+            eff_min=eff_min[underflow_rows],
+        ).astype(np.uint8)
+
+    # The rebuilt codes change the effective scale, so derive it afterwards:
+    # the stored values must be quantized against the scale that is decoded.
+    eff_scale = effective_base * quant_scales.astype(np.float32)
+
     shifted = subblocks + eff_min[..., None]
     with np.errstate(divide="ignore", invalid="ignore"):
         q = np.where(eff_scale[..., None] > 0, np.rint(shifted / eff_scale[..., None]), 0.0)
     q = np.clip(q, 0, maxq).astype(np.uint8)
 
-    return base.astype(np.float16), min_base.astype(np.float16), quant_scales, quant_mins, q
+    return base, min_base, quant_scales, quant_mins, q
 
 
 def _gguf_quantize_q4_k(blocks: np.ndarray) -> np.ndarray:
@@ -614,11 +889,351 @@ def _gguf_quantize_q6_k(blocks: np.ndarray) -> np.ndarray:
     )
 
 
+_Q8_1_STORED_FIELD_LABELS = ("block scale d", "auxiliary scale-sum s")
+
+
+def _q8_1_unrepresentable_field(
+    field: int, index: int, blocks: int, value: float | None
+) -> ValueError:
+    label = _Q8_1_STORED_FIELD_LABELS[field]
+    source = "" if value is None else f" (block value {value:.7g})"
+    return ValueError(
+        f"GGUF Q8_1 cannot store the {label} in FP16: block {index} of {blocks}{source} "
+        f"falls outside the finite FP16 range +/-{np.finfo(np.float16).max:g}. "
+        "Pack a format whose stored fields cover the block magnitude (for example Q8_0 "
+        "or Q8_K), or keep the block in range."
+    )
+
+
+def _check_q8_1_stored_fields(d: np.ndarray, s: np.ndarray) -> None:
+    """Reject a Q8_1 block whose FP16 fields cannot hold its values.
+
+    ``block_q8_1`` stores ``d`` and ``s = d * sum(qs)`` as FP16. A block of 32
+    values of 3000 has a finite FP16 scale (``d = 23.62``) but a scale-sum of
+    96000, so the cast publishes ``inf`` and any reader that folds ``s`` into
+    the dot product gets a non-finite result. The block dtype is fixed by the
+    format, so the supported input range is narrowed instead of publishing
+    those bytes.
+    """
+
+    for field, value in enumerate((d, s)):
+        with np.errstate(over="ignore", invalid="ignore"):
+            representable = np.isfinite(value.astype(np.float16))
+        if representable.all():
+            continue
+        # d and s are per-block (N, 1), so a flat index is the block index.
+        flat = ~representable.reshape(-1)
+        index = int(np.flatnonzero(flat)[0])
+        raise _q8_1_unrepresentable_field(
+            field, index, int(value.shape[0]), float(value.reshape(-1)[index])
+        )
+
+
+def _check_packed_q8_1_fields(packed: np.ndarray) -> None:
+    """Validate the FP16 ``d``/``s`` header fields of packed Q8_1 bytes.
+
+    Q8_1 is part of the shared ``_GGUF_FP16_HEADER_FIELDS`` table, so this
+    historical entry point delegates to the validator that runs on the bytes
+    published by every packer.
+    """
+
+    # Q8_1 is in the shared table, so one implementation validates ``d`` and
+    # the auxiliary ``s`` for every packer.
+    _check_packed_fp16_fields(packed, "Q8_1")
+
+
+# ``qtype -> ((header byte offset, field label), ...)`` for every block format
+# that stores a header field as FP16. A non-finite ``d``, ``dmin``, ``m`` or
+# Q8_1 ``s`` makes the whole block unreadable: the decoder multiplies it into
+# every code, so the block decodes to ``inf``/``NaN``. The field dtype is fixed
+# by the format, so the supported input range is narrowed instead of publishing
+# those bytes.
+#
+# The offsets follow the ggml block layouts that the decoders in this module and
+# the ``gguf`` reference package read. Formats whose header is FP32 (``Q8_K``),
+# FP8/E8M0 (``MXFP4``, ``NVFP4``) or split across nibbles (``IQ1_M``) are not
+# listed here; ``IQ1_M`` is validated separately below.
+_GGUF_FP16_HEADER_FIELDS = {
+    "Q1_0": ((0, "block scale d"),),
+    "Q1_0_g128": ((0, "block scale d"),),
+    "Q2_0": ((0, "block scale d"),),
+    "Q4_0": ((0, "block scale d"),),
+    "Q4_1": ((0, "block scale d"), (2, "block min m")),
+    "Q5_0": ((0, "block scale d"),),
+    "Q5_1": ((0, "block scale d"), (2, "block min m")),
+    "Q8_0": ((0, "block scale d"),),
+    "Q8_1": ((0, "block scale d"), (2, "auxiliary scale-sum s")),
+    "Q2_K": ((80, "block scale d"), (82, "block min dmin")),
+    "Q3_K": ((108, "block scale d"),),
+    "Q4_K": ((0, "block scale d"), (2, "block min dmin")),
+    "Q5_K": ((0, "block scale d"), (2, "block min dmin")),
+    "Q6_K": ((208, "block scale d"),),
+    "IQ1_S": ((0, "block scale d"),),
+    "IQ2_XXS": ((0, "block scale d"),),
+    "IQ2_XS": ((0, "block scale d"),),
+    "IQ2_S": ((0, "block scale d"),),
+    "IQ3_XXS": ((0, "block scale d"),),
+    "IQ3_S": ((0, "block scale d"),),
+    "IQ4_NL": ((0, "block scale d"),),
+    "IQ4_XS": ((0, "block scale d"),),
+    "TQ1_0": ((52, "block scale d"),),
+    "TQ2_0": ((64, "block scale d"),),
+}
+
+# ``block_iq1_m`` has no contiguous FP16 field. Its scale is the 16-bit value
+# assembled from the high nibble of each of the four little-endian ``uint16``
+# words at the end of the block (``scales``), which the reference decoder then
+# reinterprets as ``fp16``. An overflowing scale still publishes ``inf``/``NaN``.
+_IQ1_M_SCALE_OFFSETS = (48, 50, 52, 54)
+
+
+def _simple_unrepresentable_field(qtype: str, label: str, index: int, blocks: int) -> ValueError:
+    return ValueError(
+        f"GGUF {qtype} cannot store the {label} in FP16: block {index} of {blocks} "
+        f"falls outside the finite FP16 range +/-{np.finfo(np.float16).max:g}. "
+        "Pack a format whose stored fields cover the block magnitude (for example Q8_K), "
+        "or keep the block in range."
+    )
+
+
+def _check_packed_fp16_fields(packed: np.ndarray | torch.Tensor, qtype: str) -> None:
+    """Reject published bytes whose FP16 header field is not finite.
+
+    Every format stores its scale (and, where present, ``dmin``/``m``/``s``) by
+    casting a finite FP32 value, so a block above the FP16 range publishes
+    ``inf`` and decodes to ``inf``/``NaN`` code products. The field dtype is
+    fixed by the format, and every packer (the ``gguf`` reference package, the
+    NumPy fallback, the native ggml bridge and MLX) emits the same bytes, so the
+    range is enforced on the packed header at the shared exit rather than in one
+    packer.
+
+    ``packed`` may be the NumPy bytes from ``_pack_gguf_tensor_numpy`` or the
+    MLX packer's Torch result, which is why the check reads only the stored
+    header bytes.
+    """
+
+    fields = _GGUF_FP16_HEADER_FIELDS.get(qtype)
+    split_offsets = _IQ1_M_SCALE_OFFSETS if qtype == "IQ1_M" else ()
+    if not fields and not split_offsets:
+        return
+    if torch.is_tensor(packed):
+        packed = to_cpu(packed.detach(), dtype=torch.uint8).contiguous().numpy()
+    type_size = _GGUF_TYPE_INFO[qtype]["type_size"]
+    blocks = np.asarray(packed, dtype=np.uint8).reshape(-1, type_size)
+    for offset, label in fields or ():
+        # The stored bytes are already non-finite, so no finite value is recoverable.
+        stored = blocks[:, offset : offset + 2].copy().view(np.float16).reshape(-1)
+        unrepresentable = ~np.isfinite(stored)
+        if not unrepresentable.any():
+            continue
+        raise _simple_unrepresentable_field(
+            qtype, label, int(np.flatnonzero(unrepresentable)[0]), int(blocks.shape[0])
+        )
+    if split_offsets:
+        words = np.stack(
+            [
+                blocks[:, offset : offset + 2].copy().view(np.uint16).reshape(-1)
+                for offset in split_offsets
+            ],
+            axis=1,
+        )
+        # The first word supplies bits 3..0, then 7..4, 11..8 and 15..12.
+        shifts = np.array([12, 8, 4, 0], dtype=np.uint16)
+        raw = np.bitwise_or.reduce((words & np.uint16(0xF000)) >> shifts, axis=1).astype(
+            np.uint16
+        )
+        unrepresentable = ~np.isfinite(raw.view(np.float16))
+        if unrepresentable.any():
+            raise _simple_unrepresentable_field(
+                qtype,
+                "block scale d",
+                int(np.flatnonzero(unrepresentable)[0]),
+                int(blocks.shape[0]),
+            )
+
+
+# ``qtype -> (stored d byte offset, stored m byte offset or None)`` for the
+# simple blocks that store a bare FP16 scale. Q1_0/Q1_0_g128 use the block's
+# mean magnitude as a sign-only scale. Q4_1/Q5_1 also store an FP16 offset
+# ``m``; TQ1_0/TQ2_0 keep their scale at the end of the block.
+_SIMPLE_FP16_SCALE_FIELDS = {
+    "Q1_0": (0, None),
+    "Q1_0_g128": (0, None),
+    "Q2_0": (0, None),
+    "Q4_0": (0, None),
+    "Q4_1": (0, 2),
+    "Q5_0": (0, None),
+    "Q5_1": (0, 2),
+    "Q8_0": (0, None),
+    "Q8_1": (0, None),
+    "IQ4_NL": (0, None),
+    "TQ1_0": (52, None),
+    "TQ2_0": (64, None),
+}
+
+
+def _simple_scale_underflow_error(qtype: str, index: int, blocks: int, peak: float) -> ValueError:
+    return ValueError(
+        f"GGUF {qtype} cannot represent block {index} of {blocks} in FP16: "
+        f"its nonzero scale/offset underflows the smallest FP16 subnormal "
+        f"({float(_FP16_MIN_SUBNORMAL):.3e}) and the block (peak {peak:.3e}) has no "
+        "nonzero code after clamping. Pack a format with a wider stored scale "
+        "(for example Q8_K or F16), or keep the block in range."
+    )
+
+
+def _repack_simple_blocks(blocks: np.ndarray, qtype: str) -> np.ndarray:
+    if qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
+        return _gguf_quantize_sign_only(
+            blocks,
+            block_size=_GGUF_SIGN_ONLY_TYPE_INFO[qtype]["block_size"],
+        )
+    if qtype == "Q2_0":
+        return _gguf_quantize_q2_0(blocks)
+    if qtype == "Q4_0":
+        return _gguf_quantize_q4_0(blocks)
+    if qtype == "Q4_1":
+        return _gguf_quantize_q4_1(blocks)
+    if qtype == "Q5_0":
+        return _gguf_quantize_q5_0(blocks)
+    if qtype == "Q5_1":
+        return _gguf_quantize_q5_1(blocks)
+    if qtype == "Q8_0":
+        return _gguf_quantize_q8_0(blocks)
+    if qtype == "Q8_1":
+        return _gguf_quantize_q8_1(blocks)
+    if qtype == "IQ4_NL":
+        return _gguf_quantize_iq4_nl(blocks)
+    if qtype == "TQ1_0":
+        return _gguf_quantize_tq1_0(blocks)
+    if qtype == "TQ2_0":
+        return _gguf_quantize_tq2_0(blocks)
+    raise NotImplementedError(f"Unsupported simple GGUF qtype: {qtype}")
+
+
+def _repair_simple_scale_underflow(
+    weight: np.ndarray,
+    packed: np.ndarray,
+    qtype: str,
+) -> np.ndarray:
+    """Rebuild simple blocks whose stored FP16 scale underflowed to zero.
+
+    The ``gguf`` reference quantizer and the native ggml bridge cast a finite
+    FP32 block scale directly into a bare FP16 field. A nonzero scale below
+    the smallest FP16 subnormal therefore publishes ``d = 0``, and the block
+    decodes to all zeros even though its codes were built from the original
+    scale. Sign-only Q1_0/Q1_0_g128 blocks store the mean magnitude, so the
+    same cast erases a sparse block even when its largest element is
+    representable. The scale and codes must be rebuilt together, so this
+    repairs only the affected blocks against the source values and leaves
+    every in-range block byte-identical.
+
+    A block that still has no nonzero code after clamping cannot be
+    represented in the format and raises with its block index instead of
+    publishing a silently zeroed block.
+    """
+
+    fields = _SIMPLE_FP16_SCALE_FIELDS.get(qtype)
+    if fields is None:
+        return packed
+    info = _GGUF_TYPE_INFO[qtype]
+    block_size = info["block_size"]
+    type_size = info["type_size"]
+    source = np.asarray(weight, dtype=np.float32)
+    if source.ndim != 2 or source.shape[1] % block_size != 0:
+        return packed
+
+    source_blocks = np.ascontiguousarray(source).reshape(-1, block_size)
+    packed_array = np.asarray(packed, dtype=np.uint8)
+    blocks = np.ascontiguousarray(packed_array).reshape(-1, type_size)
+
+    d_offset, m_offset = fields
+    nonzero = np.any(source_blocks != 0, axis=-1)
+    stored_d = _stored_fp16_field(blocks, d_offset)
+    underflow = nonzero & (stored_d == 0)
+    if m_offset is not None:
+        stored_m = _stored_fp16_field(blocks, m_offset)
+        source_min = source_blocks.min(axis=-1)
+        source_max = source_blocks.max(axis=-1)
+        underflow = nonzero & (
+            ((stored_d == 0) & (source_max != source_min))
+            | ((stored_m == 0) & (source_min != 0))
+        )
+
+    suspicious = _simple_zero_code_suspects(qtype, source_blocks, blocks, d_offset, m_offset)
+    if not underflow.any() and not suspicious.any():
+        return packed
+
+    blocks = blocks.copy()
+    rows = np.flatnonzero(underflow)
+    if rows.size:
+        blocks[rows] = _repack_simple_blocks(source_blocks[rows], qtype)
+
+    # A fallback packer can clamp the scale and still round every code to the
+    # zero code. Decode only the blocks close enough to zero to be suspect.
+    suspicious = _simple_zero_code_suspects(qtype, source_blocks, blocks, d_offset, m_offset)
+    check_rows = np.union1d(rows, np.flatnonzero(suspicious))
+    if check_rows.size:
+        decoded = np.asarray(_dequantize_gguf_tensor_numpy(blocks[check_rows], qtype)).reshape(
+            check_rows.size, block_size
+        )
+        zero_rows = ~np.any(decoded != 0, axis=-1)
+        if zero_rows.any():
+            peaks = np.abs(source_blocks[check_rows]).max(axis=-1)
+            # Zero is the nearest representable block only when every source
+            # value is within half of the smallest nonzero magnitude the format
+            # can decode. Stored scales and offsets are FP16 and every code is
+            # an integer, so that magnitude is the smallest FP16 subnormal for
+            # any scale. The stored scale cannot be the bound: a block is only
+            # checked because its peak is below half that scale, so a packer
+            # that stores a large scale and rounds every code to zero would
+            # always pass. Keep failing closed for those lost codes.
+            lost_codes = zero_rows & (peaks > _FP16_ZERO_NEAREST_PEAK)
+            if lost_codes.any():
+                bad = int(check_rows[np.flatnonzero(lost_codes)[0]])
+                peak = float(np.abs(source_blocks[bad]).max())
+                raise _simple_scale_underflow_error(qtype, bad, int(source_blocks.shape[0]), peak)
+
+    return blocks.reshape(packed_array.shape)
+
+
+def _stored_fp16_field(blocks: np.ndarray, offset: int) -> np.ndarray:
+    return blocks[:, offset : offset + 2].copy().view(np.float16).astype(np.float32).reshape(-1)
+
+
+def _simple_zero_code_suspects(
+    qtype: str,
+    source_blocks: np.ndarray,
+    blocks: np.ndarray,
+    d_offset: int,
+    m_offset: int | None,
+) -> np.ndarray:
+    """Blocks close enough to zero that every code may have rounded to zero."""
+
+    peak = np.abs(source_blocks).max(axis=-1)
+    nonzero = np.any(source_blocks != 0, axis=-1)
+    stored_d = _stored_fp16_field(blocks, d_offset)
+    half_scale = np.float32(0.5) * np.abs(stored_d)
+    if qtype in ("Q4_1", "Q5_1"):
+        assert m_offset is not None
+        stored_m = _stored_fp16_field(blocks, m_offset)
+        return nonzero & (stored_m == 0) & (stored_d != 0) & (peak < half_scale)
+    if qtype == "IQ4_NL":
+        # Every codebook entry is nonzero, so a nonzero scale cannot erase the
+        # block through a zero code.
+        return np.zeros_like(nonzero)
+    if qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
+        # Every element decodes to +/-d, so a nonzero stored scale cannot
+        # erase a nonzero block through a zero code.
+        return np.zeros_like(nonzero)
+    return nonzero & (stored_d != 0) & (peak < half_scale)
+
+
 def _gguf_quantize_q8_1(blocks: np.ndarray) -> np.ndarray:
     # block_q8_1 = { fp16 d, fp16 s, int8 qs[32] }; s = sum(d * q), used by
     # upstream dot kernels that fold the scale-sum into int8 dot products.
     amax = np.abs(blocks).max(axis=1, keepdims=True)
-    d = np.where(amax == 0, 0.0, amax / 127.0).astype(np.float32)
+    d = _clamp_fp16_scale(np.where(amax == 0, np.float32(0.0), amax / np.float32(127.0)))
     safe_d = np.where(d == 0, 1.0, d)
     scaled = blocks * (np.float32(1.0) / safe_d)
     magnitude = np.abs(scaled)
@@ -626,6 +1241,7 @@ def _gguf_quantize_q8_1(blocks: np.ndarray) -> np.ndarray:
     # ggml's reference uses roundf (ties away from zero), not nearest-even.
     q = np.copysign(integral + (magnitude - integral >= 0.5), scaled).astype(np.int8)
     s = q.astype(np.float32).sum(axis=1, keepdims=True) * d
+    _check_q8_1_stored_fields(d, s)
     rows = blocks.shape[0]
     out = np.empty((rows, _GGUF_TYPE_INFO["Q8_1"]["type_size"]), dtype=np.uint8)
     out[:, :2] = d.astype(np.float16).view(np.uint8).reshape(rows, 2)
@@ -638,11 +1254,39 @@ def _gguf_quantize_q8_k(blocks: np.ndarray) -> np.ndarray:
     # block_q8_K = { fp32 d, int8 qs[256], int16 bsums[16] }; bsums[i] is the
     # int8 code sum of group i (16 elements), used by upstream dot kernels.
     signed_max = np.take_along_axis(blocks, np.abs(blocks).argmax(axis=1, keepdims=True), axis=1)
-    iscale = np.divide(
-        np.float32(-127.0), signed_max, out=np.zeros_like(signed_max), where=signed_max != 0
-    )
-    d = np.divide(np.float32(1.0), iscale, out=np.zeros_like(iscale), where=iscale != 0)
-    q = np.clip(np.rint(blocks * iscale), -127, 127).astype(np.int8)
+    nonzero = signed_max != 0
+    # ggml derives the stored scale as the reciprocal of -127/peak. For a very
+    # small but nonzero peak that reciprocal overflows to Inf in fp32, and
+    # 1/Inf is zero even though -peak/127 is a representable subnormal fp32.
+    # Keep the reciprocal path wherever it is finite so ordinary blocks stay
+    # bit-exact with ggml, and use the direct quotient only for those blocks.
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        iscale = np.divide(
+            np.float32(-127.0), signed_max, out=np.zeros_like(signed_max), where=nonzero
+        )
+        reciprocal_overflow = np.isinf(iscale)
+        d = np.divide(
+            np.float32(1.0),
+            iscale,
+            out=np.zeros_like(iscale),
+            where=nonzero & ~reciprocal_overflow,
+        )
+    if np.any(reciprocal_overflow):
+        direct_d = np.divide(
+            -signed_max, np.float32(127.0), out=np.zeros_like(signed_max), where=nonzero
+        )
+        d = np.where(reciprocal_overflow, direct_d, d)
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        scaled = blocks * iscale
+    if np.any(reciprocal_overflow):
+        # Codes for an overflowing block must come from the stored scale; using
+        # the Inf reciprocal would saturate every nonzero element to +/-127.
+        # The wide division also keeps a subnormal stored scale usable on hosts
+        # that flush subnormal operands.
+        safe_d = np.where(d == 0, np.float32(1.0), d)
+        direct = blocks.astype(np.float64) / safe_d.astype(np.float64)
+        scaled = np.where(reciprocal_overflow, direct, scaled)
+    q = np.clip(np.rint(scaled), -127, 127).astype(np.int8)
     bsums = q.reshape(-1, 16, 16).sum(axis=2).astype(np.int16)
     rows = blocks.shape[0]
     out = np.empty((rows, _GGUF_TYPE_INFO["Q8_K"]["type_size"]), dtype=np.uint8)
@@ -868,6 +1512,26 @@ def _dequantize_prism_q1_0_g128_torch(
 
 def _quantize_gguf_tensor_numpy(weight: np.ndarray, tensor_qtype) -> np.ndarray:
     resolved_qtype = _resolve_gguf_tensor_qtype(tensor_qtype)
+    packed = _pack_gguf_tensor_numpy(weight, resolved_qtype)
+    # The reference quantizer and the native bridge write a bare FP16 scale, so
+    # a nonzero scale below the smallest subnormal still publishes ``d = 0``.
+    # Rebuild those blocks against the source values before validating bytes.
+    packed = _repair_simple_scale_underflow(weight, packed, resolved_qtype)
+    # Covers whichever packer served the call, including the installed ``gguf``
+    # reference quantizer and the native ggml bridge.
+    _check_packed_fp16_fields(packed, resolved_qtype)
+    return packed
+
+
+def _pack_gguf_tensor_numpy(weight: np.ndarray, resolved_qtype: str) -> np.ndarray:
+    # ggml's native Q8_0 quantizer emits the same bytes as the reference
+    # package and is 1.5-1.8x faster on real module shapes. Keep the other
+    # formats on the reference order: the native K-quant quantizers are slower
+    # (Q4_K is ~6x slower) and are only a fallback.
+    if resolved_qtype == "Q8_0":
+        packed = _ggml_native_quantize(weight, resolved_qtype)
+        if packed is not None:
+            return packed
     if _GGUF_AVAILABLE:
         qtype = getattr(gguf_lib.GGMLQuantizationType, resolved_qtype, None)
         try:
@@ -1095,11 +1759,27 @@ def _dequantize_q5_0_numpy(data: np.ndarray) -> np.ndarray:
     return (d * q.astype(np.float32)).reshape(rows.shape[0], -1)
 
 
+def _dequantize_f8_e4m3_numpy(qweight: np.ndarray) -> np.ndarray:
+    if not hasattr(torch, "float8_e4m3fn"):
+        raise NotImplementedError(
+            "Dequantizing GGUF F8_E4M3 requires a Torch build with torch.float8_e4m3fn."
+        )
+    # GGUFReader hands back a read-only view, so copy before wrapping it.
+    rows = np.array(qweight, dtype=np.uint8, copy=True, order="C")
+    return torch.from_numpy(rows).view(torch.float8_e4m3fn).to(torch.float32).numpy()
+
+
 def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
+    # ``data`` may be a strided view (the Triton backend keeps its packed weight
+    # in a transposed storage, #4811) and the block decoders reinterpret the
+    # last axis, which needs a contiguous buffer.
+    data = np.ascontiguousarray(data)
     resolved_qtype = _resolve_gguf_tensor_qtype(tensor_type)
 
     if resolved_qtype == "F32":
         return np.asarray(data, dtype=np.float32)
+    if resolved_qtype == "F8_E4M3":
+        return _dequantize_f8_e4m3_numpy(data)
     if resolved_qtype == "F16":
         return np.asarray(data, dtype=np.float16).astype(np.float32)
     if resolved_qtype == "BF16":
@@ -1120,6 +1800,11 @@ def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
     if resolved_qtype == "Q5_0":
         return _dequantize_q5_0_numpy(np.asarray(data, dtype=np.uint8))
     if resolved_qtype == "Q8_0":
+        # ggml's SIMD dequantizer is 4-6x faster than the NumPy product and
+        # returns the same FP32 values; the NumPy branch stays the fallback.
+        dequantized = _ggml_native_dequantize(np.asarray(data, dtype=np.uint8), resolved_qtype)
+        if dequantized is not None:
+            return dequantized
         rows = np.asarray(data, dtype=np.uint8)
         type_size = _GGUF_TYPE_INFO["Q8_0"]["type_size"]
         blocks = rows.reshape(-1, type_size)
@@ -1173,6 +1858,48 @@ def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
 
 
 class GGUFTorchLinear(WeightOnlyQuantLinear):
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+
+    # GGUF publishes its quantized block payload as the module's only tensor.
+    CHECKPOINT_REQUIRED_BUFFERS = ("qweight",)
+
+    # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
+    # torch.cuda.graph capture succeeds, but dynamo breaks on
+    # `tensor.is_inference()` in `tensor_cache_key`, so only EAGER is reachable.
+    #
+    # The capture claim covers the formats whose dense dequant runs entirely on
+    # the device (`GRAPH_CAPTURE_QTYPES`: Q4_0/Q8_0 and the K-quants Q4_K/Q5_K/
+    # Q6_K, i.e. the default `q_k_m`). Q2_K/Q3_K and the remaining codebook
+    # formats dequantize through numpy on the host, so they cannot be captured;
+    # `supports_graph_capture()` answers that per instance (#5014).
+    #
+    # Compile level: CUDA/BF16 is EAGER, so the class-wide default records the
+    # measured CUDA ceiling and CPU is raised through the per-device override.
+    # CPU, torch 2.11.0+cu130: eager=True, graph_breaks=0, and
+    # dynamo/aot_eager/inductor all reach it after two fixes -- the
+    # AVX512-BF16/oneDNN capability probes now publish a process-constant bool
+    # instead of reading `/proc/cpuinfo` (`open()`) and mutating the global
+    # matmul precision under an `RLock` inside the traced region, and
+    # `cpu_bf16x3_matmul()` no longer enters that scope while tracing (the
+    # compiled path runs IEEE FP32, which is the more accurate direction and far
+    # inside the 4-bit quantization error). The CUDA declaration follows the
+    # measurement above: declaring base INDUCTOR over-claimed it (#5110).
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
+    SUPPORTS_COMPILE_EAGER_REASON = (
+        "static-cache generate() auto-compile stays off: no CPU win was measured "
+        "for this kernel in this change; the INDUCTOR level is opt-in via "
+        "optimize() (#4984 policy unchanged)."
+    )
+    SUPPORTS_GRAPH_CAPTURE = True
+
+    #: GGUF tensor types whose eager forward is safe under an explicit
+    #: ``torch.cuda.CUDAGraph`` capture. Every other type dequantizes through
+    #: numpy on the host and therefore cannot be captured.
+    GRAPH_CAPTURE_QTYPES = frozenset({"Q4_0", "Q8_0", "Q4_K", "Q5_K", "Q6_K"})
+
     SUPPORTS_BACKENDS = [BACKEND.GGUF_TORCH]
     SUPPORTS_METHODS = [METHOD.GGUF]
     SUPPORTS_FORMATS = {FORMAT.GGUF: 15}
@@ -1191,7 +1918,11 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
     REQUIRES_FORMAT_V2 = False
-    AUTOTUNE = True
+    # The fused-vs-dense forward is selected by the static shape gates alone.
+    # Timing the two implementations made the arithmetic a module used depend on
+    # unrelated CPU/GPU load, so two identical runs returned different logits
+    # (#4590). `autotune_enabled` therefore has nothing to decide here.
+    AUTOTUNE = False
 
     QUANT_TYPE = "gguf"
     # Defaults for the fused forward. Per-instance overrides come from
@@ -1203,9 +1934,6 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     GGUF_FUSED_CPU_MIN_MATRIX_ELEMENTS = 0
     GGUF_FUSED_CHUNK_BLOCKS = 0
     GGUF_FUSED_CHUNK_BYTES = 32 * 1024 * 1024
-    GGUF_FUSED_AUTOTUNE_WARMUP = 1
-    GGUF_FUSED_AUTOTUNE_ITERS = 2
-    GGUF_FUSED_AUTOTUNE_MARGIN = 0.05
 
     def __init__(
         self,
@@ -1235,9 +1963,12 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         self.gguf_fused_chunk_bytes = kernel.gguf_fused_chunk_bytes
         self._k_scale_overflow_cache: dict[tuple, bool] = {}
         self._k_scale_overflow_cache_source_key = None
-        self.gguf_fused_autotune_warmup = kernel.gguf_fused_autotune_warmup
-        self.gguf_fused_autotune_iters = kernel.gguf_fused_autotune_iters
-        self.gguf_fused_autotune_margin = kernel.gguf_fused_autotune_margin
+        # Device-resident `uint8` shift tables for the K-quant dequantizers,
+        # keyed by `(device.type, device.index)` then by the shift tuple.
+        # Rebuilding them per forward is a pageable H2D copy that CUDA graph
+        # capture rejects (#5014); `clear_weight_cache` drops them so a device
+        # move or a reload rebuilds on the new device.
+        self._u8_shift_tables: dict[tuple[str, int | None], dict[tuple[int, ...], torch.Tensor]] = {}
 
         super().__init__(
             bits=int(bits_spec),
@@ -1284,6 +2015,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     def clear_weight_cache(self) -> None:
         self._k_scale_overflow_cache = {}
         self._k_scale_overflow_cache_source_key = None
+        self._u8_shift_tables = {}
 
     def post_init(self):
         self.clear_weight_cache()
@@ -1300,12 +2032,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         )
 
     def _weight_to_matrix(self, linear: nn.Module) -> torch.Tensor:
-        weight = linear.weight.detach()
-        if isinstance(linear, _ConvNd):
-            weight = weight.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
-            weight = weight.T
-        return weight
+        return _weight_to_matrix(linear)
 
     def _pack_weight_tensor(
         self,
@@ -1313,18 +2040,32 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         *,
         smooth: SmoothMethod | None = None,
     ) -> torch.Tensor:
-        weight = self._weight_to_matrix(linear).to(device="cpu", dtype=torch.float32)
+        weight = to_cpu(self._weight_to_matrix(linear), dtype=torch.float32)
         weight = _apply_optional_smoother(
             weight,
             smooth=smooth,
             group_size=self.smooth_block_size(),
+            maxq=2 ** int(self.bits) - 1,
         )
         if weight.shape[1] != self.padded_in_features:
-            weight = torch.nn.functional.pad(weight, (0, self.padded_in_features - weight.shape[1]))
+            if self.gguf_tensor_qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
+                weight = _pad_sign_only_tail(
+                    weight,
+                    padded_in_features=self.padded_in_features,
+                    block_size=self.gguf_block_size,
+                )
+            else:
+                weight = torch.nn.functional.pad(weight, (0, self.padded_in_features - weight.shape[1]))
 
         weight = weight.contiguous()
-        if _mlx_quantization_available() and weight.numel() >= _MLX_GGUF_MIN_ELEMENTS:
-            return _gguf_quantize_weight_mlx_to_torch(weight, self.gguf_tensor_qtype)
+        if (
+            _mlx_quantization_available()
+            and self.gguf_tensor_qtype in MLX_GGUF_QTYPES
+            and weight.numel() >= _MLX_GGUF_MIN_ELEMENTS
+        ):
+            packed = _gguf_quantize_weight_mlx_to_torch(weight, self.gguf_tensor_qtype)
+            _check_packed_fp16_fields(packed, self.gguf_tensor_qtype)
+            return packed
 
         quantized = _gguf_quantize(weight.numpy(), self.gguf_tensor_qtype)
         return torch.from_numpy(np.ascontiguousarray(quantized)).to(torch.uint8)
@@ -1382,7 +2123,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             self.register_buffer("qweight", qweight)
 
         if linear.bias is not None:
-            bias = linear.bias.detach().to(device="cpu").contiguous()
+            bias = to_cpu(linear.bias.detach()).contiguous()
             if "bias" in self._buffers:
                 self.bias = bias
             else:
@@ -1420,9 +2161,60 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         blocks = qweight.contiguous().view(rows, num_blocks, self.gguf_type_size)
         return blocks, rows, num_blocks
 
-    @staticmethod
-    def _u8_shift(values: tuple[int, ...], device: torch.device) -> torch.Tensor:
-        return torch.tensor(values, dtype=torch.uint8, device=device)
+    def _u8_shift(self, values: tuple[int, ...], device: torch.device) -> torch.Tensor:
+        """Return the immutable ``uint8`` shift table for ``values`` on ``device``.
+
+        The K-quant dequantizers right-shift packed codes by a fixed vector of
+        bit counts. Building that vector with ``torch.tensor(..., device=...)``
+        on every forward issues a pageable host-to-device copy per call: an
+        explicit ``torch.cuda.graph`` capture of a K-quant layer then fails with
+        "Cannot copy between CPU and CUDA tensors during CUDA graph capture
+        unless the CPU tensor is pinned", and outside capture the same code
+        costs one to three small copies per layer per forward (#5014).
+
+        The tables are two to eight bytes and never change, so keep one
+        allocation per device for the module's lifetime. `clear_weight_cache`
+        drops them; it only runs on load/train transitions, never per forward,
+        so a warmed-up module captures with a stable allocation.
+        """
+
+        device = torch.device(device)
+        # Key on the device identity rather than on the created tensor:
+        # `torch.device("cuda")` has no index while the tensor lands on
+        # `cuda:N`, and comparing the two would rebuild the table every call.
+        key = (device.type, device.index)
+        all_tables = getattr(self, "_u8_shift_tables", None)
+        if all_tables is None:
+            # A rehomed module (class swap) may not have run `__init__`.
+            all_tables = {}
+            self._u8_shift_tables = all_tables
+        tables = all_tables.get(key)
+        if tables is None:
+            tables = {}
+            all_tables[key] = tables
+        table = tables.get(values)
+        if table is None:
+            table = torch.tensor(values, dtype=torch.uint8, device=device)
+            tables[values] = table
+        return table
+
+    def supports_graph_capture(self) -> bool:
+        """Whether *this* instance's eager forward is CUDA-graph capturable.
+
+        The class declares ``SUPPORTS_GRAPH_CAPTURE = True`` for the formats
+        whose dequant runs on the device. A checkpoint stored in one of the
+        host-dequantized formats (Q2_K/Q3_K and the remaining codebook types)
+        still cannot be captured, so callers that capture a specific layer ask
+        the instance instead of the class (#5014).
+
+        A subclass that turns the class claim off (``GGUFCppKernel``,
+        ``GGUFCudaKernel``) keeps ``False``: this hook may only narrow the
+        declaration, never widen it.
+        """
+
+        if not type(self).SUPPORTS_GRAPH_CAPTURE:
+            return False
+        return self.gguf_tensor_qtype in self.GRAPH_CAPTURE_QTYPES
 
     def _dequantize_q4_0(
         self,
@@ -1491,7 +2283,9 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     ) -> torch.Tensor:
         target_device, target_dtype = self._resolve_dequant_target(device=device, dtype=dtype)
         weight = _dequantize_sign_only_torch(
-            self.qweight,
+            # ``qweight`` may be a permuted-storage view (#4811); the torch
+            # helper reshapes it, which needs the canonical contiguous order.
+            self.qweight.contiguous(),
             block_size=self.gguf_block_size,
             type_size=self.gguf_type_size,
             device=target_device,
@@ -1507,7 +2301,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         target_device, target_dtype = self._resolve_dequant_target(device=device, dtype=dtype)
-        qweight = self.qweight.detach().cpu().numpy()
+        qweight = to_cpu(self.qweight.detach()).numpy()
         weight = fn(qweight)
         tensor = torch.from_numpy(np.ascontiguousarray(weight))
         if tensor.device != target_device or tensor.dtype != target_dtype:
@@ -1686,65 +2480,23 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             and x_flat.shape[0] <= max_rows
         )
 
-    @staticmethod
-    def _sync_benchmark_device(device: torch.device) -> None:
-        if device.type == "cuda":
-            torch.cuda.synchronize(device=device)
-
-    def _benchmark_forward_runner(self, fn, *, device: torch.device) -> float:
-        with torch.inference_mode():
-            for _ in range(self.gguf_fused_autotune_warmup):
-                fn()
-            self._sync_benchmark_device(device)
-
-            start = time.perf_counter()
-            for _ in range(self.gguf_fused_autotune_iters):
-                fn()
-            self._sync_benchmark_device(device)
-
-        return (time.perf_counter() - start) / self.gguf_fused_autotune_iters
-
-    def _benchmark_dense_forward(self, x_flat: torch.Tensor) -> float:
-        return self._benchmark_forward_runner(
-            lambda: self._forward_dequant_matmul(x_flat),
-            device=x_flat.device,
-        )
-
-    def _benchmark_fused_forward(self, x_flat: torch.Tensor) -> float:
-        return self._benchmark_forward_runner(
-            lambda: self._forward_fused_k(x_flat),
-            device=x_flat.device,
-        )
-
-    def _autotune(self, x_flat: torch.Tensor) -> bool:
-        try:
-            fused_time = self._benchmark_fused_forward(x_flat)
-            dense_time = self._benchmark_dense_forward(x_flat)
-            return fused_time <= dense_time * (1.0 - self.gguf_fused_autotune_margin)
-        except Exception:
-            return False
-
-    def clear_autotune(self):
-        super().clear_autotune()
-        self._gguf_fused_autotune_cache = {}
-
     def _should_use_fused_k_forward(self, x_flat: torch.Tensor) -> bool:
-        if not self._is_fused_k_forward_candidate(x_flat):
-            return False
+        """Whether this forward takes the fused K-quant path.
 
-        if not self.autotune_enabled:
-            return True
+        The decision is a pure function of the module's static shape gates and
+        the activation shape. It never times either implementation (#4590): a
+        wall-clock race made the arithmetic depend on unrelated process load,
+        so the two paths -- which are not bitwise equivalent, the CPU fused
+        reduction runs inside ``cpu_bf16x3_matmul()`` while the dense one is
+        IEEE FP32 -- produced different logits for the same input.
 
-        key = (
-            x_flat.device.type,
-            x_flat.device.index,
-            x_flat.dtype,
-            tuple(x_flat.shape),
-        )
-        if key not in self._gguf_fused_autotune_cache:
-            self._gguf_fused_autotune_cache[key] = self._autotune(x_flat)
-        self._autotune_result = bool(self._gguf_fused_autotune_cache[key])
-        return self._autotune_result
+        Both paths stay within the documented GGUF Torch tolerance of an FP64
+        dequantized-weight oracle, so picking one statically is a performance
+        decision only. The gates below are tuned offline with
+        ``scripts/benchmark_gguf_fused_thresholds.py``.
+        """
+
+        return self._is_fused_k_forward_candidate(x_flat)
 
     def _use_fp32_gguf_weight(
         self,
@@ -1782,13 +2534,16 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                     output = torch.mm(x_flat.float(), weight)
             else:
                 output = torch.mm(x_flat.float(), weight)
-            return (output + bias.float()).to(x_flat.dtype)
+            output = (output + bias.float()).to(x_flat.dtype)
+            return repair_nonfinite_linear_output(output, x_flat, weight, bias)
         if self._use_fp32_gguf_weight(x_flat.dtype, device=x_flat.device):
             # Keep the temporary dense fallback wide until the output
-            # (including bias) is rounded once.
+            # (including bias) is rounded once, even under an ambient autocast.
             weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
-            bias_wide = None if bias is None else bias.to(device=x_flat.device, dtype=torch.float32)
-            return matmul_fp32_reduce(x_flat.float(), weight, bias=bias_wide).to(x_flat.dtype)
+            output = linear_wide_bias(x_flat, weight.t(), bias)
+            if bias is not None and x_flat.device.type == "cpu":
+                output = repair_nonfinite_linear_output(output, x_flat, weight, bias)
+            return output
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 
@@ -1852,19 +2607,30 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         dequantizing a full layer.
 
         Q2_0 uses a signed code in [-1, 2] with an FP16 scale, while Q8_K
-        uses a signed int8 code with an FP32 scale. Their bounds are 2 and
-        128 times the absolute block scale.
+        uses a signed int8 code with an FP32 scale. Their overflow bounds are
+        2 and 128 times the absolute block scale. Q8_K additionally reports a
+        block whose FP32 scale would round its smallest nonzero code to zero
+        in FP16, because that erasure happens at decode time, not at pack time.
         """
         if not target_dtype.is_floating_point:
             return True
         if self.gguf_tensor_qtype in ("Q2_0", "Q8_K"):
             if self.gguf_tensor_qtype == "Q2_0":
                 d = blocks[..., :2].contiguous().view(torch.float16).float().abs()
-                code_max = 2
-            else:
-                d = blocks[..., :4].contiguous().view(torch.float32).abs()
-                code_max = 128
-            return bool(((d * code_max) > torch.finfo(target_dtype).max).any())
+                return bool(((d * 2) > torch.finfo(target_dtype).max).any())
+            d = blocks[..., :4].contiguous().view(torch.float32).abs()
+            if bool(((d * 128) > torch.finfo(target_dtype).max).any()):
+                return True
+            # Q8_K keeps an FP32 block scale, so a tiny nonzero block survives
+            # packing and is only erased when the decoded weights are narrowed
+            # to FP16. Inspect the codes only for blocks whose smallest
+            # possible magnitude (|d| * 1) rounds to zero; an all-zero block
+            # stays narrow.
+            tiny = d.reshape(-1) <= float(_FP16_MIN_SUBNORMAL) / 2.0
+            if not bool(tiny.any()):
+                return False
+            nonzero = blocks[..., 4:260].contiguous().view(torch.int8) != 0
+            return bool((tiny & nonzero.reshape(-1, 256).any(dim=-1)).any())
         if self.gguf_tensor_qtype in ("Q4_0", "Q8_0"):
             d = blocks[..., :2].contiguous().view(torch.float16).float().abs()
             # Signed codes reach -8 in Q4_0 and -128 in Q8_0.
@@ -1944,7 +2710,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 else:
                     # Generic chunked numpy dequant for every remaining GGUF
                     # format; keeps dequantization bounded per chunk.
-                    packed_chunk = block_chunk.reshape(block_chunk.shape[0], -1).cpu().numpy()
+                    packed_chunk = to_cpu(block_chunk.reshape(block_chunk.shape[0], -1)).numpy()
                     weight_chunk = torch.from_numpy(
                         np.ascontiguousarray(
                             _dequantize_gguf_tensor_numpy(packed_chunk, self.gguf_tensor_qtype)
@@ -1975,6 +2741,14 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         return output.to(target_dtype)
 
     def forward(self, x: torch.Tensor):
+        # Zero input columns can leave a nonempty output when rows are present.
+        if self.in_features == 0 and self.out_features != 0 and x.ndim != 0 and self.input_rows(x) != 0:
+            raise RuntimeError(f"{type(self).__name__} requires positive input width when rows are present")
+
+        out = self.empty_linear_output(x, operands=(self.bias,))
+        if out is not None:
+            return out
+
         original_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
 

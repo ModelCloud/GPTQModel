@@ -16,22 +16,25 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
-import struct
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
+import pcre
+
 from .models._const import DEFAULT_MAX_SHARD_SIZE
+from .utils.artifact_security import validate_safetensors_file
 from .utils.checkpoint_paths import (
     CheckpointPathError,
     assert_auxiliary_copy_allowed,
+    assert_source_read_allowed,
     validate_relative_checkpoint_path,
 )
 from .utils.logger import setup_logger
+from .utils.sharding import parse_max_shard_size
 
 
 log = setup_logger()
@@ -50,12 +53,10 @@ _LAYOUT_ALIASES = {
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
 _INDEX_SUFFIXES = (".safetensors.index.json", ".bin.index.json")
 _SOURCE_INDEX_NAMES = ("model.safetensors.index.json", "pytorch_model.safetensors.index.json")
-_MAX_SHARD_SIZE_RE = re.compile(r"\s*(\d+)([KMGTP]?B?)\s*", re.IGNORECASE)
-_INDEXED_TENSOR_RE = re.compile(r"^(?P<prefix>.+?)\.(?P<index>\d+)(?:\.|$)")
+_INDEXED_TENSOR_RE = pcre.compile(r"^(?P<prefix>.+?)\.(?P<index>\d+)(?:\.|$)")
 
 # Small enough to keep peak host RAM bounded on very large checkpoints, large
 # enough to keep sequential I/O efficient.
-_STREAM_CHUNK_SIZE = 8 * 1024 * 1024
 
 # Name of the single root shard that holds every non-layer tensor. It must not
 # be ``model.safetensors``: ``transformers.from_pretrained`` prefers a root
@@ -175,42 +176,12 @@ class ShardLayout(str, Enum):
             return value
         if not isinstance(value, str):
             raise TypeError(f"layout must be a ShardLayout or str, got {type(value).__name__}")
-        key = re.sub(r"[\s\-]+", "_", value.strip().lower())
+        key = pcre.sub(r"[\s\-]+", "_", value.strip().lower())
         normalized = _LAYOUT_ALIASES.get(key)
         if normalized is None:
             supported = ", ".join(layout.value for layout in cls)
             raise ValueError(f"Unsupported shard layout: {value!r}. Supported layouts: {supported}.")
         return cls(normalized)
-
-
-def _parse_max_shard_size(value: Optional[Union[int, str]]) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, int):
-        if value <= 0:
-            raise ValueError("max_shard_size must be a positive integer or size string.")
-        return value
-    if not isinstance(value, str):
-        raise TypeError("max_shard_size must be an int, a size string, or None.")
-    match = _MAX_SHARD_SIZE_RE.fullmatch(value)
-    if not match:
-        raise ValueError(f"Invalid max_shard_size value: {value}")
-    base = int(match.group(1))
-    suffix = match.group(2).upper()
-    multiplier = 1
-    if suffix.startswith("K"):
-        multiplier = 1024
-    elif suffix.startswith("M"):
-        multiplier = 1024**2
-    elif suffix.startswith("G"):
-        multiplier = 1024**3
-    elif suffix.startswith("T"):
-        multiplier = 1024**4
-    elif suffix.startswith("P"):
-        multiplier = 1024**5
-    if base <= 0:
-        raise ValueError("max_shard_size must be positive.")
-    return base * multiplier
 
 
 @dataclass
@@ -241,7 +212,11 @@ class ShardConfig:
 
     def __post_init__(self):
         self.layout = ShardLayout.coerce(self.layout)
-        self.max_shard_size = _parse_max_shard_size(self.max_shard_size)
+        if self.max_shard_size is not None and not isinstance(self.max_shard_size, (int, str)):
+            raise TypeError("max_shard_size must be an int, a size string, or None.")
+        self.max_shard_size = parse_max_shard_size(self.max_shard_size)
+        if self.max_shard_size is not None and self.max_shard_size <= 0:
+            raise ValueError("max_shard_size must be positive.")
         if self.layer_prefixes is not None:
             if isinstance(self.layer_prefixes, str):
                 self.layer_prefixes = [self.layer_prefixes]
@@ -260,25 +235,10 @@ class _TensorRef:
 
 
 def _read_safetensors_header(path: str) -> Tuple[Dict[str, object], int]:
-    file_size = os.path.getsize(path)
-    with open(path, "rb") as handle:
-        raw_size = handle.read(8)
-        if len(raw_size) != 8:
-            raise ValueError(f"Invalid safetensors file (truncated header): {path}")
-        header_size = struct.unpack("<Q", raw_size)[0]
-        if header_size == 0 or header_size > file_size - 8:
-            raise ValueError(f"Invalid safetensors file (bad header size {header_size}): {path}")
-        header_bytes = handle.read(header_size)
-        if len(header_bytes) != header_size:
-            raise ValueError(f"Invalid safetensors file (truncated header): {path}")
-        data_start = 8 + header_size
-    try:
-        header = json.loads(header_bytes)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid safetensors header in {path}: {exc}") from exc
-    if not isinstance(header, dict):
-        raise ValueError(f"Invalid safetensors header in {path}")
-    return header, data_start
+    from datashoal import SafeTensors
+
+    layout = SafeTensors.wire.layout(path)
+    return layout.wire.header(), layout.wire.data_start
 
 
 def _resolve_source_input(from_model) -> Tuple[str, Optional[str]]:
@@ -288,7 +248,11 @@ def _resolve_source_input(from_model) -> Tuple[str, Optional[str]]:
             return path, None
         if os.path.isfile(path) and path.endswith((".safetensors", ".safetensors.index.json")):
             selected_file = os.path.abspath(path)
-            return os.path.dirname(selected_file), selected_file
+            source_dir = os.path.dirname(selected_file)
+            indexed = _index_containing_file(source_dir, selected_file)
+            if indexed is not None:
+                source_dir, _ = indexed
+            return source_dir, selected_file
         raise FileNotFoundError(f"`from_model` is not a checkpoint directory or safetensors file: {path!r}")
 
     local_path = getattr(from_model, "model_local_path", None)
@@ -370,6 +334,7 @@ def _merge_metadata(metadata: Dict[str, str], shard_metadata: object, source_pat
 
 
 def _scan_indexed_checkpoint(source_dir: str, index_path: str) -> Tuple[Dict[str, _TensorRef], Dict[str, str]]:
+    assert_source_read_allowed(source_dir, index_path, kind="checkpoint index")
     with open(index_path, encoding="utf-8") as handle:
         index = json.load(handle)
     weight_map = index.get("weight_map")
@@ -385,6 +350,7 @@ def _scan_indexed_checkpoint(source_dir: str, index_path: str) -> Tuple[Dict[str
     for source_path in sorted(shard_to_names):
         if not os.path.isfile(source_path):
             raise FileNotFoundError(f"Checkpoint shard listed in the index is missing: {source_path}")
+        validate_safetensors_file(source_dir, source_path)
         header, data_start = _read_safetensors_header(source_path)
         shard_metadata = header.pop("__metadata__", None)
         header_tensors = header
@@ -427,6 +393,7 @@ def _scan_unindexed_checkpoint(
     refs: Dict[str, _TensorRef] = {}
     metadata: Dict[str, str] = {}
     for source_path in paths:
+        validate_safetensors_file(source_dir, source_path)
         header, data_start = _read_safetensors_header(source_path)
         for name, info in header.items():
             if name == "__metadata__":
@@ -441,40 +408,48 @@ def _scan_unindexed_checkpoint(
     return refs, metadata
 
 
-def _index_containing_file(source_dir: str, selected_file: str) -> Optional[str]:
+def _index_containing_file(source_dir: str, selected_file: str) -> Optional[Tuple[str, str]]:
     """Keep a named shard attached to its complete standard checkpoint."""
+    selected_file = os.path.abspath(selected_file)
+    candidate_dir = os.path.abspath(source_dir)
     selected_index: Optional[str] = None
     selected_map: Optional[Dict[str, str]] = None
-    for index_name in _SOURCE_INDEX_NAMES:
-        index_path = os.path.join(source_dir, index_name)
-        if not os.path.isfile(index_path):
-            continue
-        try:
-            with open(index_path, encoding="utf-8") as handle:
-                index = json.load(handle)
-            weight_map = index.get("weight_map")
-            if not isinstance(weight_map, dict) or not weight_map:
+    while True:
+        for index_name in _SOURCE_INDEX_NAMES:
+            index_path = os.path.join(candidate_dir, index_name)
+            if not os.path.isfile(index_path):
                 continue
-            resolved_map = {
-                str(name): _resolve_shard_path(source_dir, str(shard))
-                for name, shard in weight_map.items()
-            }
-        except (OSError, ValueError, AttributeError):
-            # An unrelated invalid index must not override a named file.
-            continue
-        if selected_file not in resolved_map.values():
-            continue
-        if selected_map is not None and resolved_map != selected_map:
-            raise ValueError(
-                f"Selected shard '{selected_file}' belongs to conflicting checkpoint "
-                f"indexes '{selected_index}' and '{index_path}'; select an index file explicitly."
-            )
-        selected_index, selected_map = index_path, resolved_map
-    return selected_index
+            try:
+                with open(index_path, encoding="utf-8") as handle:
+                    index = json.load(handle)
+                weight_map = index.get("weight_map")
+                if not isinstance(weight_map, dict) or not weight_map:
+                    continue
+                resolved_map = {
+                    str(name): _resolve_shard_path(candidate_dir, str(shard))
+                    for name, shard in weight_map.items()
+                }
+            except (OSError, ValueError, AttributeError):
+                continue
+            if selected_file not in resolved_map.values():
+                continue
+            if selected_map is not None and resolved_map != selected_map:
+                raise ValueError(
+                    f"Selected shard '{selected_file}' belongs to conflicting checkpoint "
+                    f"indexes '{selected_index}' and '{index_path}'; select an index file explicitly."
+                )
+            selected_index, selected_map = index_path, resolved_map
 
+        parent_dir = os.path.dirname(candidate_dir)
+        if parent_dir == candidate_dir:
+            break
+        candidate_dir = parent_dir
 
+    if selected_index is None:
+        return None
+    return os.path.dirname(selected_index), selected_index
 def _scan_checkpoint(
-    source_dir: str, selected_file: Optional[str] = None
+    source_dir: str, selected_file: Optional[str] = None, *, adapter_files: frozenset[str] = frozenset()
 ) -> Tuple[Dict[str, _TensorRef], Dict[str, str]]:
     if selected_file is not None:
         # A named index is authoritative. A named shard in a standard index
@@ -482,9 +457,10 @@ def _scan_checkpoint(
         if selected_file.endswith(".safetensors.index.json"):
             refs, metadata = _scan_indexed_checkpoint(source_dir, selected_file)
         else:
-            index_path = _index_containing_file(source_dir, selected_file)
-            if index_path is not None:
-                refs, metadata = _scan_indexed_checkpoint(source_dir, index_path)
+            indexed = _index_containing_file(source_dir, selected_file)
+            if indexed is not None:
+                checkpoint_dir, index_path = indexed
+                refs, metadata = _scan_indexed_checkpoint(checkpoint_dir, index_path)
             else:
                 refs, metadata = _scan_unindexed_checkpoint(source_dir, (selected_file,))
     else:
@@ -494,7 +470,11 @@ def _scan_checkpoint(
                 refs, metadata = _scan_indexed_checkpoint(source_dir, index_path)
                 break
         else:
-            refs, metadata = _scan_unindexed_checkpoint(source_dir)
+            paths = [
+                path for path in _discover_safetensors(source_dir)
+                if os.path.abspath(path) not in adapter_files
+            ]
+            refs, metadata = _scan_unindexed_checkpoint(source_dir, paths)
 
     if not refs:
         raise ValueError(f"No tensors found in checkpoint: {source_dir}")
@@ -656,60 +636,17 @@ def _plan_shards(entries: List[_TensorRef], max_shard_size: Optional[int]) -> Li
     return shards
 
 
-def _copy_exact(source, target, length: int, buffer: bytearray) -> None:
-    remaining = length
-    while remaining > 0:
-        chunk_size = min(len(buffer), remaining)
-        view = memoryview(buffer)[:chunk_size]
-        read = source.readinto(view)
-        if not read:
-            raise OSError(f"Unexpected EOF while copying from {source.name}")
-        target.write(view[:read])
-        remaining -= read
+def _write_safetensors(path: str, entries: List[_TensorRef], metadata: Dict[str, str]) -> int:
+    from datashoal import SafeTensors
 
-
-def _write_safetensors(path: str, entries: List[_TensorRef], metadata: Dict[str, str], buffer: bytearray) -> int:
-    # Copy in source-file order so each source shard is opened at most once per
-    # output file. Header order is independent from payload order.
-    entries = sorted(entries, key=lambda entry: (entry.source_path, entry.data_offset, entry.name))
-
-    header: Dict[str, object] = {}
-    if metadata:
-        header["__metadata__"] = metadata
-
-    offset = 0
+    layouts = {}
+    tensors = {}
     for entry in entries:
-        header[entry.name] = {
-            "dtype": entry.dtype,
-            "shape": list(entry.shape),
-            "data_offsets": [offset, offset + entry.num_bytes],
-        }
-        offset += entry.num_bytes
-
-    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
-    # Safetensors pads the JSON header to an 8-byte boundary.
-    header_bytes += b" " * ((-len(header_bytes)) % 8)
-
-    with open(path, "wb") as target:
-        target.write(struct.pack("<Q", len(header_bytes)))
-        target.write(header_bytes)
-
-        current_path = None
-        source = None
-        try:
-            for entry in entries:
-                if entry.source_path != current_path:
-                    if source is not None:
-                        source.close()
-                    source = open(entry.source_path, "rb", buffering=0)
-                    current_path = entry.source_path
-                source.seek(entry.data_offset)
-                _copy_exact(source, target, entry.num_bytes, buffer)
-        finally:
-            if source is not None:
-                source.close()
-
-    return os.path.getsize(path)
+        if entry.source_path not in layouts:
+            layouts[entry.source_path] = SafeTensors.wire.layout(entry.source_path)
+        tensors[entry.name] = layouts[entry.source_path].select(entry.name)
+    SafeTensors.save(path, tensors, metadata=metadata or None)
+    return sum(entry.num_bytes for entry in entries)
 
 
 def _write_group(
@@ -719,7 +656,6 @@ def _write_group(
     single_file_name: str,
     metadata: Dict[str, str],
     max_shard_size: Optional[int],
-    buffer: bytearray,
 ) -> Tuple[List[str], Dict[str, str], int]:
     os.makedirs(directory, exist_ok=True)
     shards = _plan_shards(entries, max_shard_size)
@@ -734,7 +670,7 @@ def _write_group(
             filename = single_file_name
         else:
             filename = f"{base_name}-{index:05d}-of-{num_shards:05d}.safetensors"
-        total_size += _write_safetensors(os.path.join(directory, filename), shard, metadata, buffer)
+        total_size += _write_safetensors(os.path.join(directory, filename), shard, metadata)
         filenames.append(filename)
         for entry in shard:
             tensor_to_filename[entry.name] = filename
@@ -742,7 +678,96 @@ def _write_group(
     return filenames, tensor_to_filename, total_size
 
 
-def _copy_auxiliary_files(source_dir: str, staging_dir: str) -> None:
+_ADAPTER_CONFIG_NAMES = ("config.json", "quantize_config.json", "quant_config.json")
+
+
+def _adapter_payload(payload: object) -> Optional[dict]:
+    """The ``adapter`` manifest a checkpoint config declares, if any."""
+
+    if not isinstance(payload, dict):
+        return None
+    quant_cfg = payload.get("quantization_config")
+    for candidate in (quant_cfg, payload):
+        if not isinstance(candidate, dict):
+            continue
+        adapter = candidate.get("adapter")
+        if isinstance(adapter, dict):
+            return adapter
+    return None
+
+
+def _referenced_local_adapters(source_dir: str) -> List[str]:
+    """Adapter artifacts inside the checkpoint that its config references.
+
+    A checkpoint may ship a local LoRA payload beside its weights and point the
+    quantization config at it (``adapter.path``, relative to the checkpoint).
+    The base weight index does not list those tensors, so the reshard writer
+    has to treat the referenced directory as its own artifact; otherwise the
+    output keeps the reference and ``adapter_config.json`` but drops the
+    adapter's weights (#5416).
+
+    Only relative references that resolve inside the checkpoint are returned; a
+    remote repository id or an absolute path is not ours to copy.
+    """
+
+    adapters: List[str] = []
+    seen = set()
+    for name in _ADAPTER_CONFIG_NAMES:
+        config_path = os.path.join(source_dir, name)
+        if not os.path.isfile(config_path):
+            continue
+        try:
+            with open(config_path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        adapter = _adapter_payload(payload)
+        if not adapter:
+            continue
+        raw = adapter.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        # Resolve lexically: an HF cache snapshot stores its files as symlinks
+        # into a sibling ``blobs`` store, so the real target legitimately sits
+        # outside the snapshot directory. `assert_auxiliary_copy_allowed`
+        # validates that allowance when the file is copied.
+        try:
+            relative = validate_relative_checkpoint_path(raw.strip(), kind="adapter path")
+        except CheckpointPathError:
+            log.debug("reshard: adapter path is not inside the checkpoint: %r", raw)
+            continue
+        resolved = os.path.normpath(os.path.join(os.path.abspath(source_dir), relative))
+        if not os.path.exists(resolved):
+            # A remote repository id also looks like a relative path; only a
+            # path that exists inside the checkpoint is ours to copy.
+            log.debug("reshard: adapter path `%s` is not a local artifact; skipping", raw)
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        adapters.append(os.path.relpath(resolved, os.path.abspath(source_dir)))
+    return adapters
+
+
+def _adapter_weight_files(source_dir: str, adapters: Sequence[str]) -> frozenset[str]:
+    """Absolute paths of the weight files the referenced adapters own."""
+
+    owned = set()
+    for relative in adapters:
+        adapter_path = os.path.join(source_dir, relative)
+        if os.path.isfile(adapter_path):
+            owned.add(os.path.abspath(adapter_path))
+            continue
+        for root, dirs, files in os.walk(adapter_path):
+            dirs[:] = sorted(name for name in dirs if name not in _SKIP_AUX_DIRS)
+            for filename in files:
+                owned.add(os.path.abspath(os.path.join(root, filename)))
+    return frozenset(owned)
+
+
+def _copy_auxiliary_files(source_dir: str, staging_dir: str, adapter_files: frozenset[str]) -> None:
+    # Weight shards are rewritten from the index, so their source files are
+    # skipped - except the ones a referenced local adapter owns (#5416).
     copied = 0
     for root, dirs, files in os.walk(source_dir):
         dirs[:] = sorted(name for name in dirs if name not in _SKIP_AUX_DIRS)
@@ -750,9 +775,11 @@ def _copy_auxiliary_files(source_dir: str, staging_dir: str) -> None:
         target_root = staging_dir if relative_root == "." else os.path.join(staging_dir, relative_root)
         for filename in sorted(files):
             lower = filename.lower()
-            if lower.endswith(_WEIGHT_SUFFIXES) or lower.endswith(_INDEX_SUFFIXES):
-                continue
             source_path = os.path.join(root, filename)
+            if (lower.endswith(_WEIGHT_SUFFIXES) or lower.endswith(_INDEX_SUFFIXES)) and (
+                os.path.abspath(source_path) not in adapter_files
+            ):
+                continue
             assert_auxiliary_copy_allowed(source_dir, source_path, kind="reshard auxiliary file")
             os.makedirs(target_root, exist_ok=True)
             shutil.copy2(source_path, os.path.join(target_root, filename))
@@ -842,7 +869,8 @@ def reshard(
     _validate_paths(source_dir, target_dir)
     _validate_destination(target_dir, overwrite)
 
-    refs, metadata = _scan_checkpoint(source_dir, selected_file)
+    adapter_files = _adapter_weight_files(source_dir, _referenced_local_adapters(source_dir))
+    refs, metadata = _scan_checkpoint(source_dir, selected_file, adapter_files=adapter_files)
     prefixes = _resolve_layer_prefixes(
         from_model,
         source_dir,
@@ -875,10 +903,9 @@ def reshard(
         log.debug("reshard: could not mirror source directory mode", exc_info=True)
     backup_path: Optional[str] = None
     committed = False
-    buffer = bytearray(_STREAM_CHUNK_SIZE)
 
     try:
-        _copy_auxiliary_files(source_dir, staging_dir)
+        _copy_auxiliary_files(source_dir, staging_dir, adapter_files)
 
         total_size = 0
         tensor_to_filename: Dict[str, str] = {}
@@ -909,7 +936,6 @@ def reshard(
                 single_file_name,
                 metadata,
                 max_shard_size,
-                buffer,
             )
             total_size += group_size
             relative_prefix = f"{group_name}/" if group_name else ""

@@ -1,0 +1,137 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Flat LLaVA-Qwen2 checkpoints with expanded visual prompts and physical KV positions."""
+
+import torch
+from torch import nn
+
+from ..llama import StandaloneQwen2
+from ..llava import _ClipVision, _ExpandedPromptPrefill
+from ..llava_config import llava_vision_config
+from ..visual_tokens import LLAVA_IMAGE_TOKEN_INDEX
+from .config import multimodal_config
+from .multimodal import LlavaMultimodalMixin
+from .vision import MobileCLIPVisionTower, build_vision_projector, clip_config, multiscale_features
+
+
+class _ClipTower(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        vision = llava_vision_config({"vision_config": clip_config(config)})
+        self.vision_tower = _ClipVision(vision)
+        self.layer = config.mm_vision_select_layer
+        self.patch_only = config.mm_vision_select_feature == "patch"
+        if config.mm_vision_select_feature not in ("patch", "cls_patch"):
+            raise ValueError("Expected patch or cls_patch CLIP feature selection")
+        self.input_image_size = vision["image_size"]
+        self.num_patches_per_side = self.input_image_size // vision["patch_size"]
+        self.scales = []
+        if config.s2:
+            self.scales = sorted(int(s) for s in config.s2_scales.split(","))
+            if self.scales[0] != self.input_image_size or any(s % self.input_image_size for s in self.scales):
+                raise ValueError("S2 scales must be multiples of the configured CLIP image size")
+        self.hidden_size = vision["hidden_size"] * max(len(self.scales), 1)
+
+    def encode(self, images):
+        feats = self.vision_tower(images.to(next(self.parameters())), [self.layer], False)
+        return feats[:, 1:] if self.patch_only else feats
+
+    def forward(self, images):
+        return multiscale_features(self, images, self.encode) if self.scales else self.encode(images)
+
+
+class _ExpandedPrefill(_ExpandedPromptPrefill):
+    def valid_prompt_token(self, token, vocab_size):
+        return token == LLAVA_IMAGE_TOKEN_INDEX
+
+    def expand_inputs(self, input_ids, attention_mask, values):
+        embeds = None
+        if values.get("images") is not None:
+            _, _, attention_mask, _, embeds, _ = self.model.prepare_inputs_labels_for_multimodal(
+                input_ids, None, attention_mask, None, None, values["images"], values.get("image_sizes")
+            )
+        return embeds, attention_mask
+
+
+class StandaloneLlavaQwen2(LlavaMultimodalMixin, StandaloneQwen2):
+    processor_options = frozenset({"images", "image_sizes"})
+
+    def normalize_checkpoint_index(self, index):
+        # Canonical vision towers spell the patch-merger MLP ``up``/``down``;
+        # the CLIP runtime keeps the released ``fc1``/``fc2`` names.
+        from ..checkpoint import rename_checkpoint_keys
+
+        def rename(name):
+            if ".vision_tower." in name:
+                return name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+            return name
+
+        return rename_checkpoint_keys(index, rename, "llava_qwen2")
+
+    def __init__(self, config):
+        if config.get("model_type") != "llava_qwen2" or config.get("architectures") not in (
+            None,
+            [],
+            ["LlavaQwen2ForCausalLM"],
+        ):
+            raise ValueError("Expected a LlavaQwen2ForCausalLM flat checkpoint")
+        text = {**config, "architectures": ["Qwen2ForCausalLM"], "model_type": "qwen2"}
+        text.pop("vision_config", None)
+        super().__init__(text)
+        self.config = {**self.config, **config}
+        self._mm = multimodal_config(config)
+        self.model.vision_tower = None
+        if self._mm.mm_vision_tower is not None:
+            tower = (
+                MobileCLIPVisionTower(self._mm)
+                if self._mm.mm_vision_tower.startswith("mobileclip")
+                else _ClipTower(self._mm)
+            )
+            if tower.hidden_size != self._mm.mm_hidden_size:
+                raise ValueError("mm_hidden_size must match the selected vision tower")
+            self.model.vision_tower = tower
+            self.model.mm_projector = build_vision_projector(self._mm)
+            if "unpad" in self._mm.mm_patch_merge_type:
+                self.model.image_newline = nn.Parameter(torch.empty(self.config["hidden_size"]))
+        self.eval()
+
+    @property
+    def multimodal_config(self):
+        return self._mm
+
+    def get_vision_tower(self):
+        return self.model.vision_tower
+
+    def continuous_dispatch(self, **kwargs):
+        engine = super().continuous_dispatch(**kwargs)
+        engine.conditional = _ExpandedPrefill(self)
+        return engine
+
+    def forward(
+        self,
+        input_ids=None,
+        *,
+        images=None,
+        image_sizes=None,
+        inputs_embeds=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        use_cache=False,
+    ):
+        if inputs_embeds is None:
+            input_ids, position_ids, attention_mask, cache, inputs_embeds, _ = (
+                self.prepare_inputs_labels_for_multimodal(
+                    input_ids, position_ids, attention_mask, cache, None, images, image_sizes
+                )
+            )
+        elif images is not None:
+            raise ValueError("Image input requires token IDs")
+        return super().forward(
+            input_ids,
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            use_cache=use_cache,
+        )

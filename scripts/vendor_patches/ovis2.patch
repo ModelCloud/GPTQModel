@@ -1,0 +1,98 @@
+--- a/ovis2/configuration_ovis2.py
++++ b/ovis2/configuration_ovis2.py
+@@ -17,14 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import ConfigBase, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
++from ...configuration import ModelingConfig
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
+ 
+ 
+ @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
+ @strict
+-class Ovis2VisionConfig(ConfigBase):
++class Ovis2VisionConfig(ModelingConfig):
+     r"""
+     hidden_stride (`int`, *optional*, defaults to 1):
+         The stride of the hidden layer in the Vision Transformer.
+@@ -58,7 +58,7 @@
+ 
+ @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
+ @strict
+-class Ovis2Config(ConfigBase):
++class Ovis2Config(ModelingConfig):
+     r"""
+     visual_indicator_token_ids (`List[int]`, *optional*, defaults to `[151666, 151667, 151668, 151669, 151670]`):
+         The visual indicator token ids to encode the image prompt.
+@@ -79,7 +79,7 @@
+ 
+     model_type = "ovis2"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen2"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen2"),
+         "vision_config": SubConfigSpec(config_class=Ovis2VisionConfig, init_kwargs={"num_visual_indicator_tokens": 5}),
+     }
+ 
+--- a/ovis2/image_processing_ovis2.py
++++ b/ovis2/image_processing_ovis2.py
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+ from ...runtime import group_images_by_shape, reorder_images
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Helper functions for patch/tile calculations
+--- a/ovis2/image_processing_pil_ovis2.py
++++ b/ovis2/image_processing_pil_ovis2.py
+@@ -22,17 +22,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+ from ...runtime import to_channel_dimension_format
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-    infer_channel_dimension_format,
+-)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ChannelDimension, infer_channel_dimension_format
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.ovis2.image_processing_ovis2.Ovis2ImageProcessorKwargs
+--- a/ovis2/processing_ovis2.py
++++ b/ovis2/processing_ovis2.py
+@@ -15,7 +15,8 @@
+ # limitations under the License.
+ 
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

@@ -24,6 +24,7 @@ import torch
 
 
 __all__ = [
+    "arch_cache_generation",
     "arch_class",
     "clear_arch_cache",
     "cuda_arch",
@@ -102,6 +103,9 @@ _ARCH_CACHE: dict[tuple[int, bool], str | None] = {}
 # CUDA compute capability is cached per device index for the same reason as
 # ``_ARCH_CACHE``: dispatch asks for it from the forward hot path.
 _CAPABILITY_CACHE: dict[int, tuple[int, int] | None] = {}
+# Bumped by ``clear_arch_cache`` so downstream dispatch caches can notice a
+# device/hot-plug/test metadata change without re-probing the architecture.
+_ARCH_GENERATION = 0
 
 # NVIDIA tuning families.  ``ada`` is the RTX 4090 / SM 8.9 class: it has
 # fourth-generation tensor cores and FP8 ``mma`` but predates Hopper's TMA and
@@ -111,8 +115,16 @@ _ADA_CAPABILITY = (8, 9)
 
 def clear_arch_cache() -> None:
     """Drop the cached architecture strings (used by tests and device hot-plug)."""
+    global _ARCH_GENERATION
+    _ARCH_GENERATION += 1
     _ARCH_CACHE.clear()
     _CAPABILITY_CACHE.clear()
+
+
+def arch_cache_generation() -> int:
+    """Monotonic generation for the cached architecture classification."""
+
+    return _ARCH_GENERATION
 
 
 def normalize_arch(name) -> str:

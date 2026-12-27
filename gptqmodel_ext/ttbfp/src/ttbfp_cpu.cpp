@@ -133,18 +133,38 @@ inline const float *scale_table(ttbfp_fmt fmt) {
                               : scales().bf2;
 }
 
+// Runtime SIMD dispatch levels.  Each is computed once, lazily, and published
+// through a function-local static: the C++11 guard variable gives every later
+// reader a happens-before edge with the initializing thread.  A plain
+// `static int cached = -1; if (cached < 0) cached = ...;` instead races when
+// two host threads make the first call concurrently -- the Python ctypes
+// wrapper releases the GIL around these entry points, so nothing above
+// serializes them.
+#if TTBFP_X86 && (defined(__GNUC__) || defined(__clang__))
+inline int detect_avx2_fma() {
+    const char *force = std::getenv("TTBFP_FORCE_SCALAR");
+    if (force && *force && *force != '0') return 0;
+    return (__builtin_cpu_supports("avx2") &&
+            __builtin_cpu_supports("fma")) ? 1 : 0;
+}
+
+inline int detect_avx512() {
+    const char *force_scalar = std::getenv("TTBFP_FORCE_SCALAR");
+    const char *force_avx2 = std::getenv("TTBFP_FORCE_AVX2");
+    if ((force_scalar && *force_scalar && *force_scalar != '0') ||
+        (force_avx2 && *force_avx2 && *force_avx2 != '0')) {
+        return 0;
+    }
+    return (__builtin_cpu_supports("avx512f") &&
+            __builtin_cpu_supports("avx512bw") &&
+            __builtin_cpu_supports("avx512dq") &&
+            __builtin_cpu_supports("avx512vl")) ? 1 : 0;
+}
+#endif
+
 inline int have_avx2_fma() {
 #if TTBFP_X86 && (defined(__GNUC__) || defined(__clang__))
-    static int cached = -1;
-    if (cached < 0) {
-        const char *force = std::getenv("TTBFP_FORCE_SCALAR");
-        if (force && *force && *force != '0') {
-            cached = 0;
-        } else {
-            cached = (__builtin_cpu_supports("avx2") &&
-                      __builtin_cpu_supports("fma")) ? 1 : 0;
-        }
-    }
+    static const int cached = detect_avx2_fma();
     return cached;
 #else
     return 0;
@@ -153,20 +173,7 @@ inline int have_avx2_fma() {
 
 inline int have_avx512() {
 #if TTBFP_X86 && (defined(__GNUC__) || defined(__clang__))
-    static int cached = -1;
-    if (cached < 0) {
-        const char *force_scalar = std::getenv("TTBFP_FORCE_SCALAR");
-        const char *force_avx2 = std::getenv("TTBFP_FORCE_AVX2");
-        if ((force_scalar && *force_scalar && *force_scalar != '0') ||
-            (force_avx2 && *force_avx2 && *force_avx2 != '0')) {
-            cached = 0;
-        } else {
-            cached = (__builtin_cpu_supports("avx512f") &&
-                      __builtin_cpu_supports("avx512bw") &&
-                      __builtin_cpu_supports("avx512dq") &&
-                      __builtin_cpu_supports("avx512vl")) ? 1 : 0;
-        }
-    }
+    static const int cached = detect_avx512();
     return cached;
 #else
     return 0;
@@ -245,6 +252,11 @@ inline void quantize_block(const float *x, int n, int mb,
             dat_out[i] = v;
         }
     }
+}
+
+inline uint8_t sign_magnitude_to_s8(uint8_t value) {
+    const int magnitude = value & 0x7F;
+    return (uint8_t)((value & 0x80) ? -magnitude : magnitude);
 }
 
 void quantize_rows(ttbfp_fmt fmt, const float *src, int64_t rows, int64_t cols,
@@ -1076,6 +1088,39 @@ void ttbfp_quantize(ttbfp_fmt fmt,
     quantize_rows(fmt, src, rows, cols, exps, data);
 }
 
+void ttbfp_quantize_block_major(ttbfp_fmt fmt,
+                               const float *src, int64_t rows, int64_t cols,
+                               uint8_t *exps_t, uint8_t *data_t, int s8) {
+    if (!src || !exps_t || !data_t || rows <= 0 || cols <= 0) return;
+    if (s8 && fmt != TTBFP_BF8_B) return;
+
+    const int64_t blocks = (int64_t)ttbfp_blocks_per_row(cols);
+    const int bytes = datum_bytes(fmt);
+    const int mb = magnitude_bits(fmt);
+    // Tile rows to write adjacent block-major bytes while reusing source rows.
+    // Public callers own the OpenMP pool and can use a passive wait policy.
+    constexpr int64_t row_tile = 32;
+#pragma omp parallel for schedule(static) if (rows > row_tile)
+    for (int64_t start = 0; start < rows; start += row_tile) {
+        const int64_t stop = std::min(start + row_tile, rows);
+        for (int64_t block = 0; block < blocks; ++block) {
+            const int64_t col = block * TTBFP_BLOCK;
+            const int n = (int)std::min<int64_t>(TTBFP_BLOCK, cols - col);
+            for (int64_t row = start; row < stop; ++row) {
+                const int64_t index = block * rows + row;
+                uint8_t *dest = data_t + index * bytes;
+                std::memset(dest, 0, (size_t)bytes);
+                quantize_block(src + row * cols + col, n, mb, exps_t + index, dest);
+                if (s8) {
+                    for (int i = 0; i < TTBFP_BLOCK; ++i) {
+                        dest[i] = sign_magnitude_to_s8(dest[i]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void ttbfp_dequantize(ttbfp_fmt fmt,
                       const uint8_t *exps, const uint8_t *data,
                       int64_t rows, int64_t cols,
@@ -1244,9 +1289,6 @@ void ttbfp_convert_s8(ttbfp_fmt fmt,
     if (fmt != TTBFP_BF8_B) return;
     const int64_t nblk = (int64_t)ttbfp_blocks_per_row(N);
     const int db = datum_bytes(fmt);
-    const int mb = magnitude_bits(fmt);
-    const int mask = (1 << mb) - 1;
-    const int sbit = 1 << mb;
 #pragma omp parallel for schedule(static) if (nblk > 1)
     for (int64_t j = 0; j < nblk; ++j) {
         uint8_t *et = exps_t + j * K;
@@ -1256,14 +1298,7 @@ void ttbfp_convert_s8(ttbfp_fmt fmt,
             const uint8_t *src = data + (k * nblk + j) * db;
             uint8_t *dst = st + k * TTBFP_BLOCK;
             for (int i = 0; i < TTBFP_BLOCK; ++i) {
-                const int v = fmt == TTBFP_BF8_B
-                    ? src[i]
-                    : fmt == TTBFP_BF4_B
-                        ? ((i & 1) ? (src[i >> 1] >> 4)
-                                   : (src[i >> 1] & 0x0F))
-                        : ((src[i >> 2] >> ((i & 3) * 2)) & 0x03);
-                const int mag = v & mask;
-                dst[i] = (uint8_t)(int8_t)((v & sbit) ? -mag : mag);
+                dst[i] = sign_magnitude_to_s8(src[i]);
             }
         }
     }

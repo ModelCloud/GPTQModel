@@ -71,7 +71,9 @@ def test_numpy_is_declared_by_the_optional_extras() -> None:
     tomllib = pytest.importorskip("tomllib")
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     extras = data["project"]["optional-dependencies"]
-    for extra in ("gguf", "bitblas", "mlx"):
+    # `bitblas` is withdrawn for CUDA 13 (issue #6380), so it no longer
+    # declares NumPy; `bitblas` itself still provides NumPy at runtime.
+    for extra in ("gguf", "mlx"):
         assert any(dep.lower().startswith("numpy") for dep in extras[extra]), extra
 
 
@@ -80,7 +82,7 @@ def test_numpy_is_declared_by_the_optional_extras() -> None:
     (
         "gptqmodel/utils/hf.py",
         "gptqmodel/models/loader.py",
-        "gptqmodel/looper/paroquant_processor.py",
+        "gptqmodel/looper/paro_processor.py",
         "gptqmodel/nn_modules/qlinear/fp8.py",
     ),
 )
@@ -90,7 +92,7 @@ def test_optional_numpy_modules_are_not_imported_eagerly(relative_path: str) -> 
         "qlinear.gguf",
         "internal_gguf",
         "qlinear.mlx",
-        "mlx_paroquant",
+        "mlx_paro",
         "mlx_packing",
         "mlx_bitsandbytes",
         "rco_mlx",

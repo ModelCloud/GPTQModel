@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Granite decoder and autoregressive language model."""
+
+import torch
+from torch import nn
+from ...runtime import Cache, DynamicCache
+from ...runtime import GenerationMixin
+from ...runtime import create_causal_mask
+
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
+
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    can_return_tuple,
+    capture_outputs,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
+from ..auto import NativeModelBase
+from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_mlp import BiasedDecoderMLP
+from .configuration_granite import GraniteConfig
+
+
+class GraniteRotaryEmbedding(DecoderRotaryEmbedding):
+    pass
+
+
+class GraniteAttention(nn.Module):
+    eager_attention = staticmethod(eager_attention_forward)
+
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.head_dim = config.head_dim
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.scaling = config.attention_multiplier
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+        queries = config.attention_heads * self.head_dim
+        keys = config.key_value_heads * self.head_dim
+        self.q = nn.Linear(config.hidden_size, queries, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
+        self.out = nn.Linear(queries, config.hidden_size, bias=config.attention_bias)
+
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
+        batch, length, _ = hidden_states.shape
+        def heads(projection):
+            return projection(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+
+        query, key = heads(self.q), heads(self.k)
+        if position_embeddings is not None:
+            query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
+        value = heads(self.v)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
+        values, weights = attend(
+            self, query, key, value, attention_mask, scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0.0, **kwargs
+        )
+        return self.out(values.reshape(batch, length, -1)), weights
+
+
+class GraniteRMSNorm(LlamaRMSNorm):
+    pass
+
+
+class GraniteMLP(BiasedDecoderMLP):
+    pass
+
+
+class GraniteDecoderLayer(GradientCheckpointingLayer):
+    attention_class = GraniteAttention
+    mlp_class = GraniteMLP
+    norm_class = GraniteRMSNorm
+
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.hidden_size = config.hidden_size
+        self.residual_multiplier = config.residual_multiplier
+        self.self_attn = self.attention_class(config, layer_idx)
+        self.mlp = self.mlp_class(config)
+        self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
+
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
+                position_embeddings=None, **kwargs):
+        delta, _ = self.self_attn(
+            self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
+            attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs
+        )
+        intermediate = hidden_states + self.residual_multiplier * delta
+        return intermediate + self.residual_multiplier * self.mlp(self.post_attention_layernorm(intermediate))
+
+
+class GraniteModelBase(NativeModelBase):
+    config_class = GraniteConfig
+    base_model_prefix = "model"
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["GraniteDecoderLayer"]
+    _supports_flash_attn = True
+    _supports_sdpa = True
+    _supports_flex_attn = True
+    _can_compile_fullgraph = True
+    _supports_attention_backend = True
+    _can_record_outputs = {"hidden_states": GraniteDecoderLayer, "attentions": GraniteAttention}
+
+
+class GraniteModel(GraniteModelBase):
+    decoder_class = GraniteDecoderLayer
+    norm_class = GraniteRMSNorm
+    rotary_class = GraniteRotaryEmbedding
+    output_class = BaseModelOutputWithPast
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vocab_size = config.vocab
+        self.padding_idx = config.pad_token_id
+        self.embedding_multiplier = config.embedding_multiplier
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.layers_hidden))
+        self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = self.rotary_class(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache: Cache | None = None,
+                inputs_embeds=None, use_cache=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Provide exactly one of input_ids and inputs_embeds")
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+        hidden = inputs_embeds * self.embedding_multiplier
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        if position_ids is None:
+            start = 0 if cache is None else cache.get_seq_length()
+            position_ids = (torch.arange(hidden.shape[1], device=hidden.device) + start).unsqueeze(0)
+        layer_inputs = self._layer_inputs(hidden, attention_mask, cache, position_ids)
+        for layer, (mask, rotations) in zip(self.layers, layer_inputs):
+            hidden = layer(hidden, attention_mask=mask, position_ids=position_ids, cache=cache,
+                           position_embeddings=rotations, use_cache=use_cache, **kwargs)
+        return self.output_class(last_hidden_state=self.norm(hidden), cache=cache)
+
+    def _layer_inputs(self, hidden, attention_mask, cache, position_ids):
+        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
+        rotations = self.rotary_emb(hidden, position_ids)
+        return [(mask, rotations)] * len(self.layers)
+
+
+
+class GraniteForCausalLM(GraniteModelBase, GenerationMixin):
+    model_class = GraniteModel
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _tp_plan = {"lm_head": "colwise_gather_output"}
+    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    _fsdp_plan = {"lm_head": "keep_full_weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = self.model_class(config)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.post_init()
+
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache: Cache | None = None,
+                inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        result = self.model(input_ids=input_ids, inputs_embeds=inputs_embeds, cache=cache,
+                            attention_mask=attention_mask, position_ids=position_ids, use_cache=use_cache,
+                            return_dict=True, **kwargs)
+        indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        logits = self.lm_head(result.last_hidden_state[:, indices]) / self.config.logits_scaling
+        loss = None
+        if labels is not None:
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=result.cache,
+                                      hidden_states=result.hidden_states, attentions=result.attentions)
+
+
+__all__ = ["GraniteForCausalLM", "GraniteModel", "GraniteModelBase"]

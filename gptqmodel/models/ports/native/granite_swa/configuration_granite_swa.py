@@ -1,0 +1,117 @@
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# Copyright 2026 IBM and the HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from huggingface_hub.dataclasses import strict
+from ...runtime import auto_docstring
+
+from ...configuration import ModelingConfig
+from ...rope_parameters import RopeParameters
+from ..decoder_geometry import InferredHeadDim
+
+
+@auto_docstring(checkpoint="ibm-granite/granite-swash-2b")
+@strict
+class GraniteSWAConfig(InferredHeadDim, ModelingConfig):
+    r"""
+    sliding_window (`int`, *optional*, defaults to 128):
+        Size of the sliding attention window used by layers whose `layer_types` entry is
+        `"sliding_attention"`.
+    layer_types (`list[str]`, *optional*):
+        Per-layer attention type, each either `"full_attention"` or `"sliding_attention"`. When
+        `None`, every fourth layer (`i % 4 == 0`) uses full attention and the rest use sliding
+        window attention.
+    layer_rope_theta (`list[float]`, *optional*):
+        Per-layer RoPE base (`theta`) frequency. `0` sets NoPE (no positional embedding) for
+        that layer. Overrides global `rope_parameters["rope_theta"]`, which is only used when
+        this list is not provided or specified (`layer_rope_theta = None`).
+
+    ```python
+    >>> from transformers import GraniteSWAModel, GraniteSWAConfig
+
+    >>> # Initializing a GraniteSWA configuration
+    >>> configuration = GraniteSWAConfig()
+
+    >>> # Initializing a model from the configuration
+    >>> model = GraniteSWAModel(configuration)
+
+    >>> # Accessing the model configuration
+    >>> configuration = model.config
+    ```"""
+
+    model_type = "granite_swa"
+    # Extends Granite's plan with the learnable per-head `sinks`, sharded across heads (colwise)
+    # to match the q/k/v head-sharding so TP keeps each rank's sink slice aligned with its heads.
+    base_model_tp_plan = {
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.self_attn.sinks": "colwise",
+        "layers.*.self_attn": "local_params",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
+    }
+    base_model_pp_plan = {
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+        "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+        "norm": (["hidden_states"], ["hidden_states"]),
+    }
+
+    vocab_size: int = 100352
+    hidden_size: int = 2560
+    intermediate_size: int = 8192
+    num_hidden_layers: int = 24
+    num_attention_heads: int = 20
+    head_dim: int | None = None
+    num_key_value_heads: int | None = 4
+    hidden_act: str = "silu"
+    max_position_embeddings: int = 8192
+    initializer_range: float = 0.02
+    rms_norm_eps: float = 1e-5
+    use_cache: bool = True
+    pad_token_id: int | None = None
+    bos_token_id: int | None = 100257
+    eos_token_id: int | list[int] | None = 100257
+    tie_word_embeddings: bool = True
+    rope_parameters: RopeParameters | dict | None = None
+    attention_bias: bool = False
+    attention_dropout: float | int = 0.0
+    mlp_bias: bool = False
+    embedding_multiplier: float | int = 1.0
+    logits_scaling: float | int = 1.0
+    residual_multiplier: float | int = 1.0
+    attention_multiplier: float | int = 1.0
+    sliding_window: int | None = 128
+    layer_types: list[str] | None = None
+    layer_rope_theta: list[float | int] | None = None
+
+    def __post_init__(self, **kwargs):
+        if self.layer_types is None:
+            self.layer_types = [
+                "full_attention" if i % 4 == 0 else "sliding_attention" for i in range(self.num_hidden_layers)
+            ]
+        if self.num_key_value_heads is None:
+            self.num_key_value_heads = self.num_attention_heads
+
+        super().__post_init__(**kwargs)
+
+        # Per-layer RoPE base theta (0 => NoPE). Default: global rope_theta.
+        # Run after super post_init so that rope_theta is reliably set.
+        if self.layer_rope_theta is None:
+            self.layer_rope_theta = [self.rope_parameters["rope_theta"]] * self.num_hidden_layers
+
+
+__all__ = ["GraniteSWAConfig"]

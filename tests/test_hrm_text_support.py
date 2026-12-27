@@ -11,8 +11,9 @@ import transformers
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.hrm_text import HrmTextQModel
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 class _DummyLayer(nn.Module):
@@ -32,19 +33,16 @@ class _DummyHrmModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(8, 4)
+        self.model.token_embedding = nn.Embedding(8, 4)
         self.model.rotary_emb = nn.Identity()
         self.model.L_module = _DummyStack(2)
         self.model.H_module = _DummyStack(3)
 
 
-def test_hrm_text_model_type_selects_hrm_text_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="hrm_text")
+def test_hrm_text_model_type_selects_hrm_text_definition(tmp_path):
+    CONFIG_MAPPING["hrm_text"]().save(tmp_path)
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
-
-    assert auto.check_and_get_model_definition("/tmp/hrm_text") is HrmTextQModel
+    assert auto.check_and_get_model_definition(str(tmp_path)) is HrmTextQModel
 
 
 def test_get_layers_with_prefixes_flattens_hrm_stacks_in_order():
@@ -70,7 +68,7 @@ def test_hrm_text_module_tree_expands_layer_and_base_paths():
         "model.H_module.layers",
     ]
     assert HrmTextQModel.get_base_modules(model) == [
-        "model.embed_tokens",
+        "model.token_embedding",
         "model.rotary_emb",
         "model.L_module.final_norm",
         "model.H_module.final_norm",
@@ -79,7 +77,7 @@ def test_hrm_text_module_tree_expands_layer_and_base_paths():
 
 
 def test_hrm_text_module_tree_aliases_reach_lazy_turtle_prefixes():
-    layer_prefixes, _ = LazyTurtle._build_moe_alias_specs(HrmTextQModel.module_tree)
+    layer_prefixes, _ = CheckpointTranslator._build_moe_alias_specs(HrmTextQModel.module_tree)
 
     assert layer_prefixes == (
         ("model", "L_module", "layers"),
@@ -97,7 +95,9 @@ def test_hrm_text_direct_meta_materialization_hook_targets_root_stack():
     calls = []
 
     class _FakeTurtle:
-        def materialize_direct_meta_tensors(self, *, target_model, target_submodule, device=None):
+        def materialize_direct_meta_tensors(
+            self, *, target_model, target_submodule, device=None, module_path=None
+        ):
             calls.append((target_model, target_submodule, device))
             target_submodule.register_parameter(
                 "z_L_init",
@@ -107,9 +107,9 @@ def test_hrm_text_direct_meta_materialization_hook_targets_root_stack():
 
     instance = object.__new__(HrmTextQModel)
     nn.Module.__init__(instance)
-    instance._turtle_lock = threading.RLock()
+    instance._checkpoint_source_lock = threading.RLock()
     instance.model = outer_model
-    instance.turtle_model = _FakeTurtle()
+    instance.checkpoint_source = _FakeTurtle()
 
     synced = instance.shell_direct_meta_materialize(
         target_submodule=outer_model.model,
@@ -143,9 +143,9 @@ def _tiny_hrm_text_model():
 def _hrm_wrapper(model):
     instance = object.__new__(HrmTextQModel)
     nn.Module.__init__(instance)
-    instance._turtle_lock = threading.RLock()
+    instance._checkpoint_source_lock = threading.RLock()
     instance.model = model
-    instance.turtle_model = None
+    instance.checkpoint_source = None
     instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     return instance
 
@@ -237,7 +237,9 @@ def test_stage_input_capture_materializes_hrm_direct_meta_tensor_modules():
         def get_modules_with_direct_meta_tensors(self, model):
             return HrmTextQModel.get_modules_with_direct_meta_tensors(model)
 
-        def shell_direct_meta_materialize(self, *, target_submodule, device=None):
+        def shell_direct_meta_materialize(
+            self, *, target_submodule, device=None, module_path=None
+        ):
             calls.append((target_submodule, device))
             target_submodule.register_parameter(
                 "z_L_init",

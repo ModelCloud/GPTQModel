@@ -14,10 +14,10 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from safetensors import safe_open
+from gptqmodel.weight_loader import safe_open
 
-import gptqmodel_nf12 as nf12
-from gptqmodel_nf12._jit import library_directory
+import gptqmodel_nfx.nf12 as nf12
+from gptqmodel_nfx.nf12._jit import library_directory
 from scripts.bench_nf12_lite_observed_shapes import capture, graph_us
 
 

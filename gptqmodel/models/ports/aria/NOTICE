@@ -1,0 +1,3 @@
+Aria is a Rhymes AI model with a patch encoder, cross-attention projector and routed text decoder.
+Architecture, released checkpoints and image preprocessing parameters: https://huggingface.co/rhymes-ai/Aria
+Paper: https://arxiv.org/abs/2410.05993

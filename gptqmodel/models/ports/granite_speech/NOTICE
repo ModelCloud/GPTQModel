@@ -1,0 +1,8 @@
+Granite Speech
+Independent implementation using the native Granite decoder and the released
+Conformer, Q-Former, and conditional adapter contracts.
+
+Published checkpoint, adapter, and processor
+https://huggingface.co/ibm-granite/granite-speech-3.3-2b/tree/4ac2f02f413c6169ae8c0ccc217115a366e552d7
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/granite_speech

@@ -32,7 +32,7 @@ _DTYPE = torch.float16
 _PROMPT = "What is the surface area of the Sun?"
 _AWQ_MODEL_ID = "Qwen/Qwen2.5-0.5B-Instruct-AWQ"
 _GPTQ_MODEL_ID = "ruikangliu/DeepSeek-R1-Distill-Qwen-1.5B-quantized.gptq-gptqmodel-w4g128"
-_TARGET_MODULE = "model.layers.0.mlp.up_proj"
+_TARGET_MODULE = "model.layers.0.mlp.up"
 _STOPWORDS = {
     "a",
     "an",

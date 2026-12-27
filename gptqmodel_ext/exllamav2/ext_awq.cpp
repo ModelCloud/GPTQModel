@@ -1,4 +1,5 @@
 #include "ext_common.h"
+#include <limits>
 #include <optional>
 #include <torch/library.h>
 
@@ -74,11 +75,45 @@ int64_t make_q_matrix(
         TORCH_CHECK_SHAPES(q_weight, 1, gptq_scales, 1, 1);
         groups = gptq_qzeros.size(0);
         height = q_weight.size(0) * 8;
+        TORCH_CHECK(gptq_scales.size(0) == groups,
+                    "ExLlamaV2 AWQ scales and zeros must have the same number of groups");
     }
+
+    TORCH_CHECK(groups > 0, "ExLlamaV2 AWQ requires at least one scale group, got ", groups);
 
     // No dense reconstruction buffer is attached: the quantized kernel above
     // decodes inside its launch, and the dense fallback allocates a transient
     // tensor per call in gemm_half_q_half().
+
+    // Act-order remapping reads g_idx on the host and writes a histogram
+    // indexed by its values. Validate the checkpoint tensor at the op entry so
+    // direct API callers cannot reach make_sequential() with an unchecked
+    // index. Already-shuffled matrices do not consume g_idx.
+    if (gptq_g_idx.defined() && !gptq_g_idx.device().is_meta() && !already_shuffled)
+    {
+        constexpr int64_t max_rows = int64_t{std::numeric_limits<uint16_t>::max()} + 1;
+        TORCH_CHECK(height <= max_rows,
+                    "ExLlamaV2 AWQ act-order supports at most ", max_rows, " rows, got ", height);
+        TORCH_CHECK(gptq_g_idx.is_cpu(), "gptq_g_idx must be a CPU tensor");
+        TORCH_CHECK(gptq_g_idx.numel() == height,
+                    "gptq_g_idx has ", gptq_g_idx.numel(), " entries but the weight has ", height, " rows");
+        TORCH_CHECK(q_perm.defined() && !q_perm.device().is_meta() && q_perm.device() == q_weight.device() &&
+                        q_perm.is_contiguous() && q_perm.numel() >= height,
+                    "q_perm must be a contiguous CUDA tensor on the weight device with at least ", height,
+                    " elements for act-order remapping");
+        TORCH_CHECK(q_invperm.defined() && !q_invperm.device().is_meta() && q_invperm.device() == q_weight.device() &&
+                        q_invperm.is_contiguous() && q_invperm.numel() >= height,
+                    "q_invperm must be a contiguous CUDA tensor on the weight device with at least ", height,
+                    " elements for act-order remapping");
+        gptq_g_idx = gptq_g_idx.contiguous();
+        if (height > 0)
+        {
+            const int64_t g_min = gptq_g_idx.min().item<int64_t>();
+            const int64_t g_max = gptq_g_idx.max().item<int64_t>();
+            TORCH_CHECK(g_min >= 0 && g_max < groups,
+                        "gptq_g_idx must be in [0, ", groups - 1, "], got min=", g_min, " max=", g_max);
+        }
+    }
 
     QMatrix* m = new QMatrix(
         device,
@@ -97,6 +132,12 @@ int64_t make_q_matrix(
         already_shuffled
     );
 
+    if (m->failed)
+    {
+        delete m;
+        TORCH_CHECK(false, "ExLlamaV2 AWQ failed to build the act-order row mapping from g_idx");
+    }
+
     return static_cast<int64_t>(reinterpret_cast<uintptr_t>(m));
 }
 
@@ -111,28 +152,61 @@ void gemm_half_q_half(
 
     TORCH_CHECK(a.scalar_type() == at::kHalf || a.scalar_type() == at::kBFloat16 || a.scalar_type() == at::kFloat,
                 "ExLlamaV2 requires FP16, BF16 or FP32 activations");
-    const bool wide_output = a.scalar_type() == at::kHalf && c.scalar_type() == at::kFloat;
+    const bool wide_output = c.scalar_type() == at::kFloat;
     TORCH_CHECK(c.scalar_type() == a.scalar_type() || wide_output,
-                "output dtype must match input, or be FP32 for FP16 input");
+                "output dtype must match input or be FP32");
     TORCH_CHECK_SHAPES(a, 0, c, 0, 1);
     TORCH_CHECK(qm->height == a.size(1), "a and b have incompatible shapes");
     TORCH_CHECK(qm->width == c.size(1), "b and c have incompatible shapes");
     const at::cuda::OptionalCUDAGuard device_guard(device_of(a));
 
+    if (qm->is_gptq && a.scalar_type() != at::kHalf) {
+        auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kFloat));
+        qm->reconstruct_gptq(weights.data_ptr<float>());
+        const c10::impl::ExcludeDispatchKeyGuard no_autocast(c10::DispatchKey::AutocastCUDA);
+        c.copy_(at::matmul(a.to(at::kFloat), weights));
+        return;
+    }
+
     if (a.scalar_type() != at::kHalf || (a.size(0) > MAX_Q_GEMM_ROWS && !force_cuda)) {
         auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kHalf));
         qm->reconstruct(reinterpret_cast<half*>(weights.data_ptr()));
-        if (a.scalar_type() == at::kHalf && !wide_output) {
-            gemm_half_half_cuda(
-                at::cuda::getCurrentCUDABlasHandle(),
-                (const half*) a.data_ptr(),
-                (const half*) weights.data_ptr(),
-                (half*) c.data_ptr(),
-                c.size(0),
-                c.size(1),
-                a.size(1),
-                true
-            );
+        if (a.scalar_type() == at::kHalf) {
+            // FP16 activations keep FP16 operands and FP32 accumulation in
+            // cuBLAS. A wide (FP32) output is requested when the caller adds a
+            // bias before the single visible cast, so write the FP32
+            // accumulator directly instead of copying both operands to FP32
+            // and running an FP32 SGEMM (#5715).
+            if (wide_output) {
+                gemm_half_half_float_cuda(
+                    at::cuda::getCurrentCUDABlasHandle(),
+                    (const half*) a.data_ptr(),
+                    (const half*) weights.data_ptr(),
+                    c.data_ptr<float>(),
+                    c.size(0),
+                    c.size(1),
+                    a.size(1),
+                    true
+                );
+            } else {
+                gemm_half_half_cuda(
+                    at::cuda::getCurrentCUDABlasHandle(),
+                    (const half*) a.data_ptr(),
+                    (const half*) weights.data_ptr(),
+                    (half*) c.data_ptr(),
+                    c.size(0),
+                    c.size(1),
+                    a.size(1),
+                    true
+                );
+            }
+            if (qm->is_gptq) {
+                qm->repair_gptq_prefill(
+                    reinterpret_cast<const half*>(a.data_ptr()),
+                    wide_output ? nullptr : reinterpret_cast<half*>(c.data_ptr()),
+                    wide_output ? c.data_ptr<float>() : nullptr,
+                    c.size(0));
+            }
         } else {
             c.copy_(at::matmul(a.to(at::kFloat), weights.to(at::kFloat)));
         }

@@ -21,7 +21,8 @@
 #   1. activation-aware diagonal pre-scale D1
 #        p_j = w_std_j^alpha / act_rms_j^(1 - alpha)
 #   2. block-Hadamard rotation (32-wide blocks, the MXFP4 group)
-#   3. OCP MXFP4 round-to-nearest (E2M1 values, one E8M0 scale per 32 values)
+#   3. OCP MXFP4 round-to-nearest (E2M1 values, one E8M0 scale per 32 values;
+#      reference tie behavior by default, `rounding="rne"` for OCP RNE)
 #   4. Hessian-weighted per-(row, block) E8M0 exponent screen
 #   5. greedy single-level "flip" refinement in the fixed Hessian metric
 #
@@ -44,12 +45,18 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
 from ..utils.arch import rocm_arch
 from ..utils.logger import setup_logger
+from ..utils.macaq_hadamard import make_hadamard as make_hadamard
+from ..utils.p2p import safe_move_to
+from ..utils.python import is_free_threading_build
+from ..utils.quant_metrics import relative_error_from_energies
 from ..utils.rocm import IS_ROCM
+from ._gram import GramCapture
 
 
 log = setup_logger()
@@ -57,22 +64,31 @@ log = setup_logger()
 MXFP4_BLOCK = 32
 _HESSIAN_DTYPE = torch.float32
 
+# E8M0 has no zero and no subnormals: byte 0 is the smallest positive scale,
+# 2**-127, byte 254 is 2**127, and byte 255 is the format's NaN.  The smallest
+# nonzero MXFP4 value is therefore 0.5 * 2**-127 = 2**-128, not 1e-12.
+E8M0_MIN_EXPONENT = -127
+E8M0_MAX_EXPONENT = 127
+
 # Signed E2M1 grid: 15 distinct levels (0 is shared by both signs), matching
 # the OCP MXFP4 element set.  Index 7 is the zero level.
-E2M1_VALUES = torch.tensor(
-    [-6.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0],
-    dtype=torch.float32,
-)
-# Index into the unsigned magnitude code (0..7) for each signed-grid index.
-E2M1_MAGNITUDE_INDEX = torch.tensor(
-    [7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6, 7], dtype=torch.uint8
-)
-# Sign bit for each signed-grid index.
-E2M1_SIGN_BIT = torch.tensor(
-    [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0], dtype=torch.uint8
-)
+E2M1_GRID_VALUES = (-6.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 # E2M1 magnitude for the 8 unsigned codes.
-E2M1_MAGNITUDES = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=torch.float32)
+E2M1_MAGNITUDE_VALUES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+# Import-time range consumers need Python scalars.  Deriving them from the
+# lookup tensors below is data-dependent and raises on the meta device (#5776).
+E2M1_MIN_NONZERO_MAGNITUDE = min(value for value in E2M1_MAGNITUDE_VALUES if value > 0.0)
+E2M1_MAX_MAGNITUDE = max(E2M1_MAGNITUDE_VALUES)
+
+# These are process-wide static codebooks, not module state: build them on CPU
+# explicitly so importing this module inside `torch.device("meta")` leaves the
+# tables real instead of meta tensors (#5776).
+E2M1_VALUES = torch.tensor(E2M1_GRID_VALUES, dtype=torch.float32, device="cpu")
+# Index into the unsigned magnitude code (0..7) for each signed-grid index.
+E2M1_MAGNITUDE_INDEX = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6, 7], dtype=torch.uint8, device="cpu")
+# Sign bit for each signed-grid index.
+E2M1_SIGN_BIT = torch.tensor([1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0], dtype=torch.uint8, device="cpu")
+E2M1_MAGNITUDES = torch.tensor(E2M1_MAGNITUDE_VALUES, dtype=torch.float32, device="cpu")
 
 
 def _device_const(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
@@ -82,20 +98,6 @@ def _device_const(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 # Hadamard rotation
 # ---------------------------------------------------------------------------
-def make_hadamard(n: int, device: Optional[torch.device] = None, dtype: torch.dtype = torch.float32) -> torch.Tensor:
-    """Return the normalized ``n x n`` Sylvester Hadamard matrix.
-
-    ``H[i, j] = (-1) ** popcount(i & j) / sqrt(n)`` is orthogonal
-    (``H @ H.T == I``).  MACaQ applies it block-diagonally over 32-wide
-    MXFP4 groups so the rotation never mixes two scale groups.
-    """
-
-    if n <= 0 or n & (n - 1):
-        raise ValueError(f"MACaQ: Hadamard size must be a positive power of two, got {n}.")
-    rows = [[(-1.0) ** (i & j).bit_count() for j in range(n)] for i in range(n)]
-    return torch.tensor(rows, dtype=dtype, device=device) / math.sqrt(n)
-
-
 def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
     """Right-multiply ``x`` by the block-diagonal Hadamard matrix on the last axis."""
 
@@ -106,6 +108,23 @@ def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
         )
     lead = x.shape[:-1]
     return (x.reshape(*lead, x.shape[-1] // block, block) @ bh.to(x.dtype)).reshape(*lead, x.shape[-1])
+
+
+def restore_weight_frame(
+    dequantized: torch.Tensor,
+    bh: Optional[torch.Tensor],
+    pre_scale: Optional[torch.Tensor],
+    *,
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Undo the stored MACaQ weight transform for replay, loss, or export."""
+    restored = dequantized.to(dtype)
+    if bh is not None:
+        with torch.autocast(device_type=restored.device.type, enabled=False):
+            restored = rotate_blocks(restored, bh.to(dtype).T)
+    if pre_scale is not None:
+        restored = restored * pre_scale.to(dtype).unsqueeze(0)
+    return restored
 
 
 # ---------------------------------------------------------------------------
@@ -122,11 +141,52 @@ def balance_pre_scale_from_diag(
     ``p_j = w_std_j^alpha / act_rms_j^(1 - alpha)`` with
     ``act_rms_j = sqrt(sum_x2_j / T)``.  Folding ``p`` into the input and
     ``1/p`` into the weight cancels in the GEMM.
+
+    ``w_std_j`` is the unbiased per-input-channel weight standard deviation.
+    That estimate is undefined for a single output row, so the degenerate
+    one-row case uses the population standard deviation, which is exactly
+    zero, and then the documented positive floor.  Zero-variance columns take
+    the same floor.  Non-finite statistics are rejected here rather than
+    clamped into a plausible-looking scale.
     """
 
-    w_std = weight.float().std(dim=0).clamp_min(1e-8)
+    weight = weight.float()
+    if weight.ndim != 2:
+        raise ValueError(f"MACaQ: balance pre-scale expects a 2-D weight, got shape {tuple(weight.shape)}.")
+    if weight.shape[0] == 0:
+        raise ValueError("MACaQ: balance pre-scale needs at least one output row.")
+    if weight.shape[0] == 1:
+        # `torch.std` defaults to the unbiased estimate (correction=1), which
+        # is 0/0 for one sample.  The population standard deviation is well
+        # defined here and is exactly zero; the floor below keeps the result
+        # finite instead of clamping NaN into a plausible-looking scale.
+        w_std = weight.std(dim=0, correction=0)
+    else:
+        w_std = weight.std(dim=0)
+    invalid = ~torch.isfinite(w_std)
+    if bool(invalid.any()):
+        # The CUDA FP32 variance can overflow before taking its square root.
+        # Recompute only those columns and keep the recovered range through
+        # the balance formula and clamp.
+        columns = weight[:, invalid]
+        correction = int(weight.shape[0] > 1)
+        if weight.device.type in ("cpu", "cuda"):
+            recovered = columns.double().std(dim=0, correction=correction)
+            w_std = w_std.double()
+        else:
+            peak = columns.abs().amax(dim=0).clamp_min(torch.finfo(columns.dtype).tiny)
+            recovered = (columns / peak).std(dim=0, correction=correction) * peak
+        if not torch.isfinite(recovered).all():
+            raise ValueError("MACaQ: weight standard deviation is non-finite; D1 balance pre-scale is undefined.")
+        w_std[invalid] = recovered
+    w_std = w_std.clamp_min(1e-8)
     act_rms = (sum_x2.float() / max(float(n_tokens), 1.0)).clamp_min(1e-12).sqrt()
-    return (w_std.pow(alpha) / act_rms.pow(1.0 - alpha)).clamp(1e-4, 1e4)
+    if not torch.isfinite(act_rms).all():
+        raise ValueError("MACaQ: activation RMS is non-finite; D1 balance pre-scale is undefined.")
+    pre_scale = (w_std.pow(alpha) / act_rms.pow(1.0 - alpha)).clamp(1e-4, 1e4)
+    if not torch.isfinite(pre_scale).all():
+        raise ValueError("MACaQ: D1 balance pre-scale is non-finite; refusing to emit NaN artifacts.")
+    return pre_scale.float()
 
 
 def balance_pre_scale(
@@ -141,33 +201,49 @@ def balance_pre_scale(
 # ---------------------------------------------------------------------------
 # OCP MXFP4 round-to-nearest (E2M1 + E8M0)
 # ---------------------------------------------------------------------------
-def _e2m1_code_from_scaled(abs_scaled: torch.Tensor, *, tie_high: bool = False) -> torch.Tensor:
+_E2M1_CODE_THRESHOLDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
+MACAQ_ROUNDING_MODES = ("reference", "rne")
+
+
+def _e2m1_code_from_scaled(
+    abs_scaled: torch.Tensor,
+    *,
+    tie_high: bool = False,
+    rounding: str = "reference",
+) -> torch.Tensor:
     """Nearest E2M1 magnitude code (0..7) for values already divided by the scale.
 
-    ``tie_high=False`` uses strict ``>`` comparisons, matching the MACaQ weight
-    quantizer.  The MACaQ activation kernels compare with ``>=``; pass
-    ``tie_high=True`` to reproduce that tie behavior bit-for-bit.
+    ``rounding="reference"`` preserves the MACaQ reference tie behavior:
+    ``tie_high=False`` uses strict ``>`` comparisons for weights, while the
+    activation kernels compare with ``>=`` and pass ``tie_high=True``.
+    ``rounding="rne"`` uses the OCP MXFP4 round-to-nearest-even rule at exact
+    midpoints (the even encoded magnitude code wins) for both weights and
+    activations.
+
+    The codes fit in four bits, so they accumulate in ``uint8``.  A nested
+    ``torch.where`` tree ending in ``.long()`` materialized an int64 plane per
+    weight; on an 8B ``down_proj`` that was 448 MiB per plane, and the exponent
+    screen builds three (#4820).  ``uint8`` is only ever used as data here, not
+    as an index.
     """
 
-    def above(value: float) -> torch.Tensor:
-        return abs_scaled >= value if tie_high else abs_scaled > value
-
-    return torch.where(
-        above(5.0), 7,
-        torch.where(
-            above(3.5), 6,
-            torch.where(
-                above(2.5), 5,
-                torch.where(
-                    above(1.75), 4,
-                    torch.where(
-                        above(1.25), 3,
-                        torch.where(above(0.75), 2, torch.where(above(0.25), 1, 0)),
-                    ),
-                ),
-            ),
-        ),
-    ).long()
+    if rounding not in MACAQ_ROUNDING_MODES:
+        raise ValueError(
+            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
+        )
+    code = torch.zeros(abs_scaled.shape, dtype=torch.uint8, device=abs_scaled.device)
+    if rounding == "rne":
+        # Exact midpoints select the even encoded magnitude code. The thresholds
+        # are indexed by the upper code (1..7), so an odd upper code rounds down
+        # at a tie and an even upper code rounds up.
+        for level, threshold in enumerate(_E2M1_CODE_THRESHOLDS, start=1):
+            above = abs_scaled >= threshold if level % 2 == 0 else abs_scaled > threshold
+            code += above.to(torch.uint8)
+        return code
+    for threshold in _E2M1_CODE_THRESHOLDS:
+        above = abs_scaled >= threshold if tie_high else abs_scaled > threshold
+        code += above.to(torch.uint8)
+    return code
 
 
 @torch.no_grad()
@@ -177,6 +253,7 @@ def mxfp4_rtn_signed_index(
     exp_offset: int = 0,
     *,
     tie_high: bool = False,
+    rounding: str = "reference",
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """RTN a ``[out, in]`` matrix to OCP MXFP4 signed-grid indices.
 
@@ -185,7 +262,8 @@ def mxfp4_rtn_signed_index(
     ``[out, in // block]`` and ``scale_element`` is the broadcast
     ``[out, in]`` power-of-two scale.  The E8M0 exponent is
     ``floor(log2(amax)) - 2 + exp_offset`` (``-2`` is the exponent of the
-    largest E2M1 magnitude, ``6 = 1.5 * 2^2``).
+    largest E2M1 magnitude, ``6 = 1.5 * 2^2``). ``rounding`` selects the
+    MACaQ reference tie behavior (default) or OCP round-to-nearest-even.
     """
 
     out_features, in_features = weight.shape
@@ -195,20 +273,63 @@ def mxfp4_rtn_signed_index(
         )
     groups = in_features // block_size
     grouped = weight.float().view(out_features, groups, block_size)
-    amax = grouped.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12)
-    log2_scale = torch.floor(torch.log2(amax)) - 2.0 + float(exp_offset)
-    scale = torch.exp2(log2_scale)
+    amax = grouped.abs().amax(dim=-1, keepdim=True)
+    # An exact-zero block keeps the historical zero-preserving floor so its
+    # packed scale byte does not move.  A nonzero peak must not take that
+    # floor: `floor(log2(amax)) - 2` is a valid E8M0 exponent down to the
+    # format's smallest scale 2**-127, and the old `clamp(min=1e-12)` flushed
+    # blocks like a constant 2**-50 that are exactly representable as
+    # 4 * 2**-52 (#5627).
+    amax = torch.where(amax == 0, torch.full_like(amax, 1e-12), amax)
+    if rounding == "rne":
+        # A rounded log2 can promote the float immediately below a power of two.
+        _, exponent = torch.frexp(amax)
+        peak_exponent = torch.where(torch.isfinite(amax), exponent.to(amax.dtype) - 1.0, amax)
+    else:
+        peak_exponent = torch.floor(torch.log2(amax))
+    log2_scale = peak_exponent - 2.0 + float(exp_offset)
+    # Clamp the finite exponent to E8M0's actual range *before* the codes are
+    # computed.  Inf/NaN are left alone so the packer can still emit 0xFF.
+    log2_scale = torch.where(
+        torch.isfinite(log2_scale),
+        log2_scale.clamp(float(E8M0_MIN_EXPONENT), float(E8M0_MAX_EXPONENT)),
+        log2_scale,
+    )
+    # `2 ** exponent` is bit-exact over the whole E8M0 range; `exp2` rounds
+    # 2**-127 one ulp low on CUDA (the same reason `decode_e8m0_scale` uses
+    # `torch.pow`).  A one-ulp-low scale would change the codes of a block at
+    # the bottom of the range.
+    scale = torch.pow(2.0, log2_scale)
 
     abs_scaled = (grouped / scale).abs()
-    code = _e2m1_code_from_scaled(abs_scaled, tie_high=tie_high)
+    code = _e2m1_code_from_scaled(abs_scaled, tie_high=tie_high, rounding=rounding)
     negative = grouped < 0
-    signed_index = torch.where(
+    # Build the signed grid in uint8 (values 0..14) and widen once.  int32 is
+    # the narrowest dtype PyTorch accepts as a gather index; int64 doubled
+    # every plane for no benefit, and the exponent screen holds one per offset
+    # (#4820).
+    signed = torch.where(
         code == 0,
         torch.full_like(code, 7),
         torch.where(negative, 7 - code, 7 + code),
-    ).view(out_features, in_features)
+    )
+    signed_index = signed.to(torch.int32).view(out_features, in_features)
     scale_element = scale.expand(out_features, groups, block_size).reshape(out_features, in_features).contiguous()
     return signed_index, log2_scale.squeeze(-1), scale_element
+
+
+@torch.no_grad()
+def _finite_frexp_exponent(value: torch.Tensor) -> torch.Tensor:
+    """Return ``e`` from ``value = mantissa * 2**e`` with ``mantissa`` in ``[0.5, 1)``.
+
+    The exponent is the per-block power-of-two scale used to score a candidate
+    grid in a normalized domain.  A non-finite input (the packer still has to
+    emit ``0xFF``/NaN bytes for it) keeps a zero shift so the non-finite value
+    survives unchanged instead of becoming an exponent-driven overflow.
+    """
+
+    _, exponent = torch.frexp(value)
+    return torch.where(torch.isfinite(value), exponent, torch.zeros_like(exponent))
 
 
 @torch.no_grad()
@@ -217,6 +338,8 @@ def screen_block_exponents(
     hessian_diagonal: torch.Tensor,
     block_size: int = MXFP4_BLOCK,
     offsets: Tuple[int, ...] = (1, 0, -1),
+    *,
+    rounding: str = "reference",
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Pick the H-weighted best E8M0 exponent per ``(row, block)``.
 
@@ -226,36 +349,78 @@ def screen_block_exponents(
     diagonal, the screen is separable per block.  Off-diagonal coupling is
     handled afterwards by :func:`flip_refine_levels`, with the chosen
     exponents frozen.
+
+    Candidates are scored after dividing the residual by one power of two
+    chosen per ``(row, block)``.  It is the same positive constant for every
+    candidate, so the argmin and the first-minimum tie order are unchanged,
+    but the score no longer follows the block's absolute magnitude.  Squaring
+    an unnormalized FP32 residual underflows to ``0`` once the block is small
+    enough (every candidate ties, so the first offset wins) and overflows to
+    ``+inf`` once it is large enough (same first-offset winner).  The residual
+    shift also cancels the ``E8M0`` clamp mismatch, so the screen stays a
+    genuine comparison for every finite block whose candidates are
+    representable.
+
+    A block with a large Hessian diagonal can still overflow its FP32
+    weighted sum. Such a layer scores in FP64 with the same diagonal entries.
+    Dividing the diagonal by its maximum in FP32 can discard a tiny entry
+    that decides the winner when the dominant column has zero residual.
+    ``rounding`` is forwarded to every candidate's E2M1 RTN step.
     """
 
     out_features, in_features = weight.shape
     groups = in_features // block_size
     device = weight.device
     grid = _device_const(E2M1_VALUES, device)
+    work = weight.float().view(out_features, groups, block_size)
+
     hdiag = hessian_diagonal.float().view(1, groups, block_size)
+    # A normalized residual is bounded by the block peak, below eight. Allow
+    # another factor of two for FP32 rounding when bounding its squared sum.
+    curvature_limit = torch.finfo(torch.float32).max / (128 * block_size)
+    if bool(hdiag.abs().amax() > curvature_limit):
+        hdiag = hdiag.double()
+
+    # ``amax = mantissa * 2**exponent`` with ``mantissa`` in ``[0.5, 1)``, and
+    # the offset-0 scale is ``2**(exponent - 3)``, which maps ``amax`` into
+    # ``[4, 8)``.  Dividing the residual by that power of two keeps both
+    # operands of the subtraction at the block's own magnitude: the residual
+    # is at most a few multiples of the scale, so its square can neither
+    # underflow nor overflow while the unnormalized one could.
+    residual_exp = _finite_frexp_exponent(work.abs().amax(dim=-1, keepdim=True)) - 3
+
+    # ``torch.ldexp`` launches on the *current* CUDA device, so a weight on
+    # ``cuda:1`` while ``cuda:0`` stays current faults with an illegal memory
+    # access (#5263). Imported lazily: the kernel package pulls in the quant
+    # linear registry, which must not load while this module is imported.
+    from ..nn_modules.qlinear._numerics import tensor_device_context
 
     best_error = best_index = best_log2 = best_scale = None
-    for offset in offsets:
-        signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(weight, block_size, offset)
-        dequant = grid[signed_index] * scale_element
-        error = ((weight.float() - dequant).pow(2).view(out_features, groups, block_size) * hdiag).sum(-1)
-        if best_error is None:
-            best_error, best_index, best_log2, best_scale = error, signed_index, log2_scale, scale_element
-            continue
-        better = error < best_error
-        expand = better.unsqueeze(-1)
-        best_error = torch.where(better, error, best_error)
-        best_log2 = torch.where(better, log2_scale, best_log2)
-        best_index = torch.where(
-            expand,
-            signed_index.view(out_features, groups, block_size),
-            best_index.view(out_features, groups, block_size),
-        ).view(out_features, in_features)
-        best_scale = torch.where(
-            expand,
-            scale_element.view(out_features, groups, block_size),
-            best_scale.view(out_features, groups, block_size),
-        ).reshape(out_features, in_features)
+    with tensor_device_context(work):
+        for offset in offsets:
+            signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(
+                weight, block_size, offset, rounding=rounding
+            )
+            dequant = (grid[signed_index] * scale_element).view(out_features, groups, block_size)
+            residual = torch.ldexp(work - dequant, -residual_exp).to(hdiag.dtype)
+            error = (residual * residual * hdiag).sum(-1)
+            if best_error is None:
+                best_error, best_index, best_log2, best_scale = error, signed_index, log2_scale, scale_element
+                continue
+            better = error < best_error
+            expand = better.unsqueeze(-1)
+            best_error = torch.where(better, error, best_error)
+            best_log2 = torch.where(better, log2_scale, best_log2)
+            best_index = torch.where(
+                expand,
+                signed_index.view(out_features, groups, block_size),
+                best_index.view(out_features, groups, block_size),
+            ).view(out_features, in_features)
+            best_scale = torch.where(
+                expand,
+                scale_element.view(out_features, groups, block_size),
+                best_scale.view(out_features, groups, block_size),
+            ).reshape(out_features, in_features)
     return best_index.contiguous(), best_log2, best_scale.contiguous()
 
 
@@ -285,6 +450,9 @@ def pack_mxfp4_from_signed_index(
     # A block holding a NaN/Inf value has no finite E8M0 exponent. Casting the
     # non-finite exponent to int folds it into a plausible one (0 on CUDA), so
     # write the format's NaN code (0xFF) instead and let it reach the output.
+    # Weight quantization rejects non-finite source weights before this point
+    # (#6822); this branch remains for activation blocks, which intentionally
+    # propagate a NaN/Inf block through the MXFP4 round trip (#4344).
     biased = torch.where(
         torch.isfinite(log2_scale), biased, torch.full_like(biased, 255.0)
     )
@@ -292,6 +460,28 @@ def pack_mxfp4_from_signed_index(
     if scales.shape != (out_features, groups):
         raise AssertionError("MACaQ: packed scale shape mismatch")
     return packed.contiguous(), scales
+
+
+def decode_mxfp4_scales(
+    scales: torch.Tensor, out_features: int, groups: int
+) -> torch.Tensor:
+    """Decode E8M0 scale bytes to FP32 powers of two.
+
+    ``scales`` may be an ``E8M0`` tensor or its ``uint8`` view and may carry
+    kernel padding; only the first ``out_features`` rows and ``groups`` columns
+    are read. E8M0 ``0xFF`` is the format's NaN, not ``2**128``:
+    :func:`pack_mxfp4_from_signed_index` writes it for a block that held a
+    NaN/Inf value.
+    """
+
+    scale_bytes = scales.view(torch.uint8)[:out_features, :groups].to(torch.float32)
+    # `2 ** exponent` rather than `exp2`: `exp2(0 - 127)` rounds 2**-127 one ulp
+    # low on CUDA, which would decode a representable block incorrectly.
+    return torch.where(
+        scale_bytes == 255.0,
+        torch.full_like(scale_bytes, float("nan")),
+        torch.pow(2.0, scale_bytes - 127.0),
+    )
 
 
 @torch.no_grad()
@@ -314,14 +504,7 @@ def dequantize_mxfp4(
     groups = in_features // MXFP4_BLOCK
     if packed.shape[1] * 2 < in_features:
         raise ValueError("MACaQ: `packed` holds fewer than `in_features` values.")
-    scale_bytes = scales.view(torch.uint8)[:out_features, :groups].to(torch.float32)
-    # E8M0 0xFF is the format's NaN, not 2**128; `pack_mxfp4_from_signed_index`
-    # writes it for a block that held a NaN/Inf value.
-    scale = torch.where(
-        scale_bytes == 255.0,
-        torch.full_like(scale_bytes, float("nan")),
-        torch.exp2(scale_bytes - 127.0),
-    )
+    scale = decode_mxfp4_scales(scales, out_features, groups)
     lo = (packed & 0x0F).to(torch.int64)
     hi = ((packed >> 4) & 0x0F).to(torch.int64)
     code = torch.stack([lo, hi], dim=-1).reshape(out_features, packed.shape[1] * 2)[:, :in_features]
@@ -329,6 +512,10 @@ def dequantize_mxfp4(
     sign = torch.where((code >> 3) & 1 == 1, -1.0, 1.0)
     values = sign * magnitude
     values = values.view(out_features, groups, MXFP4_BLOCK)
+    # The FP64 exporter folds the activation transform after decoding. A
+    # large code times its E8M0 scale may overflow FP32 before that fold.
+    if dtype == torch.float64:
+        values = values.to(dtype)
     values = values * scale.unsqueeze(-1)
     return values.reshape(out_features, in_features).to(dtype)
 
@@ -371,25 +558,41 @@ def _flip_sweep(
     delta = torch.where(up_better, delta_up, delta_down)
     best_delta, best_column = delta.min(dim=1)
     improving = best_delta < -1e-12
-    if not improving.any():
-        return torch.empty(0, dtype=torch.long, device=signed_index.device)
-
+    # No data-dependent early return here: ``if not improving.any(): return``
+    # is a Dynamo graph break, and the resume frames of a broken graph keep
+    # this sweep's whole working set (the masks, ``best_column`` and the
+    # Hessian operands) in an unreachable reference cycle that only a cyclic
+    # GC pass reclaims (issue #4801). A converged iteration instead runs one
+    # wasted update whose empty masks make every index_put a no-op, so the
+    # refined codes are bit-identical.
     local_rows = torch.arange(rows.shape[0], device=signed_index.device)
     up_selected = up_better[local_rows, best_column]
-    up_mask = up_selected & improving
-    down_mask = (~up_selected) & improving
     delta_selected = torch.where(up_selected, c_up[local_rows, best_column], c_down[local_rows, best_column])
 
     if active:
-        signed_index[rows[up_mask], best_column[up_mask]] += 1
-        signed_index[rows[down_mask], best_column[down_mask]] -= 1
-        improved_rows = rows[improving]
+        # Compact the active set with the shared ``improving`` predicate
+        # instead of one boolean index per direction and per field. On CUDA
+        # each boolean index performs an ``aten::nonzero`` plus a
+        # device-to-host synchronization (issue #9787). Packing the row and
+        # column compacts both in one index. The selected level change also
+        # carries the direction: the grid is increasing and the scale is
+        # positive, so an up move has ``c > 0`` and a down move ``c < 0``.
+        # The greedy update order and the refined codes stay bit-identical.
+        packed = torch.stack((rows, best_column.to(rows.dtype)), dim=1)
+        improved = packed[improving]
+        improved_rows = improved[:, 0]
+        improved_columns = improved[:, 1].to(signed_index.dtype)
+        improved_delta = delta_selected[improving]
+        sign = torch.where(improved_delta > 0, 1, -1).to(signed_index.dtype)
+        signed_index[improved_rows, improved_columns] += sign
         hessian_weight_current[:, improved_rows] = (
             hessian_weight_current[:, improved_rows]
-            + hessian.index_select(1, best_column[improving]) * delta_selected[improving].unsqueeze(0)
+            + hessian.index_select(1, improved_columns) * improved_delta.unsqueeze(0)
         )
         return improved_rows
 
+    up_mask = up_selected & improving
+    down_mask = (~up_selected) & improving
     signed_index[rows[up_mask], best_column[up_mask]] += 1
     signed_index[rows[down_mask], best_column[down_mask]] -= 1
     delta_selected = torch.where(improving, delta_selected, torch.zeros_like(delta_selected))
@@ -399,16 +602,47 @@ def _flip_sweep(
 
 _COMPILED_FLIP_LOCK = threading.RLock()
 _COMPILED_FLIP_SWEEP = None
+_COMPILED_FLIP_WARMED = None
 
 
 def _compiled_flip_sweep(*args, **kwargs):
-    """Serialize Inductor's first-use autotuning across quantization workers."""
+    """Compile the flip sweep once and serialize only its first call.
 
-    global _COMPILED_FLIP_SWEEP
+    ``torch.compile`` returns a lazy wrapper; Dynamo tracing and Inductor
+    autotuning run on the first invocation. The first invocation runs under
+    ``_COMPILED_FLIP_LOCK`` so quantization workers do not race there. Warm
+    calls run directly. Free-threaded builds keep the lock around every call,
+    which is the qualification boundary for the ROCm gfx1201 path.
+    """
+
+    global _COMPILED_FLIP_SWEEP, _COMPILED_FLIP_WARMED
+    compiled = _COMPILED_FLIP_SWEEP
+    if (
+        compiled is not None
+        and _COMPILED_FLIP_WARMED is compiled
+        and not is_free_threading_build()
+    ):
+        return compiled(*args, **kwargs)
+
     with _COMPILED_FLIP_LOCK:
-        if _COMPILED_FLIP_SWEEP is None:
-            _COMPILED_FLIP_SWEEP = torch.compile(_flip_sweep, dynamic=True)
-        return _COMPILED_FLIP_SWEEP(*args, **kwargs)
+        compiled = _COMPILED_FLIP_SWEEP
+        if compiled is None:
+            _COMPILED_FLIP_WARMED = None
+            # ``fullgraph=True`` is load-bearing, not a debugging aid: a graph
+            # break leaves the sweep's working set in Dynamo resume frames
+            # that only a cyclic GC pass reclaims (issue #4801). The sweep is
+            # written without data-dependent control flow so the whole call
+            # traces into one graph, and a future break fails loudly here
+            # instead of silently pinning the Hessian until ``gc.collect()``.
+            compiled = torch.compile(
+                _flip_sweep, dynamic=True, fullgraph=True
+            )
+            _COMPILED_FLIP_SWEEP = compiled
+        if _COMPILED_FLIP_WARMED is not compiled:
+            result = compiled(*args, **kwargs)
+            _COMPILED_FLIP_WARMED = compiled
+            return result
+        return compiled(*args, **kwargs)
 
 
 def _compiled_flip_supported(device: torch.device) -> bool:
@@ -417,6 +651,11 @@ def _compiled_flip_supported(device: torch.device) -> bool:
     if IS_ROCM:
         # Qualified on R9700 with free-threaded Python and serialized calls.
         return rocm_arch(device) == "gfx1201"
+    if is_free_threading_build():
+        # Dynamo's eval-frame wrapper is not qualified on free-threaded Python
+        # builds even when importing a native extension re-enables the GIL at
+        # runtime. ``sys._is_gil_enabled()`` alone therefore cannot gate this.
+        return False
     return getattr(sys, "_is_gil_enabled", lambda: True)()
 
 
@@ -440,9 +679,9 @@ def flip_refine_levels(
     here, so this is bit-identical to the dense sweep.
 
     ``compile_flip`` fuses each repeated sweep through ``torch.compile`` on
-    NVIDIA CUDA with the GIL enabled and on ROCm gfx1201. Other devices use
-    the eager sweep. Calls to the compiled function are serialized because
-    concurrent Inductor autotuning is not qualified.
+    NVIDIA CUDA with a GIL-enabled build and on ROCm gfx1201. Other devices
+    and free-threaded NVIDIA Python use the eager sweep. The first compiled
+    call is serialized because concurrent Inductor autotuning is not qualified.
     """
 
     out_features, in_features = signed_index.shape
@@ -510,6 +749,7 @@ def macaq_quantize_weight(
     pre_alpha: float = 0.75,
     exp_screen: bool = True,
     exp_offsets: Tuple[int, ...] = (1, 0, -1),
+    rounding: str = "reference",
     fast_flip: bool = True,
     compile_flip: bool = True,
     return_dequantized: bool = False,
@@ -522,7 +762,20 @@ def macaq_quantize_weight(
     trades accuracy for faster inference: no online activation rotation is
     needed, but quantization error is higher than with ``rotation="hadamard"``
     (the default).
+    ``rounding="rne"`` uses OCP MXFP4 round-to-nearest-even at E2M1 midpoints;
+    the default ``"reference"`` preserves the upstream MACaQ tie behavior.
     """
+
+    # The D1 pre-scale rejects non-finite statistics, but ``pre_mode="none"``
+    # and the no-calibration fallback bypass it. Reject the source weight here
+    # so a NaN/Inf value can never be persisted as an E8M0 0xFF checkpoint that
+    # ``MacaqLinear._validate_loaded_state`` then refuses to load (#6822).
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("MACaQ: source weight contains non-finite values")
+    if rounding not in MACAQ_ROUNDING_MODES:
+        raise ValueError(
+            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
+        )
 
     device = weight.device
     weight = weight.float()
@@ -539,35 +792,70 @@ def macaq_quantize_weight(
 
     pre_scale = None
     if pre_mode != "none":
-        pre_scale = balance_pre_scale(weight, hessian, n_tokens, alpha=pre_alpha)
-        weight = weight / pre_scale.unsqueeze(0)
-        hessian = hessian * pre_scale.unsqueeze(0) * pre_scale.unsqueeze(1)
+        # Round once to the stored BF16 pre-scale before building the
+        # transformed weight and Hessian. Inference applies the stored BF16
+        # value, so quantizing against a different FP32 value changes the codes
+        # (and the reported loss) relative to the transform the layer ships
+        # with (#5840).
+        pre_scale = balance_pre_scale(weight, hessian, n_tokens, alpha=pre_alpha).to(torch.bfloat16)
+        pre_scale_work = pre_scale.float()
+        weight = weight / pre_scale_work.unsqueeze(0)
+        hessian = hessian * pre_scale_work.unsqueeze(0) * pre_scale_work.unsqueeze(1)
 
     if rotation == "hadamard":
         bh_bf16 = make_hadamard(had_block, device=device, dtype=torch.float32).to(torch.bfloat16)
-        rotated_weight = rotate_blocks(weight, bh_bf16)
-        rotated_hessian = rotate_blocks(rotate_blocks(hessian, bh_bf16).T, bh_bf16).T
+        with torch.autocast(device_type=device.type, enabled=False):
+            rotated_weight = rotate_blocks(weight, bh_bf16)
+            rotated_hessian = rotate_blocks(rotate_blocks(hessian, bh_bf16).T, bh_bf16).T
     else:
         bh_bf16 = torch.eye(had_block, device=device, dtype=torch.bfloat16)
         rotated_weight = weight
         rotated_hessian = hessian
 
+    # A finite source can still overflow to Inf through the D1 pre-scale divide
+    # or the Hadamard sums near the float max. Reject it here too, so no
+    # non-finite block reaches the packer and becomes an E8M0 0xFF scale.
+    if not bool(torch.isfinite(rotated_weight).all()):
+        raise ValueError(
+            "MACaQ: transformed weight contains non-finite values (pre-scale or rotation overflow)"
+        )
+
+    # `weight` and `hessian` are only read above: the rotated copies are what
+    # the rest of the recipe consumes. Drop the pre-scaled temporaries now so
+    # they do not overlap the flip sweep (one C^2 fp32 Hessian copy per module,
+    # with every module of a layer running concurrently).
+    del hessian, weight
+
     flip_hessian = None
     if do_flip or exp_screen:
         flip_hessian = rotated_hessian.clone()
         if ridge > 0:
-            flip_hessian.diagonal().add_(ridge * flip_hessian.diagonal().mean())
+            diagonal = flip_hessian.diagonal()
+            damping = ridge * diagonal.mean()
+            if diagonal.device.type in ("cpu", "cuda"):
+                # The sum inside a FP32 mean can overflow even when the
+                # mean and the final ridge are representable.
+                recovered = (ridge * diagonal.mean(dtype=torch.float64)).to(diagonal.dtype)
+            else:
+                peak = diagonal.abs().amax()
+                divisor = torch.where(torch.isfinite(peak) & (peak > 0), peak, 1.0)
+                recovered = (diagonal / divisor).mean() * ridge * divisor
+            diagonal.add_(torch.where(torch.isfinite(damping), damping, recovered))
+    # `rotated_hessian` only seeds the flip metric; release it after the clone
+    # so the sweep holds a single C^2 Hessian copy.
+    del rotated_hessian
 
     if exp_screen and flip_hessian is not None and len(exp_offsets) > 1:
         signed_index, log2_scale, scale_element = screen_block_exponents(
-            rotated_weight, flip_hessian.diagonal(), block_size, exp_offsets
+            rotated_weight, flip_hessian.diagonal(), block_size, exp_offsets,
+            rounding=rounding,
         )
     else:
         # A single configured offset is still an exponent choice; passing the
         # one-element tuple through here silently used offset 0 instead.
         single_offset = exp_offsets[0] if len(exp_offsets) == 1 else 0
         signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(
-            rotated_weight, block_size, single_offset
+            rotated_weight, block_size, single_offset, rounding=rounding
         )
 
     if do_flip:
@@ -575,7 +863,6 @@ def macaq_quantize_weight(
             signed_index, scale_element, rotated_weight, flip_hessian, n_flip_iters,
             fast=fast_flip, compile_flip=compile_flip,
         )
-
     packed, scales = pack_mxfp4_from_signed_index(signed_index, log2_scale, block_size)
     result = MacaqQuantResult(
         W_packed=packed,
@@ -584,7 +871,7 @@ def macaq_quantize_weight(
         in_features=in_features,
         out_features=out_features,
         block_size=block_size,
-        pre_scale=None if pre_scale is None else pre_scale.to(torch.bfloat16),
+        pre_scale=pre_scale,
     )
     if return_dequantized:
         grid = _device_const(E2M1_VALUES, device)
@@ -598,12 +885,15 @@ def macaq_quantize_activations(
     pre_scale: Optional[torch.Tensor] = None,
     bh: Optional[torch.Tensor] = None,
     block_size: int = MXFP4_BLOCK,
+    *,
+    rounding: str = "reference",
 ) -> torch.Tensor:
     """Torch reference W4A4 activation path: ``MXFP4((x * p) @ blkdiag(BH))``.
 
     Returns the dequantized activation, matching the Triton fused kernel's
     numerical contract closely enough for parity tests (the kernel rounds the
-    rotated value through bfloat16).
+    rotated value through bfloat16). ``rounding`` selects the reference
+    activation tie rule (default) or OCP round-to-nearest-even.
     """
 
     lead = x.shape[:-1]
@@ -617,13 +907,18 @@ def macaq_quantize_activations(
     if bh is not None:
         rotated = rotate_blocks(work.to(torch.bfloat16).float(), bh.float())
         work = rotated.to(torch.bfloat16).float()
-    signed_index, log2_scale, _ = mxfp4_rtn_signed_index(work, block_size, tie_high=True)
+    signed_index, log2_scale, _ = mxfp4_rtn_signed_index(
+        work,
+        block_size,
+        tie_high=(rounding == "reference"),
+        rounding=rounding,
+    )
     packed, scales = pack_mxfp4_from_signed_index(signed_index, log2_scale, block_size)
     return dequantize_mxfp4(packed, scales, k, dtype=x.dtype).reshape(*lead, k)
 
 
 class Macaq:
-    """Torch MACaQ quantizer for one ``nn.Linear`` / ``transformers.Conv1D`` module."""
+    """Torch MACaQ quantizer for one ``nn.Linear`` / ``Conv1D`` module."""
 
     def __init__(self, module: nn.Module, qcfg=None):
         from .config import MacaqConfig
@@ -639,14 +934,14 @@ class Macaq:
             self.layer = module
             self.name = getattr(module, "name", module.__class__.__name__)
 
-        if not isinstance(self.layer, (nn.Linear, transformers.Conv1D)):
+        if not isinstance(self.layer, (nn.Linear, Conv1D)):
             raise ValueError(
                 f"MACaQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{self.layer.__class__.__name__}`."
             )
 
         weight = self.layer.weight
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             rows, columns = weight.shape[1], weight.shape[0]
         else:
             rows, columns = weight.shape[0], weight.shape[1]
@@ -661,15 +956,21 @@ class Macaq:
         self.fallback = getattr(self.qcfg, "fallback", None)
         self.expected_nsamples: Optional[float] = None
         self.lock = threading.Lock()
+        self._gram = GramCapture()
         self.H2: Optional[torch.Tensor] = None
         self._device_hessian_partials: Dict[torch.device, torch.Tensor] = {}
         self._device_sample_counts: Dict[torch.device, int] = {}
+        self._materialized_samples = 0
         self.quant_result: Optional[MacaqQuantResult] = None
 
     def free(self) -> None:
-        self.H2 = None
-        self._device_hessian_partials.clear()
-        self._device_sample_counts.clear()
+        with self.lock:
+            self.H2 = None
+            self.nsamples = 0
+            self._materialized_samples = 0
+            self._gram = GramCapture()
+            self._device_hessian_partials.clear()
+            self._device_sample_counts.clear()
 
     @torch.no_grad()
     def add_batch(self, inp: torch.Tensor, out: Optional[torch.Tensor] = None) -> None:
@@ -688,6 +989,7 @@ class Macaq:
         inp = inp.to(dtype=_HESSIAN_DTYPE)
 
         with self.lock:
+            self._gram.check()
             self.fwd_counter += 1
             partial = self._device_hessian_partials.get(device)
             if partial is None:
@@ -700,29 +1002,66 @@ class Macaq:
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
         """Merge per-device partials into the summed Hessian on ``target_device``."""
 
-        if target_device is None:
-            target_device = self.dev
-        target_device = torch.device(target_device)
-        if not self._device_hessian_partials:
-            self.H2 = torch.zeros(
-                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device
-            )
-            return self.H2
+        with self.lock:
+            return self._materialize_hessian_locked(target_device)
 
-        merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device)
-        while self._device_hessian_partials:
-            device, partial = self._device_hessian_partials.popitem()
-            if partial.device == target_device:
-                merged.add_(partial)
-            else:
-                merged.add_(partial.to(target_device))
-            del partial
+    def _materialize_hessian_locked(self, target_device: Optional[torch.device]) -> torch.Tensor:
+        target = torch.device(self.dev if target_device is None else target_device)
+        total = self._materialized_samples + sum(self._device_sample_counts.values())
+        merged = self._gram.merge(self.H2, self._device_hessian_partials, self.columns, target)
         self.H2 = merged
-        return self.H2
+        self._materialized_samples = total
+        self.nsamples = total
+        self._device_sample_counts.clear()
+        return merged
+
+    def adopt_hessian_from(self, leader: "Macaq") -> None:
+        """Replace this task's Hessian with a private copy of ``leader``'s.
+
+        Accumulation, materialization and the adopted copy use FP32
+        (``_HESSIAN_DTYPE``).  Sibling projections of one ``:in=<tag>`` group
+        see the same activation tensor, so their FP32 sums are bitwise
+        identical when captured on the same device in the same batch order.
+        ``materialize_hessian`` merges per-device partials in deterministic
+        device order, so arrival order does not change the sum; across devices
+        FP32 accumulation agrees only within normal rounding, not bitwise.
+        The leader's partials are folded into ``H2`` first; the follower's
+        copy is independent because the quantizer consumes the metric in
+        place.
+        """
+
+        if leader is self:
+            return
+        if leader.columns != self.columns:
+            raise ValueError(
+                f"MACaQ: cannot share Hessian from `{leader.name}` ({leader.columns} columns) "
+                f"with `{self.name}` ({self.columns} columns)."
+            )
+
+        with leader.lock:
+            source = leader._materialize_hessian_locked(leader.dev)
+            nsamples = leader.nsamples
+            materialized_samples = leader._materialized_samples
+            fwd_counter = leader.fwd_counter
+            copy = safe_move_to(
+                source.detach(),
+                self.dev,
+                dtype=_HESSIAN_DTYPE,
+                copy=True,
+            )
+
+        with self.lock:
+            self.H2 = copy
+            self.nsamples = nsamples
+            self._materialized_samples = materialized_samples
+            self.fwd_counter = fwd_counter
+            self._gram = GramCapture()
+            self._device_hessian_partials.clear()
+            self._device_sample_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             weight = weight.t()
         return weight.float()
 
@@ -735,6 +1074,11 @@ class Macaq:
         start = time.time()
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
+        # Checked before the Hessian/fallback handling so a NaN/Inf weight gets
+        # this error rather than an unrelated "no usable calibration" one;
+        # macaq_quantize_weight repeats it for direct callers.
+        if not bool(torch.isfinite(weight).all()):
+            raise ValueError("MACaQ: source weight contains non-finite values")
         if hessian.shape != (self.columns, self.columns):
             raise ValueError(
                 f"MACaQ: Hessian shape {tuple(hessian.shape)} does not match "
@@ -782,6 +1126,7 @@ class Macaq:
             pre_alpha=float(self.qcfg.pre_alpha),
             exp_screen=bool(self.qcfg.exp_screen),
             exp_offsets=tuple(self.qcfg.exp_offsets),
+            rounding=str(getattr(self.qcfg, "rounding", "reference")),
             fast_flip=bool(self.qcfg.fast_flip),
             compile_flip=bool(self.qcfg.compile_flip),
             return_dequantized=True,
@@ -797,6 +1142,7 @@ class Macaq:
         duration = time.time() - start
         result.stats.update(
             loss=loss,
+            loss_status="ok" if math.isfinite(loss) else "unreliable_energy",
             nsamples=self.nsamples,
             duration=duration,
             fallback=fallback_used,
@@ -820,13 +1166,14 @@ class Macaq:
         # calibration Hessian. `dequantized` is stored in the (D1, Hadamard)
         # frame, so undo that transform first.
         weight = weight_original.float()
-        restored = dequantized.float()
-        if bh is not None:
-            restored = rotate_blocks(restored, bh.float().T)
-        if pre_scale is not None:
-            restored = restored * pre_scale.float().unsqueeze(0)
+        restored = restore_weight_frame(dequantized, bh, pre_scale)
         delta = restored.to(torch.float64) - weight.to(torch.float64)
         metric = hessian.to(torch.float64)
         error = (delta @ metric * delta).sum()
         denominator = (weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum()
-        return float((error / denominator.clamp_min(1e-12)).item())
+        # Divide by the reference energy itself: an absolute floor turned
+        # total signal loss on a small reference into a near-zero error (#5635).
+        numerator, reference = float(error), float(denominator)
+        if not all(math.isfinite(value) and value >= 0 for value in (numerator, reference)):
+            return math.inf
+        return relative_error_from_energies(numerator, reference)

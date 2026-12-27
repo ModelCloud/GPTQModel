@@ -6,6 +6,8 @@
 import contextlib
 import functools
 import importlib
+import importlib.util
+import inspect
 import os
 import sys
 import threading
@@ -20,6 +22,11 @@ import torch
 from packaging import version
 from torch.cpu import StreamContext
 
+from gptqmodel_torch.compile_state import _IS_EXPORT
+from gptqmodel_torch.compile_state import dynamo_is_compiling as dynamo_is_compiling
+
+from .._model_global_state import _ModelGlobalStateLock, model_global_state_lock
+from .._model_global_state import model_global_state_lock_for_write as _global_state_lock_for_write
 from ..utils.logger import setup_logger
 from ..utils.safe import GC
 from . import gte_python_3_13_3, gte_python_3_14, has_gil_disabled, log_gil_requirements_for
@@ -41,6 +48,40 @@ HAS_XLA = False
 
 CPU = torch.device("cpu")
 META = torch.device("meta")
+
+
+# Packed quantized weights are unpacked through shift operations in several
+# kernels. Keep those shifts behind helpers so Ascend 910B/CANN 9.1 beta can use
+# arithmetic equivalents for operators that torch-npu does not expose as native
+# device kernels, while CPU/CUDA/XPU keep the standard bitwise ops.
+def _torch_shift_factor(shifts: int | torch.Tensor, device: torch.device) -> int | torch.Tensor:
+    if torch.is_tensor(shifts):
+        # Tensor shifts must be materialized on the target device; otherwise the
+        # NPU arithmetic fallback would introduce cross-device operands.
+        shifts_i64 = shifts.to(device=device, dtype=torch.int64)
+        return torch.pow(torch.full_like(shifts_i64, 2), shifts_i64)
+    return 1 << int(shifts)
+
+
+def _torch_right_shift(values: torch.Tensor, shifts: int | torch.Tensor) -> torch.Tensor:
+    if values.device.type != "npu":
+        return torch.bitwise_right_shift(values, shifts)
+
+    # CANN 9.1 beta on Ascend 910B may not provide bitwise_right_shift kernels
+    # for these tensor paths. floor_divide by powers of two preserves arithmetic
+    # right-shift behavior for signed packed int tensors and stays on-device.
+    shifted = torch.floor_divide(values.to(torch.int64), _torch_shift_factor(shifts, values.device))
+    return shifted.to(values.dtype)
+
+
+def _torch_left_shift(values: torch.Tensor, shifts: int | torch.Tensor) -> torch.Tensor:
+    if values.device.type != "npu":
+        return torch.bitwise_left_shift(values, shifts)
+
+    # Mirror left shift as multiplication by powers of two on NPU to avoid
+    # missing-kernel or CPU-fallback paths in torch-npu.
+    shifted = values.to(torch.int64) * _torch_shift_factor(shifts, values.device)
+    return shifted.to(values.dtype)
 
 
 def as_torch_device(device_like) -> torch.device:
@@ -347,11 +388,13 @@ def _is_compiler_failure(exc: BaseException, *, fullgraph: bool = False) -> bool
     without ``fullgraph``: ``fullgraph=True`` is an explicit single-graph
     contract and must still fail closed.
 
-    The remaining fallback is deliberately narrow: only a ``RuntimeError``
-    raised inside PyTorch's compiler packages, or dynamo's guard-check
-    ``AssertionError`` (``Guard failed on the same frame it was created ...
-    GLOBAL_STATE changed``) which fires when another thread changes a
-    process-global setting, such as ``torch.set_default_dtype``, during a
+    The remaining fallback is deliberately narrow: a ``RuntimeError`` raised
+    inside PyTorch's compiler packages, a ``LookupError`` raised there (dynamo's
+    guard bookkeeping raises ``KeyError`` from ``get_guard_fail_reason`` when a
+    concurrent compile invalidates its state, issue #5127), or dynamo's
+    guard-check ``AssertionError`` (``Guard failed on the same frame it was
+    created ... GLOBAL_STATE changed``) which fires when another thread changes
+    a process-global setting, such as ``torch.set_default_dtype``, during a
     concurrent first compile (issue #4094). Everything else belongs to the
     traced user code; retrying eagerly would run that code twice and hide the
     original error. The innermost frame is what matters: user code raising the
@@ -381,9 +424,11 @@ def _is_compiler_failure(exc: BaseException, *, fullgraph: bool = False) -> bool
         for token in ("/torch/_dynamo/", "/torch/_inductor/", "/torch/_functorch/")
     ):
         return False
-    if isinstance(exc, RuntimeError):
+    if isinstance(exc, (RuntimeError, LookupError)):
         # Inductor compile workers raise RuntimeError outside the traced frame
-        # (for example ``Attempting to use a closed pool``).
+        # (for example ``Attempting to use a closed pool``), and dynamo's guard
+        # bookkeeping raises KeyError from ``get_guard_fail_reason`` when a
+        # concurrent compile changed the process-global state (#5127).
         return True
     return isinstance(exc, AssertionError) and "Guard failed on the same frame it was created" in str(exc)
 
@@ -425,22 +470,375 @@ def _warn_compile_fallback(label: str, exc: BaseException) -> None:
     )
 
 
-def _install_callable_compile_fallback(original: Callable, compiled: Callable, fullgraph: bool) -> Callable:
-    """Return a callable that retries ``original`` eagerly after a compile failure."""
+def _dynamo_config():
+    """Return ``torch._dynamo.config`` without importing dynamo, or ``None``.
+
+    Importing dynamo only to read one flag would force its side effects on a
+    process that never compiled anything. ``torch_compile`` imports it
+    (``configure_dynamo_cache(ensure_import=True)``) before a wrapper exists, so
+    it is already present whenever this runs in practice.
+    """
+    dynamo = sys.modules.get("torch._dynamo")
+    return getattr(dynamo, "config", None)
+
+
+_PROBE_UNSET = object()
+
+
+def dynamo_rejects_graph_breaks() -> bool:
+    """Return True when the active trace fails closed on a graph break.
+
+    A kernel sometimes has to choose between a traced fused path and a
+    one-time eager setup step that dynamo cannot trace (a lock, a buffer
+    rewrite, a ``torch.compiler.disable`` helper). Whether it may skip that
+    step depends on the calling contract: ``torch.compile(fullgraph=True)``
+    and export turn every graph break into an error, while the default
+    ``torch.compile`` and an eager call simply execute it. Reading the flag
+    lets a kernel stay on a traceable path under those strict traces and still
+    install its layout on an eager or partial-graph call.
+
+    Dynamo records the strict ("nopython") mode by starting its per-thread
+    ``dynamo_tls.skip_reasons`` list; it is ``None`` whenever strict tracing is
+    not active, including in eager code and under ``fullgraph=False``. The
+    same read is constant-folded inside a traced frame, so it never forces a
+    recompile, and export sets its own process-scoped flag. If a future torch
+    removes the attribute the conservative answer is ``True``: a kernel then
+    skips an untraceable setup step instead of failing the trace.
+    """
+
+    if _IS_EXPORT is not None and bool(_IS_EXPORT()):
+        return True
+    eval_frame = sys.modules.get("torch._dynamo.eval_frame")
+    tls = getattr(eval_frame, "dynamo_tls", None)
+    skip_reasons = getattr(tls, "skip_reasons", _PROBE_UNSET)
+    if skip_reasons is _PROBE_UNSET:
+        return True
+    return skip_reasons is not None
+
+
+def _call_with_dynamo_suppression(compiled: Callable, fullgraph: bool, args: tuple, kwargs: dict):
+    """Invoke ``compiled`` with dynamo allowed to fall back for the failing frame.
+
+    ``fullgraph=True`` is an explicit single-graph contract and stays
+    fail-closed, so suppression is not enabled for it. The previous flag value
+    is restored in a ``finally`` block: this is a per-call behaviour switch, not
+    a process setting, and a concurrent compile in another thread must not see
+    it (a GLOBAL_STATE guard failure from that race is issue #4094).
+
+    A nested compile is already inside an outer trace, where the ContextVar
+    write is untraceable; the caller normally short-circuits to the eager body
+    before reaching here, and this guard keeps the helper safe on its own.
+    """
+    if fullgraph or dynamo_is_compiling():
+        return compiled(*args, **kwargs)
+    config = _dynamo_config()
+    if config is None:
+        return compiled(*args, **kwargs)
+    previous = getattr(config, "suppress_errors", False)
+    config.suppress_errors = True
+    try:
+        return compiled(*args, **kwargs)
+    finally:
+        config.suppress_errors = previous
+
+
+@contextmanager
+def model_global_state_write_guard():
+    """Hold the global-state writer for one process-global torch switch.
+
+    ``torch.backends.*.fp32_precision``, the CPU BF16x3 matmul precision and
+    ``torch.set_num_threads`` are process-global, and dynamo's ``GLOBAL_STATE``
+    guard snapshots them when a trace starts and writes them back when it ends.
+    A switch that only takes its own lock can therefore be overwritten
+    mid-window by a trace in another thread (#5390). Compiled calls hold the
+    shared side for the whole call, including their traces, so the writer
+    excludes every in-flight trace.
+
+    A caller that is already inside a compiled call holds the reader and
+    cannot upgrade without deadlocking; the trace it is running already spans
+    the switch, so that caller skips the writer instead of raising. A switch
+    that runs while the package is still importing (a pool worker's intra-op
+    install) skips the writer until the integrated loader enables these
+    guards. Bootstrap workers can finish without waiting on package imports.
+    """
+
+    lock: _ModelGlobalStateLock | None = _global_state_lock_for_write()
+    if lock is None or lock.holds_reader():
+        yield
+        return
+    with lock:
+        yield
+
+
+_NO_BOUND_SELF = object()
+
+
+def _dynamo_cache_entries(code):
+    """Return dynamo's frame-cache entries for ``code``, or ``None``.
+
+    The entries are what dynamo itself consults before tracing a frame. Reading
+    them (and their guard managers) lets a compiled proxy tell a cache hit --
+    which only reads process state -- from a call that may start a trace.
+    ``None`` means this torch build does not expose the private query.
+    """
+
+    module = sys.modules.get("torch._dynamo.eval_frame")
+    if module is None:
+        return None
+    getter = getattr(module, "_debug_get_cache_entry_list", None)
+    if getter is None:
+        return None
+    try:
+        return getter(code)
+    except Exception:
+        return None
+
+
+class _CompileTraceGate:
+    """Decide whether one compiled call may start a dynamo trace.
+
+    ``torch.compile`` is lazy. Inductor's AOTAutograd stage traces the frame
+    with ``make_fx``, and ``torch.fx.Tracer.trace()`` patches
+    ``torch.nn.Module.__call__``/``__getattr__`` on the class itself for the
+    duration of the trace. The patch is process-global, so an eager forward on
+    another thread that runs inside that window raises ``NameError: module is
+    not installed as a submodule`` (#6331). A call that dynamo serves from its
+    frame cache runs the cached graph and never installs the patch.
+
+    The gate asks dynamo's own guard managers whether any cached entry matches
+    this call. A matching entry means the call is warm and may share the
+    reader side; otherwise the call may trace and must own the writer. When the
+    cache cannot be inspected (an opaque stand-in, an older torch), only the
+    first call is treated as a possible trace.
+
+    Dynamo's cache is per code object and is shared by every ``torch.compile``
+    wrapper for that function. Entries compiled by another backend or mode are
+    not reusable by this wrapper (dynamo would trace again), so they are
+    filtered out before a call is treated as warm.
+    """
+
+    __slots__ = (
+        "_code",
+        "_positional",
+        "_defaults",
+        "_closure_names",
+        "_closure_cells",
+        "_bound_self",
+        "_backend",
+        "_mode",
+        "_opaque_warm",
+    )
+
+    def __init__(self, original, backend=None, mode=None):
+        func = getattr(original, "__func__", original)
+        self._code = getattr(func, "__code__", None)
+        self._positional = None
+        self._defaults = None
+        self._closure_names = ()
+        self._closure_cells = ()
+        self._bound_self = getattr(original, "__self__", _NO_BOUND_SELF)
+        self._backend = backend
+        self._mode = mode
+        self._opaque_warm = False
+        if self._code is None:
+            return
+        try:
+            parameters = tuple(inspect.signature(func).parameters.values())
+        except (TypeError, ValueError):
+            return
+        positional = []
+        defaults = {}
+        for parameter in parameters:
+            if parameter.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                return
+            if parameter.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                positional.append(parameter.name)
+            if parameter.default is not inspect.Parameter.empty:
+                defaults[parameter.name] = parameter.default
+        self._positional = tuple(positional)
+        self._defaults = defaults
+        self._closure_names = tuple(self._code.co_freevars)
+        self._closure_cells = tuple(getattr(func, "__closure__", None) or ())
+
+    def may_trace(self, args, kwargs) -> bool:
+        """Whether this call can install a trace (and therefore needs the writer)."""
+
+        if self._code is None or self._positional is None:
+            return self._opaque_may_trace()
+
+        entries = _dynamo_cache_entries(self._code)
+        if entries is None:
+            return self._opaque_may_trace()
+        if not entries:
+            return True
+
+        frame_locals = self._frame_locals(args, kwargs)
+        if frame_locals is None:
+            return True
+        for entry in entries:
+            if not self._entry_matches(entry):
+                continue
+            check = getattr(getattr(entry, "guard_manager", None), "check", None)
+            if check is None:
+                return True
+            try:
+                if check(frame_locals):
+                    return False
+            except Exception:
+                # A guard this dict cannot satisfy may still be a cache hit
+                # under dynamo; take the exclusive side instead of guessing.
+                return True
+        return True
+
+    def _entry_matches(self, entry) -> bool:
+        """Whether a cache entry was compiled by this wrapper's backend/mode."""
+
+        wrapper = getattr(entry, "backend", None)
+        if wrapper is None:
+            return True
+        if self._backend is not None:
+            compiler_name = getattr(wrapper, "compiler_name", None)
+            compiler_fn = getattr(wrapper, "compiler_fn", None)
+            if isinstance(self._backend, str):
+                if compiler_name != self._backend:
+                    return False
+            elif compiler_fn is not self._backend:
+                # Dynamo compares the innermost backend by identity, so a
+                # different callable is a different compile even when both
+                # functions happen to share a name.
+                return False
+        kwargs = getattr(wrapper, "kwargs", None) or {}
+        return kwargs.get("mode") == self._mode
+
+    def _opaque_may_trace(self) -> bool:
+        first = not self._opaque_warm
+        self._opaque_warm = True
+        return first
+
+    def _frame_locals(self, args, kwargs):
+        """Rebuild the traced frame's locals for dynamo's guard check."""
+
+        positional = self._positional
+        if self._bound_self is not _NO_BOUND_SELF:
+            args = (self._bound_self, *args)
+        if len(args) > len(positional):
+            return None
+        try:
+            frame_locals = dict(zip(positional, args))
+            frame_locals.update(kwargs)
+        except (TypeError, ValueError):
+            return None
+        for name, default in self._defaults.items():
+            frame_locals.setdefault(name, default)
+        for name, cell in zip(self._closure_names, self._closure_cells):
+            try:
+                frame_locals.setdefault(name, cell.cell_contents)
+            except ValueError:
+                return None
+        return frame_locals
+
+
+def _compile_exclusive(lock):
+    """Return the writer-side scope for a compiled call that may trace."""
+
+    exclusive = getattr(lock, "exclusive", None)
+    if exclusive is not None:
+        return exclusive()
+    # Test stand-ins (for example ``_SignallingLock``) expose only the writer
+    # entry; they are re-entrant, so taking it while holding their reader works.
+    return lock
+
+
+def _run_compiled_with_global_state(gate, lock, args, kwargs, run):
+    """Run one compiled call on the lock side dynamo will use.
+
+    The reader is taken first so the gate's guard check cannot race a load's
+    dtype window, and a call that may trace upgrades to the writer. Warm calls
+    stay on the shared side and remain concurrent.
+    """
+
+    with lock.reader():
+        if not gate.may_trace(args, kwargs):
+            return run()
+        with _compile_exclusive(lock):
+            return run()
+
+
+def _install_callable_compile_fallback(
+    original: Callable,
+    compiled: Callable,
+    fullgraph: bool,
+    backend=None,
+    mode=None,
+) -> Callable:
+    """Return a callable that degrades to eager after a compile failure.
+
+    The failure is never retried by re-running ``original`` from the start. With
+    ``fullgraph=False`` dynamo executes the forward as compiled fragments plus
+    resume frames, so a compiler failure can arrive after earlier frames already
+    mutated state (the KV cache in ``generate()``, Mamba/SSM state, offload
+    hooks). Re-running there applies those side effects twice -- the first
+    ``generate()`` after ``optimize()`` appended every KV entry a second time and
+    died on the mask length (#5119).
+
+    ``torch._dynamo.config.suppress_errors`` makes dynamo skip only the failing
+    frame and run that frame eagerly, which executes nothing twice. The flag is
+    scoped to this call and restored afterwards; the skip dynamo installs is
+    sticky, so later calls stay eager without it. For ``fullgraph=True`` nothing
+    has executed yet when the compiler fails, so the eager retry is exact.
+    """
     label = _compile_label(original)
     state = {"fallback": False}
+    gate = _CompileTraceGate(original, backend=backend, mode=mode)
 
     def call(*args, **kwargs):
+        if dynamo_is_compiling():
+            # An outer torch.compile is already tracing this frame. Its trace
+            # owns error handling; mutate no dynamo config and inline the eager
+            # body instead of opening a redundant nested compile (#5224).
+            return original(*args, **kwargs)
         if state["fallback"]:
-            return original(*args, **kwargs)
-        try:
-            return compiled(*args, **kwargs)
-        except Exception as exc:
-            if not _is_compiler_failure(exc, fullgraph=fullgraph):
-                raise
-            state["fallback"] = True
-            _warn_compile_fallback(label, exc)
-            return original(*args, **kwargs)
+            # The compile already failed; the eager body cannot trace, so it
+            # only needs the shared side.
+            with model_global_state_lock().reader():
+                return original(*args, **kwargs)
+
+        def run_compiled():
+            try:
+                return _call_with_dynamo_suppression(
+                    compiled, fullgraph, args, kwargs
+                )
+            except Exception as exc:
+                if not _is_compiler_failure(exc, fullgraph=fullgraph):
+                    raise
+                state["fallback"] = True
+                _warn_compile_fallback(label, exc)
+                return original(*args, **kwargs)
+
+        def locked_call():
+            if state["fallback"]:
+                return original(*args, **kwargs)
+            return run_compiled()
+
+        # Dynamo saves/restores the process-global default dtype around every
+        # trace and its GLOBAL_STATE guard re-reads it on every call. Any call
+        # can re-trace when a guard changes -- not just the first -- so a call
+        # may not overlap a load's dtype window; otherwise the window is
+        # captured by a re-trace and restored after the load restored fp32
+        # (#5127, #5209). A call that dynamo will trace also installs make_fx's
+        # process-global ``nn.Module.__call__`` patch, so it takes the writer
+        # and excludes eager forwards; a cache hit keeps the shared reader and
+        # stays concurrent (#6331). Nested calls from this thread are
+        # re-entrant.
+        return _run_compiled_with_global_state(
+            gate, model_global_state_lock(), args, kwargs, locked_call
+        )
 
     functools.update_wrapper(call, original)
     # Keep the dynamo wrapper chain truthful: this proxy really does forward to
@@ -455,7 +853,13 @@ def _install_callable_compile_fallback(original: Callable, compiled: Callable, f
     return call
 
 
-def _install_module_compile_fallback(module: torch.nn.Module, compiled, fullgraph: bool):
+def _install_module_compile_fallback(
+    module: torch.nn.Module,
+    compiled,
+    fullgraph: bool,
+    backend=None,
+    mode=None,
+):
     """Install the same fallback on a compiled module's ``forward``.
 
     ``torch.compile(nn.Module)`` returns an ``OptimizedModule`` that callers keep
@@ -476,24 +880,93 @@ def _install_module_compile_fallback(module: torch.nn.Module, compiled, fullgrap
     label = _compile_label(module)
     compiled_forward = compiled.forward
     state = {"fallback": False}
+    gate = _CompileTraceGate(module.forward, backend=backend, mode=mode)
 
     def forward(*args, **kwargs):
+        if dynamo_is_compiling():
+            # See `_install_callable_compile_fallback.call`: a nested module
+            # forward is inlined into the outer graph without a config write.
+            return module(*args, **kwargs)
         if state["fallback"]:
-            return module(*args, **kwargs)
-        try:
-            return compiled_forward(*args, **kwargs)
-        except Exception as exc:
-            if not _is_compiler_failure(exc, fullgraph=fullgraph):
-                raise
-            state["fallback"] = True
-            _warn_compile_fallback(label, exc)
-            return module(*args, **kwargs)
+            with model_global_state_lock().reader():
+                return module(*args, **kwargs)
+
+        def run_compiled():
+            try:
+                return _call_with_dynamo_suppression(
+                    compiled_forward, fullgraph, args, kwargs
+                )
+            except Exception as exc:
+                if not _is_compiler_failure(exc, fullgraph=fullgraph):
+                    raise
+                state["fallback"] = True
+                _warn_compile_fallback(label, exc)
+                return module(*args, **kwargs)
+
+        def locked_call():
+            if state["fallback"]:
+                return module(*args, **kwargs)
+            return run_compiled()
+
+        # Every forward can re-trace and mutate the process-global default
+        # dtype (see the callable proxy above), so it may not overlap a load's
+        # dtype window. A forward that dynamo will trace also installs
+        # make_fx's process-global ``nn.Module.__call__`` patch, so it takes
+        # the writer; a cache hit stays on the shared reader and forwards from
+        # different threads keep running concurrently (#6331).
+        return _run_compiled_with_global_state(
+            gate, model_global_state_lock(), args, kwargs, locked_call
+        )
 
     compiled.forward = forward
     return compiled
 
 
-def torch_compile(module: Union[torch.nn.Module, Callable], backend:str ="inductor", mode: str = None, fullgraph=False):
+def dynamo_traced_frames() -> int:
+    """Number of frames ``torch.compile`` has traced in this process.
+
+    Dynamo traces a frame lazily on its first call and traces another one for
+    every new shape or code path, so a change in this count means the compiled
+    call that just returned produced fresh trace state (#5020).
+    """
+
+    dynamo = sys.modules.get("torch._dynamo")
+    if dynamo is None:
+        return 0
+    counters = getattr(getattr(dynamo, "utils", None), "counters", None)
+    if counters is None:
+        return 0
+    try:
+        return int(counters["frames"]["total"])
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
+def release_compile_trace_garbage() -> int:
+    """Break the reference cycles that a compiled call leaves behind.
+
+    Every frame dynamo traces builds ``VariableTracker`` objects. A graph break
+    leaves an ``UnspecializedNNModuleVariable`` -> ``SideEffectsProxyDict`` ->
+    ``DunderDictVariable`` cycle that keeps the traced module reachable. The
+    cycle is unreachable garbage, but reference counting cannot reclaim it, so a
+    compiled model - with all of its weights and VRAM - survives the last user
+    reference until a full cyclic ``gc.collect()`` (#4937, #5020).
+
+    Only those cycles are collected. Dynamo's compiled-frame cache is left
+    intact, so the next call still takes the compiled path instead of
+    recompiling. Returns the number of unreachable objects reclaimed.
+    """
+
+    return GC.collect()
+
+
+def torch_compile(
+    module: Union[torch.nn.Module, Callable],
+    backend: str = "inductor",
+    mode: str | None = None,
+    fullgraph: bool = False,
+    dynamic: bool | None = None,
+):
     # requires torch >2.8 for proper torch.compile + Python 3.13.3t (freethreading)
     if has_gil_disabled() and not gte_python_3_13_3():
         log_gil_requirements_for("Torch Compile")
@@ -516,7 +989,9 @@ def torch_compile(module: Union[torch.nn.Module, Callable], backend:str ="induct
             torch._dynamo.config.suppress_errors = True
         return module
     try:
-        compiled = torch.compile(module, backend=backend, mode=mode, fullgraph=fullgraph)
+        compiled = torch.compile(
+            module, backend=backend, mode=mode, fullgraph=fullgraph, dynamic=dynamic
+        )
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as e:
@@ -527,8 +1002,12 @@ def torch_compile(module: Union[torch.nn.Module, Callable], backend:str ="induct
     # Inductor compiles on the first call, not here. Keep the eager path
     # reachable so a compile-worker failure degrades instead of aborting.
     if isinstance(module, torch.nn.Module):
-        return _install_module_compile_fallback(module, compiled, fullgraph)
-    return _install_callable_compile_fallback(module, compiled, fullgraph)
+        return _install_module_compile_fallback(
+            module, compiled, fullgraph, backend=backend, mode=mode
+        )
+    return _install_callable_compile_fallback(
+        module, compiled, fullgraph, backend=backend, mode=mode
+    )
 
 
 def torch_new_stream():
@@ -561,12 +1040,171 @@ def torch_new_stream_ctx():
         return contextlib.nullcontext()
     return contextlib.nullcontext()
 
+def cuda_primary_context_claimed(index: int) -> Optional[bool]:
+    """Report whether this process already created the primary context on ``index``.
+
+    ``torch.cuda.synchronize(index)`` implicitly creates a full CUDA/HIP primary
+    context when the process never touched that device, which reserves hundreds
+    of MiB on a GPU the run was told to stay off (issue #4653).
+
+    The query reads the driver's primary-context state without creating it, so
+    callers can decide whether a synchronize is a no-op. ``None`` means the
+    running torch build does not expose the query; callers must then fall back to
+    their historical behavior instead of assuming the context is absent. HIP
+    exposes the same primary-context model, so the CUDA-namespaced query is also
+    valid on ROCm builds.
+    """
+
+    query = getattr(torch._C, "_cuda_hasPrimaryContext", None)
+    if query is None:
+        return None
+    try:
+        return bool(query(int(index)))
+    except Exception:  # pragma: no cover - driver/runtime edge cases
+        return None
+
+
+def accelerator_context_claimed(device_type: str, index: Optional[int] = None) -> bool:
+    """Best-effort "this process already initialized that accelerator device".
+
+    CUDA/HIP answers per index through :func:`cuda_primary_context_claimed`.
+    XPU/NPU only expose a process-wide ``is_initialized()``; when that hook is
+    missing, the historical "assume initialized" answer keeps the old behavior
+    instead of silently dropping a needed barrier.
+    """
+
+    if device_type == "cuda":
+        claimed = cuda_primary_context_claimed(0 if index is None else index)
+        return True if claimed is None else claimed
+
+    runtime = getattr(torch, device_type, None)
+    is_initialized = getattr(runtime, "is_initialized", None)
+    if not callable(is_initialized):
+        return True
+    try:
+        return bool(is_initialized())
+    except Exception:  # pragma: no cover - runtime edge cases
+        return True
+
+
+_ACCELERATOR_DEVICE_TYPES = frozenset({"cuda", "xpu", "npu", "mps"})
+
+
+def _first_accelerator_tensor_device(value) -> Optional[torch.device]:
+    """The first accelerator tensor device in ``value`` (one nesting level)."""
+
+    if isinstance(value, torch.Tensor):
+        device = value.device
+        return device if device.type in _ACCELERATOR_DEVICE_TYPES else None
+    if isinstance(value, dict):
+        values = value.values()
+    elif isinstance(value, (list, tuple)):
+        values = value
+    else:
+        return None
+    for item in values:
+        device = _first_accelerator_tensor_device(item)
+        if device is not None:
+            return device
+    return None
+
+
+def _module_accelerator_device(module) -> Optional[torch.device]:
+    """The first accelerator device held by ``module``'s parameters or buffers."""
+
+    for source in (getattr(module, "parameters", None), getattr(module, "buffers", None)):
+        if not callable(source):
+            continue
+        for tensor in source():
+            device = getattr(tensor, "device", None)
+            if device is not None and device.type in _ACCELERATOR_DEVICE_TYPES:
+                return device
+    return None
+
+
+def model_execution_device(model, *inputs) -> Optional[torch.device]:
+    """The accelerator device a model call executes on, or ``None`` for CPU.
+
+    A multi-device map is not pinned to one GPU: the first accelerator input
+    wins, then the input embedding, then the first accelerator parameter or
+    buffer. The inputs are the call's positional values (nested tuples, lists
+    and dicts are inspected one level deep), so a device map's first stage is
+    used for that stage's call.
+    """
+
+    for value in inputs:
+        device = _first_accelerator_tensor_device(value)
+        if device is not None:
+            return device
+
+    embedding = None
+    try:
+        get_input_embeddings = getattr(model, "get_input_embeddings", None)
+        if callable(get_input_embeddings):
+            embedding = get_input_embeddings()
+    except Exception:  # pragma: no cover - exotic module trees
+        embedding = None
+    for candidate in (embedding, model):
+        if candidate is None:
+            continue
+        device = _module_accelerator_device(candidate)
+        if device is not None:
+            return device
+    return None
+
+
+@contextmanager
+def model_execution_device_scope(model, *inputs):
+    """Enter the device a compiled model call executes on, then restore the caller's.
+
+    Inductor initializes its lazy graph patterns from the traced frame's input
+    device (``torch/_inductor/fx_passes/joint_graph.py::joint_graph_passes`` ->
+    ``lazy_init`` -> ``fuse_attention._sfdp_init``). A quantized-kernel graph
+    break can leave that frame without a device-bearing input, and
+    ``_get_sfdp_patterns`` then falls back to ``"cuda"`` -- the *current*
+    device. A compiled model loaded on ``cuda:1`` therefore claimed the primary
+    context of ``cuda:0`` when a later shape recompiled (#5101).
+
+    Entering the model's execution device for the compiled call makes those
+    device-less defaults resolve to the GPU that holds the model. Only the
+    current device changes; tensor placement is untouched. The previous current
+    device is restored on exit, including when the call raises. A CPU model, or
+    a model with no accelerator tensor, runs the call unchanged.
+    """
+
+    device = model_execution_device(model, *inputs)
+    if device is None or device.type not in _ACCELERATOR_DEVICE_TYPES:
+        yield
+        return
+
+    if device.type == "cuda":
+        # Also the ROCm spelling: HIP exposes the CUDA device namespace.
+        with torch.cuda.device(device):
+            yield
+        return
+
+    runtime = getattr(torch, device.type, None)
+    device_context = getattr(runtime, "device", None)
+    if callable(device_context):
+        with device_context(device):
+            yield
+        return
+    yield
+
+
 def torch_sync(device: torch.device = None):
     """Synchronize accelerator queues.
 
     When no device is provided we synchronize every detected accelerator index so
     replication work staged on multiple GPUs/NPUs completes before issuing more
     kernels.
+
+    Only devices this process already initialized are synchronized. A
+    ``synchronize`` on an untouched index creates a full primary context there, so
+    a run that excluded a GPU (``compute_device_filter`` or
+    ``device=("cuda:1",)``) used to claim the excluded GPU merely to wait for work
+    it never submitted (issue #4653). Skipping such a device cannot lose a
+    barrier: enqueueing work is what creates the context.
     """
 
     if device is None:
@@ -577,11 +1215,13 @@ def torch_sync(device: torch.device = None):
             if dev_count:
                 synchronized_any = True
                 for idx in range(dev_count):
+                    if not accelerator_context_claimed("cuda", idx):
+                        continue
                     torch.cuda.synchronize(idx)
 
         if HAS_XPU:
             dev_count = torch.xpu.device_count()
-            if dev_count:
+            if dev_count and accelerator_context_claimed("xpu"):
                 synchronized_any = True
                 for idx in range(dev_count):
                     torch.xpu.synchronize(idx)
@@ -592,7 +1232,7 @@ def torch_sync(device: torch.device = None):
 
         if HAS_NPU:
             dev_count = torch.npu.device_count()
-            if dev_count:
+            if dev_count and accelerator_context_claimed("npu"):
                 synchronized_any = True
                 for idx in range(dev_count):
                     torch.npu.synchronize(idx)
@@ -802,6 +1442,26 @@ def torch_empty_cache_any(
 
 def torch_empty_cache(device: torch.device = None, gc: bool = True, sync: bool = False) -> bool:
     return torch_empty_cache_any(device=device, gc=gc, sync=sync)
+
+
+def release_pinned_host_cache() -> bool:
+    """Return PyTorch's cached pinned-host blocks to the operating system.
+
+    ``torch.empty(..., pin_memory=True)`` (used by layer offload) and
+    checkpoint staging allocate non-swappable host memory. Deleting
+    the tensor only returns the block to PyTorch's process-wide pinned cache, so
+    ``RssShmem`` stays resident for the life of the process. Call this after the
+    staging copies are dead; blocks still owned by live tensors are untouched.
+
+    Returns ``False`` when the Torch build exposes no host cache to empty.
+    """
+
+    empty = getattr(torch._C, "_host_emptyCache", None)
+    if empty is None:
+        return False
+    empty()
+    return True
+
 
 def resolve_torch_device(device: Union[torch.device, str, int, None] = None):
     """Resolve ``auto`` or a concrete device without assuming CUDA exists."""
@@ -1043,6 +1703,23 @@ def tf32_high_precision_guard():
     IEEE math. The count under a lock keeps the override until the last caller
     exits and restores exactly the setting captured by the first caller
     (issue #4094).
+
+    A trace in another thread is the other overwriter: dynamo snapshots the
+    precision when a trace starts and writes it back when the trace ends, and
+    it does not take this guard's lock. The depth-0 transitions therefore also
+    take the model-global-state writer, which excludes in-flight compiled
+    calls and their traces, so no trace can straddle a switch (#5390). Only
+    the switches take the writer, not the whole quantization.
+
+    A *raw* ``torch.compile`` call is the residual case. Only the package's
+    ``torch_compile()`` wrapper holds the shared side, so a trace started by
+    a caller's own ``torch.compile`` runs outside it. A raw trace that started
+    before this guard writes the pre-guard precision back when it ends, while
+    the guard is still active: the writer cannot exclude a trace that never
+    takes the lock, and dynamo exposes no in-flight-trace signal to wait on.
+    Callers that quantize while another thread runs a raw compile must
+    coordinate: let that trace finish before ``quantize()``, or compile
+    through ``torch_compile()`` so the call holds the reader (#5612).
     """
 
     global _TF32_GUARD_DEPTH, _TF32_GUARD_PREVIOUS
@@ -1053,8 +1730,9 @@ def tf32_high_precision_guard():
 
     with _TF32_GUARD_LOCK:
         if _TF32_GUARD_DEPTH == 0:
-            _TF32_GUARD_PREVIOUS = _snapshot_tf32_state()
-            _set_tf32_state(False)
+            with model_global_state_write_guard():
+                _TF32_GUARD_PREVIOUS = _snapshot_tf32_state()
+                _set_tf32_state(False)
         _TF32_GUARD_DEPTH += 1
     try:
         yield
@@ -1065,7 +1743,8 @@ def tf32_high_precision_guard():
                 previous_state = _TF32_GUARD_PREVIOUS
                 _TF32_GUARD_PREVIOUS = None
                 if previous_state is not None:
-                    _restore_tf32_state(previous_state)
+                    with model_global_state_write_guard():
+                        _restore_tf32_state(previous_state)
 
 
 @contextmanager

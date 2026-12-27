@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..fusable import FusableConfig
+from ..local import LocalModelLoader
 from .qwen3 import Qwen3QModel
 from .qwen3_5 import Qwen3_5QModel
 
@@ -11,6 +12,11 @@ class Qwen3_5TextQModel(Qwen3QModel):
     Text-only Qwen 3.5 shells use the standard causal LM loader and keep their
     decoder stack directly under `model.layers`.
     """
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
     fusable = FusableConfig("qwen3_5_text").merge(Qwen3_5QModel.fusable)
 
 
@@ -33,7 +39,7 @@ class Qwen3_5TextQModel(Qwen3QModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "q_proj:0:in=x", "k_norm:!", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q_norm:!", "q:0:in=x", "k_norm:!", "k:0:in=x", "v:0:in=x", "out:1"),
             "linear_attn": (
                 "norm:!",
                 "conv1d:!",
@@ -44,6 +50,6 @@ class Qwen3_5TextQModel(Qwen3QModel):
                 "out_proj:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

@@ -3,43 +3,38 @@
 
 from types import SimpleNamespace
 
-import defuser
-from accelerate import init_empty_weights
 from transformers import AutoModelForCausalLM
 from transformers.models.hunyuan_v1_moe.configuration_hunyuan_v1_moe import HunYuanMoEV1Config
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.hunyuan_v1_dense import HunYuanDenseV1QModel
 from gptqmodel.models.definitions.hunyuan_v1_moe import HunYuanMoEV1QModel
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.weight_loader import init_empty_weights
+from gptqmodel_torch import defusing as defuser
 
 
-def test_hunyuan_v1_dense_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="hunyuan_v1_dense")
+def test_hunyuan_v1_dense_model_type_selects_definition(tmp_path):
+    CONFIG_MAPPING["hunyuan_v1_dense"]().save(tmp_path)
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
-
-    assert auto.check_and_get_model_definition("/tmp/hunyuan_v1_dense") is HunYuanDenseV1QModel
+    assert auto.check_and_get_model_definition(str(tmp_path)) is HunYuanDenseV1QModel
 
 
 def test_hunyuan_v1_dense_module_tree_skips_qk_norms():
     attn_modules = HunYuanDenseV1QModel.module_tree[-1]["self_attn"]
 
-    assert "q_proj:0:in=x" in attn_modules
-    assert "k_proj:0:in=x" in attn_modules
-    assert "v_proj:0:in=x" in attn_modules
-    assert "o_proj:1" in attn_modules
+    assert "q:0:in=x" in attn_modules
+    assert "k:0:in=x" in attn_modules
+    assert "v:0:in=x" in attn_modules
+    assert "out:1" in attn_modules
     assert "query_layernorm:!" in attn_modules
     assert "key_layernorm:!" in attn_modules
 
 
-def test_hunyuan_v1_moe_model_type_selects_definition(monkeypatch):
-    fake_config = SimpleNamespace(model_type="hunyuan_v1_moe")
+def test_hunyuan_v1_moe_model_type_selects_definition(tmp_path):
+    CONFIG_MAPPING["hunyuan_v1_moe"]().save(tmp_path)
 
-    monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
-
-    assert auto.check_and_get_model_definition("/tmp/hunyuan_v1_moe") is HunYuanMoEV1QModel
+    assert auto.check_and_get_model_definition(str(tmp_path)) is HunYuanMoEV1QModel
 
 
 def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
@@ -71,9 +66,9 @@ def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
     assert hasattr(layer.self_attn, "query_layernorm")
     assert hasattr(layer.self_attn, "key_layernorm")
     assert hasattr(layer.mlp, "shared_mlp")
-    assert hasattr(expert, "gate_proj")
-    assert hasattr(expert, "up_proj")
-    assert hasattr(expert, "down_proj")
+    assert hasattr(expert, "gate")
+    assert hasattr(expert, "up")
+    assert hasattr(expert, "down")
 
     attn_modules = HunYuanMoEV1QModel.module_tree[-1]["self_attn"]
     mlp_tree = HunYuanMoEV1QModel.module_tree[-1]["mlp:moe:?"]
@@ -84,9 +79,9 @@ def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
 
     assert "query_layernorm:!" in attn_modules
     assert "key_layernorm:!" in attn_modules
-    assert "shared_mlp" in mlp_tree
+    assert "shared_experts" in mlp_tree
     assert "experts:0" in mlp_tree
-    assert ["mlp.shared_mlp.gate_proj", "mlp.shared_mlp.up_proj"] in layer_modules
-    assert ["mlp.shared_mlp.down_proj"] in layer_modules
-    assert any("mlp.experts.0.gate_proj" in block for block in layer_modules)
-    assert any("mlp.experts.0.down_proj" in block for block in layer_modules)
+    assert ["mlp.shared_experts.gate", "mlp.shared_experts.up"] in layer_modules
+    assert ["mlp.shared_experts.down"] in layer_modules
+    assert any("mlp.experts.0.gate" in block for block in layer_modules)
+    assert any("mlp.experts.0.down" in block for block in layer_modules)

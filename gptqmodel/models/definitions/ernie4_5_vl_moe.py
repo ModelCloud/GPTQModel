@@ -5,33 +5,42 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import torch
-from accelerate.utils import has_offloaded_params
-from PIL import Image
-from transformers import AutoModelForImageTextToText, AutoProcessor, ProcessorMixin
-from transformers.masking_utils import create_causal_mask
 
-from ...utils.calibration import batched_conversations
+from gptqmodel.models.ports.runtime import create_causal_mask
+
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to
+from ...utils.model import MODALITY, move_to
 from ...utils.offload import is_meta_module, offload_to_disk
+from ...weight_loader import has_offloaded_params
 from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
+from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class Ernie4_5_VLMoeQModel(BaseQModel):
     fusable = FusableConfig("ernie4_5_vl_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    loader = AutoModelForImageTextToText
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.ernie4_5_vl_moe.configuration_ernie_vl.ErnieVLConfig",
+        model_class="gptqmodel.models.ports.ernie4_5_vl_moe.native.Ernie4_5_VLMoeForConditionalGeneration",
+        processor_class="gptqmodel.models.ports.ernie4_5_vl_moe.processing.ErnieVLProcessor",
+    )
 
     require_load_processor = True
+    conversation_calibration = True
     require_trust_remote_code = False
     # Deliberately non-strict: one tree serves both dense and sparse layers, so
     # each decoder layer legitimately misses the other branch's specs. A dense
-    # layer has `mlp.gate_proj`/`up_proj`/`down_proj` but no experts; a sparse
+    # layer has `mlp.gate`/`up`/`down` but no experts; a sparse
     # layer has both MoE families but no dense MLP. Strictness would therefore
     # fail on every layer regardless of expert coverage. The expert specs are
     # still fully expanded by `dynamic_expert_index` below, and
@@ -48,6 +57,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
+    multimodal_core_required = ("language_model", "vision_tower")
+    multimodal_core_replaces_base_modules = True
+
     module_tree = [
         "model",
         "language_model",
@@ -55,33 +67,36 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate_proj": ("gate_proj",),
-                "up_proj": ("up_proj",),
-                "down_proj": ("down_proj",),
+                "router": ("router:!",),
+                # Dense layers route through `mlp.gate`; sparse layers use
+                # `router` and the two expert families instead.
+                "gate": ("gate",),
+                "up": ("up",),
+                "down": ("down",),
 
                 "shared_experts": {
-                    "gate_proj": ("gate_proj:0",),
-                    "up_proj": ("up_proj:0",),
-                    "down_proj": ("down_proj:1",),
+                    "gate": ("gate:0",),
+                    "up": ("up:0",),
+                    "down": ("down:1",),
                 },
                 "text_moe": {
                     # `gate.moe_statics.e_score_correction_bias` is a separate
                     # checkpoint-owned tensor under the router, not a child of
                     # `gate`'s parameter. Declaring only `gate:!` leaves that
                     # bias with no owning spec, so it needs its own `:!` entry.
-                    "gate": ("gate:!", "moe_statics:!"),
+                    "router": ("router:!", "moe_statics:!"),
                     "experts": {
-                        "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                        "#": ("gate:0", "up:0", "down:1"),
                     },
                 },
                 "vision_moe": {
                     # Same score-correction bias, one per modality router.
-                    "gate": ("gate:!", "moe_statics:!"),
+                    "router": ("router:!", "moe_statics:!"),
                     "experts": {
-                        "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                        "#": ("gate:0", "up:0", "down:1"),
                     },
                 }
             },
@@ -92,34 +107,11 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     def extract_layers_node(cls):
         return ["model.language_model.layers"]
 
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "vision_tower"):
-                return prefix, core_model
-
-        raise AttributeError(
-            "Unable to resolve an ERNIE 4.5 VL MoE layout. Expected either "
-            "`model.language_model + model.vision_tower`."
-        )
-
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
-
     def _materialize_module(self, parent, attr_name: str):
         module = getattr(parent, attr_name, None)
         if module is None:
             return
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
+        if "_checkpoint_source_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
             setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
             return
         setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.device))
@@ -130,7 +122,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             return
         if is_meta_module(module) and not has_offloaded_params(module):
             # Some or all leaves never left the checkpoint: they are still on
-            # `meta` and there is no Accelerate hook to restore them.
+            # `meta` and there is no dispatch hook to restore them.
             # `move_to()` deliberately raises for that state, so a whole-module
             # move is not available, and `offload_to_disk()` silently returns
             # for it (it cannot serialize leaves that have no storage). Release
@@ -165,7 +157,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         core_model = self._core_multimodal_model()
         language_model = core_model.language_model
         self._materialize_module(core_model, "vision_tower")
-        self._materialize_module(language_model, "embed_tokens")
+        self._materialize_module(language_model, "token_embedding")
         self._materialize_module(language_model, "rotary_emb")
         self._materialize_module(core_model, "resampler_model")
 
@@ -181,7 +173,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         # `offload_to_disk()` cannot help because it early-returns on `meta`.
         first_error = None
         for parent, attr_name in (
-            (language_model, "embed_tokens"),
+            (language_model, "token_embedding"),
             (language_model, "rotary_emb"),
             (core_model, "vision_tower"),
             (core_model, "resampler_model"),
@@ -287,7 +279,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
 
         input_embedder = core_model.get_input_embeddings() if hasattr(core_model, "get_input_embeddings") else None
         if input_embedder is None:
-            input_embedder = language_model.embed_tokens
+            input_embedder = language_model.token_embedding
         inputs_embeds = input_embedder(input_ids)
 
         model_config = getattr(self.model, "config", None)
@@ -390,52 +382,38 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
+    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        mlp = getattr(module, "mlp", None)
+        # Both modality routers read the post-attention norm output, like every
+        # shared/text/vision expert, but sit one level below the MoE root and
+        # share their block with `moe_statics`, so the generic planner does not
+        # see them. Compensate both whenever that norm absorbs a scale.
+        routers = [
+            f"mlp.{family}.router"
+            for family in ("text_moe", "vision_moe")
+            if hasattr(getattr(mlp, family, None), "router")
+        ]
+        if not routers:
+            return nodes
+        # Every shared/text/vision gate/up projection reads that norm too. A
+        # modality that saw no calibration token must still be rescaled, or
+        # the fold changes its input at inference.
+        readers = [
+            child for name, child in mlp.named_modules()
+            if name.rsplit(".", 1)[-1] in ("gate", "up")
+        ]
+        for node in nodes:
+            if node.get("prev_op") is module.post_attention_layernorm:
+                targets = list(node["layers"])
+                node["layers"] = targets + [child for child in readers if all(child is not t for t in targets)]
+                consumers = list(node.get("_scale_consumers") or [])
+                node["_scale_consumers"] = consumers + [name for name in routers if name not in consumers]
+        return nodes
 
-    def load_processor(self) -> ProcessorMixin:
-        return AutoProcessor.from_pretrained(self.model_local_path, trust_remote_code=self.trust_remote_code)
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(calibration_dataset, batch_size, process_func=self.preprocess_dataset):
-            text = processor.apply_chat_template(
-                batch, tokenize=False, add_generation_prompt=True
-            )
-            image_inputs = self.process_vision_info(batch)
-            inputs = processor(
-                text=text,
-                images=image_inputs,
-                videos=None,
-                padding=True,
-                return_tensors="pt",
-            )
-            calib_data.append(inputs)
-        del processor
-        return calib_data
-
-    def before_model_load(self, model_local_path: str, load_quantized_model: bool):
-        from transformers.dynamic_module_utils import get_class_from_dynamic_module
-
-        try:
-            decoder_cls = get_class_from_dynamic_module(
-                "modeling_ernie4_5_vl.Ernie4_5_DecoderLayer",
-                model_local_path,
-            )
-        except Exception:
-            return
-
-        if getattr(decoder_cls, "_gptqmodel_vl_moe_patched", False):
-            return
-
-        if not hasattr(decoder_cls, "mlp_text"):
-            def mlp_text(self):
-                return self.mlp
-
-            decoder_cls.mlp_text = mlp_text
-
-        decoder_cls._gptqmodel_vl_moe_patched = True
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(processor, conversations, images=cls.process_vision_info(conversations))
 
 
 __all__ = ["Ernie4_5_VLMoeQModel"]

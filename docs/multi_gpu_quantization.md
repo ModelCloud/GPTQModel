@@ -19,11 +19,11 @@ Inside `quantize_deepseek.py`, configure the pool using the logical CUDA
 indices visible to that process (`cuda:0` and `cuda:1` in this example):
 
 ```python
-from gptqmodel import GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel, GPTQConfig
 from gptqmodel.quantization.config import VramStrategy
 
 model_id = "MODEL_REPO_OR_LOCAL_PATH"
-quant_config = QuantizeConfig(
+quant_config = GPTQConfig(
     bits=4,
     group_size=128,
     device="cuda:0",
@@ -31,12 +31,12 @@ quant_config = QuantizeConfig(
     moe_vram_strategy_devices=["cuda:0", "cuda:1"],
 )
 
-model = GPTQModel.load(model_id, quant_config, dtype="bfloat16")
-model.quantize(calibration_dataset)
-model.save("DeepSeek-GPTQ-4bit")
+model = GPTQModel.load(src=model_id, quantize_config=quant_config, dtype="bfloat16")
+model.quantize(CalibrationConfig(dataset=calibration_dataset))
+model.save(dst="DeepSeek-GPTQ-4bit")
 ```
 
-Provide `calibration_dataset` using the normal `model.quantize()` input format.
+Provide `calibration_dataset` in any format `CalibrationConfig.dataset` accepts.
 The dense model modules remain on the default exclusive strategy; balanced
 MoE placement distributes expert work across the selected devices. The Python
 runtime must be a free-threaded build and the GIL must actually be disabled;
@@ -47,8 +47,9 @@ eligible when quantization starts.
 For a dense model, `moe_vram_strategy` does not apply. To distribute dense
 module work, configure `dense_vram_strategy` and
 `dense_vram_strategy_devices` instead. Loading an already-quantized model
-across GPUs is a separate operation and can use `device_map="auto"`; that
-controls inference placement, not quantization parallelism.
+across GPUs is a separate operation and can use `placement="accel"` (see
+[WeightLoader and the placement language](weight-loader.md)); that controls
+inference placement, not quantization parallelism.
 
 ## Explicit device sequences
 
@@ -57,14 +58,19 @@ layer-wise loader map and quantization to those devices.
 Integer ordinals use the active Torch accelerator namespace, so on a CUDA or
 ROCm runtime `device=(0, 1)` resolves to logical `cuda:0` and `cuda:1`.
 Duplicate ordinals select one device. Use `device=("cuda:1",)` to constrain a
-single GPU in both paths. `from_quantized(device="cuda:1")` also uses an explicit
-single-device map, while `from_pretrained` needs a sequence to constrain its
-quantization device pool. A bare family such as `device="cuda"` spans all
+single GPU in both paths. For packed weights, `device="cuda:1"` also selects
+a single device. For source quantization, use a sequence to constrain
+the compute pool. A bare family such as `device="cuda"` spans all
 visible GPUs.
+
+A quantization pool may span GPU generations: `device=(0, 1)` on a 5090 + 4090
+quantizes on both, exactly like the default pool. The single-compute-capability
+rule applies to inference kernel selection only, because one quantized kernel is
+chosen for a whole placement map (#4875).
 
 ```mermaid
 flowchart TD
-    A["ModelLoader.from_quantized device argument"] --> B{"Explicit device_map?"}
+    A["ModelLoader._load_quantized device argument"] --> B{"Explicit device_map?"}
     B -- Yes --> M["normalize_device_device_map from map"]
     B -- No --> C["_resolve_default_layerwise_device"]
     C --> D["_explicit_requested_devices"]
@@ -87,14 +93,14 @@ flowchart TD
 The prior helper at `gptqmodel/models/loader.py:388-403` converted list items
 with `torch.device(str(item))` and returned `None` for a single entry or any
 bare selector. The `None` fallback at `gptqmodel/models/loader.py:412-424`
-counted every visible GPU. Normalization in `ModelLoader.from_quantized` also
+counted every visible GPU. Normalization in `ModelLoader._load_quantized` also
 collapsed one-device and duplicate lists to a scalar before this helper saw
 them (`gptqmodel/models/loader.py:1515-1526` in the prior version). The current
 helper normalizes and validates the original sequence at
 `gptqmodel/models/loader.py:393-406`. The default loader path preserves that
 sequence before normalization can collapse it at
 `gptqmodel/models/loader.py:453-460` and
-`gptqmodel/models/loader.py:1529-1536`. `ModelLoader.from_pretrained` uses the
+`gptqmodel/models/loader.py:1529-1536`. `ModelLoader._load_source` uses the
 same helper to build its quantization `compute_device_filter`.
 See [PR #3577](https://github.com/ModelCloud/GPTQModel/pull/3577) for the
 regression report and rationale.
@@ -105,6 +111,179 @@ regression report and rationale.
 | `device=("cuda:1",)` | Both used all four | Both use only `cuda:1` |
 | `device=("cuda:1", "cuda")` | Both used all four | `ValueError` for the ambiguous mix |
 | `device=("cuda:1", "cuda:1")` | Quantization used `cuda:1`; loader map used all four | Both use only `cuda:1` |
+
+## EBSS search placement
+
+MoEQuant EBSS samples its calibration tokens from the full-precision model
+before the looper stages any decoder layer. `BaseQModel.quantize()` now passes
+the resolved quantization device (`_pre_quantize_device()`, which honors
+`device=` and `compute_device_filter`) and the declared layer paths to
+`generate_ebss_calibration()`. The search therefore executes where the
+quantization runs instead of inheriting the materialized model's host
+placement.
+
+The search restores every parameter and buffer to its previous device on both
+the success and failure paths. A model that does not fit is run with one
+decoder layer resident at a time; when no layer paths are available, the search
+keeps the model's existing placement as the low-memory fallback. Calling the
+utility directly without `device=` keeps the previous in-place behavior.
+
+```mermaid
+flowchart TD
+    A["BaseQModel.quantize"] --> B["_maybe_generate_ebss_calibration"]
+    B --> C["_pre_quantize_device and extract_layers_node"]
+    C --> D{"Target equals embedding device?"}
+    D -- Yes --> E["Run search in place"]
+    D -- No --> F{"Full model fits on target?"}
+    F -- Yes --> G["Stage full model, search, restore placement"]
+    F -- No --> H{"Decoder layer paths available?"}
+    H -- Yes --> I["CpuOffload one layer at a time, search, remove hooks, restore"]
+    H -- No --> J["Search in existing placement"]
+    E --> K["Calibration token rows"]
+    G --> K
+    I --> K
+    J --> K
+    classDef fallback fill:#fff3cd,stroke:#8a6d00,color:#111;
+    class J fallback;
+```
+
+| Situation | Before | After |
+| --- | --- | --- |
+| Model fits on the quantization device | Full search ran on the host | Full model staged on the target, then restored |
+| Model does not fit | Full search ran on the host | Decoder layers staged one at a time; search runs on the target |
+| No decoder layer paths | Full search ran on the host | Existing placement (host) remains the low-memory fallback |
+
+## Fused-expert conversion device scope
+
+The integrated loader uses `gptqmodel_torch.defusing.convert_model` to expose
+fused expert banks as per-expert linear modules. After splitting a bank,
+`prepare_model_for_moe_quantization` passes the actual model devices from
+`model_accelerator_devices(model)` to `clear_memory`. This leaves placement
+with the loader and limits synchronization to occupied CUDA or XPU devices.
+For a CPU or meta model the device list is empty, so defusing leaves accelerator
+contexts untouched.
+
+```mermaid
+flowchart TD
+    A[Integrated loader or export shell] --> B[In-tree expert defusing]
+    B --> C[Split fused projections]
+    C --> D[Enumerate devices holding model tensors]
+    D --> E{Model occupies an accelerator?}
+    E -- yes --> F[Synchronize occupied ordinals]
+    E -- no --> G[Release host references]
+    F --> H[Return per-expert modules to the loader]
+    G --> H
+```
+
+The original issue was an implicit synchronize of the current CUDA device
+when converting a CPU or meta model. That initialized an excluded GPU's
+primary context even when loading on another device or on CPU. The historical
+measurements below used the external Defuser integration. [PR #5158](https://github.com/ModelCloud/GPTQModel/pull/5158)
+
+Measured on an RTX 5090 visible as `cuda:1` (torch 2.15.0+cu132, transformers
+5.22.1, Defuser 0.0.28): before the change the OLMoE inference load and the
+`device=("cuda:1",)` quantize load both reported `ctx0=True`; after it both
+report `ctx0=False` with finite logits on `cuda:1`, while the dense and
+per-expert Qwen1.5-MoE controls stay `False` throughout. The regressions are
+pinned by `tests/test_load_device_context_4863.py` and
+`tests/test_excluded_device_warmup.py`.
+
+## Compiled forward device scope
+
+`optimize()` compiles the model `forward` in place, so `generate()` runs the
+compiled proxy at `gptqmodel/models/base.py:461-476`. Inductor initializes its
+lazy graph patterns from the traced frame's input device
+(`torch/_inductor/fx_passes/joint_graph.py:812` -> `lazy_init` ->
+`fuse_attention._sfdp_init`). A quantized-kernel graph break can leave that
+frame without a device-bearing input, and
+`_get_sfdp_patterns(input_device=None)` then uses `device = "cuda"`
+(`torch/_inductor/fx_passes/fuse_attention.py:1514`). `"cuda"` means the
+*current* device, so a model loaded and compiled on `cuda:1` claimed the
+primary context of `cuda:0` when a later call recompiled for a new batch shape
+(#5101).
+
+Old flow (`04e745269`):
+
+```mermaid
+flowchart TD
+    A["generate() enters compiled forward<br/>base.py:461-470 proxy"] --> B["compiled forward<br/>no device guard"]
+    B --> C["inductor joint_graph_passes<br/>joint_graph.py:812"]
+    C --> D["lazy_init(input_device=None)<br/>graph-break frame has no device input"]
+    D --> E["_sfdp_init -> _get_sfdp_patterns<br/>fuse_attention.py:1514"]
+    E --> F["device = 'cuda'<br/>resolves to current device cuda:0"]
+    F --> G["primary context on cuda:0<br/>excluded GPU claimed"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class G failure;
+```
+
+New flow:
+
+```mermaid
+flowchart TD
+    A["generate() enters compiled forward<br/>base.py:476"] --> S["model_execution_device_scope<br/>utils/torch.py:848"]
+    S --> P0["model_execution_device<br/>utils/torch.py:816"]
+    P0 --> P1{"first accelerator input?"}
+    P1 -- Yes --> P2["use that input's device"]
+    P1 -- No --> P3{"input embedding on an accelerator?"}
+    P3 -- Yes --> P4["use the embedding's device"]
+    P3 -- No --> P5["first accelerator parameter or buffer"]
+    P2 --> E0{"accelerator device?"}
+    P4 --> E0
+    P5 --> E0
+    E0 -- No --> C0["compiled forward unchanged<br/>CPU or no accelerator"]
+    E0 -- Yes --> E1["enter torch.cuda.device(model device)"]
+    E1 --> B["compiled forward"]
+    B --> C["inductor joint_graph_passes<br/>joint_graph.py:812"]
+    C --> D["lazy_init(input_device=None)"]
+    D --> E["_sfdp_init -> _get_sfdp_patterns<br/>fuse_attention.py:1514"]
+    E --> F["device = 'cuda'<br/>resolves to cuda:1"]
+    F --> R["restore caller's current device<br/>on success and on exception"]
+    classDef ok fill:#e8f5e9,stroke:#1b5e20,color:#111;
+    class E1,F,R ok;
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Compiled forward proxy (`gptqmodel/models/base.py:461-470`) | Ran the compiled forward with no device guard | Enters the model's execution device for the call and restores the caller's device |
+| Inductor lazy SDPA init (`joint_graph.py:812`, `fuse_attention.py:1514`) | Device-less fallback `"cuda"` resolved to the current `cuda:0` | Resolves inside the scope to the model's `cuda:1` |
+| Compiled `dequantize_weight` proxy (`gptqmodel/nn_modules/qlinear/torch.py:87-95`) | A direct compiled-kernel call had no device guard | Scoped to the module's device |
+| Multi-device map | Not handled | First accelerator input, then input embedding, then first parameter/buffer |
+
+Failure contract:
+
+- The scope changes only the current device. Tensor placement and the caller's
+  device map are untouched.
+- The caller's previous current device is restored on success and when the
+  compiled call raises, so an exception cannot leak the model's device into
+  later code.
+- A CPU model, or a model whose parameters, buffers and inputs hold no
+  accelerator tensor, runs the call unchanged.
+- Multi-device placement follows the call, not a fixed index: the first
+  accelerator input wins, then the input embedding, then the first
+  parameter/buffer. A per-layer call on `cuda:2` is scoped to `cuda:2` rather
+  than pinning every call to the embedding's GPU.
+- The scope does not create a context on any other device; `torch.cuda.device`
+  changes the current index and does not allocate.
+
+Measured with two RTX 4090s visible as `cuda:0`/`cuda:1` (torch 2.15.0+cu132,
+transformers 5.22.1, triton 3.9). The model is loaded on `cuda:1`, compiled
+with `optimize()`, then generated with batch 2 and batch 1:
+
+| Checkpoint / kernel | Before | After |
+| --- | --- | --- |
+| Llama-3.2-1B GPTQ-4bit-g128, `MarlinLinear` | `ctx0=False` after batch 2, `ctx0=True` after batch 1 | `ctx0=False` after both; 4 new tokens each; 244 dynamo frames traced |
+| Qwen2.5-0.5B-Instruct-AWQ, `AwqMarlinLinear` | `ctx0=False` after batch 2, `ctx0=True` after batch 1 | `ctx0=False` after both; 4 new tokens each |
+| EXL3 (`ExllamaV3Linear`) | Reported in #5101 on a first generate | Unverified here: no EXL3 checkpoint is cached and `exllamav3` is not installed |
+
+The `with torch.cuda.device(1):` control around the same sequence also left
+`cuda:0` untouched before the change, which identifies the current device as
+the input to inductor's fallback.
+
+The regressions are
+`tests/test_load_device_context_4863.py::test_optimize_compiled_forward_on_the_second_gpu_leaves_the_first_untouched`
+and the scope-restoration unit cases in the same file.
+
+See the draft PR that introduces this section for the diff.
 
 ## Forward device selection
 
@@ -141,6 +320,117 @@ The regression is covered by
 The failure path is an empty filtered list, which `_filter_forward_devices`
 already resolves by keeping the unfiltered pool; `run` then falls back to
 `cur_layer_device`.
+
+## AWQ scale groups on a balanced MoE pool
+
+`VramStrategy.BALANCED` assigns the routed experts of one MoE family to devices
+round-robin, and `build_subset_plan` keys that assignment by expert. An AWQ
+scale group is anchored on the tensor that produces its input (for a MoE block,
+the shared `post_attention_layernorm`), so a single group can contain the
+gate/up projections of every expert and therefore span every device of the
+pool.
+
+AWQ therefore treats a scaling group as *one source, many devices*:
+
+* the weight-mean reduction gathers each member's per-channel sum onto the
+  accumulator's device;
+* the 20-candidate grid multiplies each member by the shared channel scale on
+  that member's own device;
+* the final fold divides the norm on the norm's device and multiplies each
+  consumer on the consumer's device, so a norm-anchored group is never
+  co-located.
+
+A linear- or activation-anchored group still co-locates its consumers, because
+those folds reshape the source weight itself.
+
+```mermaid
+flowchart TD
+    A["AWQ group for one prev_op"] --> B{"_is_norm_source prev_op?"}
+    B -- "yes" --> C["fold norm on its device"]
+    C --> D["scale_ln_fcs: each fc applies s<br/>on fc weight device"]
+    B -- "no" --> E["co-locate consumers on layers[0]"]
+    E --> F["scale_fc_fcs / scale_gelu_fc"]
+    D --> G["restore norm placement"]
+    F --> G
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `weight_mean` (`gptqmodel/quantization/awq/search.py`) | `w_sum += member.sum(0)` on `layers[0]`'s device | Reductions gathered with `.to(w_sum.device)` |
+| `_compute_best_scale` candidate replay | Scale applied to every member on `layers[0]`'s device | Scale moved to each member's device |
+| `apply_scale` (`gptqmodel/quantization/awq/quantize/scale.py`) | Whole group moved onto `layers[0]`'s device | Norm anchored groups fold in place; only linear/activation groups co-locate |
+
+The pre-fix flow raised `RuntimeError: Expected all tensors to be on the same
+device` in layer 0 after calibration capture for every MoE model with a
+balanced pool (`#5104`). Regression coverage lives in
+`tests/test_awq_balanced_moe_5104.py` (end-to-end balanced vs exclusive
+quantization on a tiny 16-expert Qwen3-MoE) and
+`tests/test_awq_balanced_moe_group_5104.py` (weight mean, candidate grid and
+fold over a group split across two devices).
+
+## Excluded devices stay unclaimed
+
+A run may exclude a visible GPU either with `device=("cuda:1",)` or with the
+documented `QuantizeConfig.compute_device_filter` callable. Both routes narrow
+the forward and quantize pool, but three paths outside those pools used to
+touch every visible index anyway. Each touch creates a full CUDA/HIP primary
+context on the excluded GPU (measured 386 MiB on a compute-only driver, and up
+to 1.5 GiB with the linalg warmup allocations).
+
+The flow below is what the code does now. `_quantize_warmup_devices` resolves
+the warmup allow-list from the same filtered pool the loopers consume;
+`torch_sync()`, the pool's per-worker activation, and the janitor sweep each
+consult `accelerator_context_claimed` before touching an index.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load device kwarg + QuantizeConfig"] --> B["_quantize_warmup_devices"]
+    B --> C{"explicit ordinals or compute_device_filter?"}
+    C -- "neither" --> D["None: warm the whole family as before"]
+    C -- "either" --> E["select_forward_devices base_device"]
+    E --> F["compute_device_filter candidates"]
+    F -- "empty" --> D
+    F -- "non-empty" --> G["warmup_devices = filtered pool"]
+    G --> H["_prebuild_device_thread_pool set_warmup_devices"]
+    G --> I["_resolve_prewarm_device -> first filtered device"]
+    H --> J["DeviceThreadPool._kick_worker_warmups"]
+    I --> K["kick_torch_linear_prewarm / kick_torch_quantize_prewarm"]
+    L["torch_sync()"] --> M{"accelerator_context_claimed idx?"}
+    M -- "no" --> N["skip: enqueueing work would create the context"]
+    M -- "yes" --> O["torch.cuda.synchronize idx"]
+    P["DP-Janitor sweep"] --> M
+    Q["device_ctx family selector"] --> R{"device 0 already claimed?"}
+    R -- "no" --> S["keep the current device"]
+    R -- "yes" --> T["torch.cuda.device 0 as before"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class N,S failure;
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `torch_sync()` (`gptqmodel/utils/torch.py::torch_sync`) | `torch.cuda.synchronize(idx)` for every visible index | Skips indices whose primary context this process never created |
+| Warmup pool (`gptqmodel/models/auto.py:_prebuild_device_thread_pool`) | Derived only from the `device=` kwarg | Derived from `compute_device_filter` too, via `_quantize_warmup_devices` |
+| Prewarm target (`gptqmodel/models/auto.py:_resolve_prewarm_device`) | Same `device=`-only resolution | First device of the filtered pool |
+| Janitor sweep (`gptqmodel/utils/threadx.py:_janitor_loop`) | `empty_cache` on every pool device | Only devices with a live context |
+| `device_ctx` family selector (`gptqmodel/utils/looper_helpers.py`) | Always resolved the family to `<type>:0` | Keeps the current device while device 0 is unused |
+
+Failure and ambiguity paths: a torch build without
+`torch._C._cuda_hasPrimaryContext` reports `None` and every call site keeps its
+historical behaviour, because dropping a real barrier is worse than claiming an
+idle GPU. A filter that rejects every device keeps the full pool, matching the
+looper fallback. HIP's primary-context query is conservative on measured ROCm
+wheels (it reports every device active after the first allocation), so ROCm
+runs fall back to synchronizing all devices; the excluded GPU still receives no
+allocations there.
+
+Measured on two NVIDIA GPUs with the excluded device idle, quantizing a 0.5B
+model: the `compute_device_filter` route went from 384 MiB peak and a live
+context on the excluded GPU to 0 MiB and no context; the `device=("cuda:1",)`
+route went from a 386 MiB context to none.
+
+The regression is
+`tests/test_excluded_device_warmup.py::test_quantize_never_claims_the_excluded_device`
+plus the per-mechanism unit cases in the same file.
 
 ## Data-parallel forward copies
 
@@ -221,6 +511,23 @@ accumulation), not from using two GPUs. Use
 `auto_forward_data_parallel=False` when a checkpoint must be bit-identical to
 the single-GPU result.
 
+## Completing replay batches independently
+
+Forward replay keeps one active batch per device. Previously the dispatcher
+waited for the slowest worker in a group before submitting another batch.
+Each completed result now releases its own device for further replay. The
+dispatcher still writes each result to its original batch slot and drains
+every active worker before returning from a failed pass.
+
+```mermaid
+flowchart LR
+    Old["Before: one batch per device"] --> Barrier["Wait for every device"]
+    Barrier --> NextGroup["Dispatch the next group"]
+    New["After: one batch per device"] --> Completion["Receive one device result"]
+    Completion --> Store["Store by original batch index"]
+    Store --> NextBatch["Dispatch next batch on that device"]
+```
+
 ## GPTAQ/FOEM per-device Hessian reduction
 
 `GPTAQ` and `FOEM` (with `alpha > 0`) accumulate a Hessian `H` and a native
@@ -251,6 +558,14 @@ pair a sample with another batch's native activation. The tag is the pairing
 key because a routed expert or a different batch length makes position-based
 pairing ambiguous.
 
+Sibling modules fed by one source activation (`q`/`k`/`v`, `gate`/`up`) share
+one masked copy instead of each storing a bitwise-identical copy; see
+[Native calibration batch split](native-calibration-batch-split.md#sibling-input-sharing).
+That share cache is thread-local, and `NativeProcessor.process()` bumps its
+epoch after the layer's forward pass so a worker that replays the same batch
+index and keep-mask object in a later layer cannot reuse a recycled source
+address.
+
 ```mermaid
 flowchart TD
     A["ForwardExecutor.run_parallel<br/>one batch_idx per worker"] --> B["NativeProcessor.pre_process_fwd_hook<br/>batch_index = current_batch_index()"]
@@ -266,6 +581,9 @@ flowchart TD
     E -. "no entry for batch_index" .-> X["RuntimeError: no native<br/>calibration input for batch N"]
     style X fill:#f8d7da,stroke:#c82333
 ```
+
+Which projections store native inputs at all is described in
+[Selecting native input caches](native-calibration-batch-split.md#selecting-native-input-caches).
 
 ### Before / after
 
@@ -305,6 +623,124 @@ variable-length calibration samples, `batch_size=1`, `OMP_NUM_THREADS=4`:
 `tests/test_gptaq_foem_multigpu.py` pins the float64 oracle for both the CPU
 out-of-order case and the two-device case; the two-device tests skip when fewer
 than two CUDA devices are visible.
+
+## Continuing a GPTQ capture after allocation failure
+
+`GPTQ.add_batch` waits for the existing partial on its current device before
+moving it. A CPU reader synchronizes the event. A CUDA reader queues a stream
+wait. The running sum can already include chunks from the current batch.
+
+```mermaid
+flowchart TD
+    A["GPTQ.add_batch"] --> B["_wait_partial_ready before reading a partial"]
+    B --> C["compute_hessian_xtx stages the next chunk"]
+    C -->|ready| E["addmm_ updates the running sum"]
+    C -->|CUDA out of memory| D["Move sum, inputs and scales to CPU"]
+    E -->|workspace out of memory, sum unchanged| D
+    D -->|same offset| C
+    E -->|more rows| C
+    E -->|done| F["Publish the sum and count this batch once"]
+    E -->|other failure| H{"Can the running sum contain this batch's rows?"}
+    D -->|transfer fails| H
+    H -->|no: private or untouched sum| I["Keep the capture; retry an allocation failure on CPU"]
+    H -->|yes| G["Mark the shared capture failed"]
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+| Failure | Earlier behavior | Now |
+| --- | --- | --- |
+| CPU reader of a CUDA partial | Requested a CUDA stream on CPU and raised `ValueError` | Waits for the event before copying |
+| Later chunk cannot be staged | A full retry could count earlier rows twice | Resumes at the first uncommitted row with the original batch scales |
+| PyTorch cannot allocate the product's BLAS workspace | Same as above | Resumes the same way; the product has not started |
+| Product fails for another reason on an existing sum | A retry could reuse an uncertain sum | Raises, and every projection sharing that sum refuses it |
+
+## Routed-expert Hessian ownership (EXL3)
+
+EXL3 keeps one shared Hessian accumulator per routed expert projection: `w1`
+and `w3` share one state and `w2` has its own. The accumulator is keyed by
+device, and `auto_forward_data_parallel=True` feeds the same accumulator from
+more than one GPU, so the owner has to be a concrete ordinal. An index-less
+`torch.device("cuda")` resolves to the calling worker's current device while
+the accumulator key stays `"cuda"`, so the second worker's
+`existing.add_(xtx)` adds a `cuda:1` partial to a `cuda:0` tensor and layer 0
+crashes with `Expected all tensors to be on the same device`.
+
+`routed_expert_owner_devices` resolves the owner list in the order below and
+`resolve_hessian_owner_device` assigns each expert round-robin. The looper
+binds its already-filtered MoE pool to the processor
+(`bind_moe_quant_devices`) so capture stays on devices
+`compute_device_filter` allowed.
+
+```mermaid
+flowchart TD
+    A["EXL3Processor.preprocess<br/>routed expert identity"] --> B{"moe_vram_strategy_devices<br/>configured?"}
+    B -- "yes" --> C["as_torch_device per entry"]
+    B -- "no" --> D{"looper MoE pool bound?"}
+    D -- "yes" --> E["ModuleLooper._moe_quant_devices<br/>after compute_device_filter"]
+    D -- "no" --> F["qcfg.device -> as_torch_device"]
+    C --> G["_expand_family_owner_devices<br/>cuda -> cuda:0 .. cuda:N-1"]
+    E --> G
+    F --> G
+    G --> H["resolve_hessian_owner_device<br/>expert_index % len devices"]
+    H --> I["GPTQ.set_hessian_accumulator_device"]
+    I --> J["process_batch moves the batch to the owner<br/>and keys the partial under that device"]
+    I -. "index-less accelerator" .-> X["ValueError: concrete ordinal required"]
+    style X fill:#f8d7da,stroke:#c82333
+```
+
+### Before / after
+
+Line references are from `main` at the time of the fix.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Owner list | `[as_torch_device(qcfg.device)]` keeps the family index-less (`exllamav3_processor.py:147-162`) | Configured pool, else the looper pool, else the family expanded to its visible ordinals |
+| Data-parallel worker 2 | `process_batch` moves the batch to `"cuda"` (that worker's GPU) but keys it under `"cuda"` (`gptq.py:1356-1361`) | The batch moves to the expert's concrete owner and is keyed there |
+| Accumulation | `existing.add_(xtx)` mixes `cuda:0` with `cuda:1` (`gptq.py:889`) | `add_` runs on one device |
+| Index-less accelerator | Accepted; the failure surfaces in layer 0 | `set_hessian_accumulator_device` raises `ValueError` naming the module |
+| Serial forward (`auto_forward_data_parallel=False`) | Every expert owned by the forward thread's current device | Experts spread over the pool; the reduced sum is unchanged |
+| Single GPU | `cuda:0` | Unchanged |
+
+### Measured
+
+Tiny two-layer Qwen3-MoE (hidden 128, 4 experts, 4 rows x 32 tokens, routing
+override), two GPUs, default `auto_forward_data_parallel=True`:
+
+| Run | Before | After |
+| --- | --- | --- |
+| EXL3 quantize | `RuntimeError: Expected all tensors to be on the same device, but found at least two devices, cuda:0 and cuda:1` at `gptq.py:889` | Completes; owners are `cuda:0` and `cuda:1` |
+| Routed coverage | Layer 0 aborts | 24 of 24 expert projections captured 128 tokens each |
+| Layer-0 Hessian vs serial capture | Not reached | Normalized error <= 4.3e-8 |
+| Serial and single-GPU controls | Completed | Completed |
+| Same run on a ROCm runtime (two devices) | Same index-less `cuda` owner | Completes; owners `cuda:0`/`cuda:1`; layer-0 normalized error 5.4e-8 |
+
+Introduced in PR #5144.
+
+## Shared GPTQ Hessians under CUDA memory pressure
+
+For plain GPTQ without GSQ, the final dense Hessian allocation, the copy of an
+earlier Hessian or a partial into it, and each follower copy can independently fall back to CPU. The
+module stays on its assigned device. Other solvers still require the Hessian on
+their target device.
+
+```mermaid
+flowchart TD
+    A["materialize_global_hessian or adopt_hessian_from"] --> B{"CUDA allocation or copy"}
+    B -->|success| C["Use the assigned device"]
+    B -->|out of memory| D["Wait for sources and finish an independent CPU result"]
+    B -->|other error| G["Propagate the error"]
+    D -->|CPU failure| G
+    D --> E["GPTQProcessor.process allows this CPU result"]
+    E --> F{"finalize_hessian retries the move"}
+    F -->|success| I["Remember the recovered device for later followers"] --> C
+    F -->|out of memory| H["Solve on CPU and return weights to the module"]
+    F -->|other error| G
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+An allocation failure previously stopped the cohort. The placement exception
+belongs to the recovered tensor and expires when the task replaces it. A
+different CPU tensor still fails the normal device check.
 
 ## GPU peer access (P2P)
 
@@ -483,13 +919,15 @@ checks actual movers with 8 workers and 32 tasks per process; the settings-updat
 regression separately checks retained VMM allocations. The explicit nested-copy
 option cannot override allocator safety guards.
 
-Inference is **not** covered by this routing. Loading the quantized model with
-`device_map="auto"` installs accelerate's `AlignDevicesHook`, whose
-`send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
+Inference is **not** covered by this routing. Loading the quantized model across
+devices (for example `placement="accel"`) installs `gptqmodel.weight_loader`'s
+`AlignDevicesHook`, whose `send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
 ROCm topology that still segfaults (exit 139) inside `hipMemcpyPeerAsync`.
 Measured on 2x R9700 (`gfx1201`, ROCm 7.16.26385): quantization completes, then
 `generate()` on the same two devices crashes from
-`accelerate.hooks.AlignDevicesHook.pre_forward -> send_to_device`. Until that
+`accelerate.hooks.AlignDevicesHook.pre_forward -> send_to_device` (measured
+before the move to `gptqmodel.weight_loader`, whose hook moves activations the
+same way). Until that
 move is routed through `safe_move_to`, run inference on a single device on such
 a topology.
 
@@ -498,10 +936,10 @@ environment variables:
 
 ```python
 from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.utils.p2p import P2PConfig
 
-config = QuantizeConfig(
+config = GPTQConfig(
     bits=4,
     p2p=P2PConfig(
         mode="auto",       # "auto" | "on" (force) | "off" (skip pre-enablement)
@@ -514,11 +952,10 @@ config = QuantizeConfig(
 )
 
 # Inference on an already-quantized checkpoint:
-model = GPTQModel.load("/path/to/quantized", p2p=P2PConfig(probe=True))
+model = GPTQModel.load(src="/path/to/quantized", p2p=P2PConfig(probe=True))
 ```
 
-`p2p=` is also accepted by `GPTQModel.from_pretrained(...)` and
-`GPTQModel.from_quantized(...)`; a plain dict with the same keys works anywhere
+A plain dict with the same keys works anywhere
 a `P2PConfig` is accepted. `None` uses the defaults.
 
 | Field | Default | Meaning |
@@ -539,8 +976,8 @@ use their regular copy path.
 ### P2P policy persistence
 
 GPT-QModel stores `BaseQuantizeConfig.p2p` under `meta.p2p`. Both
-`to_dict()` / `from_quant_config()` and `save_pretrained()` /
-`from_pretrained()` preserve the complete policy. Loading a config only
+`to_dict()` / `from_quant_config()` and `save()` /
+`load()` preserve the complete policy. Loading a config only
 normalizes the policy; `ModuleLooper.__init__` installs it for quantization
 through `configure_p2p`.
 
@@ -785,3 +1222,56 @@ Caveats:
   `memory_reserved`, `memory_stats`, `memory_summary`, `mem_get_info` and
   `empty_cache()` all keep working.
 * `expandable_segments` is a native-allocator feature and is ignored here.
+
+## GB10 device-to-host transfers
+
+GPU packers, EXL3 quantization and checkpoint offload use
+`gptqmodel.utils.host.to_cpu` for dense host transfers. Device placement routes
+host moves through the same function. The source tensor's CUDA ordinal selects
+the policy independently for each transfer.
+
+```mermaid
+flowchart TD
+    A["to_cpu"] --> B{"Dense NVIDIA GB10 source?"}
+    B -->|No| C["Tensor.to"]
+    B -->|Yes| D["to_cpu_pinned_staged"]
+    D --> E{"Pinned scratch available?"}
+    E -->|Yes| F["Copy a chunk on the current stream"]
+    F --> G["Wait, then copy into pageable CPU storage"]
+    G -->|More chunks| F
+    E -->|Allocation failed| H{"Smaller buffer available or possible?"}
+    H -->|Yes| E
+    H -->|No| I["Raise with the allocation error"]
+    style I fill:#ffd6d6,color:#222
+```
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Ordinary dense GB10 host move | Call site selected native or pinned copy | Shared policy stages every tensor size |
+| Pinned allocation failure on GB10 | Retried into pageable memory | Reuses available scratch or reduces the request down to one element before raising |
+| Caller provides a pinned CPU destination to `copy_tensor_to` | Direct copy | Direct copy |
+
+Staged transfers return CPU-readable data even when the caller allows a
+nonblocking move. A staging dictionary may be reused between sequential calls
+and should be owned by one worker. The workaround applies only to transfers
+routed through these helpers. Direct third-party CUDA calls and implicit
+scalar reads have their own transfer behavior.
+
+## Serial replay placement
+
+`ForwardExecutor.run_single` stages the decoder at the first batch that
+needs computation. The same layer and target device serve subsequent
+batches of that pass. A pass whose caller manages model placement leaves it
+in place. Previously the executor acquired the rehome lock and scanned every
+tensor for every batch, even after the layer was resident.
+
+```mermaid
+flowchart TD
+    S["ForwardExecutor.run_single"] --> B["Find the next nonempty, uncommitted batch"]
+    B --> P{"Placement already resolved for this pass?"}
+    P -- "no" --> R["rehome_module_to_device and remember placement"]
+    P -- "yes" --> F["Forward current batch"]
+    R --> F
+    F -- "batches remain" --> B
+    F -- "pass complete" --> O["Finish replay output"]
+```

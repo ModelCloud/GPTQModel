@@ -7,12 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ModelDouble
 from torch import nn
 
 import gptqmodel.looper.weight_only_looper as weight_only_looper_module
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.looper.weight_only_processor import WeightOnlyProcessor
+from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import QuantizeEmbed, QuantizeEmbedConfig, RTNConfig, VramStrategy
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 
@@ -137,10 +139,9 @@ class _TinyModel(nn.Module):
         self.lm_head = nn.Linear(4, 8, bias=False)
 
 
-class _FakeQModel:
+class _FakeQModel(ModelDouble):
     def __init__(self, qcfg):
-        self.model = _TinyModel()
-        self.quantize_config = qcfg
+        super().__init__(model=_TinyModel(), quantize_config=qcfg)
         self.layer_modules_strict = True
         self.lm_head = "lm_head"
         self.tokenizer = None
@@ -155,7 +156,10 @@ class _FakeQModel:
     def simple_layer_modules(self, **_kwargs):
         return [["linear"]]
 
-    def pre_quantize(self, module):
+    def full_layer_modules(self, **_kwargs):
+        return [["linear"]]
+
+    def pre_quantize(self, module, module_path=None):
         return module
 
     def post_quantize(self, module):
@@ -204,6 +208,9 @@ class _FakeProcessor:
 
     def submodule_finalize(self, module, _model, *, qcfg=None):
         self.finalized.append((module.full_name, getattr(qcfg, "device", None)))
+
+    def release_run_workspace(self):
+        pass
 
     def finalize(self, *, model):
         del model
@@ -326,9 +333,14 @@ def test_weight_only_looper_quantizes_input_and_lm_head_embeddings_only(monkeypa
     assert processor.memory_calls == []
     assert model._module_replacement_prefixes == {"embed_tokens", "lm_head"}
     assert model._model_free_weight_only_replacements_only is True
-    assert qcfg.offload_to_disk is False
-    assert qcfg.dynamic["embed_tokens"] == {"bits": 8, "group_size": 32}
-    assert qcfg.dynamic["lm_head"] == {"bits": 8, "group_size": 32}
+    # ``offload_to_disk=True`` binds a private per-run config copy (#4368), so
+    # the embed-only overrides land on the run's config, not the caller's.
+    run_config = model.quantize_config
+    assert run_config is not qcfg
+    assert qcfg.offload_to_disk is True
+    assert run_config.offload_to_disk is False
+    assert run_config.dynamic["embed_tokens"] == {"bits": 8, "group_size": 32}
+    assert run_config.dynamic["lm_head"] == {"bits": 8, "group_size": 32}
 
 
 @pytest.mark.parametrize(
@@ -657,6 +669,18 @@ def test_weight_only_looper_respects_dense_and_moe_vram_strategy_devices(monkeyp
     fake_logger = _FakeLogger()
     processor = _FakeProcessor(qcfg)
     model = _FakeQModel(qcfg)
+    # Production wrappers expose the model definition's ModulePlan; without it
+    # expert families are indistinguishable from dense projections.
+    model.module_plan = lambda: ModulePlan.from_tree([
+        "model", "layers", "#",
+        {
+            "self_attn": ("q_proj:0",),
+            "mlp:moe": {
+                "experts": {"#": ("gate_proj:0", "up_proj:0")},
+                "shared_expert": ("down_proj:1",),
+            },
+        },
+    ])
     model.model.layers = nn.ModuleList([_ExpertLayer()])
     model.simple_layer_modules = lambda **_kwargs: [
         ["self_attn.q_proj"],

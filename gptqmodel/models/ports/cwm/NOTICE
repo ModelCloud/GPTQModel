@@ -1,0 +1,2 @@
+Code World Model (CWM) is a Meta model. GPT-QModel implements the architecture using its local decoder and mask code.
+Architecture description, checkpoint config and weight inventory: https://huggingface.co/facebook/cwm

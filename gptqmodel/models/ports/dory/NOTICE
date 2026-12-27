@@ -1,0 +1,6 @@
+ModelCloud independently implemented this port from NVIDIA's published Dory
+model card, configuration and tensor metadata at revision
+ee517dd388a9b348890ae1e00dacc5eb4d0c750d of
+https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16
+and the normalized Transformer design (https://arxiv.org/abs/2410.01131).
+The Transformers v5.25.1 Dory model served as a black-box numerical oracle.

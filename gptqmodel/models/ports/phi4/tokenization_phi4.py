@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: MIT
+"""The released serialized BPE, not TF5's differently constructed GPT2 regex."""
+
+from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
+from ..runtime import TokenizersBackend as Phi4MMTokenizer
+
+
+__all__ = ["Phi4MMTokenizer"]
+
+
+def enable_owned_phi4mm_decode(tokenizer, options):
+    return enable_owned_serialized_decode(tokenizer, Phi4MMTokenizer, options)
+
+
+class Phi4MMTokenizerLoader:
+    @staticmethod
+    def load(src, **kwargs):
+        tokenizer = Phi4MMTokenizer.load(src, **kwargs)
+        return enable_owned_phi4mm_decode(tokenizer, kwargs)

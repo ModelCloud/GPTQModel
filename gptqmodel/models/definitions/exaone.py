@@ -3,14 +3,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
+from ..local import LocalModelLoader
+from ..ports.exaone.checkpoint import NATIVE_CHECKPOINT_ALIASES
 
 
 class ExaOneQModel(BaseQModel):
-    # exaone requires custom model code
-    require_trust_remote_code = True
+    HF_CONVERSION_MAP_REVERSED = NATIVE_CHECKPOINT_ALIASES
+    awq_groups_from_tree_order = True
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.exaone.configuration_exaone.ExaoneConfig",
+        model_class="gptqmodel.models.ports.exaone.modeling_exaone.ExaoneForCausalLM",
+    )
+
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     # Exaone keeps one rotary module on the model (`ExaoneModel.rotary`), not
     # per attention layer. Declaring it lets AWQ rebuild `position_ids` /
@@ -23,11 +30,16 @@ class ExaOneQModel(BaseQModel):
         "h",
         "#",
         {
-            "ln_1": ("ln_1:!",),
-            "attn": {
-                "attention": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
+            "input_layernorm": ("input_layernorm:!",),
+            "self_attn": {
+                "attention": ("q:0", "k:0", "v:0", "out:1"),
             },
-            "ln_2": ("ln_2:!",),
-            "mlp": ("c_fc_0:0", "c_fc_1:0", "c_proj:1"),
+            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
+    # `up` is the only linear input to the gated product; `down` follows the activation.
+    awq_folds = (
+        AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),
+        AWQFoldDeclaration("mlp.up", "mlp.down"),
+    )

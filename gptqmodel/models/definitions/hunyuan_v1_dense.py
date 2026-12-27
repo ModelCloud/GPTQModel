@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..fusable import FusableConfig, LlamaFusableConfig
+from ..local import LocalModelLoader
 from .llama import LlamaQModel
 
 
@@ -11,6 +12,10 @@ class HunYuanDenseV1QModel(LlamaQModel):
     RMSNorm modules inside attention. Those norms are metadata/base modules for
     quantization and should not be replaced by quantized linear kernels.
     """
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
     fusable = FusableConfig("hunyuan_v1_dense").merge(LlamaFusableConfig())
 
     # q/k/v share the post-norm hidden state and gate/up share the MLP input.
@@ -26,13 +31,13 @@ class HunYuanDenseV1QModel(LlamaQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "query_layernorm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "key_layernorm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

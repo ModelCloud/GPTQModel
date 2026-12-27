@@ -7,7 +7,8 @@ import os
 import sys
 
 import torch
-from datasets import load_dataset as hf_load_dataset
+
+from gptqmodel.utils.dataset_loader import load_dataset as hf_load_dataset
 
 
 TESTS_MODELS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -72,7 +73,7 @@ class TestQwen3_8BNVFP4(ModelTest):
 
     @classmethod
     def load_dataset(cls, tokenizer=None, rows: int = 0):
-        dataset = hf_load_dataset("neuralmagic/calibration", name="LLM", split="train")
+        dataset = hf_load_dataset("neuralmagic/calibration", local_only=False, name="LLM", split="train")
         if rows > 0:
             return dataset.select(range(min(rows, len(dataset))))
         return dataset
