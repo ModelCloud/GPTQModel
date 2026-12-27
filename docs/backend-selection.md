@@ -14,12 +14,12 @@ from gptqmodel import GPTQModel
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
-model = GPTQModel.load("org/model", backend=BACKEND.MARLIN)
-model = GPTQModel.load("org/model", backend=MarlinConfig(fp32=False))
+model = GPTQModel.load(src="org/model", backend=BACKEND.MARLIN)
+model = GPTQModel.load(src="org/model", backend=MarlinConfig(fp32=False))
 
 # Shared run controls live separately from backend-specific execution options.
 qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
-model = GPTQModel.load("org/unquantized-model", quantize_config=qcfg,
+model = GPTQModel.load(src="org/unquantized-model", quantize_config=qcfg,
                       backend=MarlinConfig(fp32=False))
 # model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
 ```
@@ -197,9 +197,9 @@ plus `kernel=` silently dropped the runtime settings instead of raising.
 
 `GPTQModel.load` forwards the caller's own
 `backend`, `kernel` and `runtime` to the model definition, which resolves them
-again against the same config; the redirect to `from_quantized` receives the
+again against the same config; the redirect to `_load_quantized` receives the
 resolved `(BACKEND, policy)` pair because it does not receive the config.
-`from_quantized` stores its policy in the checkpoint config's
+`_load_quantized` stores its policy in the checkpoint config's
 `_resolved_kernel`, not in `kernel`.
 
 ## Before and after
@@ -443,7 +443,7 @@ probe or the probe runs differently:
 
 ## Checkpoint-format admission
 
-Some checkpoint layouts can only be read by a few backends. `from_quantized`
+Some checkpoint layouts can only be read by a few backends. `_load_quantized`
 admits them from one table, `_CHECKPOINT_BACKENDS` in
 `gptqmodel/models/loader.py`: native GGUF `Q1_0`/`Q2_0` (keyed by GGML type),
 EXL3, bitsandbytes, Marlin and BitBLAS. Each entry lists the backends kept as

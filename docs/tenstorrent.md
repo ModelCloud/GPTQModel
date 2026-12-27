@@ -596,7 +596,7 @@ burning about 80 W, which is why the cooldown alone measured as nearly useless.
 
 Both hooks are wired into the runtime: `open_mesh`/`close_mesh` in
 `gptqmodel/utils/ttnn_runtime.py` cover the native TTNN path, and
-`from_quantized` covers the Torch/XLA path, which never opens a TTNN mesh. The
+`_load_quantized` covers the Torch/XLA path, which never opens a TTNN mesh. The
 cooldown is a rate limit, not a per-hook sleep, so a load that passes through
 both gates pays one idle window rather than two.
 

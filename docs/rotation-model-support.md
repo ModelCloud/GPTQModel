@@ -99,7 +99,7 @@ one-layer fp32 Llama, `hidden_size=32`, `intermediate_size=64`,
 
 `rotation` is a base-class field, so every config accepted it, but only the
 GPTQ layouts have a kernel that applies the online Hadamard the rotated weights
-need. `from_quantized` already refused a rotated checkpoint whose format is not
+need. `_load_quantized` already refused a rotated checkpoint whose format is not
 GPTQ/GPTQ_V2, so a non-GPTQ run quantized a rotated model with kernels that
 ignored the transform (FP8 nll 21.05 -> 30.20, AWQ 21.59 -> 30.68) and saved a
 checkpoint that could not be loaded.

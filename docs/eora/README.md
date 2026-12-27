@@ -47,7 +47,7 @@ from gptqmodel import BACKEND, GPTQModel  # noqa: E402
 from gptqmodel.adapter.adapter import Lora 
 
 eora = Lora(
-    # for eora generation, path is adapter save path; for load, it is loading path
+    # The adapter directory is separate from the base checkpoint.
     path='docs/eora/Llama-3.2-3B-4bits-eora_rank64_c4',
     rank=64,
 )

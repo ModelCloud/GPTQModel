@@ -14,7 +14,6 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions.gigachat4 import GigaChat4QModel
 from gptqmodel.models.ports.gigachat4 import (
@@ -23,6 +22,7 @@ from gptqmodel.models.ports.gigachat4 import (
     GigaChat4ForCausalLM,
     GigaChat4MTPLayer,
 )
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "cleanroom" / "gigachat4"
@@ -99,13 +99,13 @@ def write_tokenizer(path):
             unk_token="<unk>",
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<s>",
         eos_token="</s>",
         unk_token="<unk>",
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def disable_checkpoint_offload(source, target):
@@ -1050,7 +1050,7 @@ def test_native_tokenizer_preserves_raw_text_and_special_tokens(tmp_path):
             unk_token="<unk>",
         )
     )
-    fast = PreTrainedTokenizerFast(
+    fast = TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<s>",
@@ -1058,7 +1058,7 @@ def test_native_tokenizer_preserves_raw_text_and_special_tokens(tmp_path):
         unk_token="<unk>",
     )
     fast.chat_template = "{% for m in messages %}{{ m['content'] }}{% endfor %}"
-    fast.save_pretrained(tmp_path)
+    fast.save(dst=tmp_path)
     loaded = GigaChat4QModel.loader.load_tokenizer(str(tmp_path))
     assert loaded.encode(text, add_special_tokens=False) == [4]
     assert loaded.decode([4]) == text

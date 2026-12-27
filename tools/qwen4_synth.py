@@ -91,7 +91,8 @@ def _save_tokenizer(path: Path):
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
     from tokenizers.trainers import WordLevelTrainer
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel_torch.runtime.tokenization import TokenizersBackend
 
     texts = [
         "qwen four synthetic calibration text with enough tokens for a tiny fixture",
@@ -104,13 +105,13 @@ def _save_tokenizer(path: Path):
         texts,
         trainer=WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"]),
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
         pad_token="[PAD]",
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def main():
@@ -136,7 +137,7 @@ def main():
     if args.preset == "leaked" and not args.allow_large:
         raise SystemExit("the leaked preset is a ~105 GB BF16 checkpoint; pass --allow-large to materialize it")
     args.output.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(args.output)
+    model.save(dst=args.output)
     if not args.no_tokenizer:
         _save_tokenizer(args.output)
     print(f"wrote {args.output} ({sum(p.numel() for p in model.parameters()):,} parameters, {args.dtype})")

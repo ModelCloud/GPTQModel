@@ -141,15 +141,15 @@ flowchart TD
 ## 2. Re-saving a loaded checkpoint under a different format
 
 `models/loader.py` records the on-disk layout and the core packing parameters
-when a checkpoint is loaded. `models/writer.py::save_quantized` validates the
+when a checkpoint is loaded. `models/writer.py::_save_quantized` validates the
 requested target before writing anything, and `get_model_with_quantize` applies
 the exact conversion when it rebuilds the export shell.
 
 ```mermaid
 flowchart TD
-    A["from_quantized"] --> B["record _checkpoint_format_on_disk<br/>and layout snapshot"]
+    A["_load_quantized"] --> B["record _checkpoint_format_on_disk<br/>and layout snapshot"]
     B --> C["user sets quantize_config.format = X"]
-    C --> D["save_quantized"]
+    C --> D["_save_quantized"]
     D --> E{"resolve_resave_format_conversion"}
     E -- "same format" --> F["copy source tensors"]
     E -- "GPTQ v1 <-> GPTQ v2" --> G["convert qzeros<br/>v1: stored = logical - 1"]
@@ -170,7 +170,7 @@ weight layout and is refused with an actionable error.
 
 `transformers`' `save_pretrained()` calls `state_dict()`, which serializes the
 live module buffers. Some kernels keep a converted runtime layout. "Checkpoint
-write" below means a GPT-QModel writer (`GPTQModel.save()` / `save_quantized()`)
+write" below means a GPT-QModel writer (`model.save(dst=directory)`)
 or the `save_pretrained()` of a model loaded through the Transformers bridge;
 both run inside `checkpoint_serialization()`:
 
@@ -242,7 +242,7 @@ GPTQ and AWQ quantizers already call (`hf_gptqmodel_post_init`) wraps
 `save_pretrained` on that loaded model instance only. A bridge-loaded model
 therefore collects `state_dict()` on the refusing side, while PEFT's read-only
 collection and models loaded by `GPTQModel.load` keep the live tensors. Save
-GPT-QModel models with `GPTQModel.save()` / `save_quantized()`, which never
+GPT-QModel models with `model.save(dst=directory)`, which never
 publish a runtime layout.
 
 ```mermaid
@@ -264,7 +264,7 @@ flowchart TD
 
 GPT-QModel's own writers enter that scope before they collect tensors: the
 module-replacement path in `models/writer.py` wraps `module.state_dict()`.
-`save_quantized()` builds a separate export shell that owns the raw checkpoint
+`_save_quantized()` builds a separate export shell that owns the raw checkpoint
 tensors, so it never serializes a runtime layout in the first place.
 
 A caller that bypasses GPT-QModel's writers — `torch.save(model.state_dict())`,
@@ -304,7 +304,7 @@ checkpoint and never serializes the runtime kernel layout.
 
 ## 4. Save keeps the live model
 
-`save_quantized()` needs a shell model that owns the raw checkpoint tensors for
+`_save_quantized()` needs a shell model that owns the raw checkpoint tensors for
 loaded quantized models. It builds that shell with
 `get_model_with_quantize()` but keeps it in a local (`model_for_save`).
 `self.model` is never replaced, so inference after `save()` still uses the
@@ -312,7 +312,7 @@ kernel the caller loaded.
 
 ```mermaid
 flowchart TD
-    A["save_quantized()"] --> B{"load_quantized_model<br/>and format != EXL3?"}
+    A["_save_quantized()"] --> B{"load_quantized_model<br/>and format != EXL3?"}
     B -- no --> C["model_for_save = self.model"]
     B -- yes --> D["model_for_save = get_model_with_quantize(qcfg, model_local_path)"]
     D --> E["write config from model_for_save"]
@@ -325,7 +325,7 @@ flowchart TD
     style H fill:#d9f2d9,stroke:#2e7d32
 ```
 
-Before this change `save_quantized()` assigned the shell to `self.model`. For a
+Before this change `_save_quantized()` assigned the shell to `self.model`. For a
 Marlin checkpoint that shell was an fp16 `TorchCpuAvx512Linear` model with no
 `post_init`, and the caller's logits moved by relative 1.47 after `save()`.
 
@@ -963,7 +963,7 @@ settings, and weight files available for a corrected retry.
 
 ```mermaid
 flowchart TD
-    S["save_quantized"] --> P["Parse split_by and effective max_shard_size; normalize metadata"]
+    S["_save_quantized"] --> P["Parse split_by and effective max_shard_size; normalize metadata"]
     P --> V{"Valid options?"}
     V -->|No| E["Raise before writing destination"]
     V -->|Yes| W["Save configuration and stream safetensors"]

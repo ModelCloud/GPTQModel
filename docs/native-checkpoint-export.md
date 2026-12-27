@@ -126,7 +126,7 @@ flowchart TD
 
 ### Replacing a layer-split export with a flat export
 
-During a flat save, `save_quantized` snapshots the old model index's payload
+During a flat save, `_save_quantized` snapshots the old model index's payload
 paths. The writer completes the flat payloads and publishes their new index
 atomically, or removes the old index for a single file. It then retires
 superseded checkpoint-owned shards, including nested layer payloads and flat
@@ -139,7 +139,7 @@ global groups. Files outside the old model index keep their existing ownership.
 
 ```mermaid
 flowchart TD
-    S["save_quantized selects flat layout"] --> I["_read_safetensors_weight_map snapshots old payloads"]
+    S["_save_quantized selects flat layout"] --> I["_read_safetensors_weight_map snapshots old payloads"]
     I --> W["streaming_state_dict_to_shards writes replacement payloads"]
     W -->|Complete| P["Publish or remove model index"]
     W -->|Write fails| F["Report write failure"]
@@ -149,7 +149,7 @@ flowchart TD
 
 ### Live and exported model configuration
 
-`save_quantized` passes its detached publication config to
+`_save_quantized` passes its detached publication config to
 `_save_model_configs_without_weights`. The live model and its decoder continue
 to share their original config. The exported artifact carries the save-time
 quantization metadata and generation settings from that save.
@@ -161,7 +161,7 @@ quantization metadata and generation settings from that save.
 
 ```mermaid
 flowchart TD
-    Q["save_quantized"] --> C["Build detached export config"]
+    Q["_save_quantized"] --> C["Build detached export config"]
     C --> S["_save_model_configs_without_weights writes export metadata"]
     Q --> L["Live model and decoder retain shared config"]
     L --> F["Next forward observes updated public settings"]
@@ -183,7 +183,7 @@ that could otherwise shadow newly sharded weights.
 
 ```mermaid
 flowchart TD
-    S["save_quantized validates split_by"] --> T["save_blockfloat_model collects packed tensors"]
+    S["_save_quantized validates split_by"] --> T["save_blockfloat_model collects packed tensors"]
     T --> P["_write_shards selects flat or layer streaming writer"]
     P --> I["Publish model index atomically"]
     I --> R["Retire superseded checkpoint shards"]

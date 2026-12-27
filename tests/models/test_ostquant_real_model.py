@@ -131,9 +131,9 @@ def test_ostquant_perplexity_beats_gptq_on_real_model():
     eval_rows = 16
     seq_len = 2048
 
-    from transformers import AutoTokenizer
+    from gptqmodel import Tokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, **load_kwargs)
+    tokenizer = Tokenizer.load(src=model_id, **load_kwargs)
     calibration_ids = _wikitext_windows(tokenizer, "train", calibration_rows, seq_len)
     calibration = [
         tokenizer.decode(row.tolist()) for row in calibration_ids.reshape(-1, seq_len)

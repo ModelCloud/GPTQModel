@@ -14,9 +14,13 @@ import tempfile  # noqa: E402
 import traceback  # noqa: E402
 import unittest  # noqa: E402
 
-from transformers import AutoTokenizer  # noqa: E402
-
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    CalibrationConfig,
+    GPTQModel,
+    QuantizeConfig,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
@@ -50,7 +54,7 @@ class TestGroupSize(unittest.TestCase):
         # quantize
         OPT_MODEL_ID = "/monster/data/model/opt-125m"
         model_id = OPT_MODEL_ID
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
         dataset = [
             "gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
         calibration_dataset = [tokenizer(example) for example in dataset]
@@ -77,7 +81,7 @@ class TestGroupSize(unittest.TestCase):
             model.save(
                 tmp_dir,
             )
-            tokenizer.save_pretrained(tmp_dir)
+            tokenizer.save(dst=tmp_dir)
 
             del model
 

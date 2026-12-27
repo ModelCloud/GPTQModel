@@ -274,8 +274,8 @@ from gptqmodel import GPTQModel
 from gptqmodel.backend import EXL3CUDAConfig
 
 fast = EXL3CUDAConfig(fp16_gemv=True, fused_gemm=True)
-model = GPTQModel.load(checkpoint, backend=fast)
-model_with_int8 = GPTQModel.load(checkpoint, backend=EXL3CUDAConfig(int8_gemv=1))
+model = GPTQModel.load(src=checkpoint, backend=fast)
+model_with_int8 = GPTQModel.load(src=checkpoint, backend=EXL3CUDAConfig(int8_gemv=1))
 ```
 
 `fp16_gemv` enables the upstream small-batch heuristic for supported shapes

@@ -19,7 +19,7 @@ completion step.
 
 ```mermaid
 flowchart TD
-    A["from_quantized: device_map supplied?"] -->|Yes| E["Use explicit caller map unchanged"]
+    A["_load_quantized: device_map supplied?"] -->|Yes| E["Use explicit caller map unchanged"]
     A -->|No| B["build_layerwise_device_map: deduplicate physical decoder units"]
     B --> C["Partition units; assign remaining owners; prune entries"]
     C --> D["co_locate_shared_module_aliases: module and tensor identity groups"]

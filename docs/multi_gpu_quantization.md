@@ -31,9 +31,9 @@ quant_config = GPTQConfig(
     moe_vram_strategy_devices=["cuda:0", "cuda:1"],
 )
 
-model = GPTQModel.load(model_id, quant_config, dtype="bfloat16")
+model = GPTQModel.load(src=model_id, quantize_config=quant_config, dtype="bfloat16")
 model.quantize(CalibrationConfig(dataset=calibration_dataset))
-model.save("DeepSeek-GPTQ-4bit")
+model.save(dst="DeepSeek-GPTQ-4bit")
 ```
 
 Provide `calibration_dataset` in any format `CalibrationConfig.dataset` accepts.
@@ -58,9 +58,9 @@ layer-wise loader map and quantization to those devices.
 Integer ordinals use the active Torch accelerator namespace, so on a CUDA or
 ROCm runtime `device=(0, 1)` resolves to logical `cuda:0` and `cuda:1`.
 Duplicate ordinals select one device. Use `device=("cuda:1",)` to constrain a
-single GPU in both paths. `from_quantized(device="cuda:1")` also uses an explicit
-single-device map, while `from_pretrained` needs a sequence to constrain its
-quantization device pool. A bare family such as `device="cuda"` spans all
+single GPU in both paths. For packed weights, `device="cuda:1"` also selects
+a single device. For source quantization, use a sequence to constrain
+the compute pool. A bare family such as `device="cuda"` spans all
 visible GPUs.
 
 A quantization pool may span GPU generations: `device=(0, 1)` on a 5090 + 4090
@@ -952,7 +952,7 @@ config = GPTQConfig(
 )
 
 # Inference on an already-quantized checkpoint:
-model = GPTQModel.load("/path/to/quantized", p2p=P2PConfig(probe=True))
+model = GPTQModel.load(src="/path/to/quantized", p2p=P2PConfig(probe=True))
 ```
 
 A plain dict with the same keys works anywhere
@@ -976,8 +976,8 @@ use their regular copy path.
 ### P2P policy persistence
 
 GPT-QModel stores `BaseQuantizeConfig.p2p` under `meta.p2p`. Both
-`to_dict()` / `from_quant_config()` and `save_pretrained()` /
-`from_pretrained()` preserve the complete policy. Loading a config only
+`to_dict()` / `from_quant_config()` and `save()` /
+`load()` preserve the complete policy. Loading a config only
 normalizes the policy; `ModuleLooper.__init__` installs it for quantization
 through `configure_p2p`.
 

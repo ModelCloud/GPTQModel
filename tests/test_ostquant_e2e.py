@@ -444,7 +444,7 @@ def test_ostquant_staging_failure_keeps_the_fused_model(tmp_path: Path, monkeypa
     def fail_save(*args, **kwargs):
         raise RuntimeError("injected staging failure")
 
-    monkeypatch.setattr(model.model, "save_pretrained", fail_save)
+    monkeypatch.setattr(model.model, "save", fail_save)
     encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
     batch = {
         "input_ids": encoded["input_ids"],

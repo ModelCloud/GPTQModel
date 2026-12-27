@@ -20,9 +20,15 @@ import tempfile  # noqa: E402
 
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, __version__, get_best_device  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    CalibrationConfig,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+    __version__,
+    get_best_device,
+)
 from gptqmodel.quantization import FORMAT, METHOD, QUANT_CONFIG_FILENAME  # noqa: E402
 from gptqmodel.quantization.config import META_FIELD_QUANTIZER, META_QUANTIZER_GPTQMODEL, QuantizeConfig  # noqa: E402
 from gptqmodel.utils.dataset_loader import load_dataset  # noqa: E402
@@ -36,7 +42,7 @@ class TestQuantization(ModelTest):
         self.pretrained_model_id = "/monster/data/model/Llama-3.2-1B-Instruct"
         #"/monster/data/model/Qwen2.5-0.5B-Instruct/" "/monster/data/model/Qwen2.5-0.5B-Instruct/" #
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.pretrained_model_id, use_fast=True)
+        self.tokenizer = Tokenizer.load(src=self.pretrained_model_id)
 
         traindata = load_dataset("json", data_files="/monster/data/model/dataset/c4-train.00000-of-01024.json.gz", split="train")
         self.calibration_dataset = traindata.select(range(1024))

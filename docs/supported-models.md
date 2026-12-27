@@ -261,7 +261,7 @@ from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import GPTQConfig
 
 decoder = GPTQModel.load(
-    "./musicgen-small-decoder",
+    src="./musicgen-small-decoder",
     quantize_config=GPTQConfig(bits=4, group_size=128),
 )
 samples = [
@@ -285,7 +285,7 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Speech encoding | `gptqmodel.models.ports.omniasr.OmniASRAudioModel` |
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
-These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+These entry points load safetensors locally with `load`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
 ### ERNIE 5.5 Flash
 
@@ -402,12 +402,17 @@ The standalone PyTorch codec accepts a local copy of the standard
 `m-a-p/YuE2-Vae` release. Its convolutional layers run in floating point
 outside the GPTQ and AWQ model registry.
 
+Pass a 48 kHz stereo batch to `round_trip_audio(audio, src=directory)`.
+
 ```python
 from gptqmodel.models.ports.yue2_vae.modeling import YuE2VAE
 
-codec = YuE2VAE.from_pretrained("/models/YuE2-Vae")
-latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
-reconstructed = codec.decode(latents)
+
+def round_trip_audio(audio, src="/models/YuE2-Vae"):
+    codec = YuE2VAE.load(src=src)
+    latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
+    reconstructed = codec.decode(latents)
+    return reconstructed
 ```
 
 Strided convolutions can shorten the reconstructed waveform. Check the
@@ -419,13 +424,18 @@ Use the document processor to calibrate the decoder with a page and its
 control tokens. GPTQ and AWQ cover self-attention, cross-attention and the
 decoder MLP. The RADIO encoder and page projection stay in floating point.
 
+Call `quantize_parser(pages)` with a list of PIL images.
+
 ```python
 from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
-model = GPTQModel.load("nvidia/NVIDIA-Nemotron-Parse-2.0", quantize_config=GPTQConfig(bits=4, group_size=128))
-prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
-batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
-model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+
+def quantize_parser(pages, src="nvidia/NVIDIA-Nemotron-Parse-2.0"):
+    model = GPTQModel.load(src=src, quantize_config=GPTQConfig(bits=4, group_size=128))
+    prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
+    batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
+    model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+    return model
 ```
 
 ### ZAC-1 speech codec
@@ -435,14 +445,19 @@ equal-length, floating-point mono speech with shape `[batch, samples]` at
 44.1 kHz. The encoder supports 0.5 to 600 seconds per clip and returns
 aligned integer codes with shape `[batch, 10, frames]`.
 
+Pass the batch and checkpoint directory to `round_trip_speech(speech, src=directory)`.
+
 ```python
 from gptqmodel.models.ports.zac.encoding import ZacEncoder
 from gptqmodel.models.ports.zac.modeling import ZacDecoder
 
-encoder = ZacEncoder.from_pretrained("/models/ZAC-1")
-decoder = ZacDecoder.from_pretrained("/models/ZAC-1")
-codes = encoder(speech)
-waveforms = decoder(codes)[..., :speech.size(-1)]
+
+def round_trip_speech(speech, src="/models/ZAC-1"):
+    encoder = ZacEncoder.load(src=src)
+    decoder = ZacDecoder.load(src=src)
+    codes = encoder(speech)
+    waveforms = decoder(codes)[..., :speech.size(-1)]
+    return waveforms
 ```
 
 Each frame produces 2,940 samples. The slice removes padding from the last
@@ -454,18 +469,22 @@ The standalone floating-point backbone takes one prompt at a time. Write
 numbers and abbreviations as spoken words. Load both local checkpoint
 directories to synthesize a waveform.
 
+For example, call `synthesize("Hello there.")` with the local directories shown below.
+
 ```python
 import torch
 from gptqmodel.models.ports.zac.modeling import ZacDecoder
 from gptqmodel.models.ports.zonos3_mini.modeling import Zonos3Mini
 
-path = "/models/ZONOS3-Mini"
-model = Zonos3Mini.from_pretrained(path)
-prompt = model.prompt("Hello there.", model.load_tokenizer(path))
-frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
-codes = model.align_frames(frames)
-with torch.no_grad():
-    waveform = ZacDecoder.from_pretrained("/models/ZAC-1")(codes)
+
+def synthesize(text, src="/models/ZONOS3-Mini", decoder_src="/models/ZAC-1"):
+    model = Zonos3Mini.load(src=src)
+    prompt = model.prompt(text, model.load_tokenizer(src))
+    frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+    codes = model.align_frames(frames)
+    with torch.no_grad():
+        waveform = ZacDecoder.load(src=decoder_src)(codes)
+    return waveform
 ```
 
 The backbone accepts precomputed speaker embeddings. The separate speaker
@@ -478,22 +497,26 @@ backbone resident in memory. Allow room for approximately 123 GB of weights,
 plus the FP32 audio encoder, activations and cache. This path supports one
 prompt at a time and uses floating-point weights.
 
+Call `speech_and_text(waveform)` with mono audio to get the transcript and example speech codes.
+
 ```python
 from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
 
-path = "/models/ZONOS3-Small"
-model = Zonos3Small.from_pretrained(path)
-tokenizer = model.load_tokenizer(path)
 
-# Transcribe one mono 44.1 kHz waveform shaped [1, samples].
-prompt = model.audio_prompt(waveform, tokenizer, task="asr")
-tokens = model.generate_text(prompt, audio_values=waveform)
-transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+def speech_and_text(waveform, src="/models/ZONOS3-Small"):
+    model = Zonos3Small.load(src=src)
+    tokenizer = model.load_tokenizer(src)
 
-# Generate aligned codes for the standalone ZAC-1 decoder.
-prompt = model.prompt("Hello there.", tokenizer, task="tts")
-frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
-codes = model.align_frames(frames)
+    # Transcribe one mono 44.1 kHz waveform shaped [1, samples].
+    prompt = model.audio_prompt(waveform, tokenizer, task="asr")
+    tokens = model.generate_text(prompt, audio_values=waveform)
+    transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+
+    # Generate aligned codes for the standalone ZAC-1 decoder.
+    prompt = model.prompt("Hello there.", tokenizer, task="tts")
+    frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+    codes = model.align_frames(frames)
+    return transcript, codes
 ```
 
 The text and audio heads were compared with a reduced reference model.

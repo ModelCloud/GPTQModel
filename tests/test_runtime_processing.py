@@ -149,7 +149,7 @@ def test_processor_mixin_save_load_round_trip(tmp_path):
     assert restored.to_dict()["processor_class"] == "TinyProcessor"
 
 
-def test_processor_save_pretrained_rejects_template_path_traversal(tmp_path):
+def test_processor_save_rejects_template_path_traversal(tmp_path):
     class TinyProcessor(ProcessorMixin):
         def __init__(self, image_processor=None, chat_template=None):
             super().__init__(image_processor, chat_template=chat_template)
@@ -343,7 +343,7 @@ def test_processor_call_handles_multimodal_inputs():
     assert result["attention_mask"] == [[1] * len(result["input_ids"][0])]
 
 
-def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeypatch):
+def test_processor_load_forwards_config_and_backend(tmp_path, monkeypatch):
     from gptqmodel.models.ports.native.auto import NativeProcessor
 
     class TinyImageProcessor(ImageProcessingMixin):

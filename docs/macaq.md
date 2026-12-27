@@ -599,7 +599,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import MacaqConfig
 
 model = GPTQModel.load(
-    "meta-llama/Llama-3.2-1B-Instruct",
+    src="meta-llama/Llama-3.2-1B-Instruct",
     quantize_config=MacaqConfig(
         n_flip_iters=256,
         had_block=32,
@@ -610,9 +610,9 @@ model = GPTQModel.load(
     dtype=torch.bfloat16,
 )
 model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1), backend=BACKEND.AUTO)
-model.save("./llama-3.2-1b-macaq")
+model.save(dst="./llama-3.2-1b-macaq")
 
-quantized = GPTQModel.load("./llama-3.2-1b-macaq", backend=BACKEND.MACAQ_TRITON)
+quantized = GPTQModel.load(src="./llama-3.2-1b-macaq", backend=BACKEND.MACAQ_TRITON)
 ```
 
 `activation_precision="w4a16"` keeps full-precision activations and stores only the

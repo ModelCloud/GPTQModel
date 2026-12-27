@@ -56,14 +56,14 @@ behaviour.
 
 ## Save contract
 
-The writer no longer trusts the model tree to be clean. `save_quantized` and
-`save_quantized_embeddings` call `_validate_nf12_payload_ownership`
+The writer no longer trusts the model tree to be clean. `_save_quantized` and
+`_save_module_replacements` call `_validate_nf12_payload_ownership`
 (`gptqmodel/models/writer.py:728`), which walks the tree and fails closed when a
 module carries `nf12_*` buffers but the config does not declare it as NF12.
 
 ```mermaid
 flowchart TD
-    A["save_quantized / save_quantized_embeddings"] --> B["_validate_nf12_payload_ownership"]
+    A["_save_quantized / _save_module_replacements"] --> B["_validate_nf12_payload_ownership"]
     B --> C{"module has nf12_packed or row-major buffers?"}
     C -- No --> G["stream shards"]
     C -- Yes --> D["_module_declares_nf12_checkpoint quantize_config, module_name"]

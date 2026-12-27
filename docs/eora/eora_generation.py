@@ -133,7 +133,7 @@ if __name__ == '__main__':
     # EoRA adapter is saved according to Lora.path property
     # if Lora.path is not set, we will save the lora as "lora.safetensors" in the same path as quant model
     # You can also pass `eora_path` to `model.save()` to override this save path
-    model.save(quant_path)
+    model.save(dst=quant_path)
 
     del model
     torch_empty_cache()

@@ -31,13 +31,13 @@ os.environ["TRITON_CACHE_DIR"] = cache
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 import torch
 assert sys._is_gil_enabled() is False, "child did not run free-threaded"
-from transformers import AutoTokenizer
+from gptqmodel import Tokenizer
 from gptqmodel import BACKEND, GPTQModel
 
 MID = {model_id!r}
 N = {threads}
 model = GPTQModel.load(MID, backend=BACKEND.AWQ_GEMM_TRITON)
-tokenizer = AutoTokenizer.from_pretrained(MID)
+tokenizer = Tokenizer.load(src=MID)
 inputs = tokenizer(["Hello, my name is"], return_tensors="pt")
 barrier = threading.Barrier(N)
 errors = []

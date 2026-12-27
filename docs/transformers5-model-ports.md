@@ -105,8 +105,8 @@ Use the task-specific class for continuous actions, audio codes, decisions or CT
 from gptqmodel.models.ports.pi05 import PI05ForConditionalGeneration
 from gptqmodel.models.ports.wavtokenizer import WavTokenizerModel
 
-codec = WavTokenizerModel.load("swiss-ai/wavtokenizer-small-speech-40token")
-policy = PI05ForConditionalGeneration.load("lerobot/pi05_base")
+codec = WavTokenizerModel.load(src="swiss-ai/wavtokenizer-small-speech-40token")
+policy = PI05ForConditionalGeneration.load(src="lerobot/pi05_base")
 ```
 
 The GPTQ/AWQ entry point for supported decoder models is `GPTQModel.load`. The available task heads and quantization coverage are listed in [Supported models](supported-models.md).
@@ -289,7 +289,7 @@ flowchart LR
 
 GPT-2, Gemma, Llama and RoBERTa use the same provider classes in both
 packages. BART checkpoints select the RoBERTa provider. Use
-`Tokenizer.load(directory)` to load a tokenizer from a checkpoint.
+`Tokenizer.load(src=directory)` to load a tokenizer from a checkpoint.
 
 ## Kimi K2.5 vision attention batches
 

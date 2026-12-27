@@ -36,7 +36,7 @@ poor default for a first model load:
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4", backend="humming")
+model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4", backend="humming")
 ```
 
 `"gptq_humming"` and `"awq_humming"` still normalize to `BACKEND.HUMMING`, and

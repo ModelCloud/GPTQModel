@@ -137,7 +137,7 @@ def test_multitoken_prefill_and_decode_past_page_and_window_boundaries(family, p
         model_class = NativeForImageTextToText
     config = CONFIG_MAPPING[family](**settings)
     torch.manual_seed(731)
-    model = model_class.from_config(config, attn_implementation="eager").eval()
+    model = model_class.build(config, attn_implementation="eager").eval()
     page_size = 3
     row = request([])
     native_cache = None

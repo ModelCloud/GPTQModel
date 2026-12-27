@@ -156,7 +156,7 @@ from gptqmodel.backend import RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
 qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
-model = GPTQModel.load("org/model", quantize_config=qcfg)
+model = GPTQModel.load(src="org/model", quantize_config=qcfg)
 model.quantize(CalibrationConfig(dataset=calibration_dataset))
 ```
 

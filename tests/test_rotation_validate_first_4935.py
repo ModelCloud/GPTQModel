@@ -26,12 +26,12 @@ from pathlib import Path
 import pytest
 import torch
 from tokenizers import Tokenizer, models
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import GPTQConfig
 
 
@@ -88,7 +88,7 @@ def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
     model = LlamaForCausalLM(config).eval()
     model.save(source)
 
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             models.WordLevel({"[PAD]": 0, "[UNK]": 1, "a": 2}, unk_token="[UNK]")
         ),

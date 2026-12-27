@@ -6,7 +6,7 @@ This page describes the shipped API and conditional calls carried from the worki
 
 ```mermaid
 flowchart TD
-    L["Glm5NextQuantizationLoader.from_config / from_pretrained"] --> A["_attach_glm5_next_mtp"]
+    L["Glm5NextQuantizationLoader.build / load"] --> A["_attach_glm5_next_mtp"]
     A --> M["Glm5NextMTPDecoderLayer: checkpoint-only layer 45"]
     M --> C["_convert_model_with_defuser: integrated loader"]
     C --> D["gptqmodel_torch.defusing.convert_model: native Glm5NextTextExperts"]

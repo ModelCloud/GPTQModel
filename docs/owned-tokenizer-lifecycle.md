@@ -56,7 +56,7 @@ flowchart TD
     P -->|Path| B{"Definition declares tokenizer_class?"}
     B -->|Yes| C["LocalModelLoader.load_tokenizer: strip checkpoint code selectors"]
     C --> D["Tokenicer.prepare_load_kwargs: selected JSON metadata only"]
-    D --> E["Owned class from_pretrained"]
+    D --> E["Owned class load"]
     D -->|Malformed selected metadata| F["Fail before construction; repair and retry"]
     E -->|Missing or corrupt assets| F
     E --> G["Tokenicer.load: normalize constructed instance once"]
@@ -312,7 +312,7 @@ through its existing decoder.
 
 ```mermaid
 flowchart TD
-    A["FuyuTokenizer.from_pretrained or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}
+    A["FuyuTokenizer.load or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}
     B -->|Yes| C["OwnedByteFallbackDecode captures effective spellings"]
     B -->|Other providers or explicit pipeline| D["Existing tokenizer decode"]
     C --> E{"Warm table or first long row?"}

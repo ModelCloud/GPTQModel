@@ -196,9 +196,9 @@ def test_qwen_nvfp4_schur_replay_real_model(tmp_path):
     model_id = _resolve_model()
     load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}
 
-    from transformers import AutoTokenizer
+    from gptqmodel import Tokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, **load_kwargs)
+    tokenizer = Tokenizer.load(src=model_id, **load_kwargs)
     calibration_ids = _wikitext_windows(tokenizer, "train", CALIBRATION_ROWS, SEQ_LEN)
     calibration = [
         tokenizer.decode(row.tolist())

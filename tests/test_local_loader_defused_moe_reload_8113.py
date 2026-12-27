@@ -88,7 +88,7 @@ def _assert_defused_roundtrip(tmp_path, model_key, config):
     model.eval()
     model.save(defused_dir, safe_serialization=True)
 
-    # Reload defused checkpoint through LocalModelLoader.from_pretrained.
+    # Reload defused checkpoint through LocalModelLoader.load.
     reloaded, defused_info = qmodel.loader.load(
         str(defused_dir), output_loading_info=True, attn_implementation="eager"
     )

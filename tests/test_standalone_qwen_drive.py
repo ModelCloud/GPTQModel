@@ -48,7 +48,7 @@ def test_qwen_drive_native_checkpoint_and_dispatch(tmp_path, mode, device):
     config._attn_implementation = "eager"
     oracle = QwenDriveForConditionalGeneration(config).eval()
     source = tmp_path / "raw"
-    oracle.save_pretrained(source, max_shard_size="64KB")
+    oracle.save(dst=source, max_shard_size="64KB")
     rows = [media_inputs("image"), media_inputs("video"), {"input_ids": torch.tensor([[1, 5, 12, 13]])}]
     fmt = "gptq_v2" if mode == "calibrated" else mode
     packed = quantize_checkpoint(source, tmp_path / "packed", group_size=16, checkpoint_format=fmt,

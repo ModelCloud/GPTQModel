@@ -18,9 +18,8 @@ import shutil
 import pytest
 import torch
 from huggingface_hub import snapshot_download
-from transformers import AutoTokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, Tokenizer
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
 
@@ -54,7 +53,7 @@ def source_model_path():
 @pytest.fixture(scope="module")
 def quantized_checkpoint(tmp_path_factory, source_model_path):
     destination = tmp_path_factory.mktemp("load-strict-4945") / "gptq-4bit-g128"
-    tokenizer = AutoTokenizer.from_pretrained(source_model_path)
+    tokenizer = Tokenizer.load(src=source_model_path)
     calibration = [
         dict(tokenizer(text, return_tensors="pt")) for text in _CALIBRATION_TEXTS
     ]

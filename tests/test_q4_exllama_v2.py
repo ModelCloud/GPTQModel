@@ -17,9 +17,12 @@ import unittest  # noqa: E402
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from q4_reference import get_diff  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.quantization import FORMAT, METHOD  # noqa: E402
 from gptqmodel.utils.importer import select_quant_linear  # noqa: E402
@@ -153,7 +156,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
         model_id = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0-GPTQ-4bit"
 
         model_q = GPTQModel.load(model_id, device="cuda:0")
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
 
         predicted_text = ModelTest.generate_stable_with_limit(
             model_q,
@@ -181,7 +184,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
             device="cuda:0",
             backend=BACKEND.EXLLAMA_V2,
         )
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
 
         predicted_text = ModelTest.generate_stable_with_limit(
             model_q,
@@ -212,7 +215,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
             backend=BACKEND.EXLLAMA_V2,
         )
 
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
 
         inp = tokenizer(prompt, return_tensors="pt").to(device)
 
@@ -238,7 +241,7 @@ def test_generation_desc_act_true_passes_the_revision_to_load(monkeypatch):
 
     monkeypatch.setattr(f"{__name__}.requires_nvidia_cuda", lambda: True)
     monkeypatch.setattr(GPTQModel, "load", fake_load)
-    monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *args, **kwargs: object())
+    monkeypatch.setattr(Tokenizer, "load", lambda *args, **kwargs: object())
     monkeypatch.setattr(
         ModelTest,
         "generate_stable_with_limit",

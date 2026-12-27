@@ -11,7 +11,6 @@ import torch
 from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
@@ -20,6 +19,7 @@ from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
 from gptqmodel.models.ports.native.lfm3_vl.configuration_lfm3_vl import Lfm3VlVisionConfig
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.utils.backend import BACKEND
@@ -61,7 +61,7 @@ def tiny_processor():
     vocab.update({"<|image_pad|>": 60, "<|video_pad|>": 61, "<|vision_start|>": 62, "<|vision_end|>": 63})
     backend = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]",
         unk_token="[UNK]", additional_special_tokens=list(vocab)[-4:],
     )

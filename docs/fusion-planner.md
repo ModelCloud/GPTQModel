@@ -18,7 +18,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.utils.backend import BACKEND
 
 # AUTO selects Marlin for the symmetric INT4/group-128/no-act-order case.
-model = GPTQModel.load("/path/to/quantized-llama", backend=BACKEND.AUTO)
+model = GPTQModel.load(src="/path/to/quantized-llama", backend=BACKEND.AUTO)
 plan = model.fuse()                        # Apply fusion and return its plan
 plan.print()
 decisions = plan.to_dict()
@@ -29,7 +29,7 @@ plan = model.fuse(overrides={"qkv": False}) # Fuse only gate/up
 plan = model.fuse(overrides={"model.layers.0.mlp": False})
 
 # Optional opt-in at loading or quantization finalization.
-model = GPTQModel.load("/path/to/quantized-llama", fuse=True)
+model = GPTQModel.load(src="/path/to/quantized-llama", fuse=True)
 # source_model.quantize(CalibrationConfig(dataset=calibration), fuse=True)
 # plan = model.fuse()                      # Reapply and receive the current plan
 ```
@@ -764,11 +764,11 @@ from gptqmodel.utils.backend import BACKEND
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
                  offload_to_disk=False)
-model = GPTQModel.load("/path/to/Llama-3.2-1B-Instruct", qcfg, device="cuda:0",
+model = GPTQModel.load(src="/path/to/Llama-3.2-1B-Instruct", quantize_config=qcfg, device="cuda:0",
                        dtype=torch.float16, fuse=False, attn_implementation="eager")
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
 model.quantize(CalibrationConfig(dataset=[text * 12 for _ in range(16)], batch_size=1),
                backend=BACKEND.AWQ_TORCH)
-model.save("/path/to/symmetric-llama32-awq")
+model.save(dst="/path/to/symmetric-llama32-awq")
 ```

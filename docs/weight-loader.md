@@ -210,7 +210,7 @@ A dense load never hands a placement to Transformers (Transformers needs
 Accelerate for any `device_map`). It loads on CPU and `WeightLoader.place()`
 applies the placement. With no `device` and no `placement` a dense load binds
 `accel:auto`; a device pool is split with `plan_layers`. Quantized loads
-(`from_quantized`) build GPT-QModel's own layer-wise assignment (or bind the
+(`_load_quantized`) build GPT-QModel's own layer-wise assignment (or bind the
 explicit placement to the meta model) and execute it through the same loader
 and hooks.
 
@@ -499,7 +499,7 @@ See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
 The publisher checkpoint stores E4M3 projections and sibling
 `qscale_weight` block multipliers in the consolidated safetensors index.
 The loader recognizes that basename at the selected checkpoint location.
-`MistralLarge4Config.from_pretrained` validates local FP8 headers and supplies
+`MistralLarge4Config.load` validates local FP8 headers and supplies
 missing metadata in memory. Explicit quantization declarations and sidecar
 files retain their precedence.
 
@@ -512,7 +512,7 @@ files retain their precedence.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load"] --> B["MistralLarge4Config.from_pretrained"]
+    A["GPTQModel.load"] --> B["MistralLarge4Config.load"]
     B --> C{"FP8 headers match the declared layout?"}
     C -->|Invalid FP8 inventory| X["Raise checkpoint error"]
     C -->|Valid or ordinary safetensors| D{"Requantization requested?"}
@@ -525,7 +525,7 @@ flowchart TD
     class X,Y failure
 ```
 
-`MistralLarge4ForConditionalGeneration.save_pretrained` writes canonical paths.
+`MistralLarge4ForConditionalGeneration.save` writes canonical paths.
 Use `save_original_format=True` when a dense export needs the publisher's
 weight names. Both formats load through the native checkpoint adapter.
 

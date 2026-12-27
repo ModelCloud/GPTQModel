@@ -40,7 +40,7 @@ flowchart TD
     A["MODEL_MAP model_type"] --> B["AutoConfig.for_model"]
     B --> C{"local config?"}
     C -->|"no"| S["pytest.skip: needs network"]
-    C -->|"yes"| D["definition.loader.from_config on meta"]
+    C -->|"yes"| D["definition.loader.build on meta"]
     D --> E["_convert_model_with_defuser"]
     E --> F["get_layers_with_prefixes"]
     F --> G["ModulePlan.from_tree"]
@@ -83,13 +83,13 @@ whose output is chunked into gate and up, while `Glm4vGPTQ` declares
 `mlp.gate_proj`/`mlp.up_proj` (`gptqmodel/models/definitions/glm4v.py:16-25` on
 `461b42023`). `defuser.replace_fused_blocks()` can replace the class before
 construction, but the module-plan registry sweep and any direct
-`loader.from_config()` call never run that patch. `_convert_model_with_defuser`
+`loader.build()` call never run that patch. `_convert_model_with_defuser`
 still calls `after_defuser_conversion` after the conversion attempt
 (`gptqmodel/models/loader.py:1011-1016`), so GLM-4V defuses there.
 
 ```mermaid
 flowchart TD
-    A["Glm4vGPTQ.loader.from_config"] --> B{"Defuser class patch<br/>applied before construction?"}
+    A["Glm4vGPTQ.loader.build"] --> B{"Defuser class patch<br/>applied before construction?"}
     B -- "yes" --> C["LinearGlm4vTextMLP<br/>gate_proj / up_proj / down_proj"]
     B -- "no" --> D["Glm4vTextMLP<br/>gate_up_proj + down_proj"]
     D --> E["_convert_model_with_defuser"]
@@ -113,7 +113,7 @@ flowchart TD
 | Situation | Before | After |
 | --- | --- | --- |
 | Defuser class patch applied | split at construction | unchanged; hook finds no `gate_up_proj` |
-| Direct `loader.from_config()` | fused weight, strict `mlp.gate_proj` miss | split weight, strict resolution succeeds |
+| Direct `loader.build()` | fused weight, strict `mlp.gate_proj` miss | split weight, strict resolution succeeds |
 | Defuser reports no structural change | hook absent | hook splits anyway |
 | Forward after split | class forward still referenced `gate_up_proj` | instance forward uses gate/up/down |
 | Second conversion pass | not applicable | idempotent, no `gate_up_proj` to split |

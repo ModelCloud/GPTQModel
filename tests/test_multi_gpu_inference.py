@@ -8,7 +8,8 @@ import os
 
 import pytest
 import torch
-from transformers import AutoTokenizer
+
+from gptqmodel import Tokenizer
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -28,7 +29,7 @@ class TestMultiGPUInference(unittest.TestCase):
     @classmethod
     def setUpClass(self):
         self.MODEL_PATH = "/monster/data/model/Qwen2.5-Coder-32B-Instruct-GPTQ-Int4"
-        self.tokenizer = AutoTokenizer.from_pretrained(self.MODEL_PATH, trust_remote_code=True)
+        self.tokenizer = Tokenizer.load(src=self.MODEL_PATH, trust_remote_code=True)
 
     def test_multi_gpu_inference(self):
         cuda_device_count = torch.cuda.device_count()

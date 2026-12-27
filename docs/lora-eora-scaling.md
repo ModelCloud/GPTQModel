@@ -62,7 +62,7 @@ flowchart TD
     A["_eora_save"] --> B["extract_adapter_rank_patterns(module_ranks)"]
     B --> C["rank_pattern: one exact key per trained rank"]
     C --> D["alpha_pattern = dict(rank_pattern)"]
-    D --> E["LoraConfig.save_pretrained"]
+    D --> E["LoraConfig.save"]
     E --> F["PEFT resolves alpha_module / rank_module"]
     F --> G["unit-scale EoRA residual"]
     H["Missing alpha_pattern with a smaller dynamic rank"] --> I["alpha_global / rank_module"]
