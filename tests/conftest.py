@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import random
 import sys
@@ -90,6 +91,17 @@ _OPT_IN_MARKERS = (
     "checkpoint_recovery",
     "meta_coverage",
 )
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Name the missing install when Transformers, a test-only oracle, is absent."""
+
+    if importlib.util.find_spec("transformers") is None:
+        terminalreporter.write_line(
+            "Transformers is not installed, so tests that compare with it fail to import. "
+            "Run: pip install -r requirements/test.txt",
+            yellow=True,
+        )
 
 
 def pytest_collection_modifyitems(config, items):
