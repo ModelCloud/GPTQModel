@@ -34,7 +34,7 @@ class NemotronLabsDiffusionVLMProcessor:
         if asset.is_file():
             from .tokenization import load_chat_template
 
-            template = load_chat_template(asset)
+            template = load_chat_template(src=asset)
         return cls(
             tokenizer, patch_size=vision["patch_size"], spatial_merge_size=config.get("spatial_merge_size", 2),
             image_token_id=config.get("image_token_id", 19), max_image_size=max_image_size, chat_template=template,

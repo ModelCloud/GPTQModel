@@ -283,12 +283,12 @@ tokenizer = load_tokenizer(src=packed / "tokenizer.json")
 input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 ```
 
-| Asset | `asset_format` | Loader options |
+| Asset | `format` | Loader options |
 | --- | --- | --- |
 | `tokenizer.json` | `serialized` (default) | The graph supplies normalization, vocabulary, post-processing and decoding. |
 | Binary SentencePiece model | `sentencepiece` | Pass `add_bos` or `add_eos` to select special-token insertion. |
 | BPE rank file | `tiktoken` | Supply the checkpoint's `pattern` and `special_tokens`. Pass `expected_hash` to verify the vocabulary. |
-| Qwen BPE `vocab.json` | `qwen_bpe` | Pass local `merges_file` and `tokenizer_config_file` paths. |
+| Qwen BPE `vocab.json` | `qwen_bpe` | Pass local `merges` and `config` paths. |
 
 The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. The installed TokeNicer version must initialize both native BPE encoding and ByteLevel decoding. Eligible BART/RoBERTa and SmolLM2 graphs additionally require native ByteLevel pre-tokenization. Other explicit graphs use Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
 
@@ -2617,7 +2617,7 @@ flowchart LR
 
 The seven ChatGLM3-6B shard headers contain 200 tensors, including 112 packable projections and the optional rotary buffer. Their canonical name and shape SHA-256 is `0b81d47b5f7b80f3ac32f626c8303a332256cc1f47ef9d0e47e67efdf3037c02`. The ten GLM-4-9B-Chat headers contain 284 tensors, including 160 packable projections, with SHA-256 `17339871026cb8916ed08759bed3981fee273366aad4d22c88645d58947d8e95`. ChatGLM2-6B's official index names match ChatGLM3's layout. Its released payload is legacy PyTorch binary. Original ChatGLM1 uses a different tensor layout and two-axis positions. [ChatGLM3-6B](https://huggingface.co/zai-org/chatglm3-6b/tree/e9e0406d062cdb887444fe5bd546833920abd4ac) · [GLM-4-9B-Chat](https://huggingface.co/zai-org/glm-4-9b-chat/tree/bd8234fe5e0c09c48637a92abb0c797cb5fa0e73) · [ChatGLM2-6B](https://huggingface.co/zai-org/chatglm2-6b/tree/d2e2d91789248536a747d9ce60642a336444186c) · [ChatGLM-6B](https://huggingface.co/zai-org/chatglm-6b/tree/bf0f5cfb575eebebf9b655c5861177acfee03f16)
 
-Read ChatGLM3's `tokenizer.model` with `load_tokenizer(src=path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
+Read ChatGLM3's `tokenizer.model` with `load_tokenizer(src=path, format="sentencepiece")`. For text GLM-4, use `format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
