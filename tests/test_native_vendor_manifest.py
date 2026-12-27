@@ -9,6 +9,7 @@ byte. native/MANIFEST.json pins every generated file (sha256, verbatim/patched/g
 
 import ast
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -81,12 +82,38 @@ def _transformers_source():
     explicit = os.environ.get("GPTQMODEL_TRANSFORMERS_SRC")
     if explicit:
         return Path(explicit)
-    import transformers
-
-    if transformers.__version__ != "5.26.0":
+    try:
+        dist = importlib.metadata.distribution("transformers")
+    except importlib.metadata.PackageNotFoundError:
         return None
-    source = Path(transformers.__file__).resolve().parent
+    if dist.version != "5.26.0":
+        return None
+    source = Path(dist.locate_file("transformers"))
     return source if (source / "models").is_dir() else None
+
+
+def test_generator_reads_only_the_selected_sources(tmp_path, monkeypatch):
+    generator = _generator()
+    monkeypatch.setattr(generator, "TASK_TABLES", {"CONFIG": ("configuration_auto", "CONFIG_MAPPING_NAMES")})
+    for family in ("first", "second"):
+        source = tmp_path / family
+        auto = source / "models" / "auto"
+        auto.mkdir(parents=True)
+        (auto / "auto_mappings.py").write_text(
+            'raise AssertionError("executed mapping source")\n'
+            'CONFIG_MAPPING_NAMES = OrderedDict([("demo", "DemoConfig")])\n'
+            f'SPECIAL_MODEL_TYPE_TO_MODULE_NAME = OrderedDict([("demo", "{family}")])\n'
+        )
+        (auto / "configuration_auto.py").write_text("")
+        model = source / "models" / family
+        model.mkdir()
+        (model / f"configuration_{family}.py").write_text(
+            'raise AssertionError("executed model source")\n__all__ = ["DemoConfig"]\n'
+        )
+        generator._configure(source, tmp_path / "output")
+        assert generator.registry([family])["CONFIG"] == {
+            "demo": [f"gptqmodel.models.ports.native.{family}.configuration_{family}", "DemoConfig"]
+        }
 
 
 def test_generator_reproduces_the_committed_tree(tmp_path):
@@ -95,8 +122,21 @@ def test_generator_reproduces_the_committed_tree(tmp_path):
         pytest.skip("Transformers 5.26 source tree not available")
     generator = _generator()
     families = sorted(p.name for p in NATIVE.iterdir() if p.is_dir() and p.name not in {"auto", "__pycache__"})
+    runner = """
+import runpy
+import sys
+
+class BlockTransformers:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "transformers" or fullname.startswith("transformers."):
+            raise AssertionError(f"generator tried to import {fullname}")
+
+sys.meta_path.insert(0, BlockTransformers())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), str(source), str(tmp_path), *families, "--refresh"],
+        [sys.executable, "-c", runner, str(SCRIPT), str(source), str(tmp_path), *families, "--refresh"],
         cwd=REPO, capture_output=True, text=True, timeout=600,
     )
     assert result.returncode == 0, result.stderr[-4000:]

@@ -339,9 +339,26 @@ key-validity normalization before constructing their own ALiBi biases.
 
 ## Vendored Transformers families
 
-The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
-5.26.0 sources by `scripts/vendor_transformers_ports.py`; the generator is the
-source of truth. GPT-QModel's hand edits (5.23-convention rewrites such as
+The generator reads a Transformers 5.26.0 source directory and requires
+Python and PyPcre. You can use an unpacked source tree without installing
+Transformers. The generator reads mapping literals and module exports from
+that directory without importing the source package. The parity suite still
+requires an installed copy of Transformers.
+
+```bash
+python scripts/vendor_transformers_ports.py /path/to/transformers/src/transformers . --all --refresh
+```
+
+```mermaid
+flowchart LR
+    A[Selected source directory] --> B[Read task mappings and class exports]
+    B --> C[Resolve family dependencies]
+    C --> D[Apply local patches]
+    D --> E[Write port files and registry]
+    E --> F[Hash generated files into manifest]
+```
+
+GPT-QModel's hand edits (5.23-convention rewrites such as
 `capture_outputs`/`can_return_tuple` instead of legacy return paths) are
 recorded as `scripts/vendor_patches/<family>.patch` and applied after copying,
 and `native/MANIFEST.json` pins each generated file (sha256 and

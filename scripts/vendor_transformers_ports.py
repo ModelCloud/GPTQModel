@@ -15,8 +15,8 @@ generator output), and commit the file together with its patch and native/MANIFE
 Without --refresh, existing family directories are kept. ``--all`` means every vendored family
 directory already present under <repo_root>.
 
-Requires Transformers 5.26 to be installed (the generator imports its auto
-mapping tables).
+Reads mappings and class exports from the supplied Transformers 5.26 source
+tree without importing Transformers or executing the source files.
 
 Copies configuration/modeling/processing/... modules verbatim, rewrites framework
 imports (`from ...x` -> `from transformers.x`), keeps sibling-family relative imports
@@ -26,11 +26,13 @@ SubConfigSpec default model types). Generates ports/native/auto/_registry.py and
 ports/native/MANIFEST.json (sha256 + verbatim/patched/generated for every generated file).
 """
 
+import ast
 import difflib
 import hashlib
 import json
 import sys
 import tempfile
+from functools import cache
 from pathlib import Path
 
 import pcre
@@ -228,6 +230,8 @@ SRC = MODELS = DEST = None
 
 def _configure(src, repo):
     global SRC, MODELS, DEST
+    _source_tables.cache_clear()
+    _class_locations.cache_clear()
     SRC = Path(src)  # .../src/transformers
     MODELS = SRC / "models"
     DEST = Path(repo).joinpath(*NATIVE_PARTS)
@@ -249,20 +253,9 @@ def family_files(family):
     return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name) and f"{family}/{p.name}" not in excluded)
 
 
-def model_type_to_family():
-    from transformers.models.auto.configuration_auto import SPECIAL_MODEL_TYPE_TO_MODULE_NAME
-
-    return dict(SPECIAL_MODEL_TYPE_TO_MODULE_NAME)
-
-
-SPECIAL = model_type_to_family()
-
-
 def family_of(model_type):
-    if model_type in SPECIAL:
-        return SPECIAL[model_type]
-    name = model_type.replace("-", "_")
-    return name
+    special = _source_tables()["SPECIAL_MODEL_TYPE_TO_MODULE_NAME"]
+    return special.get(model_type, model_type.replace("-", "_"))
 
 
 def deps_of(family):
@@ -807,59 +800,58 @@ TASK_TABLES = {
 }
 
 
-def _table(module, name):
-    from importlib import import_module
-
-    if module == "video_processing_auto" and name == "VIDEO_PROCESSOR_MAPPING_NAMES":
-        return _video_processor_mapping_names()
-    return getattr(import_module(f"transformers.models.auto.{module}"), name)
-
-
-def _video_processor_mapping_names():
-    """The video-processor table before Transformers nulls torchvision names.
-
-    Transformers 5.26 replaces every ``torchvision`` entry with ``None`` when
-    torchvision is not importable. The committed registry records the backend
-    names, so regenerate from the pristine generated table plus the same
-    non-standard overrides Transformers merges at import time.
-    """
-
-    from importlib import import_module
-    from importlib.util import module_from_spec, spec_from_file_location
-    from pathlib import Path
-
-    import transformers
-
-    auto = import_module("transformers.models.auto.video_processing_auto")
-    mapping = auto.VIDEO_PROCESSOR_MAPPING_NAMES
-    if not any(isinstance(value, dict) and value.get("torchvision") is None for value in mapping.values()):
-        return mapping
-
-    source = Path(transformers.__file__).parent / "models" / "auto" / "auto_mappings.py"
-    spec = spec_from_file_location("_gptqmodel_auto_mappings", source)
-    pristine = module_from_spec(spec)
-    spec.loader.exec_module(pristine)
-    canonical = dict(pristine.VIDEO_PROCESSOR_MAPPING_NAMES)
-    canonical.update(_missing_video_processor_mapping_names(auto))
-    return canonical
+def _mapping_entries(call, tables):
+    """Read the literal OrderedDict forms used in the 5.26 auto tables."""
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.func.id != "OrderedDict":
+        raise ValueError(f"Expected OrderedDict at line {call.lineno}")
+    entries = {}
+    for arg in call.args:
+        if not isinstance(arg, (ast.List, ast.Tuple)):
+            raise ValueError(f"Expected a literal sequence of mapping entries at line {arg.lineno}")
+        for item in arg.elts:
+            if isinstance(item, ast.Starred):
+                # The multimodal table includes all image-to-text entries first.
+                if ast.unparse(item) != "*list(MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES.items())":
+                    raise ValueError(f"Unsupported table expansion at line {item.lineno}")
+                entries.update(tables["MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES"])
+            else:
+                key, value = ast.literal_eval(item)
+                entries[key] = value
+    for keyword in call.keywords:
+        # configuration_auto prepends an extra mapping with ** unpacking.
+        if keyword.arg is not None:
+            raise ValueError(f"Expected mapping unpacking at line {keyword.lineno}")
+        value = keyword.value
+        entries.update(tables[value.id] if isinstance(value, ast.Name) else ast.literal_eval(value))
+    return entries
 
 
-def _missing_video_processor_mapping_names(auto):
-    """Read the non-standard overrides before Transformers nulls their torchvision names."""
+def _table_statements(path):
+    for node in ast.parse(path.read_text(), filename=str(path)).body:
+        # Processor tables put their overrides in the runtime branch.
+        if isinstance(node, ast.If) and getattr(node.test, "id", None) == "TYPE_CHECKING":
+            yield from node.orelse
+        else:
+            yield node
 
-    import ast
-    from pathlib import Path
 
-    tree = ast.parse(Path(auto.__file__).read_text())
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign):
-            continue
-        if not any(getattr(target, "id", None) == "MISSING_VIDEO_PROCESSOR_MAPPING_NAMES" for target in node.targets):
-            continue
-        value = node.value
-        if isinstance(value, ast.Call) and value.args:
-            return dict(ast.literal_eval(value.args[0]))
-    return {}
+@cache
+def _source_tables():
+    """Read base mappings and explicit overrides before optional backend filtering."""
+    names = {name for _, name in TASK_TABLES.values()} | {"SPECIAL_MODEL_TYPE_TO_MODULE_NAME"}
+    tables = {}
+    modules = dict.fromkeys(["auto_mappings", *(module for module, _ in TASK_TABLES.values())])
+    for module in modules:
+        path = MODELS / "auto" / f"{module}.py"
+        for node in _table_statements(path):
+            match node:
+                case ast.Assign(targets=[ast.Name(id=name)], value=value):
+                    if name.removeprefix("MISSING_") in names:
+                        tables[name] = _mapping_entries(value, tables)
+                case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="update"), args=[arg])):
+                    if name in names:
+                        tables[name].update(tables[arg.id] if isinstance(arg, ast.Name) else ast.literal_eval(arg))
+    return tables
 
 
 def _class_name(value):
@@ -874,64 +866,62 @@ def _class_name(value):
     return None
 
 
-def _class_home(cls_name):
-    """Return ("family", family, module) for model-family classes, ("framework", module) otherwise."""
+def _exports(path):
+    """Read a model module's public names without importing its dependencies."""
+    source = path.read_text()
+    if "__all__" in source:
+        for node in ast.parse(source, filename=str(path)).body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__all__" for t in node.targets):
+                return ast.literal_eval(node.value)
+    return ()
 
-    import transformers
 
-    # Use the lazy-export table instead of importing the class: Transformers
-    # substitutes the PIL class when torchvision is missing, which would make
-    # the generated registry depend on the installed optional backends.
-    submodule = getattr(transformers, "_class_to_module", {}).get(cls_name)
-    if isinstance(submodule, str) and submodule:
-        module = f"transformers.{submodule}"
-    else:
-        value = getattr(transformers, cls_name, None)
-        module = getattr(value, "__module__", None)
-    if module is None:
-        return None
-    if module.startswith("transformers.models."):
-        parts = module.split(".")
-        return ("family", parts[2], parts[3])
-    return ("framework", module)
+@cache
+def _class_locations():
+    tables = _source_tables()
+    wanted = {_class_name(value) for _, table in TASK_TABLES.values() for value in tables[table].values()}
+    locations = {}
+    for path in sorted(MODELS.glob("*/*.py")):
+        if not KEEP.match(path.name):
+            continue
+        for name in _exports(path):
+            if name not in wanted:
+                continue
+            location = (path.parent.name, path.stem)
+            if locations.setdefault(name, location) != location:
+                raise ValueError(f"Ambiguous export {name}: {locations[name]} and {location}")
+    return locations
+
+
+def _task_entries(families):
+    locations = _class_locations()
+    for task, (_, table) in TASK_TABLES.items():
+        for model_type, value in _source_tables()[table].items():
+            if family_of(model_type) not in families:
+                continue
+            name = _class_name(value)
+            if name in locations:
+                family, module = locations[name]
+                yield task, model_type, family, module, name
 
 
 def required_families(families):
     """Families providing any class the vendored families' tables reference."""
-
-    needed = set()
-    for key, (module, name) in TASK_TABLES.items():
-        for model_type, value in _table(module, name).items():
-            if family_of(model_type) not in families:
-                continue
-            home = _class_home(_class_name(value) or "")
-            if home and home[0] == "family":
-                needed.add(home[1])
-    return needed
+    return {family for _, _, family, _, _ in _task_entries(families)}
 
 
 def registry(families):
-    """model_type -> (module, class) tables for vendored families only."""
-
+    """Map model types to classes exported by the selected families."""
     vendored = set(families)
-    tables = {}
-    for key, (module, name) in TASK_TABLES.items():
-        result = {}
-        for model_type, value in _table(module, name).items():
-            if family_of(model_type) not in vendored:
-                continue
-            cls_name = _class_name(value)
-            home = _class_home(cls_name or "")
-            if home is None:
-                continue
-            if home[0] == "framework":
-                result[model_type] = [home[1], cls_name]
-            elif home[1] in vendored:
-                result[model_type] = [f"gptqmodel.models.ports.native.{home[1]}.{home[2]}", cls_name]
-        # zai-org/GLM-OCR declares GLM-4.6V's processor in processor_config.json.
-        if key in {"PROCESSOR", "IMAGE_PROCESSOR", "VIDEO_PROCESSOR"} and "glm_ocr" in vendored and "glm46v" in result:
-            result["glm_ocr"] = result["glm46v"]
-        tables[key] = result
+    tables = {key: {} for key in TASK_TABLES}
+    for task, model_type, family, module, name in _task_entries(vendored):
+        if family in vendored:
+            tables[task][model_type] = [f"gptqmodel.models.ports.native.{family}.{module}", name]
+    # zai-org/GLM-OCR declares GLM-4.6V's processor in processor_config.json.
+    if "glm_ocr" in vendored:
+        for key in ("PROCESSOR", "IMAGE_PROCESSOR", "VIDEO_PROCESSOR"):
+            if "glm46v" in tables[key]:
+                tables[key]["glm_ocr"] = tables[key]["glm46v"]
     tables.update(tokenizer_selection(families))
     return tables
 
@@ -939,15 +929,11 @@ def registry(families):
 def tokenizer_selection(families):
     """Index declared tokenizer classes independently of checkpoint selection policy."""
 
-    import ast
-
     classes = {}
     for family in families:
         for path in sorted((DEST / family).glob("tokenization_*.py")):
-            for node in ast.parse(path.read_text()).body:
-                if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__all__" for t in node.targets):
-                    for name in ast.literal_eval(node.value):
-                        classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.{path.stem}")
+            for name in _exports(path):
+                classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.{path.stem}")
     return {"TOKENIZER_CLASSES": dict(sorted(classes.items()))}
 
 
