@@ -8,7 +8,7 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_wav2vec2 import Wav2Vec2PhonemeCTCTokenizer
 
-from gptqmodel import AWQConfig, BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
