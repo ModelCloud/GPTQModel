@@ -409,3 +409,38 @@ def test_processor_forwards_auth_to_nested_tokenizer(tmp_path, monkeypatch):
         "tokenizer", tmp_path, token="fixture-credential", subfolder="speech", revision="fixture-revision"
     )
     assert calls == [(tmp_path, "fixture-credential", "speech", "fixture-revision")]
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+def test_media_load_forwards_credentials_only_to_hub(tmp_path, monkeypatch, kind):
+    from gptqmodel.models.ports.runtime import (
+        BaseImageProcessor,
+        BaseVideoProcessor,
+        feature_extraction,
+        image_processing_base,
+        video_processing_utils,
+    )
+
+    loader, module = {
+        "image": (BaseImageProcessor, image_processing_base),
+        "video": (BaseVideoProcessor, video_processing_utils),
+        "audio": (FeatureExtractionMixin, feature_extraction),
+    }[kind]
+    folder = tmp_path / "assets"
+    folder.mkdir()
+    loader().save(dst=folder)
+    requests = []
+    cached_file = module.cached_file
+
+    def resolve(src, filename, **kwargs):
+        requests.append((kwargs["token"], kwargs["revision"], kwargs["subfolder"]))
+        return cached_file(src, filename, **kwargs)
+
+    monkeypatch.setattr(module, "cached_file", resolve)
+    for invalid in (True, False):
+        with pytest.raises(TypeError, match="auth must be"):
+            loader.load(src=tmp_path, auth=invalid)
+    assert not requests
+    loaded = loader.load(src=tmp_path, auth="fixture-credential", revision="fixture-rev", subfolder="assets")
+    assert set(requests) == {("fixture-credential", "fixture-rev", "assets")}
+    assert "fixture-credential" not in loaded.to_json_string()

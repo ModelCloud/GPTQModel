@@ -737,11 +737,6 @@ class NativeTokenizer:
         return default
 
     @classmethod
-    def _load_for_processor(cls, src, **hub_options):
-        """Keep the Hub credential separate from tokenizer options."""
-        return cls.load(src, auth=hub_options.pop("token", None), **hub_options)
-
-    @classmethod
     def load(cls, src, *, model_type=None, auth: str | None = None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
@@ -908,11 +903,11 @@ class NativeProcessor:
         if model_type in _local.PROCESSOR_LOADERS:
             processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
             return processor.load(src, config=config, tokenizer=tokenizer, auth=auth, **kwargs)
-        kwargs = hub_options
-        backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
+        backend = _resolve_backend(hub_options.pop("backend", None), hub_options.pop("use_fast", None))
+        component_options = {k: v for k, v in kwargs.items() if k not in ("backend", "use_fast")}
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
-            declared = _checkpoint_json(src, filename, **kwargs).get("processor_class")
+            declared = _checkpoint_json(src, filename, **hub_options).get("processor_class")
             if isinstance(declared, str) and declared:
                 break
         processor_class = _by_name(declared) if declared else None
@@ -920,20 +915,20 @@ class NativeProcessor:
             if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
                 if model_type in _local.FEATURE_EXTRACTOR:
                     extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
-                    return extractor.load(src, **kwargs)
-                if _checkpoint_json(src, "tokenizer_config.json", **kwargs):
-                    return tokenizer if tokenizer is not None else NativeTokenizer._load_for_processor(src, **kwargs)
+                    return extractor.load(src, auth=auth, **component_options)
+                if _checkpoint_json(src, "tokenizer_config.json", **hub_options):
+                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **component_options)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
-                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer._load_for_processor(src, **kwargs))
+                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **component_options))
                 continue
             sub_class = cls.sub_processor_class(
-                processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **kwargs
+                processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **hub_options
             )
-            arguments.append(sub_class.load(src, **kwargs))
-        processor_dict, extra = processor_class.get_processor_dict(src, **kwargs)
+            arguments.append(sub_class.load(src, auth=auth, **component_options))
+        processor_dict, extra = processor_class.get_processor_dict(src, **hub_options)
         return processor_class.from_args_and_dict(arguments, processor_dict, **extra)
 
 

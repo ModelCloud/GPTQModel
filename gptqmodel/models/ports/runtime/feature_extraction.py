@@ -362,23 +362,23 @@ class FeatureExtractionMixin(PushToHubMixin):
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
-        token: str | bool | None = None,
+        auth: str | None = None,
         revision: str = "main",
         **kwargs,
     ) -> SpecificFeatureExtractorType:
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
         kwargs["local_files_only"] = local_files_only
         kwargs["revision"] = resolve_revision(
             src,
             revision,
-            token=token,
+            token=auth,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
-
-        if token is not None:
-            kwargs["token"] = token
 
         feature_extractor_dict, kwargs = cls.get_feature_extractor_dict(src, **kwargs)
 

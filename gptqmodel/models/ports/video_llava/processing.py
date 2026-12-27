@@ -40,13 +40,10 @@ class VideoLlavaProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, *, tokenizer=None, config=None, image_processor=None, video_processor=None, auth: str | None = None, **kwargs):
-        from ..native.auto import _hub_options
-
-        hub_options = _hub_options(auth, kwargs)
         if image_processor is None:
-            image_processor = CLIPImageProcessorPil.load(src, **hub_options)
+            image_processor = CLIPImageProcessorPil.load(src, auth=auth, **kwargs)
         if video_processor is None:
-            video_processor = VideoLlavaVideoProcessor.load(src, **hub_options)
+            video_processor = VideoLlavaVideoProcessor.load(src, auth=auth, **kwargs)
         if config is not None:
             kwargs.setdefault("patch_size", config.vision_config.patch_size)
             kwargs.setdefault("vision_feature_select_strategy", config.vision_feature_select_strategy)

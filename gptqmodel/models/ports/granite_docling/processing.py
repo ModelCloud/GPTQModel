@@ -139,7 +139,7 @@ class GraniteDoclingProcessor(ProcessorMixin):
             str(src), model_config=config, trust_remote_code=False, **kwargs
         )
         processor_dict.update(
-            image_processor=GraniteDoclingImageProcessor.load(src, **kwargs),
+            image_processor=GraniteDoclingImageProcessor.load(src, **cls._component_options(kwargs)),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

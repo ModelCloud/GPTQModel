@@ -13,9 +13,9 @@ class LlavaOnevision15Processor(Qwen2_5_VLProcessor):
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None) or LlavaOnevision15Config.load(path, **kwargs)
-        image = Qwen2VLImageProcessor.load(path, **kwargs)
+        image = Qwen2VLImageProcessor.load(path, **cls._component_options(kwargs))
         # The framework also recognizes the original combined preprocessor_config.json.
-        video = Qwen2VLVideoProcessor.load(path, **kwargs)
+        video = Qwen2VLVideoProcessor.load(path, **cls._component_options(kwargs))
         tokenizer = kwargs.pop("tokenizer", None) or load_hf_tokenizer(
             str(path), model_config=config, trust_remote_code=False, **kwargs
         )
