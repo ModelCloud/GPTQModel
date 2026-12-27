@@ -59,13 +59,9 @@ class LlavaModel(ImageTokenDecoder, LlavaPreTrainedModel):
         self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
-    @can_return_tuple
-    def get_image_features(self, pixel_values, vision_feature_layer=None, vision_feature_select_strategy=None,
-                           image_sizes=None, **kwargs):
+    def _select_vision_features(self, pixel_values, vision_feature_layer, vision_feature_select_strategy, **kwargs):
         layers = self.config.vision_feature_layer if vision_feature_layer is None else vision_feature_layer
         strategy = vision_feature_select_strategy or self.config.vision_feature_select_strategy
-        if image_sizes is not None:
-            kwargs["image_sizes"] = image_sizes
         kwargs["output_hidden_states"] = kwargs.get("output_hidden_states") or layers
         output = self.vision_tower(pixel_values, return_dict=True, **kwargs)
         selected = [output.hidden_states[i] for i in (layers if isinstance(layers, list) else [layers])]
@@ -74,6 +70,16 @@ class LlavaModel(ImageTokenDecoder, LlavaPreTrainedModel):
             features = features[:, 1:]
         elif strategy != "full":
             raise ValueError(f"Unknown vision feature selection strategy {strategy}")
+        return output, features
+
+    @can_return_tuple
+    def get_image_features(self, pixel_values, vision_feature_layer=None, vision_feature_select_strategy=None,
+                           image_sizes=None, **kwargs):
+        if image_sizes is not None:
+            kwargs["image_sizes"] = image_sizes
+        output, features = self._select_vision_features(
+            pixel_values, vision_feature_layer, vision_feature_select_strategy, **kwargs
+        )
         projected = self.multi_modal_projector(features)
         if image_sizes is None:
             output.pooler_output = list(projected)

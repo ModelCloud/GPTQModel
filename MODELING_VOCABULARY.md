@@ -702,6 +702,7 @@ buffer, scaling, or phase plumbing.
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |
 | `speech_tokens` | Token IDs for the talker's codec prompt and stopping rules. |
 | `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |
+| `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
 | `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 
 Shared vision helpers live in one place: `VisionRotaryEmbedding` in

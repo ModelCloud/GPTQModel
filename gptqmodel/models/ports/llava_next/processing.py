@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..runtime import BatchFeature, ProcessorMixin
-from ..runtime.image_utils import SizeDict
+from ..runtime.image_utils import SizeDict, make_flat_list_of_images
 from .geometry import feature_count, tile_grid
 from .modeling import LlavaNextConfig
 
@@ -88,31 +88,33 @@ class LlavaNextProcessor(ProcessorMixin):
                               self.config.use_image_newline_parameter)
         return pixels, size, count
 
+    def _image_batch(self, images):
+        groups = [self._tile(image) for image in make_flat_list_of_images(images)]
+        if not groups:
+            return {}, []
+        max_tiles = max(pixels.shape[0] for pixels, _, _ in groups)
+        pixels = torch.stack([
+            F.pad(value, (0, 0, 0, 0, 0, 0, 0, max_tiles - value.shape[0])) for value, _, _ in groups
+        ])
+        sizes = torch.tensor([size for _, size, _ in groups])
+        return {"pixel_values": pixels, "image_sizes": sizes}, [length for _, _, length in groups]
+
+    def _expand_media_tokens(self, prompts, token, counts):
+        if sum(prompt.count(token) for prompt in prompts) != len(counts):
+            raise ValueError(f"Each {token} input requires one placeholder")
+        lengths = iter(counts)
+        expanded = []
+        for prompt in prompts:
+            head, *tails = prompt.split(token)
+            expanded.append(head + "".join(token * next(lengths) + tail for tail in tails))
+        return expanded
+
     def __call__(self, text, images=None, videos=None, audio=None, return_tensors="pt", **kwargs):
         if videos is not None or audio is not None:
             raise ValueError("LLaVA-NeXT accepts image and text inputs")
         prompts = [text] if isinstance(text, str) else list(text)
-        groups = None
-        if images is not None:
-            from ..runtime.image_utils import make_flat_list_of_images
-
-            groups = [self._tile(image) for image in make_flat_list_of_images(images)]
-        count = sum(prompt.count(self.image_token) for prompt in prompts)
-        if count != len(groups or ()):
-            raise ValueError("Each LLaVA-NeXT image requires one placeholder in the prompt")
-        if groups:
-            lengths = (length for _, _, length in groups)
-            expanded = []
-            for prompt in prompts:
-                head, *tails = prompt.split(self.image_token)
-                expanded.append(head + "".join(self.image_token * next(lengths) + tail for tail in tails))
-            prompts = expanded
+        media, counts = ({}, []) if images is None else self._image_batch(images)
+        prompts = self._expand_media_tokens(prompts, self.image_token, counts)
         options = self._merge_kwargs(self.valid_processor_kwargs, **kwargs)["text_kwargs"]
-        batch = dict(self.tokenizer(prompts, return_tensors=return_tensors, **options))
-        if groups:
-            max_tiles = max(crops.shape[0] for crops, _, _ in groups)
-            batch["pixel_values"] = torch.stack([
-                F.pad(crops, (0, 0, 0, 0, 0, 0, 0, max_tiles - crops.shape[0])) for crops, _, _ in groups
-            ])
-            batch["image_sizes"] = torch.tensor([size for _, size, _ in groups])
+        batch = dict(self.tokenizer(prompts, return_tensors=return_tensors, **options), **media)
         return BatchFeature(batch, tensor_type=return_tensors)

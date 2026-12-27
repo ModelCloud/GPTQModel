@@ -2595,6 +2595,10 @@
       "definition": "LlavaOnevisionQModel",
       "reason": "Projection fusion has not been qualified for LLaVA-OneVision."
     },
+    "llava_next_video": {
+      "definition": "LlavaNextVideoQModel",
+      "reason": "Projection fusion has not been qualified for the LLaVA-NeXT-Video decoder."
+    },
     "llava_next": {
       "definition": "LlavaNextQModel",
       "reason": "Projection fusion has not been qualified for LLaVA-NeXT."
