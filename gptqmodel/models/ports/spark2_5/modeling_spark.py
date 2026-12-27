@@ -304,13 +304,13 @@ class Spark2_5ModelBase(TypedModelBase):
     _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attention}  # noqa: RUF012
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, *args, key_mapping=None, **kwargs):
+    def load(cls, model_id_or_path, *args, key_mapping=None, **kwargs):
         projection_keys = {
             rf"\.self_attn\.{name}\.": f".self_attn.{projection}."
             for name, projection in FUSED_PROJECTION_ALIASES.items()
         }
         return super().load(
-            pretrained_model_name_or_path, *args, key_mapping={**projection_keys, **(key_mapping or {})}, **kwargs,
+            model_id_or_path, *args, key_mapping={**projection_keys, **(key_mapping or {})}, **kwargs,
         )
 
     def _init_weights(self, module):

@@ -72,7 +72,7 @@ class PI05Processor(ProcessorMixin):
         self.chunk_size = chunk_size
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         kwargs.pop("config", None)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
@@ -81,7 +81,7 @@ class PI05Processor(ProcessorMixin):
             for key in ("revision", "subfolder", "cache_dir", "local_files_only", "token")
             if key in kwargs
         }
-        policy = {} if processor_dict else _checkpoint_json(pretrained_model_name_or_path, "config.json", **selection)
+        policy = {} if processor_dict else _checkpoint_json(model_id_or_path, "config.json", **selection)
         legacy = policy.get("type") == "pi05"
         tokenizer = kwargs.pop("tokenizer", None)
         image_processor = kwargs.pop("image_processor", None)
@@ -98,7 +98,7 @@ class PI05Processor(ProcessorMixin):
             if (
                 tokenizer is None
                 and cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     "tokenizer.json",
                     _raise_exceptions_for_missing_entries=False,
                     _raise_exceptions_for_connection_errors=False,
@@ -106,7 +106,7 @@ class PI05Processor(ProcessorMixin):
                 )
                 is None
             ):
-                recipe = _checkpoint_json(pretrained_model_name_or_path, "policy_preprocessor.json", **selection)
+                recipe = _checkpoint_json(model_id_or_path, "policy_preprocessor.json", **selection)
                 source = next(
                     (
                         step.get("config", {}).get("tokenizer_name")
@@ -133,9 +133,9 @@ class PI05Processor(ProcessorMixin):
                         "tokenizer, or grant access to the PaliGemma repository and cache its tokenizer files."
                     ) from error
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(pretrained_model_name_or_path, **selection)
+            tokenizer = NativeTokenizer.load(model_id_or_path, **selection)
         if image_processor is None:
-            image_processor = PI05ImageProcessor.load(pretrained_model_name_or_path, **selection)
+            image_processor = PI05ImageProcessor.load(model_id_or_path, **selection)
         processor_dict.update(tokenizer=tokenizer, image_processor=image_processor)
         return processor_dict, kwargs
 

@@ -228,13 +228,13 @@ class ExaoneModelBase(TypedModelBase):
     _can_record_outputs = {"hidden_states": ExaoneBlock, "attentions": ExaoneSelfAttention}
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, *model_args, **kwargs):
+    def load(cls, model_id_or_path, *model_args, **kwargs):
         from .checkpoint import checkpoint_key_mapping
 
         aliases = checkpoint_key_mapping(native_to_release=True)
         aliases.update(checkpoint_key_mapping(native_to_release=True, bare=True))
         aliases.update(kwargs.pop("key_mapping", None) or {})
-        return super().load(pretrained_model_name_or_path, *model_args, key_mapping=aliases, **kwargs)
+        return super().load(model_id_or_path, *model_args, key_mapping=aliases, **kwargs)
 
     def _init_weights(self, module):
         super()._init_weights(module)

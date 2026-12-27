@@ -104,12 +104,12 @@ class AriaProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, chat_template=chat_template)
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         kwargs.pop("config", None)
         for key, loader in (("image_processor", AriaImageProcessor), ("tokenizer", NativeTokenizer)):
             value = kwargs.pop(key, None)
             processor_dict[key] = (
-                value if value is not None else loader.load(pretrained_model_name_or_path, **kwargs)
+                value if value is not None else loader.load(model_id_or_path, **kwargs)
             )
         return processor_dict, kwargs
 

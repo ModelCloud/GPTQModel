@@ -112,7 +112,7 @@ class Step3VLProcessor(ProcessorMixin):
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path,
+        model_id_or_path,
         *,
         config=None,
         tokenizer=None,
@@ -139,7 +139,7 @@ class Step3VLProcessor(ProcessorMixin):
         image_settings = None
         for filename in ("processor_config.json", "preprocessor_config.json"):
             path = cached_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 filename,
                 _raise_exceptions_for_missing_entries=False,
                 **transport,
@@ -172,30 +172,30 @@ class Step3VLProcessor(ProcessorMixin):
             image_processor = Step3VLImageProcessor(**image_options)
         if tokenizer is None:
             if config is None and cached_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 "config.json",
                 _raise_exceptions_for_missing_entries=False,
                 **transport,
             ) is not None:
                 config = StepRoboticsConfig.load(
-                    pretrained_model_name_or_path, **transport
+                    model_id_or_path, **transport
                 )
             if config is not None:
                 tokenizer = load_hf_tokenizer(
-                    str(pretrained_model_name_or_path),
+                    str(model_id_or_path),
                     model_config=config,
                     trust_remote_code=False,
                     **transport,
                 )
             else:
                 tokenizer = Step3VLTokenizer.load(
-                    str(pretrained_model_name_or_path), **transport
+                    str(model_id_or_path), **transport
                 )
         if chat_template is None:
             chat_template = processor_data.get("chat_template")
             if chat_template is None:
                 template_path = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     "chat_template.jinja",
                     _raise_exceptions_for_missing_entries=False,
                     **transport,

@@ -48,16 +48,16 @@ class MossTranscribeDiarizeProcessor(ProcessorMixin):
         super().__init__(feature_extractor, tokenizer, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         tokenizer = kwargs.pop("tokenizer", None)
         config = kwargs.get("config")
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(pretrained_model_name_or_path, **kwargs)
+            tokenizer = NativeTokenizer.load(model_id_or_path, **kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         processor_dict.update(
-            feature_extractor=MossTranscribeDiarizeFeatureExtractor.load(pretrained_model_name_or_path, **kwargs),
+            feature_extractor=MossTranscribeDiarizeFeatureExtractor.load(model_id_or_path, **kwargs),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

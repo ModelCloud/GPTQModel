@@ -146,7 +146,7 @@ class VideoProcessorMixin(BaseImageProcessor):
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path: str | os.PathLike,
+        model_id_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
@@ -158,7 +158,7 @@ class VideoProcessorMixin(BaseImageProcessor):
         Instantiate a type of [`~video_processing_utils.VideoProcessorBase`] from an video processor.
 
         Args:
-            pretrained_model_name_or_path (`str` or `os.PathLike`):
+            model_id_or_path (`str` or `os.PathLike`):
                 This can be either:
 
                 - a string, the *model id* of a pretrained video hosted inside a model repo on
@@ -235,7 +235,7 @@ class VideoProcessorMixin(BaseImageProcessor):
         kwargs["local_files_only"] = local_files_only
         # Resolve the revision once, so that all the files of this load come from the same repository state.
         kwargs["revision"] = resolve_revision(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -245,7 +245,7 @@ class VideoProcessorMixin(BaseImageProcessor):
         if token is not None:
             kwargs["token"] = token
 
-        video_processor_dict, kwargs = cls.get_video_processor_dict(pretrained_model_name_or_path, **kwargs)
+        video_processor_dict, kwargs = cls.get_video_processor_dict(model_id_or_path, **kwargs)
 
         return cls.from_dict(video_processor_dict, **kwargs)
 
@@ -293,14 +293,14 @@ class VideoProcessorMixin(BaseImageProcessor):
 
     @classmethod
     def get_video_processor_dict(
-        cls, pretrained_model_name_or_path: str | os.PathLike, **kwargs
+        cls, model_id_or_path: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
-        From a `pretrained_model_name_or_path`, resolve to a dictionary of parameters, to be used for instantiating a
+        From a `model_id_or_path`, resolve to a dictionary of parameters, to be used for instantiating a
         video processor of type [`~video_processing_utils.VideoProcessorBase`] using `from_dict`.
 
         Parameters:
-            pretrained_model_name_or_path (`str` or `os.PathLike`):
+            model_id_or_path (`str` or `os.PathLike`):
                 The identifier of the pre-trained checkpoint from which we want the dictionary of parameters.
             subfolder (`str`, *optional*, defaults to `""`):
                 In case the relevant files are located inside a subfolder of the model repo on huggingface.co, you can
@@ -319,7 +319,7 @@ class VideoProcessorMixin(BaseImageProcessor):
 
         # Resolve the revision once, so that all the files below come from the same repository state.
         revision = resolve_revision(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -332,10 +332,10 @@ class VideoProcessorMixin(BaseImageProcessor):
             logger.info("Offline mode: forcing local_files_only=True")
             local_files_only = True
 
-        pretrained_model_name_or_path = str(pretrained_model_name_or_path)
-        is_local = os.path.isdir(pretrained_model_name_or_path)
-        if os.path.isfile(pretrained_model_name_or_path):
-            resolved_video_processor_file = pretrained_model_name_or_path
+        model_id_or_path = str(model_id_or_path)
+        is_local = os.path.isdir(model_id_or_path)
+        if os.path.isfile(model_id_or_path):
+            resolved_video_processor_file = model_id_or_path
             resolved_processor_file = None
             is_local = True
         else:
@@ -344,7 +344,7 @@ class VideoProcessorMixin(BaseImageProcessor):
                 # Try to load with a new config name first and if not successful try with the old file name
                 # NOTE: we save all processor configs as nested dict in PROCESSOR_NAME from v5, which is the standard
                 resolved_processor_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     filename=PROCESSOR_NAME,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -361,7 +361,7 @@ class VideoProcessorMixin(BaseImageProcessor):
                     for filename in [video_processor_file, IMAGE_PROCESSOR_NAME]
                     if (
                         resolved_file := cached_file(
-                            pretrained_model_name_or_path,
+                            model_id_or_path,
                             filename=filename,
                             cache_dir=cache_dir,
                             force_download=force_download,
@@ -386,9 +386,9 @@ class VideoProcessorMixin(BaseImageProcessor):
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load video processor for '{pretrained_model_name_or_path}'. If you were trying to load"
+                    f"Can't load video processor for '{model_id_or_path}'. If you were trying to load"
                     " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                    f" same name. Otherwise, make sure '{pretrained_model_name_or_path}' is the correct path to a"
+                    f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
                     f" directory containing a {video_processor_file} file"
                 )
 
@@ -406,9 +406,9 @@ class VideoProcessorMixin(BaseImageProcessor):
 
         if video_processor_dict is None:
             raise OSError(
-                f"Can't load video processor for '{pretrained_model_name_or_path}'. If you were trying to load"
+                f"Can't load video processor for '{model_id_or_path}'. If you were trying to load"
                 " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                f" same name. Otherwise, make sure '{pretrained_model_name_or_path}' is the correct path to a"
+                f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
                 f" directory containing a {video_processor_file} file"
             )
 

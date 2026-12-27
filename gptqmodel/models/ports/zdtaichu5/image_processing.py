@@ -33,11 +33,11 @@ class ZDTaichu5_0_ImageProcessor(BaseImageProcessor):
     model_input_names = ["pixel_values", "image_grid_thw"]
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         selected = {key: kwargs[key] for key in (
             "cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download",
         ) if key in kwargs}
-        payload, _ = cls.get_image_processor_dict(pretrained_model_name_or_path, **selected)
+        payload, _ = cls.get_image_processor_dict(model_id_or_path, **selected)
         for key in ("image_size", "patch_size", "downsample_ratio", "max_num_tiles", "use_thumbnail"):
             if key in kwargs:
                 payload[key] = kwargs[key]

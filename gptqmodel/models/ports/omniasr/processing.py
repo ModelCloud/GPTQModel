@@ -50,7 +50,7 @@ class _SpeechProcessor(ProcessorMixin):
     tokenizer_type = TokenizersBackend
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         kwargs.pop("config", None)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
@@ -59,10 +59,10 @@ class _SpeechProcessor(ProcessorMixin):
             from gptqmodel_torch.tokenization import Tokenicer
 
             if cls.tokenizer_type is TokenizersBackend:
-                tokenizer = load_owned_provider(pretrained_model_name_or_path, **kwargs)
+                tokenizer = load_owned_provider(model_id_or_path, **kwargs)
             else:
                 tokenizer = Tokenicer.load_provider(
-                    cls.tokenizer_type, pretrained_model_name_or_path, **kwargs
+                    cls.tokenizer_type, model_id_or_path, **kwargs
                 )
             tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
         processor_dict["tokenizer"] = tokenizer
