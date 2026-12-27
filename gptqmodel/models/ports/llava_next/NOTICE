@@ -1,0 +1,6 @@
+LLaVA-NeXT
+Independent implementation using the native LLaVA text and vision modules.
+Published configuration, processor, tokenizer and checkpoint
+https://huggingface.co/llava-hf/llava-v1.6-mistral-7b-hf/tree/2424fdd47412fccc66d91719126b420e9fbd7065
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/llava_next

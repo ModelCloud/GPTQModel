@@ -2587,6 +2587,10 @@
         "qkv"
       ]
     },
+    "llava_next": {
+      "definition": "LlavaNextQModel",
+      "reason": "Projection fusion has not been qualified for LLaVA-NeXT."
+    },
     "llava": {
       "definition": "LlavaQModel",
       "profiles": {
