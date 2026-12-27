@@ -48,7 +48,7 @@ class Apertus1p5Processor(ProcessorMixin):
         config = kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
         if config is None:
-            config = Apertus1p5Config.load(src, **kwargs)
+            config = Apertus1p5Config.load(src, **cls._component_options(kwargs))
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
                 str(src), model_config=config, trust_remote_code=False, **kwargs

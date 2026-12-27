@@ -356,3 +356,27 @@ def test_package_gguf_config_reader_rejects_unknown_architecture(monkeypatch):
 
     with pytest.raises(ValueError, match="not supported yet"):
         checkpoint_metadata.read_gguf_config("fake.gguf")
+
+
+@pytest.mark.parametrize("family", ["base", "llama"])
+def test_config_auth_is_consumed_by_the_reader(tmp_path, monkeypatch, family):
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+
+    loader = runtime.ConfigBase if family == "base" else LlamaConfig
+    for invalid in (True, False):
+        with pytest.raises(TypeError, match="auth must be"):
+            loader.load(src=tmp_path, auth=invalid)
+    (tmp_path / "config.json").write_text('{"hidden_size": 32}', encoding="utf-8")
+    calls = []
+    original = loader.get_config_dict if family == "base" else loader._read_config_dict
+
+    def read(src, **options):
+        calls.append(options["token"])
+        return original(src, **options)
+
+    method = "get_config_dict" if family == "base" else "_read_config_dict"
+    monkeypatch.setattr(loader, method, staticmethod(read))
+    config, unused = loader.load(src=tmp_path, auth="fixture-credential", return_unused_kwargs=True, extra_flag=True)
+    assert calls == ["fixture-credential"]
+    assert unused == {"extra_flag": True}
+    assert "fixture-credential" not in config.to_json_string()

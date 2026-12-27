@@ -85,6 +85,7 @@ def test_native_assets_round_trip(tmp_path):
     assert not list(tmp_path.rglob("*.py"))
     config = ModelConfig.load(src=tmp_path, auth="fixture-credential")
     assert isinstance(config, ConfigBase)
+    assert "fixture-credential" not in config.to_json_string()
     assert config.hidden_size == 16
     assert config.auto_map == metadata
     restored = Tokenizer.load(src=tmp_path, auth="fixture-credential")

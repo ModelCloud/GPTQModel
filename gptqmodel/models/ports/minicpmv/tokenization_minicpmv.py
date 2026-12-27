@@ -15,6 +15,7 @@ from gptqmodel_torch.tokenization import Tokenicer
 from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as OwnedTokenizersBackend
 
+from ....utils.checkpoint_paths import native_load_options
 from ....utils.hub import cached_file
 from .configuration_minicpm import MiniCPMVConfig
 
@@ -24,7 +25,7 @@ class MiniCPMVTokenizer:
     def load(cls, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = MiniCPMVConfig.load(src, **kwargs)
+        config = MiniCPMVConfig.load(src, **native_load_options(kwargs))
         path = cached_file(src, "tokenizer_config.json", **kwargs)
         declared = json.loads(Path(path).read_text()).get("tokenizer_class")
         allowed = {"MiniCPMVTokenizerFast", "LlamaTokenizerWrapper", "PreTrainedTokenizerFast",

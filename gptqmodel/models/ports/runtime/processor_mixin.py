@@ -28,6 +28,7 @@ from huggingface_hub import is_offline_mode
 from huggingface_hub.dataclasses import validate_typed_dict
 from huggingface_hub.utils import EntryNotFoundError
 
+from ....utils.checkpoint_paths import native_load_options
 from ....utils.hub import (
     CHAT_TEMPLATE_DIR,
     CHAT_TEMPLATE_FILE,
@@ -1327,10 +1328,7 @@ class ProcessorMixin(PushToHubMixin):
 
         return attributes
 
-    @staticmethod
-    def _component_options(options):
-        """Translate Hub selection options for a native component without changing sibling loads."""
-        return {("auth" if key == "token" else key): value for key, value in options.items()}
+    _component_options = staticmethod(native_load_options)
 
     @classmethod
     def _load_tokenizer(
