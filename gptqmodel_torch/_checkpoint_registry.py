@@ -344,6 +344,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.llava_next.modeling.LlavaNextConfig": [
         "llava_next"
     ],
+    "gptqmodel.models.ports.llava_onevision.modeling.LlavaOnevisionConfig": [
+        "llava_onevision"
+    ],
     "gptqmodel.models.ports.llava_onevision1_5.LlavaOnevision15Config": [
         "llava_onevision1_5"
     ],

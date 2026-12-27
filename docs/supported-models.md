@@ -105,6 +105,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Llama 3.2 VL | `mllama`, `mllama_text_model` |
 | LLaVA-1.5 | `llava` |
 | LLaVA-NeXT | `llava_next` |
+| LLaVA-OneVision | `llava_onevision` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
 | LongCat Flash | `longcat_flash` |
@@ -547,3 +548,15 @@ For text-only prompts, omit the waveform and audio placeholder.
 For GPTQ or AWQ, calibrate with processor-prepared speech and text rows.
 Quantization targets the base Granite decoder projections. The acoustic
 encoder, projector, and speech adapter retain floating-point weights.
+
+### LLaVA-OneVision
+
+Load a `llava_onevision` checkpoint with `GPTQModel.load`. Use `model.processor`
+with one `<image>` or `<video>` marker per input, or apply the checkpoint's
+multimodal chat template. Pass nested image lists to group several photos
+in the same conversation. For batches of videos, sample each clip to the
+same number of frames.
+
+For GPTQ or AWQ, calibrate with processor-prepared rows containing images
+or video clips and representative text. Quantization targets the Qwen2
+decoder. The SigLIP tower and multimodal projector stay in floating point.

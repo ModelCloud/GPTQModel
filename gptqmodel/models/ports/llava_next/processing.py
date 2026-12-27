@@ -57,13 +57,14 @@ class LlavaNextProcessor(ProcessorMixin):
             (root / "chat_template.jinja").write_text(self.chat_template)
         return self.tokenizer.save(directory, **kwargs)
 
-    def _tile(self, image):
-        vision = self.config.vision_config
-        tile = vision.image_size
-        # CLIP prepares channel-first tensors and converts to RGB.
-        pixels = self.image_processor(
+    def _rgb(self, image):
+        return self.image_processor(
             image, do_resize=False, do_center_crop=False, do_rescale=False, do_normalize=False, return_tensors="pt"
         ).pixel_values[0]
+
+    def _image_tiles(self, image):
+        tile = self.config.vision_config.image_size
+        pixels = self._rgb(image)
         size = tuple(pixels.shape[-2:])
         rows, cols = tile_grid(size, self.config.image_grid_pinpoints, tile)
         height, width = rows * tile, cols * tile
@@ -77,10 +78,15 @@ class LlavaNextProcessor(ProcessorMixin):
         canvas = F.pad(resized, (left, width - w - left, top, height - h - top))
         crops = [canvas[:, y:y + tile, x:x + tile] for y in range(0, height, tile) for x in range(0, width, tile)]
         values = self.image_processor([view, *crops], do_resize=False, do_center_crop=False, return_tensors="pt")
-        count = feature_count(size, (rows, cols), tile // vision.patch_size,
+        return values.pixel_values, size, (rows, cols)
+
+    def _tile(self, image):
+        pixels, size, grid = self._image_tiles(image)
+        vision = self.config.vision_config
+        count = feature_count(size, grid, vision.image_size // vision.patch_size,
                               self.config.vision_feature_select_strategy == "full",
                               self.config.use_image_newline_parameter)
-        return values.pixel_values, size, count
+        return pixels, size, count
 
     def __call__(self, text, images=None, videos=None, audio=None, return_tensors="pt", **kwargs):
         if videos is not None or audio is not None:

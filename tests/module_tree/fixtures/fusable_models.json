@@ -2591,6 +2591,10 @@
         "qkv"
       ]
     },
+    "llava_onevision": {
+      "definition": "LlavaOnevisionQModel",
+      "reason": "Projection fusion has not been qualified for LLaVA-OneVision."
+    },
     "llava_next": {
       "definition": "LlavaNextQModel",
       "reason": "Projection fusion has not been qualified for LLaVA-NeXT."
