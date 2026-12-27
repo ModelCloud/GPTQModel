@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.t5 import T5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
 from gptqmodel.models.ports.t5.configuration import T5Config, T5StackConfig
-from gptqmodel.models.ports.t5.modeling import T5ForConditionalGeneration, T5RelativeAttentionBias
+from gptqmodel.models.ports.t5.modeling import T5ForConditionalGeneration, T5Layer, T5RelativeAttentionBias
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
 
@@ -69,6 +69,26 @@ def test_relative_bias_buckets_are_directional_and_logarithmic():
             torch.testing.assert_close(
                 bias(torch.tensor([8]), positions).flatten(), torch.tensor(expected, dtype=torch.float32),
             )
+
+
+@pytest.mark.parametrize("branch", ["self_attn", "cross_attn", "mlp"])
+@torch.no_grad()
+def test_t5_handles_overflow_in_fp16_residuals(branch):
+    config = T5StackConfig(hidden_size=4, intermediate_size=8, num_attention_heads=1,
+                           num_key_value_heads=1, attention_head_dim=4, is_causal=True)
+    layer = T5Layer(config, index=1).eval().half()
+    hidden = torch.tensor([[[49152.0, -49152.0, 0.0, 1.0]]], dtype=torch.float16)
+    update = hidden.clone()
+
+    for name in ("self_attn", "cross_attn", "mlp"):
+        projection = getattr(layer, name)
+        branch_update = update if name == branch else torch.zeros_like(hidden)
+        result = branch_update if name == "mlp" else (branch_update, None)
+        projection.register_forward_hook(lambda _module, _args, _output, result=result: result)
+
+    result = layer(hidden, memory=hidden)
+    expected = torch.tensor([[[64512.0, -64512.0, 0.0, 2.0]]], dtype=torch.float16)
+    torch.testing.assert_close(result, expected, atol=0, rtol=0)
 
 
 def tiny_settings(gated):

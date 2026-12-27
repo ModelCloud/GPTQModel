@@ -141,16 +141,25 @@ class T5Layer(GradientCheckpointingLayer):
         self.mlp = T5MLP(config)
         self.dropout = nn.Dropout(config.dropout)
 
+    def _add_residual(self, hidden, update):
+        hidden = hidden + self.dropout(update)
+        if hidden.dtype == torch.float16:
+            # Leave headroom after saturation so the next residual starts below the FP16 limit.
+            maximum = torch.finfo(hidden.dtype).max
+            limit = maximum - hidden.isinf().any().to(hidden.dtype) * 1000
+            hidden = hidden.clamp(min=-limit, max=limit)
+        return hidden
+
     def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, memory_mask=None,
                 cache=None, **kwargs):
         update, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
                                    relative_bias=relative_bias, cache=cache, **kwargs)
-        hidden = hidden_states + self.dropout(update)
+        hidden = self._add_residual(hidden_states, update)
         if self.cross_attn is not None and memory is not None:
             update, _ = self.cross_attn(self.cross_attn_layer_norm(hidden), attention_mask=memory_mask,
                                         memory=memory, cache=cache, **kwargs)
-            hidden = hidden + self.dropout(update)
-        return hidden + self.dropout(self.mlp(self.pre_mlp_layernorm(hidden)))
+            hidden = self._add_residual(hidden, update)
+        return self._add_residual(hidden, self.mlp(self.pre_mlp_layernorm(hidden)))
 
 
 class T5ModelBase(TypedModelBase):
