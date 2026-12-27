@@ -252,7 +252,7 @@ def _build_gptq_v1_checkpoint(path, tiny_model=None):
         zeros = torch.full_like(scales, 8)
         quant.pack_original(linear, scales, zeros)
         model.set_submodule(name, quant)
-    convert_gptq_v2_to_v1_format(model, qcfg, TorchLinear)
+    convert_gptq_v2_to_v1_format(model)
     # The module was constructed for the v2 export format; after the explicit
     # conversion it holds v1 words and must emit them under the v1 label.
     for module in model.modules():

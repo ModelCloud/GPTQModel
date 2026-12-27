@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: 2024-2025 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # GPU=-1
-from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn as nn
 from safetensors.torch import save_file
 
+from gptqmodel import QuantizeConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.model import (
     convert_gptq_v1_to_v2_format,
     convert_gptq_v1_to_v2_format_module,
+    convert_gptq_v2_to_v1_format,
     convert_gptq_v2_to_v1_format_module,
 )
 from gptqmodel.utils.model_dequant import _correct_gptq_v1_qzeros, convert_gptq_file
@@ -146,43 +146,34 @@ def test_qzero_offsets_roundtrip(bits: int, pack_dtype: torch.dtype) -> None:
     module = _make_module(bits=bits, pack_dtype=pack_dtype)
     original = module.qzeros.data.clone()
 
-    convert_gptq_v1_to_v2_format_module(module=module, bits=bits, pack_dtype=pack_dtype)
+    convert_gptq_v1_to_v2_format_module(module)
 
-    convert_gptq_v2_to_v1_format_module(
-        module=module,
-        quantize_config=SimpleNamespace(
-            bits=bits,
-            pack_dtype=pack_dtype,
-            quant_method=METHOD.GPTQ,
-            format=FORMAT.GPTQ,
-        ),
-    )
+    convert_gptq_v2_to_v1_format_module(module)
 
     assert torch.equal(module.qzeros.data, original)
 
 
 @torch.inference_mode()
 def test_qzero_offsets_use_module_contract_for_mixed_width_checkpoint() -> None:
-    module = _make_module(bits=4, pack_dtype=torch.int32)
-    model = nn.Sequential(module)
-    global_decoder_config = SimpleNamespace(
-        bits=3,
-        pack_dtype=torch.int32,
-        export_quant_method=lambda: METHOD.GPTQ,
+    model = nn.Sequential(
+        _make_module(bits=4, pack_dtype=torch.int32),
+        _make_module(bits=2, pack_dtype=torch.int16),
+        _make_module(bits=3, pack_dtype=torch.int32),
     )
+    convert_gptq_v1_to_v2_format(model, quant=QuantizeConfig(bits=3))
+    expected = (
+        torch.tensor([[0x1111_1111]], dtype=torch.int32),
+        torch.tensor([[0x5555]], dtype=torch.int16),
+        _pack_cols(torch.ones((1, 32), dtype=torch.int32), bits=3),
+    )
+    for module, words in zip(model, expected, strict=True):
+        assert module.qzero_format() == 2
+        torch.testing.assert_close(module.qzeros, words, rtol=0, atol=0)
 
-    convert_gptq_v1_to_v2_format(
-        model=model,
-        cfg=global_decoder_config,
-        qlinear_kernel=_TestQuantLinear,
-    )
-    convert_gptq_v2_to_v1_format_module(
-        module=module,
-        quantize_config=global_decoder_config,
-    )
-
-    assert torch.count_nonzero(module.qzeros.data) == 0
-    assert module.qzero_format() == 1
+    convert_gptq_v2_to_v1_format(model)
+    for module in model:
+        assert torch.count_nonzero(module.qzeros) == 0
+        assert module.qzero_format() == 1
 
 
 @torch.inference_mode()
@@ -196,13 +187,13 @@ def test_qzero_offsets_scalar_patterns():
 
     for bits, pack_dtype, expected in cases:
         module = _make_module(bits=bits, pack_dtype=pack_dtype)
-        convert_gptq_v1_to_v2_format_module(module=module, bits=bits, pack_dtype=pack_dtype)
+        convert_gptq_v1_to_v2_format_module(module)
         assert torch.equal(module.qzeros.data, expected)
 
 @torch.inference_mode()
 def test_qzero_offsets_3bit_int32_match_canonical_pack_order():
     module = _make_module(bits=3, pack_dtype=torch.int32)
-    convert_gptq_v1_to_v2_format_module(module=module, bits=3, pack_dtype=torch.int32)
+    convert_gptq_v1_to_v2_format_module(module)
 
     expected = _pack_cols(torch.ones((1, 32), dtype=torch.int32), bits=3)
     assert torch.equal(module.qzeros.data, expected)
@@ -222,7 +213,7 @@ def test_qzero_offsets_3bit_int32_match_canonical_pack_order():
 @torch.inference_mode()
 def test_model_dequant_qzero_correction_matches_module_conversion(bits: int, pack_dtype: torch.dtype) -> None:
     module = _make_module(bits=bits, pack_dtype=pack_dtype)
-    convert_gptq_v1_to_v2_format_module(module=module, bits=bits, pack_dtype=pack_dtype)
+    convert_gptq_v1_to_v2_format_module(module)
 
     corrected = _correct_gptq_v1_qzeros(torch.zeros_like(module.qzeros.data), bits)
     assert torch.equal(corrected, module.qzeros.data)
