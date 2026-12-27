@@ -1,9 +1,5 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Response parsing: convert model-emitted text into the assistant-message
-dict used by chat templates, driven by a declarative `response_template` spec."""
+"""Expose Tokenicer chat response parsing through the existing API."""
 
-from .response_parser import ResponseParser, parse_response
-
-
-__all__ = ["ResponseParser", "parse_response"]
+from tokenicer.compat.runtime.chat_parsing import *  # noqa: F403

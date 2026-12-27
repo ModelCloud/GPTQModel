@@ -72,8 +72,8 @@
   "status": "verbatim"
  },
  "clip/tokenization_clip.py": {
-  "sha256": "002737d41d8bb50b24a717706ea0e252fdfebd580f05b5009852b2b25160cec0",
-  "status": "verbatim"
+  "sha256": "5e61bbb961527f5e41da105f1be9f4104c92208d87d7bd377df083e37a549603",
+  "status": "generated"
  },
  "codegen/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -84,8 +84,8 @@
   "status": "patched"
  },
  "codegen/tokenization_codegen.py": {
-  "sha256": "986d128389c946daacfb43f4d71010818950b41c009e05642b10a117656630d5",
-  "status": "patched"
+  "sha256": "821c53691141c04e8419d37e6a298ef5420a86fe8829f2f2f91f1bc35c2d20eb",
+  "status": "generated"
  },
  "cohere/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -96,8 +96,8 @@
   "status": "patched"
  },
  "cohere/tokenization_cohere.py": {
-  "sha256": "34c2326770919b1132620e6035985f28e3ebb1b3ca2bc9bcc107002cffc6a414",
-  "status": "verbatim"
+  "sha256": "ffba9834823174f2aed44c575cdf75f51842f13f66ae960ba332cfd1cb64ba55",
+  "status": "generated"
  },
  "cohere2/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -652,8 +652,8 @@
   "status": "patched"
  },
  "gpt_neox/tokenization_gpt_neox.py": {
-  "sha256": "f286145a7e7b79ed0610112c3f2ba613de01aece7fef379082f8bc371be401d0",
-  "status": "verbatim"
+  "sha256": "b583e4522066499bbad94fe6c960b382e45292664965a6f3fe4e6b1e4ea748e0",
+  "status": "generated"
  },
  "gpt_oss/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1244,12 +1244,12 @@
   "status": "patched"
  },
  "parakeet/processing_parakeet.py": {
-  "sha256": "1022014a527185ea99751c8075ffb436b4d2ad07bf68c753d56f51f940f78e3e",
+  "sha256": "8f67ee5d6afe4b9f2e13300143ffd306d09e47512c9a571ff6e81068405b5a1e",
   "status": "patched"
  },
  "parakeet/tokenization_parakeet.py": {
-  "sha256": "44270bb882cedcf323937bc52f55c13ced2da679e4d5ea71bf690ef1c61f0f6e",
-  "status": "verbatim"
+  "sha256": "6a1898111b1d2f71fbf1b82ec8d95ec76cf3165f2ba85ee32d60c4d8ddf0091e",
+  "status": "generated"
  },
  "phi/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1324,8 +1324,8 @@
   "status": "patched"
  },
  "qwen2/tokenization_qwen2.py": {
-  "sha256": "b7a520571e5181479aca2319e405213e79e12da0b9fecec273909109308564e2",
-  "status": "verbatim"
+  "sha256": "e927b61d073fd61cebc64e7c18b1647fd67e94de210cab66e2ed43344e4af46b",
+  "status": "generated"
  },
  "qwen2_5_omni/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1412,8 +1412,8 @@
   "status": "patched"
  },
  "qwen3_5/tokenization_qwen3_5.py": {
-  "sha256": "1a938ccd976031d4817f0d1a69e597a27414004c98e3cc95f2b71c3f74fb4f6d",
-  "status": "verbatim"
+  "sha256": "34d3cb4f1453fce9d1b5488e58b47bcfd7154c31d74ac5ba9207477d7a61f981",
+  "status": "generated"
  },
  "qwen3_5_moe/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1528,8 +1528,8 @@
   "status": "verbatim"
  },
  "siglip/tokenization_siglip.py": {
-  "sha256": "e1437ee43f663784aa8a72981946e3c82a5ef748513d9d4484e1cee3cda2792d",
-  "status": "patched"
+  "sha256": "0ceefb23fca6215ad9c5bd31984cab804ded7a425561679a1be3cdda61881637",
+  "status": "generated"
  },
  "siglip2/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1552,8 +1552,8 @@
   "status": "patched"
  },
  "siglip2/tokenization_siglip2.py": {
-  "sha256": "c58bcb0d544c2adc0e49f724cf3eaccff5c0a15fbb3c789b71ecc1a42247b252",
-  "status": "verbatim"
+  "sha256": "84f21d4d671c44206c55f8d58ad9de13bdd4c66bc7c6e95230ca7d5c45c997b3",
+  "status": "generated"
  },
  "smollm3/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1664,8 +1664,8 @@
   "status": "patched"
  },
  "whisper/english_normalizer.py": {
-  "sha256": "56e91bd456f299d7bc286d56fe5e185122cf81c9dac53c045487ea760a121304",
-  "status": "verbatim"
+  "sha256": "38337b1fd91d47d0c1da979d4dd536fc811dea7d537151d0b138611240e1873b",
+  "status": "generated"
  },
  "whisper/feature_extraction_whisper.py": {
   "sha256": "e78ee5684e4bddf5144f14dc861223af23307b3cd85621ad6a7482e1a8badefe",
@@ -1680,8 +1680,8 @@
   "status": "verbatim"
  },
  "whisper/tokenization_whisper.py": {
-  "sha256": "c82d119ad2973a38caa73021403aacc5ba32fe40b1cbce99d3607507d11db60b",
-  "status": "patched"
+  "sha256": "7c7bb0b82c82bac702f17a2531210317ced39a6a48d89aefc62bb8c6f77b0994",
+  "status": "generated"
  },
  "zamba/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",

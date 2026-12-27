@@ -71,7 +71,7 @@ def test_fnet_tokenizer_class_resolution_prefers_package():
 
     expected = legacy_tokenizer_class("FNetTokenizer")
     assert expected is FNetTokenizer
-    assert expected.__module__ == "gptqmodel_torch.tokenization.legacy_fnet"
+    assert expected.__module__ == "tokenicer.compat.tokenization.legacy_fnet"
     assert package_tokenizer_class_from_name("FNetTokenizer") is expected
     assert package_tokenizer_class_from_name("FNetTokenizerFast") is expected
     assert _tokenizer_by_name("FNetTokenizer") is expected
@@ -155,7 +155,7 @@ def test_fnet_loads_without_transformers(tmp_path):
 
         cls = legacy_tokenizer_class("FNetTokenizer")
         assert cls is not None
-        assert cls.__module__ == "gptqmodel_torch.tokenization.legacy_fnet"
+        assert cls.__module__ == "tokenicer.compat.tokenization.legacy_fnet"
         assert package_tokenizer_class_from_name("FNetTokenizer") is cls
         assert tokenizer_class_from_name("FNetTokenizer") is cls
         assert _tokenizer_by_name("FNetTokenizer") is cls

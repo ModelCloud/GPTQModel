@@ -5,10 +5,9 @@ device-smi>=0.5.9
 pypcre>=0.9.2
 # Tokenicer owns tokenizer loading, normalization, encode/decode, and chat
 # templates. Its native kernels compile on first use.
-tokenicer==0.1.18
+tokenicer[compat]==0.1.18
 logbar>=0.4.16
 tqdm>=4.60
-tokenizers>=0.23.1,<0.24
 ninja>=1.13.2
 # Pin DataShoal because its ABI can change between releases.
 datashoal==0.1.10

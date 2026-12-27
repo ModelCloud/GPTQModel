@@ -72,7 +72,12 @@ def test_manifest_pins_every_vendored_file():
         assert digest == entry["sha256"], f"{relative} changed without re-recording (run --record-patches)"
     patched = _patched_files()
     assert {k for k, v in manifest.items() if v["status"] == "patched"} == patched
-    assert {k for k, v in manifest.items() if v["status"] == "generated"} == {"auto/_registry.py"}
+    tokenizer_shims = {
+        f"{family}/{filename}"
+        for family, providers in generator._TOKENICER_PROVIDERS.items()
+        for filename in providers
+    }
+    assert {k for k, v in manifest.items() if v["status"] == "generated"} == {"auto/_registry.py"} | tokenizer_shims
     assert {v["status"] for v in manifest.values()} <= {"verbatim", "patched", "generated"}
 
 
@@ -157,7 +162,7 @@ def test_native_tokenizer_defaults_resolve_package_classes():
     for model_type in _registry.CONFIG.keys() & TOKENIZER_MAPPING_NAMES.keys():
         module, name = _local_registry.TOKENIZER[model_type]
         assert name == TOKENIZER_MAPPING_NAMES[model_type]
-        assert module.startswith(("gptqmodel.", "gptqmodel_torch."))
+        assert module.startswith(("gptqmodel.", "gptqmodel_torch.", "tokenicer.compat."))
 
 
 def test_generated_registry_has_no_framework_module_paths_and_owns_tokenizers():
@@ -183,7 +188,7 @@ def test_generated_registry_has_no_framework_module_paths_and_owns_tokenizers():
     }
     assert backend_entries
     assert {entry[0] for entry in backend_entries.values()} == {
-        "gptqmodel_torch.runtime.tokenization"
+        "tokenicer.compat.runtime.tokenization"
     }
     for module_name, class_name in backend_entries.values():
         assert getattr(import_module(module_name), class_name) is TokenizersBackend

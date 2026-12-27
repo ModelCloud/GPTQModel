@@ -1,30 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""SentencePiece ModelProto reader, owned by Tokenicer."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from tokenicer.engines.sentencepiece_model_pb2 import (
-    BYTE,
-    CONTROL,
-    NORMAL,
-    UNKNOWN,
-    UNUSED,
-    USER_DEFINED,
-    ModelProto,
-    NormalizerSpec,
-    SentencePiece,
-    TrainerSpec,
-)
+import sys
+from importlib import import_module
 
 
-__all__ = [
-    "BYTE",
-    "CONTROL",
-    "NORMAL",
-    "UNKNOWN",
-    "UNUSED",
-    "USER_DEFINED",
-    "ModelProto",
-    "NormalizerSpec",
-    "SentencePiece",
-    "TrainerSpec",
-]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.engines.sentencepiece_model_pb2")

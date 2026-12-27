@@ -25,12 +25,11 @@ dependencies = [
     "pypcre>=0.9.2",
     "logbar>=0.4.16",
     "tqdm>=4.60",
-    "tokenicer==0.1.18",
-    "tokenizers>=0.23.1,<0.24",
+    "tokenicer[compat]==0.1.18",
 ]
 
 [project.optional-dependencies]
-# Retain the install spelling now that Tokenizers is a base dependency.
+# Retain the install spelling now that Tokenicer supplies the backend.
 engram = []
 fastvlm = ["timm>=1.0.22"]
 # The Gemma 3n composite builds its released MobileNetV5 image tower with timm.

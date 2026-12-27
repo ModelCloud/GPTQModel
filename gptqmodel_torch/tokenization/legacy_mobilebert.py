@@ -1,11 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""MobileBERT tokenizer alias for the package-owned BERT tokenizer."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from .legacy_bert import BertTokenizer
+import sys
+from importlib import import_module
 
 
-MobileBertTokenizer = BertTokenizer
-MobileBertTokenizerFast = BertTokenizer
-
-__all__ = ["MobileBertTokenizer", "MobileBertTokenizerFast"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.legacy_mobilebert")

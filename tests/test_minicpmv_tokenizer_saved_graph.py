@@ -42,7 +42,7 @@ def test_minicpmv_uses_the_owned_saved_graph_encoder(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
 
-    assert type(tokenizer).__module__.startswith("gptqmodel_torch.tokenization")
+    assert type(tokenizer).__module__.startswith("tokenicer.compat.tokenization")
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.0)
 

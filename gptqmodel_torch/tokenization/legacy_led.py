@@ -1,18 +1,9 @@
-# Adapted from huggingface/transformers v5.26.0 (Apache-2.0).
-# Copyright 2020 The HuggingFace Team.
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""LED tokenizer backed by the package RoBERTa tokenizer."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from .legacy_roberta import RobertaTokenizer
-
-
-class LEDTokenizer(RobertaTokenizer):
-    """Construct a LED tokenizer."""
+import sys
+from importlib import import_module
 
 
-# LED's tokenizer is the RoBERTa tokenizer.
-LEDTokenizerFast = LEDTokenizer
-
-
-__all__ = ["LEDTokenizer", "LEDTokenizerFast"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.legacy_led")

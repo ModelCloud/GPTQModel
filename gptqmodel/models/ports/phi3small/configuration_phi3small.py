@@ -6,45 +6,10 @@
 import math
 from copy import deepcopy
 
+from tokenicer.compat.models.phi3small_tokenization_phi3small import SPECIAL_TOKEN_IDS, SUPPRESSED_TOKEN_IDS
+
 from ..configuration import ModelingConfig
 
-
-_REAL_SPECIAL_TOKENS = {
-    "<|endoftext|>": 100257,
-    "<|fim_prefix|>": 100258,
-    "<|fim_middle|>": 100259,
-    "<|fim_suffix|>": 100260,
-    "<|system|>": 100261,
-    "<|user|>": 100262,
-    "<|assistant|>": 100263,
-    "<|end|>": 100266,
-    "<|endofprompt|>": 100276,
-}
-
-_DUMMY_ID_TO_TOKEN_ID = {
-    0: 100264,
-    1: 100265,
-    2: 100256,
-    **{index: 100267 + (index - 3) for index in range(3, 12)},
-    **{index: 100277 + (index - 12) for index in range(12, 87)},
-}
-
-SPECIAL_TOKEN_IDS = {
-    **_REAL_SPECIAL_TOKENS,
-    **{f"<|dummy_id_{index}|>": token_id for index, token_id in _DUMMY_ID_TO_TOKEN_ID.items()},
-}
-
-_UNSUPPRESSED_TOKEN_IDS = frozenset({
-    100257,  # endoftext
-    100261,  # system
-    100262,  # user
-    100263,  # assistant
-    100266,  # end
-})
-
-SUPPRESSED_TOKEN_IDS = tuple(
-    sorted(token_id for token_id in SPECIAL_TOKEN_IDS.values() if token_id not in _UNSUPPRESSED_TOKEN_IDS)
-)
 
 _DEFAULT_ROPE_KEYS = frozenset({"rope_type", "rope_theta"})
 _LONG_ROPE_KEYS = frozenset({

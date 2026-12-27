@@ -121,7 +121,7 @@ def test_public_registration_and_exports():
     assert loader.config_class == "gptqmodel.models.ports.plamo3.Plamo3Config"
     assert loader.model_class == "gptqmodel.models.ports.plamo3.Plamo3ForCausalLM"
     assert loader.tokenizer_class == "gptqmodel.models.ports.plamo3.Plamo3Tokenizer"
-    assert Plamo3Tokenizer.__module__ == "gptqmodel_torch.tokenization.plamo3"
+    assert Plamo3Tokenizer.__module__ == "tokenicer.compat.tokenization.plamo3"
     assert Plamo3Config.model_type == "plamo3"
     config = Plamo3Config()
     assert config.architectures == ["Plamo3ForCausalLM"]

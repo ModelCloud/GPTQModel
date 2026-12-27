@@ -1,193 +1,28 @@
-# Copyright 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
+"""Adapt standalone checkpoint arguments to the published Tokenicer loaders."""
 
-"""Load explicitly selected local tokenizer assets."""
-
-import json
-from inspect import signature
-from pathlib import Path
-
-from tokenicer.local_asset import (
-    _QWEN_PRETOKENIZE,
-    _has_simple_added_tokens,
-    named_special_tokens,
-    normalize_legacy_metaspace,
-    serialized_graph_profile,
+from tokenicer.compat.tokenization import local_asset
+from tokenicer.compat.tokenization.local_asset import (
+    _NativeSerializedTokenizer as _NativeSerializedTokenizer,
 )
-
-
-__all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
-
-
-def load_chat_template(src):
-    """Render a local chat template, importing the Tokenicer engine on demand."""
-    from .chat_asset import load_chat_template as _load_chat_template
-
-    return _load_chat_template(src)
-
-
-class _SerializedTokenizer:
-    def __init__(self, backend):
-        self._backend = backend
-
-    def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
-        return self._backend.encode(text, add_special_tokens=add_special_tokens).ids
-
-    def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
-        return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
-
-
-class _NativeSerializedTokenizer:
-    """Preserve the explicit GPT-QModel asset API for TokeNicer graphs."""
-
-    def __init__(self, backend):
-        self._backend = backend
-
-    def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
-        return self._backend.encode(text, special_tokens=add_special_tokens)
-
-    def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
-        return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
+from tokenicer.compat.tokenization.local_asset import _QWEN_PRETOKENIZE as _QWEN_PRETOKENIZE
+from tokenicer.compat.tokenization.local_asset import load_chat_template as load_chat_template
 
 
 def load_serialized(src):
-    """Load an explicit tokenizer.json, preferring TokeNicer's native BPE."""
-    path = Path(src)
-    if path.name != "tokenizer.json" or not path.is_file():
-        raise ValueError("Tokenicer: expected an explicit local tokenizer.json file")
-    content = path.read_bytes()
-    graph = json.loads(content)
-    if not isinstance(graph, dict):
-        raise ValueError("Tokenicer: serialized tokenizer must be an object")
-    profile = serialized_graph_profile(path)
-    if profile is not None:
-        from tokenicer.local_asset import load_serialized as load_tokenicer_graph
-
-        requirements = {"require_native_bpe": True}
-        if profile == "classic_bytelevel":
-            requirements["require_native_pretokenization"] = True
-        if requirements.keys() <= signature(load_tokenicer_graph).parameters.keys():
-            try:
-                return _NativeSerializedTokenizer(load_tokenicer_graph(path, **requirements))
-            except (NotImplementedError, ValueError):
-                # The Rust provider retains its error reporting for supported
-                # profiles that this TokeNicer build cannot represent.
-                pass
-
-    from tokenizers import Tokenizer
-
-    if normalize_legacy_metaspace(graph):
-        content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
-    return _SerializedTokenizer(Tokenizer.from_buffer(content))
-
-
-def _local_file(filename):
-    path = Path(filename)
-    if not path.is_file():
-        raise ValueError(f"Tokenicer: expected an explicit local tokenizer file, got {filename!r}")
-    return path
+    return local_asset.load_serialized(src)
 
 
 def load_qwen_bpe(src, *, merges, config):
-    """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
-    vocab = _local_file(src)
-    merges = _local_file(merges)
-    config_file = _local_file(config)
-    config = json.loads(config_file.read_bytes())
-    if (
-        not isinstance(config, dict)
-        or config.get("tokenizer_class") not in ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
-        or not isinstance(config.get("added_tokens_decoder"), dict)
-    ):
-        raise ValueError("Tokenicer: expected Qwen2-compatible BPE tokenizer settings and added token IDs")
-    dream = config["tokenizer_class"] == "DreamTokenizer"
-    prefix = config.get("add_prefix_space")
-    if prefix is None:
-        prefix = False
-    if (
-        any(config.get(field) for field in (
-            "add_bos_token", "add_eos_token", "split_special_tokens", "clean_up_tokenization_spaces",
-        ))
-        or config.get("errors", "replace") != "replace"
-        or type(prefix) is not bool or (dream and prefix)
-    ):
-        raise ValueError("Tokenicer: unsupported Qwen2-compatible BPE tokenizer settings")
-
-    added_tokens = config["added_tokens_decoder"].values()
-    if (
-        dream
-        and _has_simple_added_tokens(added_tokens)
-        and all(entry.get("normalized") is False for entry in added_tokens)
-    ):
-        from tokenicer.local_asset import load_qwen_bpe as load_tokenicer_bpe
-
-        if "require_native_bpe" in signature(load_tokenicer_bpe).parameters:
-            try:
-                backend = load_tokenicer_bpe(
-                    vocab,
-                    merges_file=merges,
-                    tokenizer_config_file=config_file,
-                    require_native_bpe=True,
-                )
-                return _NativeSerializedTokenizer(backend)
-            except (NotImplementedError, ValueError):
-                # Keep the established explicit asset loader when TokeNicer
-                # cannot run this vocabulary through its native BPE paths.
-                pass
-
-    from tokenizers import AddedToken, Regex, Tokenizer, decoders, normalizers, pre_tokenizers
-    from tokenizers.models import BPE
-
-    backend = Tokenizer(BPE.from_file(str(vocab), str(merges)))
-    backend.normalizer = normalizers.NFC()
-    backend.pre_tokenizer = pre_tokenizers.Sequence([
-        pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
-        pre_tokenizers.ByteLevel(add_prefix_space=prefix, use_regex=False),
-    ])
-    backend.decoder = decoders.ByteLevel()
-
-    named_specials = named_special_tokens(config)
-    # The Dream reference omits only named specials during decode. Its other
-    # marked tokens still round trip literally while remaining single tokens.
-    for token_id, fields in sorted(config["added_tokens_decoder"].items(), key=lambda entry: int(entry[0])):
-        token = fields["content"]
-        special = token in named_specials or (not dream and fields.get("special", False))
-        entry = AddedToken(**(fields | {"special": special}))
-        add = backend.add_special_tokens if special else backend.add_tokens
-        add([entry])
-        if backend.token_to_id(token) != int(token_id):
-            raise ValueError(f"Tokenicer: added token {token!r} does not occupy ID {token_id}")
-    for token in sorted(named_specials - {fields["content"] for fields in config["added_tokens_decoder"].values()}):
-        if backend.token_to_id(token) is None:
-            raise ValueError(f"Tokenicer: named special token {token!r} is missing from the BPE assets")
-        backend.add_special_tokens([AddedToken(token, normalized=False, special=True)])
-    return _SerializedTokenizer(backend)
+    return local_asset.load_qwen_bpe(src, merges_file=merges, tokenizer_config_file=config)
 
 
 def load_sentencepiece(src, *, add_bos=False, add_eos=False, engine_config=None):
-    """Load a local SentencePiece BPE or unigram model using the native engine."""
-    path = _local_file(src)
-    from .engines.config import EngineConfig
-    from .engines.sentencepiece import SentencePieceProcessor
-
-    return SentencePieceProcessor(
-        model_file=path,
-        add_bos=add_bos,
-        add_eos=add_eos,
-        engine_config=EngineConfig() if engine_config is None else engine_config,
-    )
+    return local_asset.load_sentencepiece(src, add_bos=add_bos, add_eos=add_eos, engine_config=engine_config)
 
 
 def load_tiktoken(src, *, pattern, special_tokens, expected_hash=None, engine_config=None):
-    """Load a local BPE rank file using an explicit pattern and special-token map."""
-    path = _local_file(src)
-    from .engines.config import EngineConfig
-    from .engines.tiktoken import Encoding, load_tiktoken_bpe
-
-    return Encoding(
-        path.stem,
-        pat_str=pattern,
-        mergeable_ranks=load_tiktoken_bpe(path, expected_hash),
-        special_tokens=special_tokens,
-        engine_config=EngineConfig() if engine_config is None else engine_config,
+    return local_asset.load_tiktoken(
+        src, pattern=pattern, special_tokens=special_tokens, expected_hash=expected_hash, engine_config=engine_config,
     )

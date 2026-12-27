@@ -144,7 +144,7 @@ def _assert_slow_parity(package, framework, texts):
 def test_legacy_tokenizer_class_resolution(name, model_type, module):
     expected = legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__ == f"gptqmodel_torch.tokenization.{module}"
+    assert expected.__module__ == f"tokenicer.compat.tokenization.{module}"
     assert legacy._PROVIDERS[model_type][:2] == (module, name)
     assert package_tokenizer_class_from_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
@@ -157,7 +157,7 @@ def test_phobert_matches_framework_and_round_trips(tmp_path):
     framework = transformers.PhobertTokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_phobert"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_phobert"
     _assert_slow_parity(package, framework, ("ab a", "a b", "ab", "a", "  ab\na  "))
     assert package("ab", "a")["input_ids"] == framework("ab", "a")["input_ids"]
     assert package.get_vocab() == framework.get_vocab()
@@ -177,7 +177,7 @@ def test_myt5_matches_framework_and_round_trips(tmp_path):
     framework = transformers.MyT5Tokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_myt5"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_myt5"
     _assert_slow_parity(package, framework, ("éab", "hello", "a b", ""))
     assert package("éab", "ab")["input_ids"] == framework("éab", "ab")["input_ids"]
     assert package.get_vocab() == framework.get_vocab()
@@ -199,7 +199,7 @@ def test_speecht5_matches_framework_and_round_trips(tmp_path):
     )
     package = legacy.load_legacy_tokenizer(str(path), normalize=True)
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_speecht5"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_speecht5"
     _assert_slow_parity(
         package,
         framework,
@@ -252,7 +252,7 @@ def test_vits_matches_framework_and_round_trips(tmp_path):
             str(path), phonemize=False, normalize=normalize
         )
 
-        assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_vits"
+        assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_vits"
         _assert_slow_parity(package, framework, ("AB! ab", "a b", "ț ț", ""))
         assert package("a b", "ab")["input_ids"] == framework("a b", "ab")[
             "input_ids"
