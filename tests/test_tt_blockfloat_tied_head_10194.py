@@ -160,11 +160,11 @@ def test_tied_custom_head_save_load_roundtrip(tmp_path, factory, head_path, embe
 
     checkpoint = tmp_path / "checkpoint"
     save_blockfloat_model(model, str(checkpoint), bits=4, embed_bits=8)
-    saved = load_hf_state_dict(str(checkpoint))
+    saved = load_hf_state_dict(src=str(checkpoint))
     assert f"{head_path}.weight" not in saved
     assert f"{embed_path}.codes" in saved
 
-    restored, _restored_layers, _info = build_blockfloat_model(str(checkpoint))
+    restored, _restored_layers, _info = build_blockfloat_model(src=str(checkpoint))
     head = restored.get_output_embeddings()
     assert isinstance(head, TTBlockfloatTiedHead)
     assert restored.get_submodule(head_path) is head
@@ -177,10 +177,10 @@ def test_tied_custom_head_save_load_roundtrip(tmp_path, factory, head_path, embe
 
     resaved = tmp_path / "resaved"
     save_blockfloat_model(restored, str(resaved), bits=4, embed_bits=8)
-    resaved_state = load_hf_state_dict(str(resaved))
+    resaved_state = load_hf_state_dict(src=str(resaved))
     assert set(resaved_state) == set(saved)
     assert f"{head_path}.weight" not in resaved_state
-    again, _again_layers, _again_info = build_blockfloat_model(str(resaved))
+    again, _again_layers, _again_info = build_blockfloat_model(src=str(resaved))
     with torch.no_grad():
         again_logits = again(input_ids=tokens).logits
     assert torch.equal(again_logits, expected_logits)
@@ -199,7 +199,7 @@ def test_tied_custom_head_legacy_checkpoint_with_dense_head_loads(
 
     checkpoint = tmp_path / "checkpoint"
     save_blockfloat_model(model, str(checkpoint), bits=4, embed_bits=8)
-    saved = load_hf_state_dict(str(checkpoint))
+    saved = load_hf_state_dict(src=str(checkpoint))
     # Reintroduce the duplicate dense head an older save wrote. The loader must
     # accept the tied checkpoint and ignore the duplicate instead of failing on
     # an unexpected key or using the dense weights.
@@ -219,7 +219,7 @@ def test_tied_custom_head_legacy_checkpoint_with_dense_head_loads(
     for path in checkpoint.glob("model-*.safetensors"):
         path.unlink()
 
-    restored, _restored_layers, _info = build_blockfloat_model(str(checkpoint))
+    restored, _restored_layers, _info = build_blockfloat_model(src=str(checkpoint))
     assert isinstance(restored.get_output_embeddings(), TTBlockfloatTiedHead)
     assert "lm_head" not in restored._modules
     with torch.no_grad():
@@ -236,10 +236,10 @@ def test_tied_custom_head_dense_save_skips_duplicate_weight(tmp_path):
 
     checkpoint = tmp_path / "checkpoint"
     save_blockfloat_model(model, str(checkpoint), bits=4, embed_bits=8)
-    saved = load_hf_state_dict(str(checkpoint))
+    saved = load_hf_state_dict(src=str(checkpoint))
     assert "output_projection.weight" not in saved
     assert "biogpt.token_embedding.codes" in saved
 
-    restored, _restored_layers, _info = build_blockfloat_model(str(checkpoint))
+    restored, _restored_layers, _info = build_blockfloat_model(src=str(checkpoint))
     assert isinstance(restored.get_output_embeddings(), TTBlockfloatTiedHead)
     assert "lm_head" not in restored._modules

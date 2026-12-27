@@ -59,14 +59,14 @@ def test_reader_rejects_in_axis_checkpoint(tmp_path):
 
     path, _ = _checkpoint(tmp_path, _config(), block_axis="in")
     with pytest.raises(ValueError, match="block_axis='out'"):
-        load_tt_llama_weights(path)
+        load_tt_llama_weights(src=path)
 
 
 def test_reader_keeps_codes_and_expands_exactly(tmp_path):
     from gptqmodel.utils.tt_llama import PackedBlockfloat, load_tt_llama_weights
 
     path, model = _checkpoint(tmp_path, _config())
-    _cfg, weights = load_tt_llama_weights(path)
+    _cfg, weights = load_tt_llama_weights(src=path)
     for name, module in model.named_modules():
         if isinstance(module, torch.nn.Linear) and ".layers." in f".{name}":
             packed = weights[name]
@@ -82,7 +82,7 @@ def test_embedding_row_gather_matches_independent_oracle(tmp_path):
     from gptqmodel.utils.tt_llama import load_tt_llama_weights
 
     path, model = _checkpoint(tmp_path, _config())
-    _cfg, weights = load_tt_llama_weights(path)
+    _cfg, weights = load_tt_llama_weights(src=path)
     table = model.model.embed_tokens.weight.detach()
     ids = torch.tensor([0, 1, 15, 16, 17, 255, 511, 3, 3])
     assert torch.equal(weights["embed"].expand_columns(ids), table[ids])
@@ -214,7 +214,7 @@ def test_prefill_and_decode_match_cpu_on_device(tmp_path):
                      rope_scaling={"rope_type": "llama3", "factor": 32.0, "low_freq_factor": 1.0,
                                    "high_freq_factor": 4.0, "original_max_position_embeddings": 8192})
     path, _ = _checkpoint(tmp_path, config)
-    reference, _, _ = bq.build_blockfloat_model(path, dtype=torch.float32)
+    reference, _, _ = bq.build_blockfloat_model(src=path, dtype=torch.float32)
     torch.manual_seed(1)
     # 2300 tokens: two prefill chunks of 2048, the second padded.
     prompts = [torch.randint(0, config.vocab_size, (n,)).tolist() for n in (2300, 77, 300)]
@@ -222,7 +222,7 @@ def test_prefill_and_decode_match_cpu_on_device(tmp_path):
     with torch.no_grad():
         expected = [reference.generate(torch.tensor([p]), max_new_tokens=new_tokens, do_sample=False,
                                        output_logits=True, return_dict_in_generate=True) for p in prompts]
-    cfg, weights = load_tt_llama_weights(path)
+    cfg, weights = load_tt_llama_weights(src=path)
     mesh = open_mesh(device_count=1, trace_region_size=100_000_000, owner="test_tt_llama")
     try:
         model = TTLlama(mesh.device, cfg, weights, max_context=4096, kv_tokens=8192)

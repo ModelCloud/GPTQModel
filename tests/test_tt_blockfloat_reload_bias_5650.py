@@ -78,7 +78,7 @@ def _assert_bias_and_projection(model, x, path):
 
 
 def _assert_saved_bias(directory, path):
-    saved = load_hf_state_dict(str(directory))[f"{path}.bias"]
+    saved = load_hf_state_dict(src=str(directory))[f"{path}.bias"]
     assert saved.dtype is torch.float32
     assert saved[0].item() == BIAS
 
@@ -92,7 +92,7 @@ def test_save_load_resave_keeps_fp32_bias_and_projection(tmp_path):
     save_blockfloat_model(model, str(tmp_path))
     _assert_saved_bias(tmp_path, RELEASED_PROJ)
 
-    restored, _restored_layers, _info = build_blockfloat_model(str(tmp_path))
+    restored, _restored_layers, _info = build_blockfloat_model(src=str(tmp_path))
     # Only the bias buffer follows the checkpoint. The model itself must stay
     # bfloat16, or every activation through it would be upcast.
     assert next(restored.parameters()).dtype is torch.bfloat16
@@ -101,7 +101,7 @@ def test_save_load_resave_keeps_fp32_bias_and_projection(tmp_path):
     resaved = tmp_path / "resaved"
     save_blockfloat_model(restored, str(resaved))
     _assert_saved_bias(resaved, RUNTIME_PROJ)
-    again, _again_layers, _again_info = build_blockfloat_model(str(resaved))
+    again, _again_layers, _again_info = build_blockfloat_model(src=str(resaved))
     _assert_bias_and_projection(again, x, RUNTIME_PROJ)
 
 

@@ -63,10 +63,10 @@ def main(argv: list) -> int:
     restored = 0
     if args.native:
         from gptqmodel.utils.tt_blockfloat_quant import (
-            load_native_checkpoint_into_dense_model,
+            load_blockfloat_into_model,
         )
 
-        restored = len(load_native_checkpoint_into_dense_model(model, args.native))
+        restored = len(load_blockfloat_into_model(model, src=args.native))
     model.eval()
 
     text = load_text(args.text, field=args.field)
