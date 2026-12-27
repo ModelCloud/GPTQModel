@@ -122,7 +122,7 @@ def test_retired_env_var_set_after_import_warns_at_load(monkeypatch):
         raise RuntimeError("stop")
 
     # Stop right after the policy is installed; no checkpoint is needed.
-    monkeypatch.setattr(auto, "normalize_model_id_or_path_for_hf_gguf", stop)
+    monkeypatch.setattr(auto, "normalize_gguf_src", stop)
     try:
         with pytest.raises(RuntimeError, match="stop"):
             auto.GPTQModel.load("does-not-exist")

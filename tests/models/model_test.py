@@ -215,11 +215,11 @@ _SINGLE_GPU_EVAL_MEMORY_FACTOR = 1.5
 _SINGLE_GPU_EVAL_OVERHEAD_BYTES = 2 * 1024**3
 
 
-def _local_checkpoint_weight_bytes(model_id_or_path: Any) -> Optional[int]:
+def _local_checkpoint_weight_bytes(src: Any) -> Optional[int]:
     """Return the total size of local weight files, or None when unknown."""
-    if not isinstance(model_id_or_path, (str, os.PathLike)):
+    if not isinstance(src, (str, os.PathLike)):
         return None
-    path = Path(model_id_or_path)
+    path = Path(src)
     try:
         if path.is_file():
             return path.stat().st_size
@@ -247,7 +247,7 @@ def _first_cuda_device_filter(devices: Iterable[torch.device]) -> List[torch.dev
 
 
 def _checkpoint_fits_single_gpu(
-    model_id_or_path: Any,
+    src: Any,
     *,
     memory_factor: float,
     overhead_bytes: int,
@@ -255,7 +255,7 @@ def _checkpoint_fits_single_gpu(
     """Whether a local checkpoint fits on the first visible accelerator."""
     if not torch.cuda.is_available() or torch.cuda.device_count() <= 1:
         return False
-    weight_bytes = _local_checkpoint_weight_bytes(model_id_or_path)
+    weight_bytes = _local_checkpoint_weight_bytes(src)
     if weight_bytes is None:
         return False
     try:
@@ -277,7 +277,7 @@ def _is_eval_oom_error(exc: BaseException) -> bool:
 
 
 def _checkpoint_is_prequantized(
-    model_id_or_path,
+    src,
     *,
     trust_remote_code: bool = False,
     load_kwargs: Optional[Dict[str, Any]] = None,
@@ -297,7 +297,7 @@ def _checkpoint_is_prequantized(
     lets the loader raise its own diagnostic.
     """
 
-    if not model_id_or_path:
+    if not src:
         return False
 
     # Imported lazily: the harness is imported by every ModelTest, and these
@@ -311,20 +311,20 @@ def _checkpoint_is_prequantized(
     from gptqmodel.utils.hf import load_model_config
 
     try:
-        model_id_or_path = os.fspath(model_id_or_path).strip()
+        src = os.fspath(src).strip()
     except TypeError:
         return False
-    if not model_id_or_path:
+    if not src:
         return False
 
     config_kwargs = _get_config_load_kwargs(dict(load_kwargs or {}))
-    treat_as_local_path = os.path.isdir(model_id_or_path) or os.path.isabs(model_id_or_path)
+    treat_as_local_path = os.path.isdir(src) or os.path.isabs(src)
 
     config = None
-    if not (treat_as_local_path and not os.path.isdir(model_id_or_path)):
+    if not (treat_as_local_path and not os.path.isdir(src)):
         try:
             config = load_model_config(
-                model_id_or_path,
+                src,
                 trust_remote_code=trust_remote_code,
                 **config_kwargs,
             )
@@ -333,7 +333,7 @@ def _checkpoint_is_prequantized(
 
     if config is not None:
         try:
-            if native_floatx_source_format(config, model_local_path=model_id_or_path) is not None:
+            if native_floatx_source_format(config, model_local_path=src) is not None:
                 # The loader treats a native floatx checkpoint as the source for
                 # the caller's new quantization, so keep passing the config.
                 return False
@@ -345,7 +345,7 @@ def _checkpoint_is_prequantized(
 
     try:
         return _has_legacy_quant_sidecar(
-            model_id_or_path,
+            src,
             config_kwargs,
             treat_as_local_path=treat_as_local_path,
         )
@@ -1602,8 +1602,8 @@ class ModelTest(unittest.TestCase):
         )
 
     @classmethod
-    def load_tokenizer(cls, model_id_or_path, trust_remote_code=False):
-        return load_hf_tokenizer(model_id_or_path, trust_remote_code=trust_remote_code)
+    def load_tokenizer(cls, src, trust_remote_code=False):
+        return load_hf_tokenizer(src, trust_remote_code=trust_remote_code)
 
     @classmethod
     def load_dataset(cls, tokenizer=None, rows: int = 0):
@@ -1789,7 +1789,7 @@ class ModelTest(unittest.TestCase):
         )
 
     @staticmethod
-    def _load_declared_processor(loaded_model, model_id_or_path, trust_remote_code=False):
+    def _load_declared_processor(loaded_model, src, trust_remote_code=False):
         """Load the processor the model definition declares, not only the package fallback.
 
         Some checkpoints ship a processor that requires their custom code (which
@@ -1801,18 +1801,18 @@ class ModelTest(unittest.TestCase):
             processor = loaded_model.load_processor()
         except Exception as exc:
             log.warning(
-                f"Definition-declared processor load failed for `{model_id_or_path}` ({exc}); "
+                f"Definition-declared processor load failed for `{src}` ({exc}); "
                 "falling back to NativeProcessor.load"
             )
             processor = None
         if processor is not None:
             return processor
         return NativeProcessor.load(
-            model_id_or_path,
+            src,
             trust_remote_code=trust_remote_code,
         )
 
-    def quantModel(self, model_id_or_path, trust_remote_code=False, dtype="auto", need_eval=True, batch_size: int = QUANT_BATCH_SIZE, call_perform_post_quant_validation: bool = True, reload_after_save: bool = True, **kwargs):
+    def quantModel(self, src, trust_remote_code=False, dtype="auto", need_eval=True, batch_size: int = QUANT_BATCH_SIZE, call_perform_post_quant_validation: bool = True, reload_after_save: bool = True, **kwargs):
         """Return `(model, tokenizer, processor)`; `processor` is `None` for text-only models."""
         if not reload_after_save and not self.SAVE_PATH:
             raise ValueError("reload_after_save=False requires a persistent SAVE_PATH")
@@ -1840,7 +1840,7 @@ class ModelTest(unittest.TestCase):
             and "placement" not in args
             and "device" not in args
             and _checkpoint_fits_single_gpu(
-                model_id_or_path,
+                src,
                 memory_factor=_SINGLE_GPU_QUANTIZE_MEMORY_FACTOR,
                 overhead_bytes=_SINGLE_GPU_QUANTIZE_OVERHEAD_BYTES,
             )
@@ -1865,12 +1865,12 @@ class ModelTest(unittest.TestCase):
         # with a quantized NATIVE_MODEL_ID (#5325 A7).
         load_call_kwargs = dict(load_kwargs)
         if not _checkpoint_is_prequantized(
-            model_id_or_path,
+            src,
             trust_remote_code=trust_remote_code,
             load_kwargs=load_kwargs,
         ):
             load_call_kwargs["quantize_config"] = quantize_config
-        model = GPTQModel.load(model_id_or_path, **load_call_kwargs)
+        model = GPTQModel.load(src, **load_call_kwargs)
 
         self._layer_stop_callback = None
         if DEBUG_ON and self.STOP_AFTER_LAYER is not None:
@@ -2033,7 +2033,7 @@ class ModelTest(unittest.TestCase):
 
         else:
             if need_create_processor:
-                processor = self._load_declared_processor(model, model_id_or_path, trust_remote_code=trust_remote_code)
+                processor = self._load_declared_processor(model, src, trust_remote_code=trust_remote_code)
         if not is_quantized:
             del model
             torch_empty_cache()
@@ -2041,7 +2041,7 @@ class ModelTest(unittest.TestCase):
         else:
             return model, tokenizer, processor
 
-    def loadQuantModel(self, model_id_or_path, trust_remote_code=False, tokenizer_path=None, backend=None, **args):
+    def loadQuantModel(self, src, trust_remote_code=False, tokenizer_path=None, backend=None, **args):
 
         load_kwargs = dict(args)
         if self.LOAD_MODEL_EXTRA_ARGS:
@@ -2085,7 +2085,7 @@ class ModelTest(unittest.TestCase):
                     load_kwargs["placement"] = "cuda:0"
 
         model = GPTQModel.load(
-            model_id_or_path,
+            src,
             trust_remote_code=trust_remote_code,
             backend=active_backend,
             adapter=self.EORA,

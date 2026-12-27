@@ -92,7 +92,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
     @classmethod
     def load(
         cls,
-        model_id_or_path,
+        src,
         cache_dir=None,
         force_download=False,
         local_files_only=False,
@@ -122,7 +122,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if config is None:
             try:
                 config = InternS2MobiusConfig.load(
-                    model_id_or_path, **selection_kwargs
+                    src, **selection_kwargs
                 )
             except OSError:
                 config = None
@@ -130,14 +130,14 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
             tokenizer = InternS1Tokenizer.load(
-                model_id_or_path, **selection_kwargs
+                src, **selection_kwargs
             )
 
         image_processor = kwargs.pop("image_processor", None)
         if image_processor is None:
             try:
                 image_processor = InternS2MobiusImageProcessor.load(
-                    model_id_or_path, **selection_kwargs
+                    src, **selection_kwargs
                 )
             except (OSError, ValueError):
                 image_processor = InternS2MobiusImageProcessor()
@@ -146,14 +146,14 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if video_processor is None:
             try:
                 video_processor = InternS2MobiusVideoProcessor.load(
-                    model_id_or_path, **selection_kwargs
+                    src, **selection_kwargs
                 )
             except (OSError, ValueError):
                 video_processor = InternS2MobiusVideoProcessor()
 
         chat_template = kwargs.pop("chat_template", None)
         if chat_template is None:
-            template_path = os.path.join(str(model_id_or_path), "chat_template.jinja")
+            template_path = os.path.join(str(src), "chat_template.jinja")
             if os.path.isfile(template_path):
                 with open(template_path, encoding="utf-8") as stream:
                     chat_template = stream.read()

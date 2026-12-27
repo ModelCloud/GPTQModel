@@ -11,6 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 import torch
 
@@ -22,6 +23,7 @@ from .import_utils import (
     is_quanto_greater,
     is_torch_greater_or_equal,
 )
+from .pytorch_utils import id_tensor_storage
 
 
 _is_torch_greater_or_equal_than_2_7 = is_torch_greater_or_equal("2.7", accept_dev=True)
@@ -1762,6 +1764,143 @@ class DummyLayer:
         return -1
 
 
+@dataclass(frozen=True)
+class CacheLayerStorageSnapshot:
+    """Immutable per-slot byte accounting for one cache layer."""
+
+    index: int
+    kind: str
+    dense_retained_bytes: int = 0
+    dense_logical_bytes: int = 0
+    packed_bytes: int = 0
+
+    @property
+    def actual_bytes(self) -> int:
+        return self.dense_retained_bytes + self.packed_bytes
+
+    @property
+    def logical_bytes(self) -> int:
+        return self.dense_logical_bytes + self.packed_bytes
+
+
+@dataclass(frozen=True)
+class CacheStorageSnapshot:
+    """Immutable per-layer cache storage report without tensor or cache references."""
+
+    slots: tuple[CacheLayerStorageSnapshot, ...]
+
+    @property
+    def dense_retained_bytes(self) -> int:
+        return sum(slot.dense_retained_bytes for slot in self.slots)
+
+    @property
+    def dense_logical_bytes(self) -> int:
+        return sum(slot.dense_logical_bytes for slot in self.slots)
+
+    @property
+    def packed_bytes(self) -> int:
+        return sum(slot.packed_bytes for slot in self.slots)
+
+    @property
+    def actual_bytes(self) -> int:
+        return sum(slot.actual_bytes for slot in self.slots)
+
+    @property
+    def logical_bytes(self) -> int:
+        return sum(slot.logical_bytes for slot in self.slots)
+
+    @property
+    def per_layer_dense_retained_bytes(self) -> tuple[int, ...]:
+        return tuple(slot.dense_retained_bytes for slot in self.slots)
+
+    @property
+    def per_layer_dense_logical_bytes(self) -> tuple[int, ...]:
+        return tuple(slot.dense_logical_bytes for slot in self.slots)
+
+    @property
+    def per_layer_packed_bytes(self) -> tuple[int, ...]:
+        return tuple(slot.packed_bytes for slot in self.slots)
+
+    @property
+    def per_layer_actual_bytes(self) -> tuple[int, ...]:
+        return tuple(slot.actual_bytes for slot in self.slots)
+
+    @property
+    def per_layer_logical_bytes(self) -> tuple[int, ...]:
+        return tuple(slot.logical_bytes for slot in self.slots)
+
+
+_DENSE_KV_STORAGE_LAYER_TYPES = frozenset(
+    {
+        DynamicLayer,
+        DynamicSlidingWindowLayer,
+        StaticLayer,
+        StaticSlidingWindowLayer,
+    }
+)
+
+
+def snapshot_cache_storage(cache) -> CacheStorageSnapshot:
+    """Return an immutable per-layer storage snapshot for a supported cache."""
+    layers = getattr(cache, "layers", None)
+    if layers is None or not isinstance(layers, Iterable):
+        raise TypeError(
+            f"Expected cache with an iterable `.layers` attribute, got {type(cache).__name__}."
+        )
+
+    seen_storages: set[tuple[torch.device, int, int]] = set()
+    slots: list[CacheLayerStorageSnapshot] = []
+    for index, layer in enumerate(layers):
+        layer_cls = type(layer)
+        if layer_cls is DummyLayer:
+            slots.append(CacheLayerStorageSnapshot(index=index, kind="dummy"))
+        elif layer_cls in _DENSE_KV_STORAGE_LAYER_TYPES:
+            retained = 0
+            logical = 0
+            for name in ("keys", "values"):
+                tensor = getattr(layer, name, None)
+                if tensor is None:
+                    continue
+                if not isinstance(tensor, torch.Tensor):
+                    raise TypeError(
+                        f"{layer_cls.__name__}.{name} must be a torch.Tensor or None, "
+                        f"got {type(tensor).__name__}."
+                    )
+                logical += int(tensor.numel() * tensor.element_size())
+                key = id_tensor_storage(tensor)
+                nbytes = int(key[2])
+                if nbytes > 0 and key not in seen_storages:
+                    seen_storages.add(key)
+                    retained += nbytes
+            slots.append(
+                CacheLayerStorageSnapshot(
+                    index=index,
+                    kind="dense_kv",
+                    dense_retained_bytes=retained,
+                    dense_logical_bytes=logical,
+                )
+            )
+        elif layer_cls.__dict__.get("_STORAGE_SNAPSHOT_KIND") == "packed_kv":
+            packed = layer.storage_bytes()
+            if not isinstance(packed, int) or isinstance(packed, bool) or packed < 0:
+                raise ValueError(
+                    f"{layer_cls.__name__}.storage_bytes() returned invalid byte count: {packed!r}."
+                )
+            slots.append(
+                CacheLayerStorageSnapshot(
+                    index=index,
+                    kind="packed_kv",
+                    packed_bytes=packed,
+                )
+            )
+        else:
+            raise TypeError(
+                f"Unsupported cache layer representation for storage snapshot at index "
+                f"{index}: {layer_cls.__name__}"
+            )
+    return CacheStorageSnapshot(slots=tuple(slots))
+
+
 # Exact package-owned cache layer classes and the mutation kind a rollback
 # guard can rely on. Model-specific subclasses are intentionally absent: their
 # update semantics are not guaranteed to match a runtime class.
@@ -2827,6 +2966,8 @@ __all__ = [
     "ALL_COMPRESSED_CACHES",
     "Cache",
     "CacheLayerMixin",
+    "CacheLayerStorageSnapshot",
+    "CacheStorageSnapshot",
     "DummyLayer",
     "DynamicCache",
     "DynamicCompressedLayer",
@@ -2842,4 +2983,5 @@ __all__ = [
     "StaticCache",
     "StaticLayer",
     "StaticSlidingWindowLayer",
+    "snapshot_cache_storage",
 ]

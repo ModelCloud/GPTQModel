@@ -403,7 +403,7 @@ def test_copy_py_files_rejects_symlink_escape(tmp_path):
     save_dir = tmp_path / "out"
 
     with pytest.raises(CheckpointPathError):
-        copy_py_files(str(save_dir), model_id_or_path=str(source))
+        copy_py_files(src=str(source), dst=str(save_dir))
 
     assert not (save_dir / "custom.py").exists()
 

@@ -72,8 +72,8 @@ if __name__ == '__main__':
     # eora generation and save in one step
     GPTQModel.adapter.generate(
         adapter=eora,
-        model_id_or_path=args.model,
-        quantized_model_id_or_path=args.quantized_model,
+        src=args.model,
+        quantized_src=args.quantized_model,
         calibration=CalibrationConfig(dataset=calibration_dataset),
     )
 

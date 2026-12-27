@@ -174,7 +174,7 @@ def test_new_load_options_are_accepted_from_the_signature_and_pops():
 
     class _FutureLoader:
         @classmethod
-        def _load_quantized(cls, model_id_or_path, brand_new_option=None, **kwargs):
+        def _load_quantized(cls, src, brand_new_option=None, **kwargs):
             return None
 
     accepted = loader_module._accepted_quantized_load_kwargs(

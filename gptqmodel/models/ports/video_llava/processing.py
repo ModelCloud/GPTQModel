@@ -39,15 +39,15 @@ class VideoLlavaProcessor(ProcessorMixin):
         self.num_additional_image_tokens = num_additional_image_tokens
 
     @classmethod
-    def load(cls, model_id_or_path, *, tokenizer=None, config=None, image_processor=None, video_processor=None, **kwargs):
+    def load(cls, src, *, tokenizer=None, config=None, image_processor=None, video_processor=None, **kwargs):
         if image_processor is None:
-            image_processor = CLIPImageProcessorPil.load(model_id_or_path, **kwargs)
+            image_processor = CLIPImageProcessorPil.load(src, **kwargs)
         if video_processor is None:
-            video_processor = VideoLlavaVideoProcessor.load(model_id_or_path, **kwargs)
+            video_processor = VideoLlavaVideoProcessor.load(src, **kwargs)
         if config is not None:
             kwargs.setdefault("patch_size", config.vision_config.patch_size)
             kwargs.setdefault("vision_feature_select_strategy", config.vision_feature_select_strategy)
-        return super().load(model_id_or_path, tokenizer=tokenizer, image_processor=image_processor,
+        return super().load(src, tokenizer=tokenizer, image_processor=image_processor,
                             video_processor=video_processor, **kwargs)
 
     def replace_image_token(self, image_inputs, image_idx, **kwargs):

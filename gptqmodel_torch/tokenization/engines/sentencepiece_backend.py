@@ -136,12 +136,12 @@ class SentencePieceBackend(PythonBackend):
     def convert_tokens_to_string(self, tokens: list[str]) -> str:
         return "".join(tokens).replace(SPIECE_UNDERLINE, " ").strip()
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None) -> tuple[str] | None:
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None) -> tuple[str] | None:
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return None
         out_vocab_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + self.vocab_files_names["vocab_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + self.vocab_files_names["vocab_file"]
         )
         if os.path.abspath(self.vocab_file) != os.path.abspath(out_vocab_file) and os.path.isfile(self.vocab_file):
             copyfile(self.vocab_file, out_vocab_file)

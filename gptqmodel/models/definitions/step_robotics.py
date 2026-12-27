@@ -42,8 +42,8 @@ class StepRoboticsLocalModelLoader(LocalModelLoader):
     the full rename table, so the generic table is not layered on top.
     """
 
-    def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
-        del model_id_or_path, config, subfolder
+    def _native_key_mapping(self, src, config, *, subfolder=None):
+        del src, config, subfolder
         return None
 
 

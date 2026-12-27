@@ -599,31 +599,31 @@ def read_gguf_config(path):
     return payload
 
 
-def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_format_version="5.26.0", **kwargs):
+def read_model_config_metadata(src, *, gguf_file=None, config_format_version="5.26.0", **kwargs):
     """Read standard directory or Hub config data before selecting a config class."""
     if (
-        model_id_or_path is None
+        src is None
         or "_configuration_file" in kwargs
         or "model_type" in kwargs
     ):
         return None
     selection = get_config_selection_kwargs(kwargs)
-    local = os.path.isdir(model_id_or_path)
+    local = os.path.isdir(src)
     if gguf_file is not None:
         if local:
-            root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+            root = resolve_checkpoint_subfolder(src, selection.get("subfolder"))
             path = source_file(root, gguf_file)
-        elif os.path.isfile(model_id_or_path):
+        elif os.path.isfile(src):
             return None
         else:
-            path = _hub_config_path(os.fspath(model_id_or_path), gguf_file, selection)
+            path = _hub_config_path(os.fspath(src), gguf_file, selection)
             if path is None:
                 return None
         return read_gguf_config(path)
     if local:
-        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
-    elif os.path.isfile(model_id_or_path):
-        config_path = Path(model_id_or_path)
+        root = resolve_checkpoint_subfolder(src, selection.get("subfolder"))
+    elif os.path.isfile(src):
+        config_path = Path(src)
         root = config_path.parent
         assert_source_read_allowed(os.fspath(root), os.fspath(config_path))
         payload = _read_config_file(config_path)
@@ -634,10 +634,10 @@ def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_forma
         if "model_type" not in payload and "pretrained_cfg" in payload:
             return None
         return payload
-    elif os.path.exists(model_id_or_path):
+    elif os.path.exists(src):
         return None
     else:
-        path = _hub_config_path(os.fspath(model_id_or_path), "config.json", selection)
+        path = _hub_config_path(os.fspath(src), "config.json", selection)
         if path is None:
             return None
         root = path.parent
@@ -656,7 +656,7 @@ def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_forma
                     return None
                 # Resolve the version-specific config in the same snapshot as the index.
                 versioned = _hub_config_path(
-                    os.fspath(model_id_or_path), filename, selection | {"revision": snapshot.name},
+                    os.fspath(src), filename, selection | {"revision": snapshot.name},
                 )
                 if versioned is None:
                     raise OSError(f"Could not load {filename!r} from the checkpoint revision {snapshot.name}.")
@@ -669,15 +669,15 @@ def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_forma
     return payload
 
 
-def read_optional_checkpoint_metadata(model_id_or_path, filename, **kwargs):
+def read_optional_checkpoint_metadata(src, filename, **kwargs):
     """Read a sidecar JSON object from the selected local or Hub checkpoint."""
     selection = get_config_selection_kwargs(kwargs)
-    if os.path.isdir(model_id_or_path):
-        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
-    elif os.path.exists(model_id_or_path):
+    if os.path.isdir(src):
+        root = resolve_checkpoint_subfolder(src, selection.get("subfolder"))
+    elif os.path.exists(src):
         return None
     else:
-        path = _hub_config_path(os.fspath(model_id_or_path), filename, selection)
+        path = _hub_config_path(os.fspath(src), filename, selection)
         if path is None:
             return None
         root = path.parent

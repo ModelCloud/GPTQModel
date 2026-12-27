@@ -835,6 +835,49 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
         return None
 
+    MODEL_FRAME_WEIGHT_SUPPORTED: bool = False
+    MODEL_FRAME_WEIGHT_LAYOUT: Optional[str] = None
+    MODEL_FRAME_WEIGHT_DTYPE: Optional[t.dtype] = None
+
+    def supports_model_frame_weight(self) -> bool:
+        """Return whether this class declares an explicit model-frame weight contract."""
+        return bool(self.MODEL_FRAME_WEIGHT_SUPPORTED) and self.MODEL_FRAME_WEIGHT_LAYOUT in (
+            "in_out",
+            "out_in",
+        )
+
+    def model_frame_weight_dtype(self) -> Optional[t.dtype]:
+        """Return the default dtype produced by ``model_frame_weight()``, or ``None`` if runtime-dependent."""
+        return self.MODEL_FRAME_WEIGHT_DTYPE
+
+    def _decode_model_frame_source(self, *, dtype: Optional[t.dtype] = None) -> t.Tensor:
+        """Decode the module's dense weight in its declared ``MODEL_FRAME_WEIGHT_LAYOUT``."""
+        if dtype is None:
+            return self.effective_weight()
+        return self.effective_weight(dtype=dtype)
+
+    def model_frame_weight(self, *, dtype: Optional[t.dtype] = None) -> t.Tensor:
+        """Return a caller-owned dense ``[out_features, in_features]`` weight in model frame.
+
+        Unlike ``dequantize_weight()`` and ``effective_weight()``, whose layouts
+        vary per kernel, this contract always returns ``[out_features, in_features]``
+        with inference-side input/column transforms already folded in.
+        """
+        if not self.supports_model_frame_weight():
+            raise NotImplementedError(
+                f"{type(self).__name__} does not declare a model_frame_weight() contract."
+            )
+        weight = self._decode_model_frame_source(dtype=dtype)
+        if self.MODEL_FRAME_WEIGHT_LAYOUT == "in_out":
+            weight = weight.T
+        expected_shape = (int(self.out_features), int(self.in_features))
+        if tuple(weight.shape) != expected_shape:
+            raise ValueError(
+                f"{type(self).__name__}.model_frame_weight() returned shape "
+                f"{tuple(weight.shape)}, expected {expected_shape}."
+            )
+        return weight
+
     def effective_weight(self, *args, **kwargs):
         """Return the dense weight this module actually multiplies by.
 
@@ -966,8 +1009,20 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     def smooth_block_size(self) -> int:
         return -1
 
+    def validate_decode_range(self) -> None:
+        """Validate that materialized packed buffers decode within finite range.
+
+        Formats with packed-value decode-range invariants override this hook.
+        ``BaseQuantLinear.post_init()`` invokes it before kernel/adapter setup
+        when checkpoint tensors are materialized (skipping meta templates, and
+        running inside ``_post_init_offloaded()``'s materialization scope).
+        """
+        return None
+
     # override me, to perform post-weight load to device init
     def post_init(self):
+        if not self.checkpoint_payload_is_meta():
+            self.validate_decode_range()
         self.clear_autotune()
         if self.adapter is not None:
             device = self.runtime_device()

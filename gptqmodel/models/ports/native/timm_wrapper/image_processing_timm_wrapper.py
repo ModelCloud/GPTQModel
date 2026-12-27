@@ -85,14 +85,14 @@ class TimmWrapperImageProcessor(BaseImageProcessor):
 
     @classmethod
     def get_image_processor_dict(
-        cls, model_id_or_path: str | os.PathLike, **kwargs
+        cls, src: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         Get the image processor dict for the model.
         """
         image_processor_filename = kwargs.pop("image_processor_filename", "config.json")
         return super().get_image_processor_dict(
-            model_id_or_path, image_processor_filename=image_processor_filename, **kwargs
+            src, image_processor_filename=image_processor_filename, **kwargs
         )
 
     def preprocess(

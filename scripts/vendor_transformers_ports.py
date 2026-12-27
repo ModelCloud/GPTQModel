@@ -636,7 +636,8 @@ def _port_names(text):
         .replace("PreTrainedTokenizerFast", "TokenizersBackend")
         .replace("PreTrainedTokenizer", "PythonBackend")
         .replace("PretrainedModel", "Model")
-        .replace("pretrained_model_name_or_path", "model_id_or_path")
+        .replace("pretrained_model_name_or_path", "src")
+        .replace("save_directory", "dst")
     )
 
 

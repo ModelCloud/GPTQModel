@@ -72,7 +72,7 @@ from ..utils.hf import (  # noqa: E402
     get_config_selection_kwargs,
     get_hf_gguf_load_kwargs,
     load_model_config,
-    normalize_model_id_or_path_for_hf_gguf,
+    normalize_gguf_src,
     normalize_torch_dtype_kwarg,
     resolve_trust_remote_code,
 )
@@ -966,7 +966,7 @@ def _cached_sidecar_exists(
 
 
 def _has_legacy_quant_sidecar(
-    model_id_or_path,
+    src,
     config_kwargs: dict,
     *,
     treat_as_local_path: bool,
@@ -983,12 +983,12 @@ def _has_legacy_quant_sidecar(
 
     if selection is None:
         selection = CheckpointSelection.from_selection_kwargs(
-            model_id_or_path, config_kwargs
+            src, config_kwargs
         )
         if treat_as_local_path:
-            selection = selection.materialize(model_id_or_path)
+            selection = selection.materialize(src)
     elif treat_as_local_path and selection.local_path is None:
-        selection = selection.materialize(model_id_or_path)
+        selection = selection.materialize(src)
 
     if selection.local_path is not None:
         return any(
@@ -1070,7 +1070,7 @@ def check_and_get_model_definition(model_dir, trust_remote_code=False, *, _confi
     config = _config
     if config is None:
         if "gguf_file" not in config_load_kwargs:
-            model_dir = normalize_model_id_or_path_for_hf_gguf(
+            model_dir = normalize_gguf_src(
                 model_dir,
                 config_load_kwargs,
                 api_name="check_and_get_model_definition",
@@ -1287,7 +1287,7 @@ class GPTQModel:
         raise EnvironmentError("Use GPTQModel.load() to open a source or quantized checkpoint.")
 
     @staticmethod
-    def quantize_mlx(model_id_or_path: str, output_path: str, method: str = "gptq", **kwargs):
+    def quantize_mlx(src: str, dst: str, method: str = "gptq", **kwargs):
         """Quantize a dense model directly in MLX and save an MLX-LM checkpoint.
 
         This Apple silicon path uses a fused Metal GPTQ update or MLX-LM's
@@ -1295,12 +1295,12 @@ class GPTQModel:
         """
         from ..quantization.mlx_native import quantize_mlx
 
-        return quantize_mlx(model_id_or_path, output_path, method=method, **kwargs)
+        return quantize_mlx(src, dst, method=method, **kwargs)
 
     @classmethod
     def load(
             cls,
-            model_id_or_path: Optional[str],
+            src: Optional[Union[str, os.PathLike[str]]],
             quantize_config: Optional[QuantizeConfig | Dict] = None,
             placement=None,
             device: Optional[Union[str, torch.device]] = None,
@@ -1354,28 +1354,30 @@ class GPTQModel:
             _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
             _prebuild_device_thread_pool(device, quantize_config=quantize_config)
 
-        model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-            model_id_or_path,
+        if isinstance(src, os.PathLike):
+            src = os.fspath(src)
+        src = normalize_gguf_src(
+            src,
             kwargs,
             api_name="GPTQModel.load",
         )
-        if isinstance(model_id_or_path, str):
-            model_id_or_path = model_id_or_path.strip()
+        if isinstance(src, str):
+            src = src.strip()
         requested_trust_remote_code = trust_remote_code
-        treat_as_local_path = isinstance(model_id_or_path, str) and (
-            isdir(model_id_or_path) or os.path.isabs(model_id_or_path)
+        treat_as_local_path = isinstance(src, str) and (
+            isdir(src) or os.path.isabs(src)
         )
         # Resolve the checkpoint selection once. Every consumer below either
         # receives the original source plus these kwargs (Hub/Transformers) or
         # the materialized local directory (filesystem-only), never both.
         selection = CheckpointSelection.from_selection_kwargs(
-            model_id_or_path, _get_config_load_kwargs(kwargs)
+            src, _get_config_load_kwargs(kwargs)
         )
-        if treat_as_local_path and isdir(model_id_or_path):
-            selection = selection.materialize(model_id_or_path)
+        if treat_as_local_path and isdir(src):
+            selection = selection.materialize(src)
         config_load_kwargs = selection.hub_kwargs
         trust_remote_code = resolve_trust_remote_code(
-            model_id_or_path,
+            src,
             trust_remote_code=trust_remote_code,
             **config_load_kwargs,
         )
@@ -1394,9 +1396,9 @@ class GPTQModel:
         is_gptqmodel_quantized = False
 
         model_cfg = None
-        if not (treat_as_local_path and not isdir(model_id_or_path)):
+        if not (treat_as_local_path and not isdir(src)):
             model_cfg = load_model_config(
-                model_id_or_path,
+                src,
                 trust_remote_code=trust_remote_code,
                 **config_load_kwargs,
             )
@@ -1429,7 +1431,7 @@ class GPTQModel:
         else:
             # TODO FIX ME...not decoded to check if quant method is compatible or quantized by gptqmodel
             is_gptqmodel_quantized = _has_legacy_quant_sidecar(
-                model_id_or_path,
+                src,
                 config_load_kwargs,
                 treat_as_local_path=treat_as_local_path,
                 selection=selection,
@@ -1462,13 +1464,13 @@ class GPTQModel:
             raise ValueError("Remote adapter options are only valid when loading a quantized checkpoint.")
 
         definition = check_and_get_model_definition(
-            model_id_or_path, trust_remote_code, _config=model_cfg, **config_load_kwargs,
+            src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
         )
         kwargs.setdefault("tokenizer_trust_remote_code", requested_trust_remote_code)
         kwargs[INTERNAL_CHECKPOINT_SELECTION_KWARG] = selection
         if is_gptqmodel_quantized:
             m = definition._load_quantized(
-                model_id_or_path=model_id_or_path,
+                src=src,
                 placement=placement,
                 device=device,
                 p2p=p2p,
@@ -1486,7 +1488,7 @@ class GPTQModel:
             if quantize_config is not None:
                 _kick_quantize_prewarms(device, placement, kwargs, model_cfg, quantize_config)
             m = definition._load_source(
-                model_id_or_path=model_id_or_path,
+                src=src,
                 quantize_config=quantize_config,
                 placement=placement,
                 device=device,
@@ -1519,8 +1521,8 @@ class GPTQModel:
             cls,
             # eora adapter generation needs config Lora(rank=1, path='lora.safetensors')
             adapter: Adapter,
-            model_id_or_path: str, # native model
-            quantized_model_id_or_path: str, # gptqmodel quantized model
+            src: str, # native model
+            quantized_src: str, # gptqmodel quantized model
             calibration: CalibrationConfig,
             *,
             tokenizer: Optional[TokenizerBase] = None,
@@ -1541,7 +1543,7 @@ class GPTQModel:
 
             log.info("Model: Quant Model Loading...")
             quantized_model = GPTQModel.load(
-                model_id_or_path=quantized_model_id_or_path,
+                src=quantized_src,
                 backend=BACKEND.GPTQ_TORCH,
                 device=device,
                 trust_remote_code=trust_remote_code,
@@ -1559,7 +1561,7 @@ class GPTQModel:
 
             log.info("Model: Native Model Loading...")
             model = GPTQModel.load(
-                model_id_or_path=model_id_or_path,
+                src=src,
                 quantize_config=qcfg,
                 backend=BACKEND.GPTQ_TORCH,
                 trust_remote_code=trust_remote_code,

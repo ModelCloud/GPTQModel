@@ -206,10 +206,10 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
         return formats[layer_idx]
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        loaded = super().load(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        loaded = super().load(src, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
-        _read_text_layout(config, model_id_or_path, kwargs.get("subfolder"), "model")
+        _read_text_layout(config, src, kwargs.get("subfolder"), "model")
         return loaded
 
 
@@ -256,15 +256,15 @@ class Inkling2LoopConfig(ModelingConfig):
                 self.text_config.experts_formats = formats
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        loaded = super().load(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        loaded = super().load(src, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
-        _read_text_layout(config.text_config, model_id_or_path, kwargs.get("subfolder"), "model.language_model")
+        _read_text_layout(config.text_config, src, kwargs.get("subfolder"), "model.language_model")
         return loaded
 
 
-def _read_text_layout(config, model_id_or_path, subfolder, prefix):
-    root, shards = inkling_shards(model_id_or_path, subfolder)
+def _read_text_layout(config, src, subfolder, prefix):
+    root, shards = inkling_shards(src, subfolder)
     if config.loop_layer_index_end > config.loop_layer_index_start:
         message = f"{prefix}.message_input."
         if message + "query" in shards:
@@ -273,7 +273,7 @@ def _read_text_layout(config, model_id_or_path, subfolder, prefix):
             config.fused_message_queries = False
     read_output_rows(config, root, shards)
     formats = read_expert_formats(
-        model_id_or_path,
+        src,
         subfolder=subfolder,
         num_layers=config.num_hidden_layers,
     )

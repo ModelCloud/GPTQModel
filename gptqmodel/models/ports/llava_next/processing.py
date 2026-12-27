@@ -23,19 +23,19 @@ class LlavaNextProcessor(ProcessorMixin):
         self.image_token = image_token
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
         from ....utils.hf import load_hf_tokenizer
 
-        root = Path(directory) / subfolder
+        root = Path(src) / subfolder
         if config is None:
-            config = LlavaNextConfig.load(directory, subfolder=subfolder, **kwargs)
+            config = LlavaNextConfig.load(src, subfolder=subfolder, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(directory, model_config=config, subfolder=subfolder, **kwargs)
+            tokenizer = load_hf_tokenizer(src, model_config=config, subfolder=subfolder, **kwargs)
         path = root / "processor_config.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         image_settings = settings.get("image_processor")
         if image_settings is None:
-            processor = CLIPImageProcessor.load(directory, subfolder=subfolder, **kwargs)
+            processor = CLIPImageProcessor.load(src, subfolder=subfolder, **kwargs)
         else:
             processor = CLIPImageProcessor.from_dict(image_settings)
         chat_template = root / "chat_template.jinja"
@@ -47,15 +47,15 @@ class LlavaNextProcessor(ProcessorMixin):
             template = json.loads(legacy_template.read_text())["chat_template"]
         return cls(processor, tokenizer, config, settings.get("image_token", "<image>"), template)
 
-    def save(self, directory, **kwargs):
-        root = Path(directory)
+    def save(self, dst, **kwargs):
+        root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         settings = {"processor_class": type(self).__name__, "image_token": self.image_token,
                     "image_processor": self.image_processor.to_dict()}
         (root / "processor_config.json").write_text(json.dumps(settings, indent=2) + "\n")
         if self.chat_template is not None:
             (root / "chat_template.jinja").write_text(self.chat_template)
-        return self.tokenizer.save(directory, **kwargs)
+        return self.tokenizer.save(dst, **kwargs)
 
     def _rgb(self, image):
         return self.image_processor(

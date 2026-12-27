@@ -38,19 +38,19 @@ _CONFIG_CONSTRUCTOR_FIELDS = frozenset({
 })
 
 
-def read_config_dict(model_id_or_path, **kwargs):
+def read_config_dict(src, **kwargs):
     """Read config data without invoking the framework's file resolver when possible."""
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
     from .runtime import config_format_version
 
     config_dict = read_model_config_metadata(
-        model_id_or_path,
+        src,
         config_format_version=config_format_version(),
         **kwargs,
     )
     if config_dict is None:
-        return ConfigBase.get_config_dict(model_id_or_path, **kwargs)
+        return ConfigBase.get_config_dict(src, **kwargs)
     return config_dict, {key: value for key, value in kwargs.items() if key not in _CONFIG_READER_KWARGS}
 
 
@@ -202,13 +202,13 @@ class ModelingConfig(ConfigBase):
         super().__delattr__(target if target in self._checkpoint_fields else key)
 
     @classmethod
-    def _read_config_dict(cls, model_id_or_path, **kwargs):
-        return read_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, src, **kwargs):
+        return read_config_dict(src, **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         """Construct from GPT-QModel's validated checkpoint metadata reader."""
-        config_dict, remaining = cls._read_config_dict(model_id_or_path, **kwargs)
+        config_dict, remaining = cls._read_config_dict(src, **kwargs)
         if cls.base_config_key and cls.base_config_key in config_dict:
             config_dict = config_dict[cls.base_config_key]
         if "model_type" in config_dict and config_dict["model_type"] != cls.model_type:

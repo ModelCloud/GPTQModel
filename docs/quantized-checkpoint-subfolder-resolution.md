@@ -83,7 +83,7 @@ flowchart TD
 | Mechanism (at the pre-change head) | Previous behavior | New behavior |
 | --- | --- | --- |
 | `models/loader.py:1756` pops `subfolder` and forwards it only through `cached_file_kwargs` to `AutoConfig` | Architecture config honored the subfolder; every other artifact used the root | One `checkpoint_dir` is resolved and reused |
-| `utils/model.py:1714` local branch of `get_checkpoints` | Searched `model_id_or_path` directly; `subfolder` was ignored | Joins the validated subfolder before searching |
+| `utils/model.py:1714` local branch of `get_checkpoints` | Searched `src` directly; `subfolder` was ignored | Joins the validated subfolder before searching |
 | `quantization/config.py:5868` `QuantizeConfig.load` | Popped only `format`; joined `QUANT_CONFIG_FILENAME_COMPAT` under `save_dir` (`:4759`) | Honors `subfolder` and records the resolved directory as the adapter provenance |
 | `models/loader.py:1828` adapter manifest resolution | Used `model_local_path`, so a manifest under `nested/` was rejected as outside the checkpoint | Uses `checkpoint_dir` |
 | `quantization/config.py:4776` adapter provenance | `(abspath(save_dir), manifest)` | `(abspath(checkpoint_dir), manifest)` |

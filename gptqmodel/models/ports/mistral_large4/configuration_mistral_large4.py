@@ -500,14 +500,14 @@ class MistralLarge4Config(ModelingConfig):
         return data
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        loaded = super().load(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        loaded = super().load(src, **kwargs)
         from .checkpoint import annotate_config_fp8
 
         config = loaded[0] if kwargs.get("return_unused_kwargs", False) else loaded
         annotate_config_fp8(
             config,
-            model_id_or_path,
+            src,
             subfolder=kwargs.get("subfolder"),
         )
         return loaded

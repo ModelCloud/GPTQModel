@@ -113,8 +113,8 @@ class _MosesBPE(PythonBackend):
         )
         return [int(value != -1) for value in tagged]
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        return copy_assets(self.files, save_directory, filename_prefix)
+    def save_vocabulary(self, dst, filename_prefix=None):
+        return copy_assets(self.files, dst, filename_prefix)
 
 
 class BioGptTokenizer(_MosesBPE):

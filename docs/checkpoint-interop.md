@@ -463,7 +463,7 @@ flowchart TD
 
 ### The `GPTQModel.export()` and MLX conversion APIs were removed
 
-`GPTQModel.export(model_id_or_path, target_path, format)` no longer exists. It
+`GPTQModel.export(src, target_path, format)` no longer exists. It
 was a static convenience wrapper that guessed a runtime backend from
 `quantization_config` and then either called `dequantize_model()` (`format="hf"`)
 or `GPTQModel.load()` + the MLX backend's internal conversion

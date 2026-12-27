@@ -183,17 +183,17 @@ class BartphoTokenizer(SentencePieceBackend):
             token.content: idx for idx, token in remapped_decoder.items()
         }
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+    def save_vocabulary(self, dst, filename_prefix=None):
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return
         out_vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["vocab_file"],
         )
         out_monolingual_vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["monolingual_vocab_file"],
         )

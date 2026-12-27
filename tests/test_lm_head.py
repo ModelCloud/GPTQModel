@@ -35,8 +35,8 @@ class TestPrequantizedLoadContract(unittest.TestCase):
     def test_quantize_config_is_omitted_for_a_prequantized_checkpoint(self):
         calls = []
 
-        def fake_load(model_id_or_path, **kwargs):
-            calls.append((model_id_or_path, kwargs))
+        def fake_load(src, **kwargs):
+            calls.append((src, kwargs))
             return SimpleNamespace(
                 tokenizer=SimpleNamespace(pad_token_id=0, eos_token_id=2),
                 quantized=True,

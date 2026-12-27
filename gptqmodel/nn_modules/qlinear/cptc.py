@@ -115,6 +115,10 @@ def encode_cptc_pack(job: CPTCPackJob) -> CPTCPackResult:
 class CPTCLinear(WeightOnlyQuantLinear):
     """Linear layer over packed tail-biting CPTC blocks."""
 
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+
     QUANT_TYPE = "cptc"
     SUPPORTS_BACKENDS = [BACKEND.CPTC]
     SUPPORTS_METHODS = [METHOD.CPTC]

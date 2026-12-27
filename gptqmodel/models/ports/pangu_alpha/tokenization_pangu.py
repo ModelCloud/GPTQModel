@@ -59,7 +59,7 @@ class GPTPanguTokenizer(PythonBackend):
     def convert_tokens_to_string(self, tokens):
         return self.sp.decode(tokens).replace(" ", "").replace("\u2582", " ").replace("\u2583", "\n")
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        path = Path(save_directory) / ((filename_prefix + "-" if filename_prefix else "") + "vocab.model")
+    def save_vocabulary(self, dst, filename_prefix=None):
+        path = Path(dst) / ((filename_prefix + "-" if filename_prefix else "") + "vocab.model")
         path.write_bytes(self._vocab_bytes)
         return (str(path),)

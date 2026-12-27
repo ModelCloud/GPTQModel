@@ -32,7 +32,7 @@ def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeyp
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda cfg: packed)
     monkeypatch.setattr(auto, "select_model_definition", lambda name, cfg: definition)
-    assert GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32) is result
+    assert GPTQModel.load(src=tmp_path, device="cpu", dtype=torch.float32) is result
     assert calls == [str(tmp_path)]
 
 
@@ -49,6 +49,15 @@ def test_wrapper_exposes_only_its_own_checkpoint_interface():
         assert not hasattr(wrapper, name)
 
 
+def test_quantization_config_round_trip(tmp_path):
+    from gptqmodel import GPTQConfig, QuantizeConfig
+
+    config = GPTQConfig(bits=4, group_size=64)
+    config.save(dst=tmp_path)
+    restored = QuantizeConfig.load(src=tmp_path)
+    assert (restored.bits, restored.group_size) == (4, 64)
+
+
 def test_native_assets_round_trip(tmp_path):
     from gptqmodel import ConfigBase, ModelConfig, Tokenizer, TokenizerBase
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -56,16 +65,16 @@ def test_native_assets_round_trip(tmp_path):
 
     metadata = {"AutoConfig": "custom_config.DemoConfig"}
     LlamaConfig(auto_map=metadata.copy(), vocab_size=128, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
-                num_attention_heads=2, num_key_value_heads=2).save(tmp_path)
+                num_attention_heads=2, num_key_value_heads=2).save(dst=tmp_path)
     tokenizer = build_wordlevel_tokenizer()
-    tokenizer.save(tmp_path)
+    tokenizer.save(dst=tmp_path)
 
     assert not list(tmp_path.rglob("*.py"))
-    config = ModelConfig.load(model_id_or_path=tmp_path)
+    config = ModelConfig.load(src=tmp_path)
     assert isinstance(config, ConfigBase)
     assert config.hidden_size == 16
     assert config.auto_map == metadata
-    restored = Tokenizer.load(model_id_or_path=tmp_path)
+    restored = Tokenizer.load(src=tmp_path)
     assert isinstance(restored, TokenizerBase)
     assert isinstance(restored, type(tokenizer))
     assert restored.encode("hello world") == tokenizer.encode("hello world")

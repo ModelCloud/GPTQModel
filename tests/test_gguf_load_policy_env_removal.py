@@ -275,13 +275,13 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
 
     DummyQModel.loader = _Inner
 
-    def _normalize(_model_id_or_path, kwargs, *, api_name):
+    def _normalize(_src, kwargs, *, api_name):
         assert api_name == "DummyQModel._load_source"
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "qwen3-q8_0.gguf"
         return model_dir
 
     monkeypatch.setattr(loader, "check_versions", lambda *_a, **_k: None)
-    monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", _normalize)
+    monkeypatch.setattr(loader, "normalize_gguf_src", _normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_a, **_k: model_dir)
     monkeypatch.setattr(loader, "auto_select_device", lambda *_a, **_k: torch.device("cpu"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_a, **_k: torch.bfloat16)
@@ -291,7 +291,7 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
     monkeypatch.setattr(
         DummyQModel,
         "_load_quantized",
-        classmethod(lambda cls, model_id_or_path, **kwargs: redirected.append(kwargs) or "redirected"),
+        classmethod(lambda cls, src, **kwargs: redirected.append(kwargs) or "redirected"),
     )
 
     # AUTO on a Q8_0 checkpoint redirects to the native quantized loader.

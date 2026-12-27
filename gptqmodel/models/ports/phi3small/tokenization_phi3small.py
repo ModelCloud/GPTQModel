@@ -219,8 +219,8 @@ class Phi3SmallTokenizer(PythonBackend):
         errors = kwargs.get("errors", self.errors)
         return self.convert_tokens_to_string(tokens, errors=errors)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        directory = Path(save_directory)
+    def save_vocabulary(self, dst, filename_prefix=None):
+        directory = Path(dst)
         if not directory.is_dir():
             raise ValueError(f"Vocabulary path ({directory}) should be a directory")
         filename = self.vocab_files_names["vocab_file"]

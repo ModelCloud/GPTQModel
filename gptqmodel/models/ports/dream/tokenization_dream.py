@@ -366,15 +366,15 @@ class DreamBPETokenizer(PythonBackend):
         )
 
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.save_vocabulary
-    def save_vocabulary(self, save_directory: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+    def save_vocabulary(self, dst: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return ()
         vocab_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
         )
         merge_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["merges_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["merges_file"]
         )
 
         with open(vocab_file, "w", encoding="utf-8") as f:
@@ -411,23 +411,23 @@ class DreamTokenizer:
     """
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        if _has_serialized_tokenizer(model_id_or_path, kwargs):
+        if _has_serialized_tokenizer(src, kwargs):
             from gptqmodel_torch.tokenization import Tokenicer
             from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
-            tokenizer = Tokenicer.load_provider(TokenizersBackend, model_id_or_path, **kwargs)
+            tokenizer = Tokenicer.load_provider(TokenizersBackend, src, **kwargs)
             return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
-        return DreamBPETokenizer.load(model_id_or_path, **kwargs)
+        return DreamBPETokenizer.load(src, **kwargs)
 
 
 _DOWNLOAD_KEYS = {"cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder", "_commit_hash"}
 
 
-def _has_serialized_tokenizer(model_id_or_path, kwargs):
-    path = os.fspath(model_id_or_path)
+def _has_serialized_tokenizer(src, kwargs):
+    path = os.fspath(src)
     if os.path.isdir(path):
         return os.path.isfile(os.path.join(path, "tokenizer.json"))
     from ....utils.hub import cached_file

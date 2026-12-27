@@ -980,8 +980,8 @@ class MarkupLMTokenizer(TokenizersBackend):
             return len(cls + token_ids_0 + sep) * [0]
         return len(cls + token_ids_0 + sep + token_ids_1 + sep) * [0]
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None) -> tuple[str]:
-        files = self._tokenizer.model.save(save_directory, name=filename_prefix)
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None) -> tuple[str]:
+        files = self._tokenizer.model.save(dst, name=filename_prefix)
         return tuple(files)
 
 

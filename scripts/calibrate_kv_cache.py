@@ -40,7 +40,7 @@ from typing import Any
 import torch
 
 from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig, TurboQuantConfig
-from gptqmodel.models.ports.runtime import DummyLayer, id_tensor_storage
+from gptqmodel.models.ports.runtime import CacheStorageSnapshot, snapshot_cache_storage
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
@@ -53,45 +53,34 @@ def _dense_bytes(cache) -> tuple[int, list[int]]:
     layers and attributed to the first layer that references it.
     """
 
-    seen: set[tuple[torch.device, int, int]] = set()
-    per_layer = []
-    for layer in cache.layers:
-        total = 0
-        for name in ("keys", "values"):
-            tensor = getattr(layer, name, None)
-            if tensor is None:
-                continue
-            key = id_tensor_storage(tensor)
-            nbytes = key[2]
-            if nbytes == 0 or key in seen:
-                continue
-            seen.add(key)
-            total += nbytes
-        per_layer.append(total)
-    return sum(per_layer), per_layer
+    snap = snapshot_cache_storage(cache)
+    if any(slot.kind == "packed_kv" for slot in snap.slots):
+        raise TypeError("Dense cache measurement received a packed KV cache layer.")
+    return snap.dense_retained_bytes, list(snap.per_layer_dense_retained_bytes)
 
 
 def _dense_logical_bytes(cache) -> tuple[int, list[int]]:
     """Logical K/V payload bytes held by each dense cache layer."""
 
-    per_layer = []
-    for layer in cache.layers:
-        total = 0
-        for name in ("keys", "values"):
-            tensor = getattr(layer, name, None)
-            if tensor is not None:
-                total += tensor.numel() * tensor.element_size()
-        per_layer.append(total)
-    return sum(per_layer), per_layer
+    snap = snapshot_cache_storage(cache)
+    if any(slot.kind == "packed_kv" for slot in snap.slots):
+        raise TypeError("Dense cache measurement received a packed KV cache layer.")
+    return snap.dense_logical_bytes, list(snap.per_layer_dense_logical_bytes)
 
 
 def _quant_bytes(cache) -> tuple[int, list[int]]:
-    per_layer = [0 if isinstance(layer, DummyLayer) else layer.storage_bytes() for layer in cache.layers]
-    total = sum(per_layer)
-    cache_total = cache.storage_bytes()
-    if total != cache_total:
-        raise AssertionError(f"per-layer quantized storage ({total}) does not match cache storage ({cache_total})")
-    return cache_total, per_layer
+    snap = snapshot_cache_storage(cache)
+    if any(slot.kind == "dense_kv" for slot in snap.slots):
+        raise TypeError("Quantized cache measurement received a dense KV cache layer.")
+    total = snap.packed_bytes
+    storage_bytes = getattr(cache, "storage_bytes", None)
+    if callable(storage_bytes):
+        cache_total = storage_bytes()
+        if total != cache_total:
+            raise AssertionError(
+                f"per-layer quantized storage ({total}) does not match cache storage ({cache_total})"
+            )
+    return total, list(snap.per_layer_packed_bytes)
 
 
 def _decoder_config(config):
@@ -228,6 +217,64 @@ def _memory_snapshot(device: torch.device | None) -> tuple[int | None, int | Non
     return torch.cuda.memory_allocated(device), torch.cuda.mem_get_info(device)[0]
 
 
+@dataclasses.dataclass(frozen=True)
+class _ForwardMeasurement:
+    """Pure value-only snapshot of one forward pass and its allocator readings."""
+
+    storage: CacheStorageSnapshot
+    before_allocated_bytes: int | None
+    after_allocated_bytes: int | None
+    before_free_bytes: int | None
+    after_free_bytes: int | None
+
+
+def _measure_single_forward(
+    model,
+    config,
+    policy,
+    vocab_size: int,
+    tokens: int,
+    *,
+    device: str,
+    cuda_device: torch.device | None,
+) -> _ForwardMeasurement:
+    """Run one forward with a fresh cache and return only immutable measurements."""
+
+    ids = torch.randint(0, vocab_size, (1, tokens), device=device)
+    cache = make_kv_quant_cache(config, policy)
+    _sync(cuda_device)
+    before_allocated, before_free = _memory_snapshot(cuda_device)
+    with torch.no_grad():
+        output = model(ids, cache=cache, use_cache=True)
+    _sync(cuda_device)
+    after_allocated, after_free = _memory_snapshot(cuda_device)
+    result_cache = getattr(output, "cache", None)
+    if result_cache is None:
+        result_cache = cache
+    storage = snapshot_cache_storage(result_cache)
+    if policy is None:
+        if any(slot.kind == "packed_kv" for slot in storage.slots):
+            raise TypeError("Dense cache measurement received a packed KV cache layer.")
+    else:
+        if any(slot.kind == "dense_kv" for slot in storage.slots):
+            raise TypeError("Quantized cache measurement received a dense KV cache layer.")
+        storage_bytes = getattr(result_cache, "storage_bytes", None)
+        if callable(storage_bytes):
+            cache_total = storage_bytes()
+            if storage.packed_bytes != cache_total:
+                raise AssertionError(
+                    f"per-layer quantized storage ({storage.packed_bytes}) does not match "
+                    f"cache storage ({cache_total})"
+                )
+    return _ForwardMeasurement(
+        storage=storage,
+        before_allocated_bytes=before_allocated,
+        after_allocated_bytes=after_allocated,
+        before_free_bytes=before_free,
+        after_free_bytes=after_free,
+    )
+
+
 def _measure_model(
     model_path: Path,
     policy_name: str,
@@ -261,26 +308,28 @@ def _measure_model(
         for tokens in tokens_list:
             gc.collect()
             _empty_cache(cuda_device)
-            ids = torch.randint(0, vocab_size, (1, tokens), device=device)
-            cache = make_kv_quant_cache(config, policy)
-            _sync(cuda_device)
-            before_allocated, before_free = _memory_snapshot(cuda_device)
-            with torch.no_grad():
-                output = model.model(ids, cache=cache, use_cache=True)
-            _sync(cuda_device)
-            after_allocated, after_free = _memory_snapshot(cuda_device)
-            result_cache = getattr(output, "cache", None)
-            if result_cache is None:
-                result_cache = cache
+            measurement = _measure_single_forward(
+                model.model,
+                config,
+                policy,
+                vocab_size,
+                tokens,
+                device=device,
+                cuda_device=cuda_device,
+            )
+            # Release the forward's cache objects before the next row runs.
+            gc.collect()
+            _empty_cache(cuda_device)
 
-            if policy is None:
-                actual, per_layer = _dense_bytes(result_cache)
-                logical, per_layer_logical = _dense_logical_bytes(result_cache)
-            else:
-                actual, per_layer = _quant_bytes(result_cache)
-                # Quantized storage accounting reports the policy's retained
-                # payload, so mirror it instead of synthesizing a dense view.
-                logical, per_layer_logical = actual, per_layer
+            storage = measurement.storage
+            actual = storage.actual_bytes
+            per_layer = list(storage.per_layer_actual_bytes)
+            logical = storage.logical_bytes
+            per_layer_logical = list(storage.per_layer_logical_bytes)
+            before_allocated = measurement.before_allocated_bytes
+            after_allocated = measurement.after_allocated_bytes
+            before_free = measurement.before_free_bytes
+            after_free = measurement.after_free_bytes
 
             dense_estimate = estimate.kv_bytes_for(tokens) if estimate is not None else None
             per_layer_dense = []
@@ -344,10 +393,6 @@ def _measure_model(
                     "budget_max_context_tokens": budget.max_context_tokens(),
                 }
             )
-            # Drop every local reference before the next row's memory snapshot.
-            del result_cache, output, cache
-            gc.collect()
-            _empty_cache(cuda_device)
     finally:
         del model
         gc.collect()

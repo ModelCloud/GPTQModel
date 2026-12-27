@@ -70,20 +70,20 @@ class DecisionConfig:
 
     @classmethod
     def load(
-        cls, model_id_or_path: str | Path, config_name: str = DECISION_CONFIG_NAME, **kwargs
+        cls, src: str | Path, config_name: str = DECISION_CONFIG_NAME, **kwargs
     ) -> DecisionConfig:
-        if not model_id_or_path:
+        if not src:
             return cls()
         from gptqmodel.utils.hub import cached_file
 
         kwargs["_raise_exceptions_for_missing_entries"] = False
-        config = cls.from_file(cached_file(model_id_or_path, config_name, **kwargs))
-        if (template := cached_file(model_id_or_path, DECISION_TEMPLATE_NAME, **kwargs)) is not None:
+        config = cls.from_file(cached_file(src, config_name, **kwargs))
+        if (template := cached_file(src, DECISION_TEMPLATE_NAME, **kwargs)) is not None:
             config.chat_template = Path(template).read_text(encoding="utf-8")
         return config
 
-    def save(self, save_directory: str | Path):
-        path, config = Path(save_directory), asdict(self)
+    def save(self, dst: str | Path):
+        path, config = Path(dst), asdict(self)
         path.mkdir(parents=True, exist_ok=True)
         if (template := config.pop("chat_template")) is not None:
             (path / DECISION_TEMPLATE_NAME).write_text(template, encoding="utf-8")
@@ -337,21 +337,21 @@ class DecisionMixin:
     """The ``decide`` of the ``XxxForDecision`` models, with their ``decision_config``."""
 
     @classmethod
-    def load(cls, model_id_or_path, *args, config=None, decision_config=None, **kwargs):
+    def load(cls, src, *args, config=None, decision_config=None, **kwargs):
         if not isinstance(config, cls.config_class):
-            head_config, decision_config = cls.checkpoint_config(model_id_or_path, **kwargs)
+            head_config, decision_config = cls.checkpoint_config(src, **kwargs)
             if head_config is None and config is not None:
-                raise ValueError(f"{model_id_or_path} has no {cls.__name__} head next to its weights.")
+                raise ValueError(f"{src} has no {cls.__name__} head next to its weights.")
             config = head_config or config
-        model = super().load(model_id_or_path, *args, config=config, **kwargs)
+        model = super().load(src, *args, config=config, **kwargs)
         if decision_config is None:
-            decision_config = DecisionConfig.load(model_id_or_path, **_hub_kwargs(kwargs))
+            decision_config = DecisionConfig.load(src, **_hub_kwargs(kwargs))
         model.decision_config = decision_config
         return model
 
     @classmethod
     def checkpoint_config(
-        cls, model_id_or_path, **kwargs
+        cls, src, **kwargs
     ) -> tuple[ConfigBase, DecisionConfig] | tuple[None, None]:
         from gptqmodel.utils.hub import cached_file
 
@@ -359,13 +359,13 @@ class DecisionMixin:
         head_configs = {}
         for filename in cls.config_class.extra_config_files:
             path = cached_file(
-                model_id_or_path, filename, _raise_exceptions_for_missing_entries=False, **hub_kwargs
+                src, filename, _raise_exceptions_for_missing_entries=False, **hub_kwargs
             )
             if path is not None:
                 head_configs[Path(filename).stem] = json.loads(Path(path).read_text(encoding="utf-8"))
         if not head_configs:
             return None, None
-        text_config, _ = ConfigBase.get_config_dict(model_id_or_path, **hub_kwargs)
+        text_config, _ = ConfigBase.get_config_dict(src, **hub_kwargs)
         decision_config = cls.config_class.decision_config(head_configs, text_config)
         if decision_config is None or text_config.get("model_type") == cls.config_class.model_type:
             return None, None
@@ -375,10 +375,10 @@ class DecisionMixin:
         super().post_init()
         self.decision_config = DecisionConfig()
 
-    def save(self, save_directory, *args, **kwargs):
-        super().save(save_directory, *args, **kwargs)
+    def save(self, dst, *args, **kwargs):
+        super().save(dst, *args, **kwargs)
         if kwargs.get("is_main_process", True):
-            self.decision_config.save(save_directory)
+            self.decision_config.save(dst)
 
     @torch.no_grad()
     def decide(

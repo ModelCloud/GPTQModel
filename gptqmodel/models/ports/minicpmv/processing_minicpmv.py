@@ -33,18 +33,18 @@ class MiniCPMVProcessor(ProcessorMixin):
         self.version = float(image_processor.version)
 
     @classmethod
-    def load(cls, model_id_or_path, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if config is None:
-            config = MiniCPMVConfig.load(model_id_or_path, **kwargs)
+            config = MiniCPMVConfig.load(src, **kwargs)
         if tokenizer is None:
             # The shared loader owns Tokenicer normalization and the default-deny
             # boundary; processors must not rediscover checkpoint Python.
             from ....utils.hf import load_hf_tokenizer
 
-            tokenizer = load_hf_tokenizer(str(model_id_or_path), model_config=config, trust_remote_code=False)
-        path = cached_file(model_id_or_path, "preprocessor_config.json",
+            tokenizer = load_hf_tokenizer(str(src), model_config=config, trust_remote_code=False)
+        path = cached_file(src, "preprocessor_config.json",
                            _raise_exceptions_for_missing_entries=False, **kwargs)
         settings = json.loads(Path(path).read_text()) if path is not None else {}
         if path is None and config.version >= 2.5:
@@ -57,8 +57,8 @@ class MiniCPMVProcessor(ProcessorMixin):
         settings.setdefault("use_image_id", config.use_image_id)
         return cls(MiniCPMVImageProcessor(**settings), tokenizer)
 
-    def save(self, save_directory, **kwargs):
-        path = Path(save_directory)
+    def save(self, dst, **kwargs):
+        path = Path(dst)
         path.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(path)
         self.tokenizer.save(path)

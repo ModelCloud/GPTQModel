@@ -46,10 +46,10 @@ class ChatGLMTokenizer:
     """
 
     @classmethod
-    def load(cls, path, *args, **kwargs):
+    def load(cls, src, *args, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        metadata = get_tokenizer_config(path, **kwargs)
+        metadata = get_tokenizer_config(src, **kwargs)
         name = metadata.get("tokenizer_class")
         if name == "ChatGLMTokenizer":
             role_tokens = {"<|system|>", "<|user|>", "<|assistant|>", "<|observation|>"}
@@ -67,4 +67,4 @@ class ChatGLMTokenizer:
             tokenizer_class = ChatGLM4Tokenizer
         else:
             raise ValueError(f"Unsupported ChatGLM tokenizer metadata: {name!r}; checkpoint Python is disabled")
-        return tokenizer_class.load(path, *args, **kwargs)
+        return tokenizer_class.load(src, *args, **kwargs)

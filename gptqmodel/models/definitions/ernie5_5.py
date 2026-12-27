@@ -73,12 +73,12 @@ class Ernie5_5QModel(BaseQModel):
     ]
 
     @classmethod
-    def _load_source(cls, model_id_or_path, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
+    def _load_source(cls, src, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
         if quantize_config is not None and quantize_config.method != METHOD.GPTQ:
             raise ValueError("ERNIE 5.5 projection quantization uses GPTQ only")
         if profile != PROFILE.AUTO:
             raise ValueError("ERNIE 5.5 Flash supports the default load profile")
-        loaded = cls._load_quantized(model_id_or_path, **kwargs)
+        loaded = cls._load_quantized(src, **kwargs)
         if quantize_config is not None:
             if loaded.quantized:
                 raise ValueError("ERNIE 5.5 projection quantization requires a published source checkpoint")
@@ -88,7 +88,7 @@ class Ernie5_5QModel(BaseQModel):
     @classmethod
     def _load_quantized(
         cls,
-        model_id_or_path,
+        src,
         placement=None,
         device=None,
         backend=BACKEND.AUTO,
@@ -122,7 +122,7 @@ class Ernie5_5QModel(BaseQModel):
 
         from ..ports.ernie5_5.checkpoint import load_checkpoint
 
-        model_id_or_path = fspath(model_id_or_path)
+        src = fspath(src)
         tokenizer_trust = kwargs.pop("tokenizer_trust_remote_code", trust_remote_code)
         kwargs.pop("code_revision", None)
         normalize_torch_dtype_kwarg(kwargs, api_name="Ernie5_5QModel._load_quantized")
@@ -135,7 +135,7 @@ class Ernie5_5QModel(BaseQModel):
         if checkpoint_selection is not None:
             selection = checkpoint_selection.hub_kwargs
         model, local_path, selection = load_checkpoint(
-            model_id_or_path, selection=selection, dtype=dtype, device=device, placement=placement,
+            src, selection=selection, dtype=dtype, device=device, placement=placement,
             backend=backend, loader=cls.loader, kernel=kernel,
         )
         if explicit_tokenizer is not None:
@@ -144,7 +144,7 @@ class Ernie5_5QModel(BaseQModel):
             )
         else:
             tokenizer = load_hf_tokenizer(
-                model_id_or_path, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
+                src, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
             )
         quantized = bool(model.config.gptqmodel_ernie_projections)
         quantize_config = QuantizeConfig.from_quant_config(model.config.quantization_config) if quantized else None
@@ -160,7 +160,7 @@ class Ernie5_5QModel(BaseQModel):
             return quantize_projections(self, calibration, projections)
 
     def save(
-        self, save_dir, safetensors_metadata=None, max_shard_size=DEFAULT_MAX_SHARD_SIZE,
+        self, dst, safetensors_metadata=None, max_shard_size=DEFAULT_MAX_SHARD_SIZE,
         meta_quantizer=None, eora_path=None, split_by=None,
     ):
         from ..ports.ernie5_5.writer import save_checkpoint
@@ -168,6 +168,6 @@ class Ernie5_5QModel(BaseQModel):
         if eora_path is not None or split_by is not None:
             raise ValueError("ERNIE 5 checkpoint save uses a single indexed model with all its components")
         return save_checkpoint(
-            self, save_dir, safetensors_metadata=safetensors_metadata,
+            self, dst, safetensors_metadata=safetensors_metadata,
             max_shard_size=max_shard_size, meta_quantizer=meta_quantizer,
         )

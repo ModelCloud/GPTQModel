@@ -22,8 +22,8 @@ class TokenizersBackend(OwnedQwenTokenizer, _RustTokenizersBackend):
 
 class Qwen4Tokenizer:
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        config = get_tokenizer_config(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        config = get_tokenizer_config(src, **kwargs)
         if config.get("tokenizer_class") == "Qwen4Tokenizer":
             # Qwen publishes the serialized equivalent beside the Python tokenizer.
             kwargs["subfolder"] = join(kwargs.get("subfolder") or "", "tokenizer-compat")
@@ -36,8 +36,8 @@ class Qwen4Tokenizer:
                 # The saved-graph encoder does not depend on the native decoder,
                 # so the owned class still wins on interpreters without one.
                 if builder is not None or saved_graph_supported():
-                    tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
+                    tokenizer = TokenizersBackend.load(src, **kwargs)
                     if builder is not None:
                         tokenizer._enable_owned_decode(builder)
                     return tokenizer
-        return _RustTokenizersBackend.load(model_id_or_path, **kwargs)
+        return _RustTokenizersBackend.load(src, **kwargs)

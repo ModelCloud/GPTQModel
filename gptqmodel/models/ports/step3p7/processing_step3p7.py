@@ -50,7 +50,7 @@ class Step3p7Processor(ProcessorMixin):
     @classmethod
     def load(
         cls,
-        model_id_or_path,
+        src,
         config=None,
         tokenizer=None,
         **kwargs,
@@ -58,11 +58,11 @@ class Step3p7Processor(ProcessorMixin):
         selection = get_config_selection_kwargs(kwargs)
         if config is None:
             config = Step3p7Config.load(
-                model_id_or_path, **selection
+                src, **selection
             )
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
-                str(model_id_or_path),
+                str(src),
                 model_config=config,
                 trust_remote_code=False,
                 **selection,
@@ -70,7 +70,7 @@ class Step3p7Processor(ProcessorMixin):
 
         def read_metadata(filename):
             path = cached_file(
-                model_id_or_path,
+                src,
                 filename,
                 _raise_exceptions_for_missing_entries=False,
                 **selection,
@@ -104,9 +104,9 @@ class Step3p7Processor(ProcessorMixin):
             names.extend(getattr(owner, "model_input_names", []))
         return list(dict.fromkeys(names))
 
-    def save(self, save_directory, **kwargs):
+    def save(self, dst, **kwargs):
         del kwargs
-        directory = Path(save_directory)
+        directory = Path(dst)
         directory.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(directory)
         self.tokenizer.save(directory)

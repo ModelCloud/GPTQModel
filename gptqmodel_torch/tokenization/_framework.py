@@ -76,16 +76,16 @@ def register_asset_loaders(*, config, tokenizer):
     _NATIVE_TOKENIZER = tokenizer
 
 
-def load_config(model_id_or_path, **kwargs):
+def load_config(src, **kwargs):
     """Read metadata in standalone mode or resolve a registered model config."""
     if _NATIVE_CONFIG is not None:
-        return _NATIVE_CONFIG.load(model_id_or_path, **kwargs)
+        return _NATIVE_CONFIG.load(src, **kwargs)
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
     selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
-    payload = read_model_config_metadata(model_id_or_path, **selection)
+    payload = read_model_config_metadata(src, **selection)
     if not isinstance(payload, dict):
-        raise ValueError(f"No package-owned config found for `{model_id_or_path}`.")
+        raise ValueError(f"No package-owned config found for `{src}`.")
     return SimpleNamespace(**payload)
 
 
@@ -170,7 +170,7 @@ def _load_leaf_tokenizer(path, kwargs):
     return load_provider(tokenizer_class, path, **kwargs)
 
 
-def load_tokenizer(model_id_or_path, *inputs, **kwargs):
+def load_tokenizer(src, *inputs, **kwargs):
     """Resolve a package-owned tokenizer from checkpoint metadata."""
     if inputs:
         raise ValueError(
@@ -179,16 +179,16 @@ def load_tokenizer(model_id_or_path, *inputs, **kwargs):
             "`gptqmodel_torch.tokenization` or load it through `trust_remote_code=True` / "
             "`get_class_from_dynamic_module`."
         )
-    reason = _unsupported_checkpoint_reason(model_id_or_path, kwargs)
+    reason = _unsupported_checkpoint_reason(src, kwargs)
     if reason is not None:
         raise ValueError(
-            f"Cannot load tokenizer for `{model_id_or_path}`: {reason}. "
+            f"Cannot load tokenizer for `{src}`: {reason}. "
             "Port the tokenizer class into `gptqmodel_torch.tokenization` or load it through "
             "`trust_remote_code=True` / `get_class_from_dynamic_module`."
         )
     if _NATIVE_TOKENIZER is not None:
-        return _NATIVE_TOKENIZER.load(model_id_or_path, **kwargs)
-    return _load_leaf_tokenizer(model_id_or_path, kwargs)
+        return _NATIVE_TOKENIZER.load(src, **kwargs)
+    return _load_leaf_tokenizer(src, kwargs)
 
 
 def __getattr__(name):

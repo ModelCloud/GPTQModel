@@ -1466,7 +1466,7 @@ class TokenizerBase(PushToHubMixin):
     @classmethod
     def load(
         cls,
-        model_id_or_path: str | os.PathLike,
+        src: str | os.PathLike,
         *init_inputs,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
@@ -1481,7 +1481,7 @@ class TokenizerBase(PushToHubMixin):
         tokenizer.
 
         Args:
-            model_id_or_path (`str` or `os.PathLike`):
+            src (`str` or `os.PathLike`):
                 Can be either:
 
                 - A string, the *model id* of a predefined tokenizer hosted inside a model repo on huggingface.co.
@@ -1534,7 +1534,7 @@ class TokenizerBase(PushToHubMixin):
         ```python
         from gptqmodel import Tokenizer
 
-        tokenizer = Tokenizer.load(model_id_or_path="./checkpoint")
+        tokenizer = Tokenizer.load(src="./checkpoint")
         tokenizer.save("./export")
         ```"""
         proxies = kwargs.pop("proxies", None)
@@ -1550,21 +1550,21 @@ class TokenizerBase(PushToHubMixin):
 
         # Resolve the revision once: the repo listings and all the files below then come from the same repo state.
         revision = resolve_revision(
-            model_id_or_path,
+            src,
             revision,
             token=token,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
 
-        model_id_or_path = str(model_id_or_path)
+        src = str(src)
         vocab_files = {}
         additional_files_names = {}
         init_configuration = {}
 
-        is_local = os.path.isdir(model_id_or_path)
+        is_local = os.path.isdir(src)
         single_file_id = None
-        if os.path.isfile(model_id_or_path):
+        if os.path.isfile(src):
             # For legacy support: allow single-file loading if:
             # 1. Only one vocab file is required, OR
             # 2. It's a fast tokenizer with tokenizer_file (which is optional), OR
@@ -1578,15 +1578,15 @@ class TokenizerBase(PushToHubMixin):
                     "supported for this tokenizer. Use a model identifier or the path to a directory instead."
                 )
             file_id = "vocab_file"
-            if model_id_or_path.endswith("tokenizer.json"):
+            if src.endswith("tokenizer.json"):
                 file_id = "tokenizer_file"
-            vocab_files[file_id] = model_id_or_path
+            vocab_files[file_id] = src
             single_file_id = file_id
         else:
             if gguf_file:
                 vocab_files["vocab_file"] = gguf_file
             else:
-                # At this point model_id_or_path is either a directory or a model identifier name
+                # At this point src is either a directory or a model identifier name
                 additional_files_names = {
                     "added_tokens_file": ADDED_TOKENS_FILE,  # kept only for legacy
                     "special_tokens_map_file": SPECIAL_TOKENS_MAP_FILE,  # kept only for legacy
@@ -1602,7 +1602,7 @@ class TokenizerBase(PushToHubMixin):
             if "tokenizer_file" in vocab_files:
                 fast_tokenizer_file = FULL_TOKENIZER_FILE
                 resolved_config_file = cached_file(
-                    model_id_or_path,
+                    src,
                     TOKENIZER_CONFIG_FILE,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -1623,14 +1623,14 @@ class TokenizerBase(PushToHubMixin):
 
             # This block looks for any extra chat template files
             if is_local:
-                template_dir = Path(model_id_or_path, CHAT_TEMPLATE_DIR)
+                template_dir = Path(src, CHAT_TEMPLATE_DIR)
                 if template_dir.is_dir():
                     for template_file in template_dir.glob("*.jinja"):
                         template_name = template_file.name.removesuffix(".jinja")
                         vocab_files[f"chat_template_{template_name}"] = f"{CHAT_TEMPLATE_DIR}/{template_file.name}"
             else:
                 for template in list_repo_templates(
-                    model_id_or_path,
+                    src,
                     local_files_only=local_files_only,
                     revision=revision,
                     cache_dir=cache_dir,
@@ -1642,11 +1642,11 @@ class TokenizerBase(PushToHubMixin):
         remote_files = []
         if not is_local and not local_files_only:
             try:
-                remote_files = hf_api().list_repo_files(model_id_or_path, revision=revision)
+                remote_files = hf_api().list_repo_files(src, revision=revision)
             except Exception:
                 remote_files = []
-        elif model_id_or_path and os.path.isdir(model_id_or_path):
-            remote_files = os.listdir(model_id_or_path)
+        elif src and os.path.isdir(src):
+            remote_files = os.listdir(src)
 
         if "tokenizer_file" in vocab_files and vocab_files["tokenizer_file"] not in "\n".join(remote_files):
             # mistral tokenizer names are different, but we can still convert them if
@@ -1670,7 +1670,7 @@ class TokenizerBase(PushToHubMixin):
             else:
                 try:
                     resolved_vocab_files[file_id] = cached_file(
-                        model_id_or_path,
+                        src,
                         file_path,
                         cache_dir=cache_dir,
                         force_download=force_download,
@@ -1688,9 +1688,9 @@ class TokenizerBase(PushToHubMixin):
                 except Exception:
                     # For any other exception, we throw a generic error.
                     raise OSError(
-                        f"Can't load tokenizer for '{model_id_or_path}'. If you were trying to load it from "
+                        f"Can't load tokenizer for '{src}'. If you were trying to load it from "
                         "'https://huggingface.co/models', make sure you don't have a local directory with the same name. "
-                        f"Otherwise, make sure '{model_id_or_path}' is the correct path to a directory "
+                        f"Otherwise, make sure '{src}' is the correct path to a directory "
                         f"containing all relevant files for a {cls.__name__} tokenizer."
                     )
 
@@ -1700,7 +1700,7 @@ class TokenizerBase(PushToHubMixin):
 
         return cls._load_assets(
             resolved_vocab_files,
-            model_id_or_path,
+            src,
             init_configuration,
             *init_inputs,
             token=token,
@@ -1715,7 +1715,7 @@ class TokenizerBase(PushToHubMixin):
     def _load_assets(
         cls,
         resolved_vocab_files,
-        model_id_or_path,
+        src,
         init_configuration,
         *init_inputs,
         token=None,
@@ -1802,7 +1802,7 @@ class TokenizerBase(PushToHubMixin):
                 init_kwargs[args_name] = file_path
         tokenizer_file = resolved_vocab_files.get("tokenizer_file", None)
 
-        init_kwargs["name_or_path"] = model_id_or_path
+        init_kwargs["name_or_path"] = src
         init_kwargs["is_local"] = _is_local
         init_kwargs["local_files_only"] = local_files_only
 
@@ -1938,7 +1938,7 @@ class TokenizerBase(PushToHubMixin):
 
     def save(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         legacy_format: bool | None = None,
         filename_prefix: str | None = None,
         push_to_hub: bool = False,
@@ -1955,7 +1955,7 @@ class TokenizerBase(PushToHubMixin):
         instance, modifying `tokenizer.do_lower_case` after creation).
 
         Args:
-            save_directory (`str` or `os.PathLike`): The path to a directory where the tokenizer will be saved.
+            dst (`str` or `os.PathLike`): The path to a directory where the tokenizer will be saved.
             legacy_format (`bool`, *optional*):
                 Only applicable for a fast tokenizer. If unset (default), will save the tokenizer in the unified JSON
                 format as well as in legacy format if it exists, i.e. with tokenizer specific vocabulary and a separate
@@ -1971,7 +1971,7 @@ class TokenizerBase(PushToHubMixin):
                 A prefix to add to the names of the files saved by the tokenizer.
             push_to_hub (`bool`, *optional*, defaults to `False`):
                 Whether or not to push your model to the Hugging Face model hub after saving it. You can specify the
-                repository you want to push to with `repo_id` (will default to the name of `save_directory` in your
+                repository you want to push to with `repo_id` (will default to the name of `dst` in your
                 namespace).
             kwargs (`dict[str, Any]`, *optional*):
                 Additional key word arguments passed along to the [`~utils.PushToHubMixin.push_to_hub`] method.
@@ -1980,20 +1980,20 @@ class TokenizerBase(PushToHubMixin):
             A tuple of `str`: The files saved.
         """
 
-        if os.path.isfile(save_directory):
-            logger.error(f"Provided path ({save_directory}) should be a directory, not a file")
+        if os.path.isfile(dst):
+            logger.error(f"Provided path ({dst}) should be a directory, not a file")
             return
 
-        os.makedirs(save_directory, exist_ok=True)
+        os.makedirs(dst, exist_ok=True)
 
         if push_to_hub:
             commit_message = kwargs.pop("commit_message", None)
-            repo_id = kwargs.pop("repo_id", str(save_directory).split(os.path.sep)[-1])
+            repo_id = kwargs.pop("repo_id", str(dst).split(os.path.sep)[-1])
             repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
-            files_timestamps = self._get_files_timestamps(save_directory)
+            files_timestamps = self._get_files_timestamps(dst)
 
         tokenizer_config_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + TOKENIZER_CONFIG_FILE
+            dst, (filename_prefix + "-" if filename_prefix else "") + TOKENIZER_CONFIG_FILE
         )
 
         tokenizer_config = copy.deepcopy(self.init_kwargs)
@@ -2019,7 +2019,7 @@ class TokenizerBase(PushToHubMixin):
 
         save_jinja_files = kwargs.get("save_jinja_files", True)
         tokenizer_config, saved_raw_chat_template_files = self.save_chat_templates(
-            save_directory, tokenizer_config, filename_prefix, save_jinja_files
+            dst, tokenizer_config, filename_prefix, save_jinja_files
         )
 
         if getattr(self, "response_template", None) is not None:
@@ -2080,7 +2080,7 @@ class TokenizerBase(PushToHubMixin):
         file_names = (tokenizer_config_file, *saved_raw_chat_template_files)
 
         save_files = self._save_assets(
-            save_directory=save_directory,
+            dst=dst,
             file_names=file_names,
             legacy_format=legacy_format,
             filename_prefix=filename_prefix,
@@ -2088,7 +2088,7 @@ class TokenizerBase(PushToHubMixin):
 
         if push_to_hub:
             self._upload_modified_files(
-                save_directory,
+                dst,
                 repo_id,
                 files_timestamps,
                 commit_message=commit_message,
@@ -2099,7 +2099,7 @@ class TokenizerBase(PushToHubMixin):
 
     def _save_assets(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         file_names: tuple[str, ...],
         legacy_format: bool | None = None,
         filename_prefix: str | None = None,
@@ -2115,10 +2115,10 @@ class TokenizerBase(PushToHubMixin):
                 "Only fast tokenizers (instances of TokenizersBackend) can be saved in non legacy format."
             )
 
-        save_directory = str(save_directory)
+        dst = str(dst)
 
         added_tokens_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + ADDED_TOKENS_FILE
+            dst, (filename_prefix + "-" if filename_prefix else "") + ADDED_TOKENS_FILE
         )
         # the new get_added_vocab() also returns special tokens and tokens that have an index < vocab_size
         added_vocab = {tok: index for tok, index in self.added_tokens_encoder.items() if index >= self.vocab_size}
@@ -2128,7 +2128,7 @@ class TokenizerBase(PushToHubMixin):
                 f.write(out_str)
                 logger.info(f"added tokens file saved in {added_tokens_file}")
 
-        vocab_files = self.save_vocabulary(save_directory, filename_prefix=filename_prefix)
+        vocab_files = self.save_vocabulary(dst, filename_prefix=filename_prefix)
 
         return file_names + vocab_files + (added_tokens_file,)
 
@@ -2153,7 +2153,7 @@ class TokenizerBase(PushToHubMixin):
         )
         return text
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None) -> tuple[str, ...]:
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None) -> tuple[str, ...]:
         """
         Save only the vocabulary of the tokenizer (vocabulary + added tokens).
 
@@ -2161,7 +2161,7 @@ class TokenizerBase(PushToHubMixin):
         [`~TokenizersBackend._save_assets`] to save the whole state of the tokenizer.
 
         Args:
-            save_directory (`str`):
+            dst (`str`):
                 The directory in which to save the vocabulary.
             filename_prefix (`str`, *optional*):
                 An optional prefix to add to the named of the saved files.
@@ -3299,7 +3299,7 @@ class TokenizerBase(PushToHubMixin):
 
     def save_chat_templates(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         tokenizer_config: dict,
         filename_prefix: str | None,
         save_jinja_files: bool,
@@ -3310,10 +3310,10 @@ class TokenizerBase(PushToHubMixin):
         writes the templates to the tokenizer config in the correct format.
         """
         chat_template_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + CHAT_TEMPLATE_FILE
+            dst, (filename_prefix + "-" if filename_prefix else "") + CHAT_TEMPLATE_FILE
         )
         chat_template_dir = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + CHAT_TEMPLATE_DIR
+            dst, (filename_prefix + "-" if filename_prefix else "") + CHAT_TEMPLATE_DIR
         )
 
         saved_raw_chat_template_files = []
@@ -3524,7 +3524,7 @@ def get_fast_tokenizer_file(tokenization_files: list[str]) -> str:
 
 
 # Shared helper to locate a SentencePiece model file for a repo/path
-def find_sentencepiece_model_file(model_id_or_path, **kwargs):
+def find_sentencepiece_model_file(src, **kwargs):
     """
     Find any .model file (SentencePiece model) in the model directory or Hub repo.
 
@@ -3538,7 +3538,7 @@ def find_sentencepiece_model_file(model_id_or_path, **kwargs):
     for candidate in ("tokenizer.model", "spm.model"):
         try:
             if has_file(
-                model_id_or_path,
+                src,
                 candidate,
                 revision=kwargs.get("revision"),
                 token=kwargs.get("token"),
@@ -3554,9 +3554,9 @@ def find_sentencepiece_model_file(model_id_or_path, **kwargs):
     local_files_only = kwargs.get("local_files_only", False)
 
     # Local directory scan
-    if os.path.isdir(model_id_or_path):
+    if os.path.isdir(src):
         dir_path = (
-            os.path.join(model_id_or_path, subfolder) if subfolder else model_id_or_path
+            os.path.join(src, subfolder) if subfolder else src
         )
         if os.path.isdir(dir_path):
             for filename in os.listdir(dir_path):
@@ -3567,7 +3567,7 @@ def find_sentencepiece_model_file(model_id_or_path, **kwargs):
     if not local_files_only:
         try:
             entries = hf_api().list_repo_tree(
-                repo_id=model_id_or_path,
+                repo_id=src,
                 revision=kwargs.get("revision"),
                 path_in_repo=subfolder if subfolder else None,
                 recursive=False,
@@ -3583,7 +3583,7 @@ def find_sentencepiece_model_file(model_id_or_path, **kwargs):
     return None
 
 
-def load_vocab_and_merges(model_id_or_path, **kwargs):
+def load_vocab_and_merges(src, **kwargs):
     """
     Resolve and load tokenizer vocabulary files from a repo/path.
 
@@ -3600,7 +3600,7 @@ def load_vocab_and_merges(model_id_or_path, **kwargs):
     merges = None
     try:
         resolved_vocab_file = cached_file(
-            model_id_or_path,
+            src,
             "vocab.json",
             cache_dir=kwargs.get("cache_dir"),
             force_download=kwargs.get("force_download", False),
@@ -3625,7 +3625,7 @@ def load_vocab_and_merges(model_id_or_path, **kwargs):
     if vocab is None:
         try:
             resolved_vocab_txt = cached_file(
-                model_id_or_path,
+                src,
                 "vocab.txt",
                 cache_dir=kwargs.get("cache_dir"),
                 force_download=kwargs.get("force_download", False),
@@ -3651,7 +3651,7 @@ def load_vocab_and_merges(model_id_or_path, **kwargs):
 
     try:
         resolved_merges_file = cached_file(
-            model_id_or_path,
+            src,
             "merges.txt",
             cache_dir=kwargs.get("cache_dir"),
             force_download=kwargs.get("force_download", False),

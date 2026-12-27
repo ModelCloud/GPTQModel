@@ -61,6 +61,9 @@ from .vptq_torch import VPTQLinear
 class _MlxLinearContract:
     """Share the MLX runtime and packed-layout checks across GPTQ and AWQ."""
 
+    MODEL_FRAME_WEIGHT_SUPPORTED = False
+    MODEL_FRAME_WEIGHT_LAYOUT = None
+
     def __init__(self, *args, **kwargs):
         if kwargs.setdefault("backend", BACKEND.MLX) != BACKEND.MLX:
             raise ValueError("MLX quantized linear requires backend=BACKEND.MLX")

@@ -137,7 +137,7 @@ def test_unknown_config_key_warns_and_still_loads(tmp_path, monkeypatch):
         },
     )
 
-    config = LoraConfig.load(path=str(tmp_path), filename=ADAPTER_CONFIG)
+    config = LoraConfig.load(src=str(tmp_path), filename=ADAPTER_CONFIG)
 
     assert config.r == 2
     assert len(warn.messages) == 1
@@ -158,7 +158,7 @@ def test_unsupported_peft_feature_keys_are_rejected(tmp_path, key, value, match)
     _write_adapter(tmp_path, {"r": 2, "lora_alpha": 2, key: value})
 
     with pytest.raises(ValueError, match=match):
-        LoraConfig.load(path=str(tmp_path), filename=ADAPTER_CONFIG)
+        LoraConfig.load(src=str(tmp_path), filename=ADAPTER_CONFIG)
 
 
 def test_plain_lora_still_loads(tmp_path):
@@ -194,7 +194,7 @@ def test_explicitly_unsupported_peft_type_is_rejected(tmp_path, peft_type):
     )
 
     with pytest.raises(ValueError, match="peft_type"):
-        LoraConfig.load(path=str(tmp_path), filename=ADAPTER_CONFIG)
+        LoraConfig.load(src=str(tmp_path), filename=ADAPTER_CONFIG)
 
     # The public load path reports the same error instead of attaching nothing.
     adapter = Lora(rank=2, path=str(tmp_path))

@@ -33,27 +33,24 @@ def _local_class(path: str):
         raise ImportError(f"{name} requires {exc.name}. Install it with `pip install 'gptqmodel[{extra}]'`.") from exc
 
 
-def _checkpoint_keys(model_id_or_path, subfolder=None) -> list[str]:
+def _checkpoint_keys(src, subfolder=None) -> list[str]:
     """Tensor keys of the selected local checkpoint, without reading weights."""
 
     from pathlib import Path
 
-    from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
+    from ..utils.checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_subfolder
+    from ..weight_loader.session import CheckpointSession
 
-    path = Path(resolve_checkpoint_subfolder(model_id_or_path, subfolder))
+    path = Path(resolve_checkpoint_subfolder(src, subfolder))
     if not path.is_dir():
         return []
-    from ..weight_loader import checkpoint_files, safe_open
-
-    files = set(path.glob("*.safetensors"))
-    for index in sorted(path.glob("*.safetensors.index.json")):
-        files.update(Path(file) for file in checkpoint_files(index))
-
-    keys: list[str] = []
-    for file in sorted(files):
-        with safe_open(file, framework="pt") as handle:
-            keys.extend(handle.keys())
-    return keys
+    keys = {}
+    candidates = sorted((*path.glob("*.safetensors"), *path.glob("*.safetensors.index.json")))
+    for file in candidates:
+        assert_source_read_allowed(str(path), str(file), kind="safetensors checkpoint")
+        session = CheckpointSession(str(path), checkpoint_file=str(file))
+        keys.update(session.weight_map)
+    return list(keys)
 
 
 @dataclass(frozen=True)
@@ -120,10 +117,10 @@ class LocalModelLoader:
         ):
             raise ValueError(f"Checkpoint declares {architectures}, but this definition loads {task}.")
 
-    def load_config(self, model_id_or_path, **kwargs):
+    def load_config(self, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = _local_class(self.config_class).load(model_id_or_path, **kwargs)
+        config = _local_class(self.config_class).load(src, **kwargs)
         self.validate_checkpoint(config)
         return config
 
@@ -132,11 +129,11 @@ class LocalModelLoader:
         kwargs.pop("code_revision", None)
         return _local_class(self.model_class).build(config, **kwargs)
 
-    def load(self, model_id_or_path, **kwargs):
+    def load(self, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if kwargs.get("config") is None:
-            kwargs["config"] = self.load_config(model_id_or_path, **kwargs)
+            kwargs["config"] = self.load_config(src, **kwargs)
         else:
             self.validate_checkpoint(kwargs["config"])
         # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
@@ -144,15 +141,15 @@ class LocalModelLoader:
         kwargs["use_safetensors"] = True
         if kwargs.get("key_mapping") is None:
             key_mapping = self._native_key_mapping(
-                model_id_or_path,
+                src,
                 kwargs["config"],
                 subfolder=kwargs.get("subfolder"),
             )
             if key_mapping:
                 kwargs["key_mapping"] = key_mapping
-        return _local_class(self.model_class).load(model_id_or_path, **kwargs)
+        return _local_class(self.model_class).load(src, **kwargs)
 
-    def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
+    def _native_key_mapping(self, src, config, *, subfolder=None):
         """Exact legacy -> canonical renames for a direct Transformers load.
 
         The lazy loader validates each rename against the shell; the direct
@@ -165,7 +162,7 @@ class LocalModelLoader:
         from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
         try:
-            keys = _checkpoint_keys(model_id_or_path, subfolder=subfolder)
+            keys = _checkpoint_keys(src, subfolder=subfolder)
         except Exception:
             # Mapping discovery is optional. The framework load below retains
             # the canonical error and trust boundary for an unreadable shard.
@@ -192,14 +189,14 @@ class LocalModelLoader:
                     mapping[key] = candidate
         return mapping or None
 
-    def load_processor(self, model_id_or_path, **kwargs):
+    def load_processor(self, src, **kwargs):
         if self.processor_class is None:
             raise ValueError("This local model loader does not declare a processor class")
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return _local_class(self.processor_class).load(model_id_or_path, **kwargs)
+        return _local_class(self.processor_class).load(src, **kwargs)
 
-    def load_tokenizer(self, model_id_or_path, **kwargs):
+    def load_tokenizer(self, src, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_bytelevel import enable_owned_bytelevel_decode
 
@@ -208,8 +205,8 @@ class LocalModelLoader:
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         options = dict(kwargs)
-        kwargs = Tokenicer.prepare_load_kwargs(model_id_or_path, **kwargs)
-        tokenizer = Tokenicer.load_provider(_local_class(self.tokenizer_class), model_id_or_path, **kwargs)
+        kwargs = Tokenicer.prepare_load_kwargs(src, **kwargs)
+        tokenizer = Tokenicer.load_provider(_local_class(self.tokenizer_class), src, **kwargs)
         return enable_owned_bytelevel_decode(tokenizer, options)
 
 

@@ -311,24 +311,24 @@ class FSMTTokenizer(PythonBackend):
         return ([0] * len(token_ids_0)) + [1]
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
-        if not os.path.isdir(save_directory):
-            logger.error("Vocabulary path (%s) should be a directory", save_directory)
+        if not os.path.isdir(dst):
+            logger.error("Vocabulary path (%s) should be a directory", dst)
             return None
 
         src_vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["src_vocab_file"],
         )
         tgt_vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["tgt_vocab_file"],
         )
         merges_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["merges_file"],
         )

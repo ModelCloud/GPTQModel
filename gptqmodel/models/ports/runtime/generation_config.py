@@ -881,23 +881,23 @@ class GenerationConfig(PushToHubMixin):
 
     def save(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         config_file_name: str | os.PathLike | None = None,
         push_to_hub: bool = False,
         **kwargs,
     ):
         r"""
-        Save a generation configuration object to the directory `save_directory`, so that it can be re-loaded using the
+        Save a generation configuration object to the directory `dst`, so that it can be re-loaded using the
         [`~GenerationConfig.load`] class method.
 
         Args:
-            save_directory (`str` or `os.PathLike`):
+            dst (`str` or `os.PathLike`):
                 Directory where the configuration JSON file will be saved (will be created if it does not exist).
             config_file_name (`str` or `os.PathLike`, *optional*, defaults to `"generation_config.json"`):
-                Name of the generation configuration JSON file to be saved in `save_directory`.
+                Name of the generation configuration JSON file to be saved in `dst`.
             push_to_hub (`bool`, *optional*, defaults to `False`):
                 Whether or not to push your model to the Hugging Face model hub after saving it. You can specify the
-                repository you want to push to with `repo_id` (will default to the name of `save_directory` in your
+                repository you want to push to with `repo_id` (will default to the name of `dst` in your
                 namespace).
             kwargs (`dict[str, Any]`, *optional*):
                 Additional key word arguments passed along to the [`~utils.PushToHubMixin.push_to_hub`] method.
@@ -915,25 +915,25 @@ class GenerationConfig(PushToHubMixin):
 
         config_file_name = config_file_name if config_file_name is not None else GENERATION_CONFIG_NAME
 
-        if os.path.isfile(save_directory):
-            raise AssertionError(f"Provided path ({save_directory}) should be a directory, not a file")
+        if os.path.isfile(dst):
+            raise AssertionError(f"Provided path ({dst}) should be a directory, not a file")
 
-        os.makedirs(save_directory, exist_ok=True)
+        os.makedirs(dst, exist_ok=True)
 
         if push_to_hub:
             commit_message = kwargs.pop("commit_message", None)
-            repo_id = kwargs.pop("repo_id", str(save_directory).split(os.path.sep)[-1])
+            repo_id = kwargs.pop("repo_id", str(dst).split(os.path.sep)[-1])
             repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
-            files_timestamps = self._get_files_timestamps(save_directory)
+            files_timestamps = self._get_files_timestamps(dst)
 
-        output_config_file = os.path.join(save_directory, config_file_name)
+        output_config_file = os.path.join(dst, config_file_name)
 
         self.to_json_file(output_config_file, use_diff=True, keys_to_pop=["compile_config"])
         logger.info(f"Configuration saved in {output_config_file}")
 
         if push_to_hub:
             self._upload_modified_files(
-                save_directory,
+                dst,
                 repo_id,
                 files_timestamps,
                 commit_message=commit_message,
@@ -943,7 +943,7 @@ class GenerationConfig(PushToHubMixin):
     @classmethod
     def load(
         cls,
-        model_id_or_path: str | os.PathLike,
+        src: str | os.PathLike,
         config_file_name: str | os.PathLike | None = None,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
@@ -956,7 +956,7 @@ class GenerationConfig(PushToHubMixin):
         Instantiate a [`GenerationConfig`] from a generation configuration file.
 
         Args:
-            model_id_or_path (`str` or `os.PathLike`):
+            src (`str` or `os.PathLike`):
                 This can be either:
 
                 - a string, the *model id* of a pretrained model configuration hosted inside a model repo on
@@ -964,7 +964,7 @@ class GenerationConfig(PushToHubMixin):
                 - a path to a *directory* containing a configuration file saved using the
                   [`~GenerationConfig.save`] method, e.g., `./my_model_directory/`.
             config_file_name (`str` or `os.PathLike`, *optional*, defaults to `"generation_config.json"`):
-                Name of the generation configuration JSON file to be loaded from `model_id_or_path`.
+                Name of the generation configuration JSON file to be loaded from `src`.
             cache_dir (`str` or `os.PathLike`, *optional*):
                 Path to a directory in which a downloaded pretrained model configuration should be cached if the
                 standard cache should not be used.
@@ -1039,7 +1039,7 @@ class GenerationConfig(PushToHubMixin):
 
         # Resolve the revision once, so that all the files of this load come from the same repository state.
         revision = resolve_revision(
-            model_id_or_path,
+            src,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -1048,7 +1048,7 @@ class GenerationConfig(PushToHubMixin):
 
         user_agent = {"file_type": "config"}
 
-        config_path = os.path.join(model_id_or_path, config_file_name)
+        config_path = os.path.join(src, config_file_name)
         config_path = str(config_path)
 
         is_local = os.path.exists(config_path)
@@ -1061,7 +1061,7 @@ class GenerationConfig(PushToHubMixin):
             try:
                 # Load from local folder or from cache or download from model Hub and cache
                 resolved_config_file = cached_file(
-                    model_id_or_path,
+                    src,
                     configuration_file,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -1079,9 +1079,9 @@ class GenerationConfig(PushToHubMixin):
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load the configuration of '{model_id_or_path}'. If you were trying to load it"
+                    f"Can't load the configuration of '{src}'. If you were trying to load it"
                     " from 'https://huggingface.co/models', make sure you don't have a local directory with the same"
-                    f" name. Otherwise, make sure '{model_id_or_path}' is the correct path to a directory"
+                    f" name. Otherwise, make sure '{src}' is the correct path to a directory"
                     f" containing a {configuration_file} file"
                 )
 

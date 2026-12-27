@@ -918,8 +918,8 @@ def test_quantized_weight_reader_receives_the_selected_directory(tmp_path, monke
     class _Stop(Exception):
         pass
 
-    def fake_get_checkpoints(model_id_or_path, extensions, possible_model_basenames, **kwargs):
-        seen.update(path=model_id_or_path, kwargs=kwargs)
+    def fake_get_checkpoints(src, extensions, possible_model_basenames, **kwargs):
+        seen.update(path=src, kwargs=kwargs)
         raise _Stop
 
     monkeypatch.setattr(loader_module, "get_checkpoints", fake_get_checkpoints)

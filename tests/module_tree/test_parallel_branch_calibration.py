@@ -176,23 +176,23 @@ class _FixtureModelLoader:
         self._config_class = config_class
         self._model_class = model_class
 
-    def load_config(self, model_id_or_path, **kwargs):
+    def load_config(self, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return self._config_class.from_pretrained(model_id_or_path, **kwargs)
+        return self._config_class.from_pretrained(src, **kwargs)
 
     def build(self, config, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         return self._model_class._from_config(config, **kwargs)
 
-    def load(self, model_id_or_path, **kwargs):
+    def load(self, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if kwargs.get("config") is None:
-            kwargs["config"] = self.load_config(model_id_or_path, **kwargs)
+            kwargs["config"] = self.load_config(src, **kwargs)
         kwargs.setdefault("use_kernels", False)
-        return self._model_class.from_pretrained(model_id_or_path, **kwargs)
+        return self._model_class.from_pretrained(src, **kwargs)
 
 
 _FIXTURE_LOADER = _FixtureModelLoader(
@@ -227,8 +227,8 @@ def install_fixture_loader(monkeypatch):
     monkeypatch.setattr(
         loader_module,
         "load_model_config",
-        lambda model_id_or_path, **kwargs: _FIXTURE_LOADER.load_config(
-            model_id_or_path, **kwargs
+        lambda src, **kwargs: _FIXTURE_LOADER.load_config(
+            src, **kwargs
         ),
     )
 

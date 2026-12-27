@@ -122,7 +122,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
         return ["input_ids", "attention_mask", "pixel_values", "image_grid_thw"]
 
     @classmethod
-    def load(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         model_config = config
@@ -135,7 +135,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
         transport = {name: kwargs[name] for name in transport_names if name in kwargs}
 
         processor_path = cached_file(
-            model_id_or_path,
+            src,
             "processor_config.json",
             _raise_exceptions_for_missing_entries=False,
             **transport,
@@ -150,7 +150,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
         else:
             try:
                 image_processor = PaddleOCRVLImageProcessor.load(
-                    model_id_or_path, **transport
+                    src, **transport
                 )
             except OSError:
                 component = data.get("image_processor")
@@ -160,9 +160,9 @@ class PaddleOCRVLProcessor(ProcessorMixin):
 
         if tokenizer is None:
             if model_config is None:
-                model_config = PaddleOCRVLConfig.load(model_id_or_path, **transport)
+                model_config = PaddleOCRVLConfig.load(src, **transport)
             tokenizer = load_hf_tokenizer(
-                str(model_id_or_path),
+                str(src),
                 model_config=model_config,
                 config=model_config,
                 trust_remote_code=False,
@@ -171,7 +171,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
 
         if chat_template is None:
             template_path = cached_file(
-                model_id_or_path,
+                src,
                 "chat_template.jinja",
                 _raise_exceptions_for_missing_entries=False,
                 **transport,
@@ -186,11 +186,11 @@ class PaddleOCRVLProcessor(ProcessorMixin):
             return processor, {}
         return processor
 
-    def save(self, save_directory, push_to_hub: bool = False, **kwargs):
+    def save(self, dst, push_to_hub: bool = False, **kwargs):
         if push_to_hub:
             raise NotImplementedError("GPT-QModel does not upload processors from save_pretrained")
-        files = super().save(save_directory, push_to_hub=push_to_hub, **kwargs)
-        image_files = self.image_processor.save(save_directory)
+        files = super().save(dst, push_to_hub=push_to_hub, **kwargs)
+        image_files = self.image_processor.save(dst)
         return list(files) + list(image_files or [])
 
     @staticmethod

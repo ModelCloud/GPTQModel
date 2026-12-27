@@ -127,11 +127,11 @@ class RoFormerTokenizer(BertTokenizer):
         )
 
     def _save_assets(
-        self, save_directory, file_names, legacy_format=None, filename_prefix=None
+        self, dst, file_names, legacy_format=None, filename_prefix=None
     ):
         # External word segmentation is reconstructed from vocab.txt when loading.
         return file_names + tuple(
-            self.backend_tokenizer.model.save(str(save_directory), filename_prefix)
+            self.backend_tokenizer.model.save(str(dst), filename_prefix)
         )
 
 
@@ -184,12 +184,12 @@ class RoCBertTokenizer(BertTokenizer):
         return output, encodings
 
     def _save_assets(
-        self, save_directory, file_names, legacy_format=None, filename_prefix=None
+        self, dst, file_names, legacy_format=None, filename_prefix=None
     ):
         paths = file_names + tuple(
-            self.backend_tokenizer.model.save(str(save_directory), filename_prefix)
+            self.backend_tokenizer.model.save(str(dst), filename_prefix)
         )
-        return paths + copy_assets(self.sidecars, save_directory, filename_prefix)
+        return paths + copy_assets(self.sidecars, dst, filename_prefix)
 
 
 class BertGenerationTokenizer(SentencePieceBackend):
@@ -257,9 +257,9 @@ class BertGenerationTokenizer(SentencePieceBackend):
             **kwargs,
         )
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
+    def save_vocabulary(self, dst, filename_prefix=None):
         return copy_assets(
-            {"spiece.model": self.vocab_file}, save_directory, filename_prefix
+            {"spiece.model": self.vocab_file}, dst, filename_prefix
         )
 
 
@@ -335,12 +335,12 @@ class BigBirdTokenizer(_AssetsTokenizer):
             )
 
     def _save_assets(
-        self, save_directory, file_names, legacy_format=None, filename_prefix=None
+        self, dst, file_names, legacy_format=None, filename_prefix=None
     ):
         if self._uses_original_model:
             return file_names + copy_assets(
-                {"spiece.model": self.vocab_file}, save_directory, filename_prefix
+                {"spiece.model": self.vocab_file}, dst, filename_prefix
             )
         return super()._save_assets(
-            save_directory, file_names, legacy_format, filename_prefix
+            dst, file_names, legacy_format, filename_prefix
         )

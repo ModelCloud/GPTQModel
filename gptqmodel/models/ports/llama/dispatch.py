@@ -108,8 +108,8 @@ def _model_class(config):
 
 class LlamaAliasConfig:
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        payload, remaining = read_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        payload, remaining = read_config_dict(src, **kwargs)
         config_class = _config_class(payload.get("model_type"))
         payload["model_type"] = config_class.model_type
         return config_class.from_dict(payload, **remaining)
@@ -121,7 +121,7 @@ class LlamaAliasForCausalLM:
         return _model_class(config).build(config, **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, *, config, **kwargs):
+    def load(cls, src, *, config, **kwargs):
         if type(config) is YiConfig:
             kwargs.setdefault("key_mapping", YI_KEY_MAPPING)
-        return _model_class(config).load(model_id_or_path, config=config, **kwargs)
+        return _model_class(config).load(src, config=config, **kwargs)

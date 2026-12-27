@@ -38,6 +38,14 @@ def _input(shape, device, seed):
     return torch.randn(shape, generator=generator, dtype=torch.float32).to(device=device, dtype=torch.float16)
 
 
+def _dense_layer(keys=None, values=None) -> DynamicLayer:
+    layer = DynamicLayer()
+    layer.keys = keys
+    layer.values = values
+    layer.is_initialized = keys is not None or values is not None
+    return layer
+
+
 @pytest.mark.parametrize("device", _devices())
 @pytest.mark.parametrize("window", [2, 128])
 def test_dense_bytes_reports_retained_storage_for_sliding_window_views(device, window):
@@ -69,8 +77,8 @@ def test_dense_bytes_counts_unique_shared_storage_once(device):
     big_value = torch.zeros(1, 2, 512, dim, device=device, dtype=torch.float16)
     keys = big_key[:, :, -15:, :]
     values = big_value[:, :, -15:, :]
-    layer = SimpleNamespace(keys=keys, values=values)
-    cache = SimpleNamespace(layers=[layer, SimpleNamespace(keys=keys, values=values)])
+    layer = _dense_layer(keys=keys, values=values)
+    cache = SimpleNamespace(layers=[layer, _dense_layer(keys=keys, values=values)])
 
     retained, per_layer = calibrate_kv_cache._dense_bytes(cache)
     expected_retained = _storage_bytes(big_key) + _storage_bytes(big_value)
@@ -89,7 +97,7 @@ def test_dense_bytes_matches_logical_payload_when_storage_is_compact(device):
     value = _input((1, 2, 8, 16), device, seed=10405)
     layer = DynamicLayer()
     layer.update(key, value)
-    cache = SimpleNamespace(layers=[layer, SimpleNamespace(keys=None, values=None)])
+    cache = SimpleNamespace(layers=[layer, _dense_layer()])
 
     retained, per_layer = calibrate_kv_cache._dense_bytes(cache)
     expected = _logical_bytes(layer.keys) + _logical_bytes(layer.values)
@@ -104,7 +112,7 @@ def test_dense_logical_bytes_reports_view_payload_separately(device):
     big_value = torch.zeros(1, 2, 512, dim, device=device, dtype=torch.float16)
     keys = big_key[:, :, -15:, :]
     values = big_value[:, :, -15:, :]
-    cache = SimpleNamespace(layers=[SimpleNamespace(keys=keys, values=values)])
+    cache = SimpleNamespace(layers=[_dense_layer(keys=keys, values=values)])
 
     logical, per_layer_logical = calibrate_kv_cache._dense_logical_bytes(cache)
 

@@ -123,8 +123,8 @@ def test_packed_mixed_media_processor_round_trip(tmp_path, checkpoint, method):
     calibration = wrapper.processor(**media_prompt())
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
-    wrapper.save(dest)
-    reloaded = GPTQModel.load(dest, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper.save(dst=dest)
+    reloaded = GPTQModel.load(src=dest, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
     data = reloaded.processor(**media_prompt())
     for name, value in calibration.items():
         torch.testing.assert_close(data[name], value)

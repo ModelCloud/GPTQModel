@@ -204,8 +204,8 @@ class Glm5NextQuantizationLoader(LocalModelLoader):
     def build(self, config, **kwargs):
         return _attach_glm5_next_mtp(super().build(config, **kwargs))
 
-    def load(self, model_local_path, **kwargs):
-        return _attach_glm5_next_mtp(super().load(model_local_path, **kwargs))
+    def load(self, src, **kwargs):
+        return _attach_glm5_next_mtp(super().load(src, **kwargs))
 
 
 class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):

@@ -198,12 +198,12 @@ class ChatGLM3Tokenizer(PythonBackend):
     def convert_tokens_to_string(self, tokens: List[str]) -> str:
         return self.tokenizer.decode_tokens(tokens)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
+    def save_vocabulary(self, dst, filename_prefix=None):
         """
         Save the vocabulary and special tokens file to a directory.
 
         Args:
-            save_directory (`str`):
+            dst (`str`):
                 The directory in which to save the vocabulary.
             filename_prefix (`str`, *optional*):
                 An optional prefix to add to the named of the saved files.
@@ -211,12 +211,12 @@ class ChatGLM3Tokenizer(PythonBackend):
         Returns:
             `Tuple(str)`: Paths to the files saved.
         """
-        if os.path.isdir(save_directory):
+        if os.path.isdir(dst):
             vocab_file = os.path.join(
-                save_directory, self.vocab_files_names["vocab_file"]
+                dst, self.vocab_files_names["vocab_file"]
             )
         else:
-            vocab_file = save_directory
+            vocab_file = dst
 
         with open(self.vocab_file, 'rb') as fin:
             proto_str = fin.read()

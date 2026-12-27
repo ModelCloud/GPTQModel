@@ -18,7 +18,7 @@ def step3p5_key_for_load(name: str) -> str:
 
 
 class Step3p5LocalModelLoader(LocalModelLoader):
-    def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
+    def _native_key_mapping(self, src, config, *, subfolder=None):
         import torch
 
         from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
@@ -26,7 +26,7 @@ class Step3p5LocalModelLoader(LocalModelLoader):
         from ..local import _checkpoint_keys, _local_class
 
         try:
-            keys = _checkpoint_keys(model_id_or_path, subfolder=subfolder)
+            keys = _checkpoint_keys(src, subfolder=subfolder)
         except Exception:
             return None
         if not keys:

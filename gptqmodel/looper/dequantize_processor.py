@@ -113,7 +113,14 @@ class DequantizeProcessor(LoopProcessor):
 
         # TODO fix num_itr param..need to calculate this before dequant
         with self.lock:
-            m = self.quantized_modules.pop(module.full_name)
+            m = self.quantized_modules.get(module.full_name)
+            if m is None:
+                raise KeyError(module.full_name)
+            supports_adapter = getattr(m, "supports_model_frame_weight", None)
+            if not callable(supports_adapter) or not supports_adapter():
+                raise NotImplementedError(
+                    f"{type(m).__name__} does not declare a model_frame_weight() contract."
+                )
             m.optimize()
         # log.info(f"Dequantize: `{m.name}`")
 
@@ -123,7 +130,14 @@ class DequantizeProcessor(LoopProcessor):
         if isinstance(tp_info, dict):
             pad_cols = int(tp_info.get("pad_cols", 0) or 0)
 
-        wq = m.effective_weight().T.to(device=device)
+        wq = m.model_frame_weight().to(device=device)
+        if tuple(wq.shape) != tuple(module_weight.shape):
+            raise ValueError(
+                f"Dequantized weight for `{module.full_name}` has shape "
+                f"{tuple(wq.shape)}, expected {tuple(module_weight.shape)}."
+            )
+        with self.lock:
+            self.quantized_modules.pop(module.full_name, None)
         if pad_cols:
             pad = wq.new_zeros((wq.shape[0], pad_cols))
             wq = torch.cat((wq, pad), dim=1)

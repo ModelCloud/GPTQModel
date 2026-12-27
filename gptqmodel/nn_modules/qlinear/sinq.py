@@ -93,6 +93,10 @@ def validate_sinq_zero(
 class SinqLinear(TorchLinear):
     """SINQ weight-only linear backed by the portable GPTQ Torch decoder."""
 
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
     SUPPORTS_METHODS = [METHOD.SINQ]
     SUPPORTS_FORMATS = {FORMAT.SINQ: 20}
@@ -836,6 +840,9 @@ class SinqLinear(TorchLinear):
             )
         out_shape = x.shape[:-1] + (self.out_features,)
         return self._forward(x.reshape(-1, x.shape[-1]), out_shape)
+
+    def model_frame_weight_dtype(self) -> torch.dtype | None:
+        return torch.float32
 
     def effective_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the weight and fold the column scale before any cast."""

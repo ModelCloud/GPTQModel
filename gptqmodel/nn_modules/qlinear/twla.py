@@ -60,6 +60,10 @@ def _twla_gpu_gemm():
 class TwlaTorchLinear(WeightOnlyQuantLinear):
     """Ternary-weight TWLA linear with a fused GPU forward and a Torch fallback."""
 
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+
     CHECKPOINT_REQUIRED_BUFFERS = (
         "qweight",
         "scales",

@@ -15,19 +15,19 @@ from .configuration_mimo_v2 import MiMoV2Config
 
 class MiMoV2Processor(Qwen2_5_VLProcessor):
     @classmethod
-    def load(cls, path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = config or MiMoV2Config.load(path, **kwargs)
+        config = config or MiMoV2Config.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(path, model_config=config, trust_remote_code=False, **kwargs)
+            tokenizer = load_hf_tokenizer(src, model_config=config, trust_remote_code=False, **kwargs)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         if config.vision_config:
-            image = Qwen2VLImageProcessor.load(path, **kwargs)
+            image = Qwen2VLImageProcessor.load(src, **kwargs)
             # The same pinned preprocessor_config supplies both patch layouts.
-            video = Qwen2VLVideoProcessor.load(path, **kwargs)
+            video = Qwen2VLVideoProcessor.load(src, **kwargs)
         else:
             image, video = Qwen2VLImageProcessor(), Qwen2VLVideoProcessor()
         return cls(image_processor=image, video_processor=video, tokenizer=tokenizer,
