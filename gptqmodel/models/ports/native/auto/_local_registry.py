@@ -115,6 +115,7 @@ CONFIG = vendored.CONFIG | _entries({
     "unispeech-sat": "unispeech_sat.configuration.UniSpeechSatConfig",
     "hubert": "hubert.configuration.HubertConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
@@ -308,6 +309,7 @@ CTC = _entries({
     "unispeech-sat": "unispeech_sat.modeling.UniSpeechSatForCTC",
     "hubert": "hubert.modeling.HubertForCTC",
     "wav2vec2": "wav2vec2.modeling.Wav2Vec2ForCTC",
+    "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
@@ -320,6 +322,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "unispeech-sat": "unispeech_sat.processing.UniSpeechSatProcessor",
     "hubert": "hubert.processing.HubertProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
+    "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
     "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
@@ -384,6 +387,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "unispeech-sat": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "wavlm": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",
     "omniasr_audio": "omniasr.OmniASRFeatureExtractor",

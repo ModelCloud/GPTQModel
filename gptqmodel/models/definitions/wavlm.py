@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""GPTQ and plain AWQ for the WavLM CTC encoder."""
+
+from ..local import DecoderCheckpointLoader
+from ..ports.wavlm.checkpoint import checkpoint_key
+from .wav2vec2 import Wav2Vec2CTCQModel
+
+
+class WavLMCTCQModel(Wav2Vec2CTCQModel):
+    loader = DecoderCheckpointLoader(
+        config_class="gptqmodel.models.ports.wavlm.configuration.WavLMConfig",
+        model_class="gptqmodel.models.ports.wavlm.modeling.WavLMForCTC",
+        processor_class="gptqmodel.models.ports.wavlm.processing.WavLMProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    module_tree = ["wavlm", "encoder", "layers", "#", {
+        "self_attn_layer_norm:!": (),
+        "self_attn.relative_position_gate:!": (),
+        "self_attn.relative_position_gate.projection:!": (),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
+        "final_layernorm:!": (),
+        "mlp": ("up:2", "down:3"),
+    }]
