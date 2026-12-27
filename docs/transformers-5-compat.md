@@ -299,7 +299,7 @@ chains the original exception (`gptqmodel/utils/structure.py:1215`).
 
 ```mermaid
 flowchart TD
-    A["CheckpointSource.from_checkpoint"] --> B{"safetensors weight map?"}
+    A["CheckpointSource.load"] --> B{"safetensors weight map?"}
     B -- Yes --> G["lazy checkpoint source"]
     B -- No --> C["_convert_checkpoint_source_to_safetensors"]
     C --> D["from_pretrained full CPU load"]

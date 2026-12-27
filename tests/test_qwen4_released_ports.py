@@ -450,8 +450,8 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
 
     with torch.device("meta"):
         shell = Qwen4MoeForConditionalGeneration(config).eval()
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path), config=config, target_model=shell,
+    source = CheckpointSource.load(
+        src=str(tmp_path), config=config, target_model=shell,
         module_tree=Qwen4MoeQModel.module_tree,
         hf_conversion_map_reversed=Qwen4MoeQModel.resolve_hf_conversion_map_reversed(shell),
     )

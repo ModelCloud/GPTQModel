@@ -231,8 +231,8 @@ class ExaoneModelBase(TypedModelBase):
     def load(cls, src, *model_args, **kwargs):
         from .checkpoint import checkpoint_key_mapping
 
-        aliases = checkpoint_key_mapping(native_to_release=True)
-        aliases.update(checkpoint_key_mapping(native_to_release=True, bare=True))
+        aliases = checkpoint_key_mapping(to_runtime=True)
+        aliases.update(checkpoint_key_mapping(to_runtime=True, bare=True))
         aliases.update(kwargs.pop("key_mapping", None) or {})
         return super().load(src, *model_args, key_mapping=aliases, **kwargs)
 

@@ -173,6 +173,7 @@ class _TensorSplit(nn.Module):
         return self.child(x * self.w)
 
 
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
 def test_tensor_level_placement_survives_dispatch(tmp_path):
     """A tensor rule outranks the module/root rule during dispatch too (#9683)."""
 
@@ -198,6 +199,7 @@ def test_tensor_level_placement_survives_dispatch(tmp_path):
     torch.testing.assert_close(model(x), reference(x))
 
 
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
 def test_dispatch_rejects_tensor_rules_that_split_one_module(tmp_path):
     """One module cannot execute on two devices; fail instead of collapsing."""
 
@@ -787,7 +789,7 @@ def test_tied_copies_resolve_before_dtype_cast_across_loaders(tmp_path, dtype, t
             source = CheckpointSource(
                 session=CheckpointSession(str(ckpt)),
                 config=model.config,
-                model_init_kwargs={"dtype": dtype},
+                dtype=dtype,
                 target_model=model,
             )
             source.sync_all_meta(shell_model=model)
@@ -859,7 +861,7 @@ def test_tied_one_key_checkpoint_stays_tied_under_lossy_cast(tmp_path, dtype):
             source = CheckpointSource(
                 session=CheckpointSession(str(ckpt)),
                 config=model.config,
-                model_init_kwargs={"dtype": dtype},
+                dtype=dtype,
                 target_model=model,
             )
             source.sync_all_meta(shell_model=model)

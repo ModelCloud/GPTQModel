@@ -55,10 +55,9 @@ def test_materialize_submodule_recurse_true_uses_descendant_and_ancestor_map(tmp
     # must be able to walk from the descendant up to this ancestor.
     shell.inner.is_transposed = True
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -104,10 +103,9 @@ def test_materialize_submodule_recurse_false_uses_ancestor_map_for_leaf(tmp_path
 
     shell.inner.is_transposed = True
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -153,10 +151,9 @@ def test_materialize_submodule_descendant_map_respects_local_is_transposed(tmp_p
     # Set the hint on the leaf module itself, not on the parent.
     shell.inner.layer.is_transposed = True
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 

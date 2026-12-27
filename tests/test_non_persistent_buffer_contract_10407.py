@@ -277,10 +277,9 @@ def _write_checkpoint(directory: Path, config: _ContractConfig, tensors: dict[st
 
 
 def _open_source(directory: Path) -> CheckpointSource:
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(directory),
+    source = CheckpointSource.load(
+        src=str(directory),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
     return source

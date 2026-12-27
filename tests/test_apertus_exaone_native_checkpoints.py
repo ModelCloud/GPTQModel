@@ -58,8 +58,8 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
         # The lazy quantization shell must resolve every key just as the eager loader does.
         with torch.device("meta"):
             shell = definition.loader.build(local.config)
-        source = CheckpointSource.from_checkpoint(
-            model_local_path=str(tmp_path),
+        source = CheckpointSource.load(
+            src=str(tmp_path),
             config=local.config,
             target_model=shell,
             hf_conversion_map_reversed=definition.resolve_hf_conversion_map_reversed(shell),

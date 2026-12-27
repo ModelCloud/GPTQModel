@@ -20,8 +20,8 @@ def test_module_reads_reuse_checkpoint_catalog(tmp_path, monkeypatch, guard):
     save_file(state, tmp_path / "model.safetensors")
     model = torch.nn.Module()
     model.layer = torch.nn.Linear(4, 4, bias=False, device="meta")
-    source = source_module.CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path), config=SimpleNamespace(),
+    source = source_module.CheckpointSource.load(
+        src=tmp_path, config=SimpleNamespace(),
         checkpoint_aliases=((r"^layer(?=\.|$)", "released.layer"),),
     )
 
