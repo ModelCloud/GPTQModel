@@ -243,6 +243,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.hymba.configuration_hymba.HymbaConfig": [
         "hymba"
     ],
+    "gptqmodel.models.ports.idefics3.configuration.Idefics3Config": [
+        "idefics3"
+    ],
     "gptqmodel.models.ports.inkling2.Inkling2Config": [
         "inkling2"
     ],

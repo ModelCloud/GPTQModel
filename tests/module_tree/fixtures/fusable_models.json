@@ -5121,6 +5121,10 @@
       "definition": "SenseNovaLoopQModel",
       "reason": "Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification."
     },
+    "idefics3": {
+      "definition": "Idefics3QModel",
+      "reason": "Projection fusion has not been qualified for the Idefics3 decoder."
+    },
     "smolvlm": {
       "definition": "SmolVLMQModel",
       "profiles": {

@@ -108,6 +108,8 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "idefics3": "idefics3.configuration.Idefics3Config",
+    "idefics3_vision": "idefics3.configuration.Idefics3VisionConfig",
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
@@ -176,6 +178,8 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "idefics3": "idefics3.modeling.Idefics3Model",
+    "idefics3_vision": "idefics3.modeling.Idefics3VisionTransformer",
     "video_llava": "video_llava.modeling.VideoLlavaModel",
     "vipllava": "vipllava.modeling.VipLlavaModel",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrModel",
@@ -266,6 +270,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrForConditionalGeneration",
@@ -293,6 +298,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
@@ -321,7 +327,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
-    "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "speech_to_text", "video_llava",
+    "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -339,6 +345,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "idefics3": "idefics3.processing.Idefics3ImageProcessor",
     "aria": "aria.processing.AriaImageProcessor",
     "git": "native.clip.image_processing_clip.CLIPImageProcessor",
     "fuyu": "fuyu.processing.FuyuImageProcessor",

@@ -315,6 +315,7 @@
     "seed_oss": "LlamaQModel",
     "sensenova_loop": "SenseNovaLoopQModel",
     "smollm3": "LlamaQModel",
+    "idefics3": "Idefics3QModel",
     "smolvlm": "SmolVLMQModel",
     "solar_open": "SolarOpenQModel",
     "solar_open2": "SolarOpen2QModel",
@@ -2087,6 +2088,17 @@
     },
     "LlamaQModel/gptq": {
       "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Idefics3QModel/gptq": {
+      "layers": ["model.text_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
