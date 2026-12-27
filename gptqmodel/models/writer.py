@@ -2246,11 +2246,9 @@ def _write_checkpoint_shards(
         else:
             files, weight_map, total_bytes = streaming_state_dict_to_shards(
                 state_dict,
-                save_dir=dst,
-                model_base_name="model",
-                single_file_name="model.safetensors",
-                metadata=meta,
-                max_shard_size=shard.limit,
+                dst=dst,
+                meta=meta,
+                limit=shard.limit,
                 staging_dir=stage,
             )
 
@@ -2307,7 +2305,6 @@ def _stream_state_dict_to_layer_dirs(
     tensor_to_filename: Dict[str, str] = {}
     total_size = 0
     root_expected_files: List[str] = []
-    model_save_name = model_base_name + ".safetensors"
     cleanup_base_names = {model_base_name, "model"}
 
     for group_dir_name, group_state_dict in grouped_state_dict.items():
@@ -2317,25 +2314,21 @@ def _stream_state_dict_to_layer_dirs(
         if is_layer_group:
             group_dir = join(save_dir, group_dir_name)
             group_model_base_name = model_base_name
-            group_model_save_name = model_save_name
             relative_prefix = f"{group_dir_name}/"
             group_cleanup_base_names = cleanup_base_names
         elif single_global:
             group_dir = save_dir
             group_model_base_name = "global"
-            group_model_save_name = "global.safetensors"
             relative_prefix = ""
             group_cleanup_base_names = {"global"}
         elif is_leaf_group and group_dir_name:
             group_dir = save_dir
             group_model_base_name = group_dir_name
-            group_model_save_name = f"{group_dir_name}.safetensors"
             relative_prefix = ""
             group_cleanup_base_names = {group_model_base_name}
         else:
             group_dir = save_dir if not group_dir_name else join(save_dir, group_dir_name)
             group_model_base_name = model_base_name
-            group_model_save_name = model_save_name
             relative_prefix = "" if not group_dir_name else f"{group_dir_name}/"
             group_cleanup_base_names = cleanup_base_names
 
@@ -2355,11 +2348,10 @@ def _stream_state_dict_to_layer_dirs(
 
         group_expected_files, group_tensor_to_filename, group_total_size = streaming_state_dict_to_shards(
             group_state_dict,
-            save_dir=group_dir,
-            model_base_name=group_model_base_name,
-            single_file_name=group_model_save_name,
-            metadata=metadata,
-            max_shard_size=None if single_global and not is_layer_group else max_shard_size,
+            dst=group_dir,
+            stem=group_model_base_name,
+            meta=metadata,
+            limit=None if single_global and not is_layer_group else max_shard_size,
             staging_dir=staged_group,
             authenticated_shards=authenticated_shards,
         )
@@ -2977,11 +2969,10 @@ def ModelWriter(cls):
             else:
                 expected_files, tensor_to_filename, total_size_bytes = streaming_state_dict_to_shards(
                     state_dict,
-                    save_dir=save_dir,
-                    model_base_name=model_base_name,
-                    single_file_name=model_save_name,
-                    metadata=metadata_dict,
-                    max_shard_size=max_shard_size_bytes,
+                    dst=save_dir,
+                    stem=model_base_name,
+                    meta=metadata_dict,
+                    limit=max_shard_size_bytes,
                     staging_dir=stage,
                     authenticated_shards=authenticated_shards,
                 )

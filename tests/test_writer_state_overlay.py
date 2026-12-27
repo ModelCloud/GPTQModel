@@ -113,11 +113,10 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path):
     assert "runtime_alias" not in state
     writer.streaming_state_dict_to_shards(
         state,
-        save_dir=str(snapshot),
-        model_base_name="published",
-        single_file_name="published.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=None,
+        dst=str(snapshot),
+        stem="published",
+        meta={"format": "pt"},
+        limit=None,
     )
     with safe_open(
         snapshot / "published.safetensors", framework="pt", device="cpu"
@@ -191,11 +190,10 @@ def test_exl3_checkpoint_passthrough_accepts_reshard_per_layer_shards(tmp_path):
     published.mkdir()
     writer.streaming_state_dict_to_shards(
         state,
-        save_dir=str(published),
-        model_base_name="published",
-        single_file_name="published.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=None,
+        dst=str(published),
+        stem="published",
+        meta={"format": "pt"},
+        limit=None,
     )
     with safe_open(
         published / "published.safetensors", framework="pt", device="cpu"

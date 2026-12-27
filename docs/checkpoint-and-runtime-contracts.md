@@ -11,7 +11,11 @@ contracts are documented separately in
 
 ## 1. Checkpoint metadata
 
-A saved checkpoint describes tensors, not the machine that produced them.
+The layout planner resolves `ShardConfig` into a byte limit for each group of
+tensors. The streaming writer takes `dst`, `meta`, and that `limit` and derives
+filenames from a single `stem` (default `model`). For example, a group with
+`stem="layer"` produces `layer.safetensors` or numbered files such as
+`layer-00001-of-00002.safetensors`. The index records the resulting filenames.
 
 | Mechanism | Before | After |
 | --- | --- | --- |

@@ -464,25 +464,24 @@ def _build_writer_from_real_qwen3_5_moe_config(model_local_path, monkeypatch):
 
 
 def _patch_streaming(monkeypatch, shard_count=1):
-    def _fake_streaming_state_dict_to_shards(state_dict, save_dir, model_base_name, single_file_name, metadata, *_args,
-                                             **_kwargs):
+    def _fake_streaming_state_dict_to_shards(state_dict, dst, *, meta, limit, stem="model", **_kwargs):
         expected_files = []
         tensor_to_filename = {}
         for idx in range(shard_count):
             if shard_count == 1:
-                shard_name = "model.safetensors"
+                shard_name = f"{stem}.safetensors"
             else:
-                shard_name = f"{model_base_name}-{idx + 1:05d}-of-{shard_count:05d}.safetensors"
-            file_path = os.path.join(save_dir, shard_name)
+                shard_name = f"{stem}-{idx + 1:05d}-of-{shard_count:05d}.safetensors"
+            file_path = os.path.join(dst, shard_name)
             tensor_data = {
                 name: ts.source if isinstance(ts, TensorSource) else ts
                 for name, ts in state_dict.items()
             }
-            save_file(tensor_data, file_path, metadata=metadata)
+            save_file(tensor_data, file_path, metadata=meta)
             expected_files.append(shard_name)
             for name in state_dict:
                 tensor_to_filename.setdefault(name, shard_name)
-        total_size = sum(os.path.getsize(os.path.join(save_dir, fname)) for fname in expected_files)
+        total_size = sum(os.path.getsize(os.path.join(dst, fname)) for fname in expected_files)
         return expected_files, tensor_to_filename, total_size
 
     monkeypatch.setattr(
