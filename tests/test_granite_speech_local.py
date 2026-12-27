@@ -28,11 +28,11 @@ def checkpoint(tmp_path):
                      "pad_token_id": 0, "eos_token_id": 2},
     )
     write_tiny_tokenizer(tmp_path, vocab_size=61, texts=["transcribe this clip"])
-    tokenizer = TokenizersBackend.from_pretrained(tmp_path)
+    tokenizer = TokenizersBackend.load(tmp_path)
     tokenizer.add_special_tokens({"additional_special_tokens": ["<|audio|>"]})
     config.audio_token_id = tokenizer.convert_tokens_to_ids("<|audio|>")
     processor = GraniteSpeechProcessor(tokenizer, config)
-    processor.save_pretrained(tmp_path)
+    processor.save(tmp_path)
     with torch.random.fork_rng():
         torch.manual_seed(19)
         model = GraniteSpeechForConditionalGeneration(config).eval()
@@ -46,7 +46,7 @@ def checkpoint(tmp_path):
                     .replace(".q.", ".q_proj.").replace(".v.", ".v_proj.")
                     .replace(".lora_a.", ".lora_A.").replace(".lora_b.", ".lora_B."))
             adapter[wire] = tensor.detach().contiguous()
-    model.save_pretrained(tmp_path, state_dict={k: v for k, v in model.state_dict().items() if ".lora_" not in k})
+    model.save(tmp_path, state_dict={k: v for k, v in model.state_dict().items() if ".lora_" not in k})
     save_file(adapter, tmp_path / "adapter_model.safetensors")
     (tmp_path / "adapter_config.json").write_text(json.dumps({
         "r": 4, "lora_alpha": 2, "target_modules": ["q_proj", "v_proj"]
