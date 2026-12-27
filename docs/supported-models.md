@@ -140,6 +140,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Speech2Text | `speech_to_text` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | Data2Vec Audio CTC | `data2vec-audio` |
+| UniSpeech-SAT CTC | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -823,6 +824,26 @@ The composite processor follows the released attention-mask setting. Pass
 `return_attention_mask=True` to request a waveform mask for padded batches.
 GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
 five positional convolutions, and CTC head stay dense.
+
+### UniSpeech-SAT CTC
+
+UniSpeech-SAT transcribes 16 kHz mono waveforms through the shared CTC
+processor. Both verified checkpoints use legacy PyTorch ZIP weights. Pass
+`auto_bin_to_safetensor=True` to convert them through DataShoal and cache
+the safetensors files for later loads. [Base LibriSpeech](https://huggingface.co/microsoft/unispeech-sat-base-100h-libri-ft) · [Large TIMIT](https://huggingface.co/patrickvonplaten/unispeech-sat-large-timit-ft)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/unispeech-sat-base-100h-libri-ft", auto_bin_to_safetensor=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+The Base checkpoint uses group normalization in the waveform frontend and
+omits a padding mask by default. Large uses layer normalization and a padding
+mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
+positional convolution, and CTC head stay dense.
 
 ### Whisper
 

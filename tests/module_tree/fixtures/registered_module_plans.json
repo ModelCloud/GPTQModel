@@ -258,6 +258,7 @@
     "moonshine_streaming": "MoonshineStreamingQModel",
     "speech_to_text": "Speech2TextQModel",
     "data2vec-audio": "Data2VecAudioCTCQModel",
+    "unispeech-sat": "UniSpeechSatCTCQModel",
     "hubert": "HubertCTCQModel",
     "wav2vec2": "Wav2Vec2CTCQModel",
     "paligemma": "PaliGemmaQModel",
@@ -4762,6 +4763,17 @@
     },
     "Data2VecAudioCTCQModel/gptq": {
       "layers": ["data2vec_audio.encoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "UniSpeechSatCTCQModel/gptq": {
+      "layers": ["unispeech_sat.encoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
