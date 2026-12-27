@@ -10,8 +10,13 @@ _DEFAULT_FEATURE_LAYERS = (-2, -5, -8, -11, 6)
 
 class VipLlavaConfig(LlavaConfig):
     model_type = "vipllava"
-    vision_feature_layer: int | list[int] | tuple[int, ...] = _DEFAULT_FEATURE_LAYERS
     projector_layernorm_eps: float = 1e-5
+
+    def __init__(self, vision_feature_layer=None, **kwargs):
+        layers = _DEFAULT_FEATURE_LAYERS if vision_feature_layer is None else vision_feature_layer
+        if isinstance(layers, tuple):
+            layers = list(layers)
+        super().__init__(vision_feature_layer=layers, **kwargs)
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
@@ -25,8 +30,3 @@ class VipLlavaConfig(LlavaConfig):
             # although its projector consumes five layers and owns a learned norm.
             config_dict["vision_feature_layer"] = list(_DEFAULT_FEATURE_LAYERS)
         return super().from_dict(config_dict, **kwargs)
-
-    def __post_init__(self, **kwargs):
-        super().__post_init__(**kwargs)
-        if isinstance(self.vision_feature_layer, tuple):
-            self.vision_feature_layer = list(self.vision_feature_layer)
