@@ -5914,9 +5914,7 @@ class BaseQModel(nn.Module):
                 #untie_weights(self.model)
 
                 if getattr(self, "_model_free_weight_only_replacements_only", False):
-                    # `save_quantized_embeddings` writes a module-replacement
-                    # checkpoint and has no adapter or split support, so it used
-                    # to drop two of `save()`'s own named parameters (#4686).
+                    # Replacement exports preserve the source layout and cannot export adapters.
                     unsupported = [
                         name
                         for name, value in (("eora_dst", eora_dst), ("shard", shard))
@@ -5930,11 +5928,7 @@ class BaseQModel(nn.Module):
                             "(module-replacement) checkpoint; only `dst`, "
                             "`meta` and `quantizer` apply."
                         )
-                    self._save_module_replacements(
-                        save_dir=dst,
-                        safetensors_metadata=meta,
-                        meta_quantizer=quantizer,
-                    )
+                    self._save_module_replacements(dst=dst, meta=meta, quantizer=quantizer)
                 else:
                     self._save_quantized(
                         save_dir=dst,

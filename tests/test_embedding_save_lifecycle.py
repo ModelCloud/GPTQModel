@@ -11,6 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel import GPTQConfig
 from gptqmodel.models import writer
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _save_module_replacement_safetensors
@@ -158,7 +159,8 @@ def test_embedding_replacement_second_shard_failure_keeps_previous_generation(tm
     torch.testing.assert_close(replacement_state["second.qweight"], model.second.qweight)
 
 
-def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_path):
+@pytest.mark.parametrize("source_has_scale", [False, True])
+def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_path, source_has_scale):
     source = tmp_path / "source"
     saved = tmp_path / "saved"
     source.mkdir()
@@ -167,7 +169,15 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     second = "model-00002-of-00002.safetensors"
     index_name = "model.safetensors.index.json"
     save_file({"embed_tokens.weight": torch.ones(4, 3)}, source / first)
-    save_file({"final_norm.weight": torch.ones(3)}, source / second)
+    # A source shard containing the old scale must be rewritten. Otherwise
+    # save() refreshes the stale destination shard by copying the source.
+    weights = {"final_norm.weight": torch.arange(3, dtype=torch.float32)}
+    if source_has_scale:
+        weights["embed_tokens.old_scale"] = torch.ones(2)
+    save_file(weights, source / second)
+    mapping = {"embed_tokens.weight": first, **dict.fromkeys(weights, second)}
+    (source / index_name).write_text(json.dumps({"weight_map": mapping}))
+    (source / "config.json").write_text('{"model_type": "llama"}')
     save_file({"embed_tokens.qweight": torch.ones(2, 2, dtype=torch.int32)}, saved / first)
     save_file(
         {"embed_tokens.old_scale": torch.ones(2), "final_norm.weight": torch.ones(3)},
@@ -182,24 +192,27 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     model = nn.Module()
     model.embed_tokens = nn.Module()
     model.embed_tokens.register_buffer("qweight", torch.zeros(2, 2, dtype=torch.int32))
-    turtle = SimpleNamespace(
-        root=str(source),
-        weight_map={"embed_tokens.weight": first, "final_norm.weight": second},
-        _index_filename=index_name,
-    )
+    wrapper = BaseQModel.__new__(BaseQModel)
+    nn.Module.__init__(wrapper)
+    wrapper.model = model
+    wrapper.quantized = True
+    wrapper.quantize_config = GPTQConfig(group_size=32, offload_to_disk=False)
+    wrapper.checkpoint_source = CheckpointSession(str(source))
+    wrapper._model_free_weight_only_replacements_only = True
+    wrapper._module_replacement_prefixes = {"embed_tokens"}
+    wrapper.tokenizer = None
+    wrapper.save(dst=saved, meta={"author": "ModelCloud"})
 
-    rewritten, weight_map, _size, removed = _save_module_replacement_safetensors(
-        model, turtle, ["embed_tokens"], save_dir=str(saved), metadata={"format": "pt"}
-    )
-
-    assert set(rewritten) == {first, second}
-    assert "embed_tokens.old_scale" in removed
-    assert "embed_tokens.old_scale" not in weight_map
+    index = json.loads((saved / index_name).read_text())
+    assert index["weight_map"] == {"embed_tokens.qweight": first, "final_norm.weight": second}
+    assert index["metadata"]["total_size"] == model.embed_tokens.qweight.nbytes + weights["final_norm.weight"].nbytes
     with safe_open(saved / first, framework="pt", device="cpu") as handler:
+        assert handler.metadata()["author"] == "ModelCloud"
         assert set(handler.keys()) == {"embed_tokens.qweight"}
         torch.testing.assert_close(handler.get_tensor("embed_tokens.qweight"), model.embed_tokens.qweight)
     with safe_open(saved / second, framework="pt", device="cpu") as handler:
         assert set(handler.keys()) == {"final_norm.weight"}
+        torch.testing.assert_close(handler.get_tensor("final_norm.weight"), weights["final_norm.weight"])
 
 
 @pytest.mark.parametrize(
@@ -296,11 +309,10 @@ def test_model_save_routes_embedding_only_lifecycle_with_metadata(tmp_path):
         AssertionError("embedding-only lifecycle must not use the full save path")
     )
 
-    model.save(str(tmp_path / "saved"), quantizer="test-quantizer:1.0")
+    model.save(dst=tmp_path / "saved", meta={"run": "embedding"}, quantizer="test-quantizer:1.0")
 
     assert captured == {
-        "save_dir": str(tmp_path / "saved"),
-        "safetensors_metadata": None,
-        "max_shard_size": "4GB",
-        "meta_quantizer": "test-quantizer:1.0",
+        "dst": tmp_path / "saved",
+        "meta": {"run": "embedding"},
+        "quantizer": "test-quantizer:1.0",
     }
