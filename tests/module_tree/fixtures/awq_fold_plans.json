@@ -2024,6 +2024,15 @@
       }
     }
   },
+  "lighton_ocr": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "llava_next": {
     "default": {
       "layers": {

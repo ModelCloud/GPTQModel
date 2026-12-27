@@ -68,14 +68,18 @@ class Mistral3Model(Mistral3PreTrainedModel):
     def set_input_embeddings(self, value):
         self.language_model.set_input_embeddings(value)
 
-    @can_return_tuple
-    def get_image_features(self, pixel_values, image_sizes, vision_feature_layer=None, **kwargs):
+    def _vision_features_for_projection(self, pixel_values, image_sizes, vision_feature_layer, **kwargs):
         layers = self.config.vision_feature_layer if vision_feature_layer is None else vision_feature_layer
         if not kwargs.get("output_hidden_states"):
             kwargs["output_hidden_states"] = layers
         output = self.vision_tower(pixel_values, image_sizes=image_sizes, return_dict=True, **kwargs)
         selected = (output.hidden_states[layers] if isinstance(layers, int)
                     else torch.cat([output.hidden_states[i] for i in layers], dim=-1))
+        return output, selected
+
+    @can_return_tuple
+    def get_image_features(self, pixel_values, image_sizes, vision_feature_layer=None, **kwargs):
+        output, selected = self._vision_features_for_projection(pixel_values, image_sizes, vision_feature_layer, **kwargs)
         features = self.multi_modal_projector(selected.squeeze(0), image_sizes)
         stride = self.config.vision_config.patch_size * self.config.spatial_merge_size
         counts = (torch.as_tensor(image_sizes) // stride).prod(dim=-1).tolist()
@@ -115,10 +119,11 @@ class Mistral3Model(Mistral3PreTrainedModel):
 class Mistral3ForConditionalGeneration(Mistral3PreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
+    backbone_class = Mistral3Model
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = Mistral3Model(config)
+        self.model = self.backbone_class(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 

@@ -106,6 +106,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Llama 3.2 VL | `mllama`, `mllama_text_model` |
 | LLaVA-1.5 | `llava` |
 | LLaVA-NeXT | `llava_next` |
+| LightOnOCR 1 and 2 | `lighton_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
 | LLaVA-OneVision | `llava_onevision` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
@@ -619,3 +620,24 @@ The model accepts a complete utterance per generation call. The encoder uses
 its checkpoint's attention windows and the decoder reuses cross-attention
 keys and values while generating the transcript. Live incremental audio
 ingestion across calls is outside this interface.
+
+### LightOnOCR 1 and 2
+
+Load LightOnOCR-1B-1025 or LightOnOCR-2-1B with `GPTQModel.load`. Use the
+checkpoint processor's chat template for document images, then pass the
+processor batch to `model.generate`. The processor inserts one image token per
+merged group of Pixtral patches.
+
+```mermaid
+flowchart LR
+    A[Checkpoint config] --> B{LightOnOCR architecture}
+    B -->|yes| C[LightOnOcrConfig]
+    B -->|ordinary Mistral 3| D[Mistral3Config]
+    C --> E[Pixtral tower and patch merger]
+    E --> F[Qwen3 language decoder]
+```
+
+The original checkpoints identify their architecture as LightOnOCR under the
+`mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
+uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
+the image tower, patch merger, and projector stay in floating point.

@@ -230,10 +230,16 @@ def is_legacy_ministral(payload):
             and "full_attention" in schedule and "sliding_attention" in schedule)
 
 
+def is_legacy_lighton_ocr(payload):
+    return payload.get("model_type") == "mistral3" and payload.get("architectures") in (
+        ["LightOnOCRForConditionalGeneration"], ["LightOnOcrForConditionalGeneration"],
+    )
+
+
 def local_model_loader_for_config(payload):
     """Select trusted package metadata without executing checkpoint code.
 
-    A present model_type is authoritative, including invalid explicit values.
+    A present model_type is authoritative except for known released aliases.
     Legacy inference requires every architecture to name the same unique
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
@@ -244,6 +250,8 @@ def local_model_loader_for_config(payload):
         return whisper_definition(payload.get("architectures")).loader
     if is_legacy_ministral(payload):
         return local_model_loader("ministral")
+    if is_legacy_lighton_ocr(payload):
+        return local_model_loader("lighton_ocr")
     if "model_type" in payload:
         return local_model_loader(payload["model_type"])
     architectures = payload.get("architectures")

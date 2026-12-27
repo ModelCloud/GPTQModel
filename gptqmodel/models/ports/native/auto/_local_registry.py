@@ -108,6 +108,7 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",
     **{key: path + "Config" for key, path in _DECODERS.items()},
     "blt_patcher": "blt.BltPatcherConfig",
     "blt_local_encoder": "blt.BltLocalEncoderConfig",
@@ -172,6 +173,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "lighton_ocr": "lighton_ocr.modeling.LightOnOcrModel",
     **{key: path + "Model" for key, path in _DECODERS.items()},
     "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioModel",
     "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeModel",
@@ -259,6 +261,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "lighton_ocr": "lighton_ocr.modeling.LightOnOcrForConditionalGeneration",
     "aria": "aria.AriaForConditionalGeneration",
     "git": "git.GitForCausalLM",
     "fuyu": "fuyu.FuyuForCausalLM",
@@ -280,6 +283,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeProcessor",
     "aria": "aria.processing.AriaProcessor",
     "git": "git.processing.GitProcessor",
@@ -304,7 +308,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
-    "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05",
+    "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLVideoProcessor",

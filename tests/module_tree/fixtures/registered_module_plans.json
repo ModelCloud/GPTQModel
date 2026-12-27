@@ -207,6 +207,7 @@
     "llama4": "Llama4QModel",
     "llama4_text": "Llama4TextQModel",
     "llava": "LlavaQModel",
+    "lighton_ocr": "LightOnOcrQModel",
     "llava_next": "LlavaNextQModel",
     "llava_next_video": "LlavaNextVideoQModel",
     "llava_onevision": "LlavaOnevisionQModel",
@@ -4390,6 +4391,17 @@
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q.base_layer", "self_attn.k", "self_attn.v.base_layer"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "LightOnOcrQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
