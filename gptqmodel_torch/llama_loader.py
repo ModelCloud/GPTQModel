@@ -165,5 +165,5 @@ def load_checkpoint(src, *, device, dtype, required_family=None):
         initialize(device)
     load_generation_settings = getattr(model, "load_generation_settings", None)
     if load_generation_settings is not None:
-        load_generation_settings(src)
+        load_generation_settings(src=src)
     return model.eval()

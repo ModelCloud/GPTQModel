@@ -60,8 +60,8 @@ class StandaloneDream(_ScaledRotaryDecoder):
         self.max_generation_positions = _positive_int(config.get("max_position_embeddings", 32768), "max_position_embeddings")
         self.generation_options = {**_SAMPLING_DEFAULTS, "mask_token_id": config.get("mask_token_id", 151666)}
 
-    def load_generation_settings(self, directory):
-        sidecar = checkpoint_config(directory, "generation_config.json", optional=True) or {}
+    def load_generation_settings(self, src):
+        sidecar = checkpoint_config(src, "generation_config.json", optional=True) or {}
         self.generation_options.update({
             key: sidecar[key] for key in _SAMPLING_DEFAULTS.keys() & sidecar.keys() if sidecar[key] is not None
         })

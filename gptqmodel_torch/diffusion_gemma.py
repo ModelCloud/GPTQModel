@@ -190,8 +190,8 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         if self.has_vision_tower:
             self.model.encoder.vision_tower.initialize_runtime_buffers(device)
 
-    def load_generation_settings(self, directory):
-        sidecar = checkpoint_config(directory, "generation_config.json", optional=True) or {}
+    def load_generation_settings(self, src):
+        sidecar = checkpoint_config(src, "generation_config.json", optional=True) or {}
         self.generation_options.update({
             key: sidecar[key] for key in _DEFAULTS.keys() & sidecar.keys()
             if sidecar[key] is not None or key in ("pad_token_id", "eos_token_id")

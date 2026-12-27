@@ -9,11 +9,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .dimensions import StandaloneConfigBoundary
 from .activations import ACT2FN
 from .bart import _SelfCache, _SourceLayer
 from .checkpoint import CheckpointIndexView, rename_checkpoint_prefixes
 from .checkpoint_inspection import checkpoint_config
+from .dimensions import StandaloneConfigBoundary
 from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
 from .llama import _positive_int, packed_group_size, packed_linear
 from .musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
@@ -137,8 +137,8 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
     def dtype(self):
         return self.model.decoder.token_embedding[0].weight.dtype
 
-    def load_generation_settings(self, directory):
-        sidecar = checkpoint_config(directory, "generation_config.json", optional=True) or {}
+    def load_generation_settings(self, src):
+        sidecar = checkpoint_config(src, "generation_config.json", optional=True) or {}
         for field in _GENERATION_FIELDS & sidecar.keys():
             if sidecar[field] is not None:
                 setattr(self.generation_config, field, sidecar[field])
