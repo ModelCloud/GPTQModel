@@ -68,6 +68,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | GPT-OSS | `gpt_oss` |
 | Granite / SWA / MoE / MoE SWA / MoE Hybrid / MoE Shared | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid`, `granitemoeshared` |
 | Granite Docling | `granite_docling` |
+| Granite Speech | `granite_speech` |
 | GRIN-MoE | `grinmoe` |
 | Helium | `helium` |
 | HRM | `hrm_text` |
@@ -535,3 +536,14 @@ the original resolution and prepares the batch for `model.generate`.
 For GPTQ or AWQ, use processor-prepared calibration rows with representative
 images and text. Quantization targets the language decoder projections and
 keeps the CLIP vision tower, projector, and image newline in floating point.
+
+### Granite Speech 3.3
+
+Load the complete Granite Speech checkpoint, including its speech adapter,
+with `GPTQModel.load`. Pass a 16 kHz mono waveform to `model.processor` with
+one `<|audio|>` placeholder per clip, then pass the result to `model.generate`.
+For text-only prompts, omit the waveform and audio placeholder.
+
+For GPTQ or AWQ, calibrate with processor-prepared speech and text rows.
+Quantization targets the base Granite decoder projections. The acoustic
+encoder, projector, and speech adapter retain floating-point weights.

@@ -1755,6 +1755,10 @@
         "qkv"
       ]
     },
+    "granite_speech": {
+      "definition": "GraniteSpeechQModel",
+      "reason": "Projection fusion has not been qualified for the conditional speech adapter."
+    },
     "granite_swa": {
       "definition": "GraniteSWAQModel",
       "reason": "Per-layer sliding-window attention dispatch and post-attention attention-sink scaling are not modeled by the current fused qkv/gate_up executor."

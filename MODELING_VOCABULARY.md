@@ -408,6 +408,11 @@ directly on the decoder layer as `up` and `down`, without an `mlp` container.
 That layout is canonical. The published `fc1` / `fc2` spellings stay at the
 checkpoint boundary.
 
+Granite Speech's Conformer uses `mlp_before` for the half-step feed-forward
+block before self-attention and `mlp` for the half-step block after convolution.
+The audio projector uses `self_attn` for its learned queries and `cross_attn`
+when those queries attend to acoustic frames.
+
 ### Tensor ingress mappings
 
 These are common compatibility spellings. Apply them only when the external
