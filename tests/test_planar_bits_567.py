@@ -187,7 +187,6 @@ def test_dequantize_weight_matches_reference(bits: int):
 
 @pytest.mark.parametrize("bits", PLANAR_BITS)
 def test_qzeros_v1_v2_conversion_roundtrip(bits: int):
-    from gptqmodel.quantization.config import QuantizeConfig
     from gptqmodel.utils.model import (
         convert_gptq_v1_to_v2_format_module,
         convert_gptq_v2_to_v1_format_module,
@@ -200,12 +199,12 @@ def test_qzeros_v1_v2_conversion_roundtrip(bits: int):
     qzeros_v2 = module.qzeros.clone()
     logical_v2 = planar_unpack_cols(qzeros_v2, bits)
 
-    convert_gptq_v2_to_v1_format_module(module, quantize_config=QuantizeConfig(bits=bits))
+    convert_gptq_v2_to_v1_format_module(module)
     logical_v1 = planar_unpack_cols(module.qzeros, bits)
     maxq = (1 << bits) - 1
     assert torch.equal(logical_v1, (logical_v2 - 1) & maxq)
 
-    convert_gptq_v1_to_v2_format_module(module, bits=bits, pack_dtype=torch.int32)
+    convert_gptq_v1_to_v2_format_module(module)
     assert torch.equal(module.qzeros, qzeros_v2)
 
 

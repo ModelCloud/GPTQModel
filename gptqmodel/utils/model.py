@@ -20,7 +20,6 @@ import struct
 import sys
 import tempfile
 import threading
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -1314,7 +1313,7 @@ def hf_convert_gptq_v1_to_v2_format(
                 # native loader (#6375). Optimum passes the checkpoint's
                 # `meta`; third-party checkpoints leave `quantizer` unset.
                 cfg = QuantizeConfig(bits=bits, meta=dict(meta) if isinstance(meta, dict) else None)
-                model = convert_gptq_v1_to_v2_format(model, cfg, qlinear_kernel)
+                model = convert_gptq_v1_to_v2_format(model, quant=cfg)
                 converted = True
                 if getattr(cfg, "_legacy_int3_qzero_producer", None) is not None and any(
                     isinstance(module, GPTQQuantLinear)
@@ -1335,13 +1334,13 @@ def hf_convert_gptq_v1_to_v2_format(
 
 def convert_gptq_v1_to_v2_format_module(
     module: BaseQuantLinear,
-    bits: int,
-    pack_dtype: torch.dtype,
     *,
     legacy_int3_producer: Optional[str] = None,
     module_name: Optional[str] = None,
 ) -> nn.Module:
     assert isinstance(module, BaseQuantLinear)
+    bits = module.bits
+    pack_dtype = module.pack_dtype
 
     # ``checkpoint_format`` is a trusted label and nothing compares it with the
     # tensors it describes. A publisher that rewrote ``qzeros`` to the v2 words
@@ -1436,54 +1435,33 @@ def convert_gptq_v1_to_v2_format_module(
 
 # Optionally convert weight from gptq_v1 to v2 format if Kernel is compatible with v2
 @torch.inference_mode()
-def convert_gptq_v1_to_v2_format(
-    model,
-    cfg: QuantizeConfig,
-    qlinear_kernel: Type[BaseQuantLinear],
-):
-    # skip v2 to v1 conversion when no loaded quant module requires v2
-    if cfg.export_quant_method() == METHOD.GPTQ and not any(
-        isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
-        for m in model.modules()
-    ):
-        log.info(
-            f"Format: Skipped v1 to v2 conversion; no selected kernel requires v2 (`{qlinear_kernel}`).")
+def convert_gptq_v1_to_v2_format(model, *, quant: QuantizeConfig):
+    """Restore logical zero points using each kernel's own packed layout."""
+    if not any(isinstance(m, BaseQuantLinear) and m.REQUIRES_FORMAT_V2 for m in model.modules()):
         return model
 
-    # Limit thread usage to avoid auto-parallizataion regression
-    # with tctl.threadpool_limits(limits=1):
-    time.time()
     log.info(
         f"Format: Converting `{FORMAT_FIELD_CODE}` from `{FORMAT.GPTQ}` to internal `{FORMAT.GPTQ_V2}`.")
 
-    producer_lookup = getattr(cfg, "legacy_int3_qzeros_producer", None)
-    legacy_int3_producer = producer_lookup() if callable(producer_lookup) else None
+    legacy_int3_producer = quant.legacy_int3_qzeros_producer()
     # Remember the source producer for a later re-save: the writer rebuilds its
     # export shell from the raw checkpoint words, which still need the legacy
     # correction (#6375).
-    cfg._legacy_int3_qzero_producer = legacy_int3_producer
+    quant._legacy_int3_qzero_producer = legacy_int3_producer
 
     for name, submodule in model.named_modules():
-        # v1 checkpoint format used to do `qzeros = qzeros -= 1` before serialization, thus the
-        # additions here do not overflow.
-        # v1 checkpoint format with sym=False saved via convert_gptq_v2_to_v1_format() will
-        # overflow ~<=13% based on testing
-        if isinstance(submodule, BaseQuantLinear) and getattr(submodule, "REQUIRES_FORMAT_V2", False):
+        if isinstance(submodule, BaseQuantLinear) and submodule.REQUIRES_FORMAT_V2:
             convert_gptq_v1_to_v2_format_module(
-                module=submodule,
-                bits=getattr(submodule, "bits", cfg.bits),
-                pack_dtype=getattr(submodule, "pack_dtype", cfg.pack_dtype),
+                submodule,
                 legacy_int3_producer=legacy_int3_producer,
                 module_name=name,
             )
-
-        #log.info(f"Format: Conversion complete: {time.time() - t}s")
 
     _warn_about_qzeros_format_labels(model)
 
     return model
 
-# public/stable api exposed to transformer/optimum
+
 def _mark_hf_export_qzeros_v1(model: nn.Module) -> int:
     """Record a v1 checkpoint layout for an HF/Optimum export.
 
@@ -1545,16 +1523,13 @@ def hf_convert_gptq_v2_to_v1_format(
     return model, True
 
 
-def convert_gptq_v2_to_v1_format_module(
-    module: BaseQuantLinear,
-    quantize_config: QuantizeConfig,
-):
+def convert_gptq_v2_to_v1_format_module(module: BaseQuantLinear):
     assert isinstance(module, BaseQuantLinear)
 
     log.info.once("Format: Converting GPTQ v2 to v1")
 
-    bits = getattr(module, "bits", quantize_config.bits)
-    pack_dtype = getattr(module, "pack_dtype", quantize_config.pack_dtype)
+    bits = module.bits
+    pack_dtype = module.pack_dtype
     # v1 stores a per-field (zero_point - 1): a packed-word `-= 1` borrows
     # across fields when a logical zero point is 0, so the correction must
     # decode, shift in logical space, and repack.
@@ -1585,28 +1560,13 @@ def convert_gptq_v2_to_v1_format_module(
 
     module.qzero_format(format=1)
 
-# Optionally convert weight from gptq_v2 to v1 export format if Kernel is compatible with v2
+
 @torch.inference_mode()
-def convert_gptq_v2_to_v1_format(
-    model,
-    quantize_config: QuantizeConfig,
-    qlinear_kernel: Type[BaseQuantLinear],
-):
-
-    # skip v2 to v1 conversion when no loaded quant module requires v2
-    if quantize_config.export_quant_method() == METHOD.GPTQ and not any(
-        isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
-        for m in model.modules()
-    ):
-        return model
-
-    # Limit thread usage to avoid auto-parallizataion regression
-    # with tctl.threadpool_limits(limits=1):
-    for _, submodule in model.named_modules():
-        # sym=False has underflow probability of ~<=13% during testing. No underflow possible for sym=True.
-        if isinstance(submodule, BaseQuantLinear) and getattr(submodule, "REQUIRES_FORMAT_V2", False):
-            convert_gptq_v2_to_v1_format_module(module=submodule, quantize_config=quantize_config)
-
+def convert_gptq_v2_to_v1_format(model):
+    """Convert logical zero points to v1 words in place on eligible kernels."""
+    for module in model.modules():
+        if isinstance(module, BaseQuantLinear) and module.REQUIRES_FORMAT_V2:
+            convert_gptq_v2_to_v1_format_module(module)
     return model
 
 
@@ -3190,11 +3150,7 @@ def _convert_offloaded_marlin_qzeros(module) -> None:
 
     hook.pre_forward(module)
     try:
-        convert_gptq_v1_to_v2_format_module(
-            module=module,
-            bits=getattr(module, "bits", 4),
-            pack_dtype=getattr(module, "pack_dtype", torch.int32),
-        )
+        convert_gptq_v1_to_v2_format_module(module)
         converted = to_cpu(module.qzeros.detach()).clone()
     finally:
         hook.post_forward(module, None)

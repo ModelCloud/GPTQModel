@@ -4521,12 +4521,7 @@ def ModelLoader(cls):
                     isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
                     for m in model.modules()
                 ):
-                    model = convert_gptq_v1_to_v2_format(
-                        model,
-                        cfg=qcfg,
-                        qlinear_kernel=preload_qlinear_kernel,
-                    )
-
+                    model = convert_gptq_v1_to_v2_format(model, quant=qcfg)
                     qcfg.runtime_format = FORMAT.GPTQ_V2
 
         kernel_limits = _UNSHARDED_KERNELS.get(backend)

@@ -64,7 +64,7 @@ def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_inde
         quant.pack_original(linear, scales, torch.full_like(scales, 8))
         model.set_submodule(name, quant)
     if format == FORMAT.GPTQ:
-        convert_gptq_v2_to_v1_format(model, qcfg, TorchLinear)
+        convert_gptq_v2_to_v1_format(model)
     state = {name: value.clone() for name, value in model.state_dict().items()}
     keys = list(state)
     if missing is not None:

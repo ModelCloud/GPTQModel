@@ -443,7 +443,7 @@ def test_bitblas_repack_from_gptq_v2_symmetric_codes_does_not_remap(monkeypatch)
         bias=False,
     )
     gptq_linear.pack_block(linear, scales.T, zeros.T, g_idx=g_idx.to(torch.int32))
-    model_utils.convert_gptq_v1_to_v2_format_module(gptq_linear, bits=bits, pack_dtype=torch.int32)
+    model_utils.convert_gptq_v1_to_v2_format_module(gptq_linear)
 
     captured = {}
     layer = bitblas_module.BitblasLinear(
