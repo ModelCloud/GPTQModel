@@ -43,7 +43,7 @@ def test_declared_tokenizer_class_resolves_to_vendored_class(tmp_path, declared)
     ("bart", "RobertaTokenizer"),
     ("gemma", "GemmaTokenizer"),
     ("gpt2", "GPT2Tokenizer"),
-    ("llama", "LlamaTokenizer"),
+    ("idefics2", "LlamaTokenizer"),
     ("roberta", "RobertaTokenizer"),
 ])
 def test_native_and_standalone_tokenizers_share_provider(tmp_path, model_type, provider):
@@ -54,6 +54,17 @@ def test_native_and_standalone_tokenizers_share_provider(tmp_path, model_type, p
     assert selected.__name__ == provider
     assert selected is tokenizer_class_from_name(provider)
     assert selected.__module__.startswith("gptqmodel_torch.tokenization.")
+
+
+def test_llama_tokenizer_selection_uses_checkpoint_declaration(tmp_path):
+    from gptqmodel_torch.runtime.tokenization import TokenizersBackend
+    from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
+
+    default = _checkpoint(tmp_path / "default", "llama")
+    declared = _checkpoint(tmp_path / "declared", "llama", tokenizer_class="LlamaTokenizer")
+    assert auto.NativeTokenizer.tokenizer_class(str(default)) is TokenizersBackend
+    assert auto.NativeTokenizer.tokenizer_class(str(declared)) is TokenizersBackend
+    assert auto.NativeTokenizer.tokenizer_class(str(declared), use_fast=False) is LlamaTokenizer
 
 
 def test_declared_fast_tokenizer_resolves_to_package_backend(tmp_path):
