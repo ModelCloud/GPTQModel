@@ -1,0 +1,9 @@
+Video-LLaVA
+Independent assembly of GPT-QModel's CLIP, LLaVA and Llama components, with
+separate image and video towers and the published class-token layout.
+
+Published checkpoint and processor
+https://huggingface.co/LanguageBind/Video-LLaVA-7B-hf/tree/4cf9d8cfc76a54f46a4cb43be5368b46b7f0d736
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/video_llava
