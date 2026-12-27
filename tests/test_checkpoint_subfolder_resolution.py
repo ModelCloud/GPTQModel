@@ -333,7 +333,8 @@ def test_normalize_checkpoint_subfolder_canonicalizes_without_touching_the_root(
 
 
 def _selection_checkpoint_dir(root, subfolder):
-    from transformers import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
     root.mkdir(parents=True, exist_ok=True)
     if subfolder:
@@ -540,7 +541,7 @@ def test_quantize_config_load_keeps_parse_errors(tmp_path):
 # `GPTQModel.load(parent, subfolder="nested")` forwards `subfolder` to the
 # Transformers model loader but used to construct the wrapper with the
 # repository root. `BaseQModel.__init__` then called
-# `AutoProcessor.from_pretrained(root)`, so a checkpoint stored entirely under
+# `Processor.load(src=root)`, so a checkpoint stored entirely under
 # `parent/nested` either raised "Unrecognized processing class" or silently
 # used an unrelated root processor. The fixtures below put a different valid
 # processor at the root so a silent fallback cannot pass.
@@ -573,12 +574,13 @@ def _gemma3_wordlevel_tokenizer():
 
 def _write_gemma3_processor(directory: Path, *, image_seq_length: int) -> None:
     """Write a valid Gemma3 processor whose marker is `image_seq_length`."""
-    from transformers import Gemma3ImageProcessorPil, Gemma3Processor
+    from gptqmodel.models.ports.native.gemma3.image_processing_pil_gemma3 import Gemma3ImageProcessorPil
+    from gptqmodel.models.ports.native.gemma3.processing_gemma3 import Gemma3Processor
 
     directory.mkdir(parents=True, exist_ok=True)
     processor = Gemma3Processor(
         # The PIL backend keeps the fixture usable in CPU images without
-        # torchvision; AutoProcessor selects it automatically on load.
+        # torchvision; Processor selects it automatically on load.
         image_processor=Gemma3ImageProcessorPil(size={"height": 28, "width": 28}),
         tokenizer=_gemma3_wordlevel_tokenizer(),
         chat_template="{% for message in messages %}{{ message['content'] }}{% endfor %}",
@@ -596,7 +598,9 @@ def _write_gemma3_checkpoint(
 ) -> None:
     """Write a tiny local Gemma3 VL checkpoint with its processor files."""
     import torch
-    from transformers import Gemma3Config, Gemma3ForConditionalGeneration
+
+    from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3Config
+    from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3ForConditionalGeneration
 
     config = Gemma3Config(
         text_config={
@@ -668,9 +672,7 @@ def _quantize_gemma3(source: Path, destination: Path) -> None:
 
 def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     """The dense loader must hand the wrapper the selected checkpoint directory."""
-    from transformers import AutoProcessor
-
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, Processor
 
     nested = tmp_path / "nested"
     _write_gemma3_checkpoint(nested)
@@ -678,8 +680,8 @@ def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     # `image_seq_length=8` instead of raising.
     _write_gemma3_processor(tmp_path, image_seq_length=8)
 
-    # Control: Transformers itself resolves the nested processor.
-    assert AutoProcessor.from_pretrained(tmp_path, subfolder="nested").image_seq_length == 4
+    # Check that the native processor loader resolves the nested processor.
+    assert Processor.load(src=tmp_path, subfolder="nested").image_seq_length == 4
 
     direct = GPTQModel.load(str(nested), device="cpu")
     assert direct.processor.image_seq_length == 4
