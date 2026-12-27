@@ -167,7 +167,4 @@ class Ernie5_5QModel(BaseQModel):
         policy = ShardConfig.for_save(shard)
         if eora_dst is not None or policy.per_layer:
             raise ValueError("ERNIE 5 checkpoint save uses a single indexed model with all its components")
-        return save_checkpoint(
-            self, dst, safetensors_metadata=meta,
-            max_shard_size=policy.limit, meta_quantizer=quantizer,
-        )
+        return save_checkpoint(self, dst, meta=meta, shard=policy, quantizer=quantizer)

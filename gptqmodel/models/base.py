@@ -5931,14 +5931,7 @@ class BaseQModel(nn.Module):
                     self._save_module_replacements(dst=dst, meta=meta, quantizer=quantizer)
                 else:
                     self._save_quantized(
-                        save_dir=dst,
-                        safetensors_metadata=meta,
-                        max_shard_size=policy.max_shard_size if policy.per_layer else policy.limit,
-                        meta_quantizer=quantizer,
-                        eora_path=eora_dst,
-                        split_by="layer" if policy.per_layer else None,
-                        layer_prefixes=policy.layer_prefixes,
-                        single_global=policy.single_global,
+                        dst=dst, meta=meta, shard=policy, quantizer=quantizer, eora_dst=eora_dst,
                     )
             else:
                 if meta is not None:

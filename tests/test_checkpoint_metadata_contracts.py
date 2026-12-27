@@ -10,21 +10,21 @@ import os
 import pytest
 import torch
 
-from gptqmodel.models.writer import _parse_max_shard_size
+from gptqmodel import ShardConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.model import TensorSource, streaming_state_dict_to_shards
 
 
 def test_max_shard_size_uses_hugging_face_units():
-    assert _parse_max_shard_size("4GB") == 4_000_000_000
-    assert _parse_max_shard_size("4MB") == 4_000_000
-    assert _parse_max_shard_size("4GiB") == 4 * 1024 ** 3
-    assert _parse_max_shard_size("4MiB") == 4 * 1024 ** 2
+    assert ShardConfig(max_shard_size="4GB").max_shard_size == 4_000_000_000
+    assert ShardConfig(max_shard_size="4MB").max_shard_size == 4_000_000
+    assert ShardConfig(max_shard_size="4GiB").max_shard_size == 4 * 1024 ** 3
+    assert ShardConfig(max_shard_size="4MiB").max_shard_size == 4 * 1024 ** 2
     # Bare suffixes keep their historical binary meaning.
-    assert _parse_max_shard_size("4G") == 4 * 1024 ** 3
-    assert _parse_max_shard_size(1234) == 1234
+    assert ShardConfig(max_shard_size="4G").max_shard_size == 4 * 1024 ** 3
+    assert ShardConfig(max_shard_size=1234).max_shard_size == 1234
     with pytest.raises(ValueError):
-        _parse_max_shard_size("4iB")
+        ShardConfig(max_shard_size="4iB")
 
 
 def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path):

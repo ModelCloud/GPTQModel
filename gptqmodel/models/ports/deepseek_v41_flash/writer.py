@@ -9,9 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ....quantization.config import FORMAT, METHOD
+from ....reshard import ShardConfig
 from ....utils.model import OffloadTensorRef, TensorSource, streaming_state_dict_to_shards
 from ....utils.offload import _read_safetensors_header
-from ...writer import _parse_max_shard_size, _torch_dtype_from_safetensors_name
+from ...writer import _torch_dtype_from_safetensors_name
 from .checkpoint import _runtime_key
 
 
@@ -43,15 +44,15 @@ def _checkpoint_sources(model):
     return {name: payload[name] for name in sorted(payload)}
 
 
-def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, meta_quantizer):
+def save_checkpoint(wrapper, dst, *, meta, shard: ShardConfig, quantizer):
     model = wrapper.model
-    destination = Path(save_dir).resolve()
+    destination = Path(dst).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError("DeepSeek V4.1 checkpoint destination must be empty")
     destination.parent.mkdir(parents=True, exist_ok=True)
     config = model.config.to_dict()
     config.pop("auto_map", None)
-    metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
+    metadata = {str(key): str(value) for key, value in (meta or {}).items()}
     metadata.update(format="pt", quant_method="fp8")
     if model.config.gptqmodel_v41_projections:
         config["gptqmodel_v41_source_quantization"] = (
@@ -64,12 +65,12 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
         quantization["checkpoint_format"] = checkpoint_format.value
         config["quantization_config"] = quantization
         metadata.update(quant_method=method.value, checkpoint_format=checkpoint_format.value)
-    if meta_quantizer is not None:
-        metadata["quantizer"] = str(meta_quantizer)
+    if quantizer is not None:
+        metadata["quantizer"] = str(quantizer)
     with TemporaryDirectory(prefix=f".{destination.name}-", dir=destination.parent) as staging:
         _, weight_map, total_size = streaming_state_dict_to_shards(
             _checkpoint_sources(model), staging, "model", "model.safetensors", metadata,
-            _parse_max_shard_size(max_shard_size),
+            shard.limit,
         )
         root = Path(staging)
         for filename, data in (
