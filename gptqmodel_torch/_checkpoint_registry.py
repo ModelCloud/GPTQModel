@@ -410,6 +410,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.molmo3.configuration_molmo3.Molmo3Config": [
         "molmo3"
     ],
+    "gptqmodel.models.ports.moonshine.configuration.MoonshineConfig": [
+        "moonshine"
+    ],
     "gptqmodel.models.ports.moshi.MoshiConfig": [
         "moshi"
     ],

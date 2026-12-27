@@ -129,6 +129,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
+| Moonshine Tiny and Base | `moonshine` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -583,3 +584,15 @@ with the final encoder output.
 Use processor batches for calibration and generation. GPTQ and AWQ quantize
 the language decoder while retaining the audio encoder and projector in
 floating point.
+
+### Moonshine Tiny and Base
+
+Load the checkpoint with `GPTQModel.load` and pass a 16 kHz mono waveform to
+`model.processor`. Pass the resulting batch to `model.generate` and use
+`model.processor.batch_decode` to read the transcript.
+
+For GPTQ or AWQ, prepare one waveform and representative transcript with
+`model.processor(audio, text=transcript, sampling_rate=16000)` per calibration
+row. The plan quantizes the text decoder, including cross-attention
+projections. The waveform encoder and tied token weights stay in floating
+point. Use short audio clips that fit the checkpoint's context.
