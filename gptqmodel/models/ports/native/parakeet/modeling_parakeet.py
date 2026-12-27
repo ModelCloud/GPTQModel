@@ -8,8 +8,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import GenerationMixin
-from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -17,14 +15,16 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutput,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    ModelOutput,
     can_return_tuple,
     capture_outputs,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from .configuration_parakeet import ParakeetCTCConfig, ParakeetEncoderConfig, ParakeetRNNTConfig, ParakeetTDTConfig
 from .generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerationMixin, ParakeetTDTGenerationMixin
-from ...runtime import initialization as init
 
 
 @dataclass
@@ -72,7 +72,7 @@ class ParakeetEncoderSubsamplingConv2D(nn.Module):
         self.linear = nn.Linear(bins * channels, config.hidden_size)
 
     def forward(self, input_features, attention_mask=None):
-        state = input_features.unsqueeze(1)
+        state = input_features.to(self.layers[0].weight).unsqueeze(1)
         lengths = None if attention_mask is None else attention_mask.sum(-1)
         for layer in self.layers:
             state = layer(state)
@@ -295,6 +295,12 @@ class ParakeetForCTC(ParakeetModelBase, GenerationMixin):
         self.ctc_head = ParakeetEncoderCTCHead(config.encoder_config.hidden_size, config.vocab, 1)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return None
+
+    def get_output_embeddings(self):
+        return self.ctc_head
+
     @can_return_tuple
     def forward(self, input_features, attention_mask=None, labels=None, **kwargs):
         if labels is not None:
@@ -322,8 +328,15 @@ class ParakeetForCTC(ParakeetModelBase, GenerationMixin):
 
     @torch.no_grad()
     def generate(
-        self, input_features, attention_mask=None, return_dict_in_generate=False, compile_config=None, **kwargs
+        self, input_features=None, attention_mask=None, return_dict_in_generate=False, compile_config=None,
+        *, inputs=None, **kwargs,
     ):
+        if inputs is not None:
+            if input_features is not None:
+                raise ValueError("Pass Parakeet audio features once, using inputs or input_features")
+            input_features = inputs
+        if input_features is None:
+            raise ValueError("Parakeet CTC requires input_features")
         output = self(input_features, attention_mask=attention_mask, **kwargs)
         tokens = output.logits.argmax(-1)
         if attention_mask is not None:
@@ -377,6 +390,12 @@ class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
         self.joint = ParakeetRNNTJointNetwork(config)
         self.max_symbols_per_step = config.max_symbols_per_step
         self.post_init()
+
+    def get_input_embeddings(self):
+        return self.decoder.embedding
+
+    def get_output_embeddings(self):
+        return self.joint.head
 
     def get_audio_features(self, input_features, attention_mask=None, **kwargs):
         out = self.encoder(input_features, attention_mask=attention_mask, **kwargs)

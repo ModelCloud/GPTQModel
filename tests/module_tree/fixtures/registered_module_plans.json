@@ -253,6 +253,9 @@
     "moonshine_streaming": "MoonshineStreamingQModel",
     "speech_to_text": "Speech2TextQModel",
     "paligemma": "PaliGemmaQModel",
+    "parakeet_ctc": "ParakeetCTCQModel",
+    "parakeet_rnnt": "ParakeetRNNTQModel",
+    "parakeet_tdt": "ParakeetTDTQModel",
     "qwen3_asr": "Qwen3ASRQModel",
     "nemotron_parse": "NemotronParseQModel",
     "nemotronh_nano_omni_reasoning_v3": "NemotronOmniQModel",
@@ -4546,6 +4549,66 @@
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "ParakeetCTCQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["norm_feed_forward1:!"],
+        ["feed_forward1.linear1"],
+        ["feed_forward1.linear2"],
+        ["norm_self_att:!"],
+        ["self_attn:!"],
+        ["self_attn.relative_k_proj:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["norm_conv:!"],
+        ["conv:!"],
+        ["conv.pointwise_conv1:!", "conv.depthwise_conv:!", "conv.norm:!", "conv.pointwise_conv2:!"],
+        ["norm_feed_forward2:!"],
+        ["feed_forward2.linear1"],
+        ["feed_forward2.linear2"],
+        ["norm_out:!"]
+      ]
+    },
+    "ParakeetRNNTQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["norm_feed_forward1:!"],
+        ["feed_forward1.linear1"],
+        ["feed_forward1.linear2"],
+        ["norm_self_att:!"],
+        ["self_attn:!"],
+        ["self_attn.relative_k_proj:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["norm_conv:!"],
+        ["conv:!"],
+        ["conv.pointwise_conv1:!", "conv.depthwise_conv:!", "conv.norm:!", "conv.pointwise_conv2:!"],
+        ["norm_feed_forward2:!"],
+        ["feed_forward2.linear1"],
+        ["feed_forward2.linear2"],
+        ["norm_out:!"]
+      ]
+    },
+    "ParakeetTDTQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["norm_feed_forward1:!"],
+        ["feed_forward1.linear1"],
+        ["feed_forward1.linear2"],
+        ["norm_self_att:!"],
+        ["self_attn:!"],
+        ["self_attn.relative_k_proj:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["norm_conv:!"],
+        ["conv:!"],
+        ["conv.pointwise_conv1:!", "conv.depthwise_conv:!", "conv.norm:!", "conv.pointwise_conv2:!"],
+        ["norm_feed_forward2:!"],
+        ["feed_forward2.linear1"],
+        ["feed_forward2.linear2"],
+        ["norm_out:!"]
       ]
     },
     "PaliGemmaQModel/gptq": {

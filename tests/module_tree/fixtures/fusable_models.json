@@ -3365,6 +3365,18 @@
       "definition": "PaliGemmaQModel",
       "reason": "Image-prefix decoder. Fused projection execution has not been qualified."
     },
+    "parakeet_ctc": {
+      "definition": "ParakeetCTCQModel",
+      "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
+    },
+    "parakeet_rnnt": {
+      "definition": "ParakeetRNNTQModel",
+      "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
+    },
+    "parakeet_tdt": {
+      "definition": "ParakeetTDTQModel",
+      "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
+    },
     "qwen3_asr": {
       "definition": "Qwen3ASRQModel",
       "reason": "Audio-conditioned language decoder. Fused projection execution has not been qualified."
