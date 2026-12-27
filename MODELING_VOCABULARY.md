@@ -167,7 +167,7 @@ Modeling code imports framework primitives from
 | `runtime.feature_extraction` | package-owned `BatchFeature`, `FeatureExtractionMixin`, `SequenceFeatureExtractor` and `PushToHubMixin` (Hub save/load for feature extractors) |
 | `runtime.image_processing` | package-owned processor bases (`ImageProcessingMixin`, `BaseImageProcessor`, `PilBackend`, `TorchvisionBackend`, `BaseVideoProcessor`, `VideoProcessorMixin` in `runtime.image_processing_base` / `runtime.image_processing_utils` / `runtime.image_processing_backends` / `runtime.video_processing_utils`), re-exported `FeatureExtractionMixin` / `SequenceFeatureExtractor`, and size helpers (`get_size_dict`, `convert_to_size_dict`, `is_valid_size_dict`, `select_best_resolution`, `get_patch_output_size`) |
 | `runtime.processing` | processor kwargs TypedDicts (`TextKwargs`, `ImagesKwargs`, `VideosKwargs`, `AudioKwargs`, `ProcessingKwargs`, `OmniModalProcessingKwargs`), `MultiModalData`, `_UNMARKED`, package-owned `BatchFeature`, and package-owned `ProcessorMixin` / `OmniModalProcessorMixin` (`runtime.processor_mixin`, with a compatibility metaclass accepting framework processor instances) |
-| `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`), package-owned `BatchEncoding`, `_get_prepend_scheme`, `PreTrainedTokenizerBase` (`runtime.tokenization_base`, with framework-tokenizer compatibility metaclass and lazy framework-base adapter), `PythonBackend` / `PreTrainedTokenizer` (`runtime.tokenization_python`, with framework slow-tokenizer compatibility metaclass), `TokenizersBackend` / `PreTrainedTokenizerFast` (package base in `runtime.tokenization_tokenizers`, exposed through the compatibility subclass in `runtime.tokenization`), package-owned chat-template helpers (`runtime.chat_template_utils`, `runtime.chat_parsing`), and the `AddedToken` seam |
+| `runtime.tokenization` | Shared `TokenizerBase`, `PythonBackend`, `TokenizersBackend`, input types, `BatchEncoding`, `AddedToken`, and chat-template helpers |
 | `runtime.tokenization_converters` | package-owned slow-to-fast tokenizer converters (`SLOW_TO_FAST_CONVERTERS`, `SentencePieceExtractor`, `SpmConverter`, `TikTokenConverter`, and the converter subclasses used by checkpoint tokenizer loading) |
 | `runtime.tokenization_integrations` | package-owned tokenizer conversion integrations: Mistral tekken conversion (`MistralConverter`, `resolve_mistral_format`, `convert_tekken_tokenizer`, `save_tekken_format`, `TEKKEN_VOCAB_FILE`, `is_tekken_vocab_filename`) and GGUF tokenizer conversion (`GGUF_TOKENIZER_MAPPING`, `get_gguf_tokenizer`, `convert_gguf_tokenizer`, `GGUF_PRE_TOKENIZER_SPLITS`); the GGUF unigram builder resolves the package-owned `T5Tokenizer` through the package tokenizer registry |
 | `runtime.configuration` | package-owned `ConfigBase`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types`, and config serialization/loading helpers (`to_dict`, `to_diff_dict`, `from_dict`, `load`, `save`, `get_configuration_file`, `recursive_diff_dict`, `get_head_shapes`); package `PushToHubMixin`/`hf_api` live in `runtime.hub_mixin` |
@@ -245,13 +245,11 @@ run after a checkpoint load.
 Some framework modules are not modeling code but *shared runtime objects*:
 they cross the boundary in both directions, so a package copy would split
 class identity and break `isinstance` against values the framework creates.
-The generation stack, including continuous batching, is package-owned. The
-tokenizer stack is also package-owned and does not import the framework:
-`runtime.PreTrainedTokenizerBase` accepts framework tokenizers through its
-compatibility metaclass, and when Transformers is loaded,
-`ensure_framework_tokenizer_base` extends the package base with the framework
-`PreTrainedTokenizerBase` so framework `isinstance`/`issubclass` checks accept
-package tokenizers. `gptqmodel._accelerate_isolation` still rebinds framework
+The generation stack, including continuous batching, is package-owned.
+The standalone and integrated tokenizer runtimes share the same backend
+classes and `TokenizerBase`. Checkpoint metadata may identify a tokenizer by
+an external class name. The registry resolves that name to a native class.
+`gptqmodel._accelerate_isolation` still rebinds framework
 Accelerate hooks and is tracked by the dependency inventory.
 
 Transformers is a test-only dependency (`requirements/test.txt`), not a runtime

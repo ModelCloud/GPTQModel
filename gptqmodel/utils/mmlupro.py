@@ -15,7 +15,7 @@ import torch
 from datashoal.hf_compat import load_dataset
 from torch.utils.data import DataLoader
 
-from ..models.ports.runtime import PreTrainedTokenizerBase
+from ..models.ports.runtime import TokenizerBase
 from ..utils.logger import setup_logger
 
 
@@ -226,7 +226,7 @@ def eval_cot(subject, model, tokenizer, val_df, test_df, output_path, ntrain, ba
 
 
 def mmlupro(model: torch.nn.Module,
-            tokenizer: PreTrainedTokenizerBase,
+            tokenizer: TokenizerBase,
             ntrain: int = 5,
             selected_subjects: str = "all",
             save_dir: str = "results",

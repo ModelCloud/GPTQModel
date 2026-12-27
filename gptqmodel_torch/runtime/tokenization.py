@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Tokenizer input aliases, package backends and compatibility seams."""
+"""Tokenizer input aliases, package backends and shared types."""
 
 from __future__ import annotations
 
@@ -13,20 +13,13 @@ from .tokenization_base import (
     EncodedInputPair,
     PreTokenizedInput,
     PreTokenizedInputPair,
-    PreTrainedTokenizerBase,
     TextInput,
     TextInputPair,
+    TokenizerBase,
     _get_prepend_scheme,
 )
-from .tokenization_python import PreTrainedTokenizer, PythonBackend
-from .tokenization_tokenizers import TokenizersBackend as _PackageTokenizersBackend
-
-
-class TokenizersBackend(_PackageTokenizersBackend):
-    """Package-owned fast tokenizer backend."""
-
-
-PreTrainedTokenizerFast = TokenizersBackend
+from .tokenization_python import PythonBackend
+from .tokenization_tokenizers import TokenizersBackend
 
 
 __all__ = [
@@ -36,9 +29,7 @@ __all__ = [
     "EncodedInputPair",
     "PreTokenizedInput",
     "PreTokenizedInputPair",
-    "PreTrainedTokenizer",
-    "PreTrainedTokenizerBase",
-    "PreTrainedTokenizerFast",
+    "TokenizerBase",
     "PythonBackend",
     "TOKENIZER_CONFIG_FILE",
     "TextInput",

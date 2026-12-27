@@ -97,9 +97,9 @@ def _is_audio_tokenizer(value) -> bool:
 
 
 def _is_tokenizer(value) -> bool:
-    from .tokenization import PreTrainedTokenizerBase
+    from .tokenization import TokenizerBase
 
-    return isinstance(value, PreTrainedTokenizerBase)
+    return isinstance(value, TokenizerBase)
 
 
 def _is_feature_extractor(value) -> bool:
@@ -615,10 +615,10 @@ class ProcessorMixin(PushToHubMixin):
             class_name = ("HiggsAudioV2TokenizerModel", "DacModel", "LiquidCodecModel", "PocketTTSAudioTokenizerModel")
             valid = _is_audio_tokenizer(argument)
         elif argument_name == "tokenizer":
-            from .tokenization import PreTrainedTokenizerBase
+            from .tokenization import TokenizerBase
 
-            proper_class = PreTrainedTokenizerBase
-            class_name = ("PreTrainedTokenizerBase", "MistralCommonBackend")
+            proper_class = TokenizerBase
+            class_name = ("TokenizerBase", "MistralCommonBackend")
             valid = _is_tokenizer(argument)
         elif argument_name in ("feature_extractor", "audio_processor"):
             proper_class = FeatureExtractionMixin
@@ -1441,7 +1441,7 @@ class ProcessorMixin(PushToHubMixin):
 
     def batch_decode(self, *args, **kwargs):
         """
-        This method forwards all its arguments to PreTrainedTokenizer's [`~PreTrainedTokenizer.batch_decode`].
+        This method forwards all its arguments to TokenizerBase's [`~TokenizerBase.batch_decode`].
         """
         if not hasattr(self, "tokenizer"):
             raise ValueError(f"Cannot batch decode text: {self.__class__.__name__} has no tokenizer.")
@@ -1449,7 +1449,7 @@ class ProcessorMixin(PushToHubMixin):
 
     def decode(self, *args, **kwargs):
         """
-        This method forwards all its arguments to PreTrainedTokenizer's [`~PreTrainedTokenizer.decode`].
+        This method forwards all its arguments to TokenizerBase's [`~TokenizerBase.decode`].
         """
         if not hasattr(self, "tokenizer"):
             raise ValueError(f"Cannot decode text: {self.__class__.__name__} has no tokenizer.")

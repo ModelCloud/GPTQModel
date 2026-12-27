@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 
 if TYPE_CHECKING:
-    from .tokenization_base import PreTrainedTokenizerBase
+    from .tokenization_base import TokenizerBase
 
 
 class BaseStreamer:
@@ -47,7 +47,7 @@ class TextStreamer(BaseStreamer):
     """Streamer that prints the token(s) to stdout as soon as they are decoded.
 
     Parameters:
-        tokenizer (`PreTrainedTokenizerBase`):
+        tokenizer (`TokenizerBase`):
             The tokenizer used to decode the tokens.
         skip_prompt (`bool`, *optional*, defaults to `False`):
             Whether to skip the prompt to `.generate()` or not.
@@ -55,7 +55,7 @@ class TextStreamer(BaseStreamer):
             Additional keyword arguments to pass to the tokenizer's `decode` method.
     """
 
-    def __init__(self, tokenizer: PreTrainedTokenizerBase, skip_prompt: bool = False, **decode_kwargs: Any):
+    def __init__(self, tokenizer: TokenizerBase, skip_prompt: bool = False, **decode_kwargs: Any):
         self.tokenizer = tokenizer
         self.skip_prompt = skip_prompt
         self.decode_kwargs = decode_kwargs
@@ -154,7 +154,7 @@ class TextIteratorStreamer(TextStreamer):
     non-blocking way (e.g. an interactive Gradio demo).
 
     Parameters:
-        tokenizer (`PreTrainedTokenizerBase`):
+        tokenizer (`TokenizerBase`):
             The tokenizer used to decode the tokens.
         skip_prompt (`bool`, *optional*, defaults to `False`):
             Whether to skip the prompt to `.generate()` or not.
@@ -166,7 +166,7 @@ class TextIteratorStreamer(TextStreamer):
 
     def __init__(
         self,
-        tokenizer: PreTrainedTokenizerBase,
+        tokenizer: TokenizerBase,
         skip_prompt: bool = False,
         timeout: float | None = None,
         **decode_kwargs: Any,
@@ -197,7 +197,7 @@ class AsyncTextIteratorStreamer(TextStreamer):
     """Streamer that stores print-ready text in a queue for an async iterator.
 
     Parameters:
-        tokenizer (`PreTrainedTokenizerBase`):
+        tokenizer (`TokenizerBase`):
             The tokenizer used to decode the tokens.
         skip_prompt (`bool`, *optional*, defaults to `False`):
             Whether to skip the prompt to `.generate()` or not.
@@ -212,7 +212,7 @@ class AsyncTextIteratorStreamer(TextStreamer):
 
     def __init__(
         self,
-        tokenizer: PreTrainedTokenizerBase,
+        tokenizer: TokenizerBase,
         skip_prompt: bool = False,
         timeout: float | None = None,
         **decode_kwargs: Any,
@@ -248,7 +248,7 @@ class TextDiffusionStreamer(TextStreamer):
     subsequent drafts, and removed when confirmed text is printed.
 
     Parameters:
-        tokenizer (`PreTrainedTokenizerBase`):
+        tokenizer (`TokenizerBase`):
             The tokenizer used to decode the tokens.
         skip_prompt (`bool`, *optional*, defaults to `False`):
             Whether to skip the prompt to `.generate()` or not.
@@ -260,7 +260,7 @@ class TextDiffusionStreamer(TextStreamer):
 
     def __init__(
         self,
-        tokenizer: PreTrainedTokenizerBase,
+        tokenizer: TokenizerBase,
         skip_prompt: bool = False,
         sleep_time: float | None = None,
         **decode_kwargs: Any,

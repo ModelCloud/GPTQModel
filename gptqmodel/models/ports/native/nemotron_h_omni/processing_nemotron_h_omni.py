@@ -286,11 +286,11 @@ class NemotronH_Omni_Reasoning_V3Processor(ProcessorMixin):
         return MultiModalData(**vision_data)
 
     def batch_decode(self, *args, **kwargs):
-        """Forward to the tokenizer's [`~PreTrainedTokenizer.batch_decode`]."""
+        """Forward to the tokenizer's [`~PythonBackend.batch_decode`]."""
         return self.tokenizer.batch_decode(*args, **kwargs)
 
     def decode(self, *args, **kwargs):
-        """Forward to the tokenizer's [`~PreTrainedTokenizer.decode`]."""
+        """Forward to the tokenizer's [`~PythonBackend.decode`]."""
         return self.tokenizer.decode(*args, **kwargs)
 
     def post_process_image_text_to_text(

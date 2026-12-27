@@ -10,7 +10,7 @@ import pcre
 
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 
-from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PreTrainedTokenizer, logging
+from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PythonBackend, logging
 
 
 logger = logging.get_logger(__name__)
@@ -96,7 +96,7 @@ class SPTokenizer:
         return self.sp_model.IdToPiece(index)
 
 
-class ChatGLM3Tokenizer(PreTrainedTokenizer):
+class ChatGLM3Tokenizer(PythonBackend):
 
     vocab_files_names = {"vocab_file": "tokenizer.model"}
     model_input_names = ["input_ids", "attention_mask", "position_ids"]

@@ -25,7 +25,7 @@ from ..interns1.tokenization_interns1 import (
     InternS1CheckModuleMixin,
     SmilesCheckModule,
 )
-from ..runtime import AddedToken, PreTrainedTokenizer, TextInput, logging
+from ..runtime import AddedToken, PythonBackend, TextInput, logging
 
 
 logger = logging.get_logger(__name__)
@@ -124,7 +124,7 @@ def _resolve_domain_assets(
     raise RuntimeError(f"Missing required Intern-S2-Mobius tokenizer asset: {canonical}")
 
 
-class InternS1Tokenizer(PreTrainedTokenizer):
+class InternS1Tokenizer(PythonBackend):
     """Intern-S2-Mobius tokenizer exposed under the Intern-S1 compatibility name."""
 
     vocab_files_names = VOCAB_FILES_NAMES
@@ -273,7 +273,7 @@ class InternS1Tokenizer(PreTrainedTokenizer):
         self.tokenizer_mapping = OrderedDict()
         self._extra_tokenizer_offset_cache: Dict[str, int] = {}
 
-        PreTrainedTokenizer.__init__(
+        PythonBackend.__init__(
             self,
             vocab_file=vocab_file,
             merges_file=merges_file,

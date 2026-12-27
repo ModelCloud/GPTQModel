@@ -26,7 +26,7 @@ from typing import Any, List, Optional, Tuple, Union
 from weakref import WeakValueDictionary
 
 from ._framework import (
-    PreTrainedTokenizerBase,
+    TokenizerBase,
     TokenizersBackend,
     get_class_from_dynamic_module,
     load_tokenizer,
@@ -142,7 +142,7 @@ class Tokenicer():
     load_provider = staticmethod(load_provider)
 
     @staticmethod
-    def prepare_load_kwargs(pretrained_model_name_or_path, **kwargs):
+    def prepare_load_kwargs(model_id_or_path, **kwargs):
         """Return fresh, selection-aware kwargs before tokenizer construction.
 
         Read tokenizer JSON data only. Explicit caller keys, including
@@ -152,9 +152,9 @@ class Tokenicer():
         source assets and explicitly supplied tokenizer files/objects are untouched.
         """
         prepared = dict(kwargs)
-        for key, value in tokenizer_special_token_overrides(pretrained_model_name_or_path, **kwargs).items():
+        for key, value in tokenizer_special_token_overrides(model_id_or_path, **kwargs).items():
             prepared.setdefault(key, value)
-        serialized = prepare_serialized_tokenizer(pretrained_model_name_or_path, **kwargs)
+        serialized = prepare_serialized_tokenizer(model_id_or_path, **kwargs)
         if serialized is not None:
             prepared.setdefault("tokenizer_file", serialized)
         return prepared
@@ -162,7 +162,7 @@ class Tokenicer():
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path: Union[str, PreTrainedTokenizerBase],
+        model_id_or_path: Union[str, TokenizerBase],
         strict: bool = False,
         pad_tokens: Optional[List[Union[str, int]]] = None,
         model_config: Any = None,
@@ -188,40 +188,40 @@ class Tokenicer():
                 preserved independently when prefer_serialized_tokenizer=True. Explicit
                 pipeline kwargs remain authoritative in either case.
         """
-        if pretrained_model_name_or_path is None:
-            raise ValueError("Tokenicer: `pretrained_model_name_or_path` cannot be `None`.")
+        if model_id_or_path is None:
+            raise ValueError("Tokenicer: `model_id_or_path` cannot be `None`.")
 
         trust_remote_code = kwargs.get("trust_remote_code") is True
         kwargs["trust_remote_code"] = trust_remote_code
 
-        warning_filters = cls._warning_filters(pretrained_model_name_or_path)
-        guard = _provider_lock(pretrained_model_name_or_path) if isinstance(pretrained_model_name_or_path, PreTrainedTokenizerBase) else nullcontext()
+        warning_filters = cls._warning_filters(model_id_or_path)
+        guard = _provider_lock(model_id_or_path) if isinstance(model_id_or_path, TokenizerBase) else nullcontext()
         with guard, warnings.catch_warnings():
             for category, message in warning_filters:
                 warnings.filterwarnings("ignore", category=category, message=message)
 
-            if isinstance(pretrained_model_name_or_path, PreTrainedTokenizerBase):
-                tokenizer = pretrained_model_name_or_path
+            if isinstance(model_id_or_path, TokenizerBase):
+                tokenizer = model_id_or_path
                 path = config_path(tokenizer)
-            elif isinstance(pretrained_model_name_or_path, str):
+            elif isinstance(model_id_or_path, str):
                 if getattr(model_config, "model_type", None) in ERNIE_VL_MODEL_TYPES:
                     kwargs.setdefault("config", model_config)
                 tokenizer = cls._load_tokenizer(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     prefer_serialized_tokenizer=prefer_serialized_tokenizer,
                     model_config=model_config,
                     **kwargs,
                 )
                 if tokenizer is None:
-                    raise ValueError("Tokenicer: Failed to initialize `tokenizer`: please ensure the `pretrained_model_name_or_path` is set correctly.")
-                path = pretrained_model_name_or_path
+                    raise ValueError("Tokenicer: Failed to initialize `tokenizer`: please ensure the `model_id_or_path` is set correctly.")
+                path = model_id_or_path
             else:
-                raise ValueError(f"Tokenicer: Unsupported `pretrained_model_name_or_path` type: Expected `str` or `PreTrainedTokenizerBase`, actual = `{type(pretrained_model_name_or_path)}`.")
+                raise ValueError(f"Tokenicer: Unsupported `model_id_or_path` type: Expected `str` or `TokenizerBase`, actual = `{type(model_id_or_path)}`.")
 
             normalize_native_sentencepiece(
                 tokenizer, path, historical_conversion=normalize_sentencepiece,
                 prefer_serialized_tokenizer=prefer_serialized_tokenizer,
-                resolve_remote=isinstance(pretrained_model_name_or_path, str) or kwargs.get("revision") is not None,
+                resolve_remote=isinstance(model_id_or_path, str) or kwargs.get("revision") is not None,
                 **kwargs,
             )
 
@@ -239,7 +239,7 @@ class Tokenicer():
 
         if resolved_model_config is None:
             logger.warning(
-                "Tokenicer: Auto model config retrieval from `pretrained_model_name_or_path` failed. "
+                "Tokenicer: Auto model config retrieval from `model_id_or_path` failed. "
                 "Please pass `model_config=` to `load()` or a valid `model_or_path` argument to `auto_assign_pad_token()`.",
             )
 
@@ -250,30 +250,30 @@ class Tokenicer():
         t = tokenicer_cls_wrapper()
         t.tokenizer = tokenizer
         t.model_config = resolved_model_config
-        if isinstance(tokenizer, PreTrainedTokenizerBase):
+        if isinstance(tokenizer, TokenizerBase):
             t.auto_fix_pad_token(strict=strict, pad_tokens=pad_tokens)
         return t
 
     @staticmethod
     def _load_tokenizer(
-        pretrained_model_name_or_path: str,
+        model_id_or_path: str,
         prefer_serialized_tokenizer: bool = True,
         model_config=None,
         **kwargs,
     ):
         from ._framework import TOKENIZER_MAPPING_NAMES
 
-        load_kwargs = Tokenicer.prepare_load_kwargs(pretrained_model_name_or_path, **kwargs)
+        load_kwargs = Tokenicer.prepare_load_kwargs(model_id_or_path, **kwargs)
         trust_remote_code = load_kwargs.get("trust_remote_code") is True
         load_kwargs["trust_remote_code"] = trust_remote_code
-        metadata = _tokenizer_metadata(pretrained_model_name_or_path, "tokenizer_config.json", **load_kwargs)
+        metadata = _tokenizer_metadata(model_id_or_path, "tokenizer_config.json", **load_kwargs)
         declared = metadata.get("tokenizer_class")
         if declared == "Emu3Tokenizer":
-            return Emu3Tokenizer.load(pretrained_model_name_or_path, **load_kwargs)
-        native_ernie = load_ernie_vl(pretrained_model_name_or_path, declared_class=declared, **load_kwargs)
+            return Emu3Tokenizer.load(model_id_or_path, **load_kwargs)
+        native_ernie = load_ernie_vl(model_id_or_path, declared_class=declared, **load_kwargs)
         if native_ernie is not None:
             return native_ernie
-        legacy = load_legacy_tokenizer(pretrained_model_name_or_path, model_config=model_config, metadata=metadata, **load_kwargs)
+        legacy = load_legacy_tokenizer(model_id_or_path, model_config=model_config, metadata=metadata, **load_kwargs)
         if legacy is not None:
             return legacy
         tokenizer_cls = tokenizer_class_from_name(declared) if isinstance(declared, str) and declared else None
@@ -302,26 +302,26 @@ class Tokenicer():
         auto_map = metadata.get("auto_map") or getattr(config, "auto_map", None)
         if not (trust_remote_code and (auto_map or (declared and tokenizer_cls is None))):
             native_provider = Tokenicer._native_asset_provider(
-                pretrained_model_name_or_path, tokenizer_cls, model_type, load_kwargs, TOKENIZER_MAPPING_NAMES,
+                model_id_or_path, tokenizer_cls, model_type, load_kwargs, TOKENIZER_MAPPING_NAMES,
             )
             if native_provider is not None:
-                return Tokenicer.load_provider(native_provider, pretrained_model_name_or_path, **load_kwargs)
+                return Tokenicer.load_provider(native_provider, model_id_or_path, **load_kwargs)
         try:
             # Keep the package AutoTokenizer path first so standard checkpoints behave unchanged.
             return Tokenicer._resolve_serialized_tokenizer(
-                pretrained_model_name_or_path,
-                load_tokenizer(pretrained_model_name_or_path, **load_kwargs),
+                model_id_or_path,
+                load_tokenizer(model_id_or_path, **load_kwargs),
                 load_kwargs,
                 prefer_serialized_tokenizer=prefer_serialized_tokenizer,
             )
         except _TOKENIZER_LOAD_EXCEPTIONS:
             retry_kwargs = {key: value for key, value in load_kwargs.items() if key != "config"}
 
-            tokenizer_cls_name = Tokenicer._declared_tokenizer_class(pretrained_model_name_or_path, load_kwargs)
+            tokenizer_cls_name = Tokenicer._declared_tokenizer_class(model_id_or_path, load_kwargs)
             if tokenizer_cls_name is not None:
                 # Some checkpoints have a valid tokenizer_config.json even when config auto-detection is broken.
                 tokenizer_cls = Tokenicer._resolve_tokenizer_class(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     tokenizer_cls_name,
                     trust_remote_code=trust_remote_code,
                 )
@@ -329,28 +329,28 @@ class Tokenicer():
                     logger.warning(
                         "Tokenicer: Retrying tokenizer load via `%s.load()` for `%s`.",
                         tokenizer_cls_name,
-                        pretrained_model_name_or_path,
+                        model_id_or_path,
                     )
                     return Tokenicer._resolve_serialized_tokenizer(
-                        pretrained_model_name_or_path,
-                        Tokenicer.load_provider(tokenizer_cls, pretrained_model_name_or_path, **retry_kwargs),
+                        model_id_or_path,
+                        Tokenicer.load_provider(tokenizer_cls, model_id_or_path, **retry_kwargs),
                         retry_kwargs,
                         prefer_serialized_tokenizer=prefer_serialized_tokenizer,
                     )
 
-            custom_class_ref = custom_tokenizer_class_ref(pretrained_model_name_or_path) if trust_remote_code else None
+            custom_class_ref = custom_tokenizer_class_ref(model_id_or_path) if trust_remote_code else None
             if custom_class_ref is not None:
                 # Load the declared custom tokenizer class directly to bypass bad fallback config parsing.
                 try:
                     logger.warning(
                         "Tokenicer: Retrying tokenizer load via dynamic tokenizer class `%s` for `%s`.",
                         custom_class_ref,
-                        pretrained_model_name_or_path,
+                        model_id_or_path,
                     )
-                    tokenizer_cls = get_class_from_dynamic_module(custom_class_ref, pretrained_model_name_or_path)
+                    tokenizer_cls = get_class_from_dynamic_module(custom_class_ref, model_id_or_path)
                     return Tokenicer._resolve_serialized_tokenizer(
-                        pretrained_model_name_or_path,
-                        Tokenicer.load_provider(tokenizer_cls, pretrained_model_name_or_path, **retry_kwargs),
+                        model_id_or_path,
+                        Tokenicer.load_provider(tokenizer_cls, model_id_or_path, **retry_kwargs),
                         retry_kwargs,
                         prefer_serialized_tokenizer=prefer_serialized_tokenizer,
                     )
@@ -358,7 +358,7 @@ class Tokenicer():
                     logger.warning(
                         "Tokenicer: Failed custom tokenizer load via `%s` for `%s`.",
                         custom_class_ref,
-                        pretrained_model_name_or_path,
+                        model_id_or_path,
                     )
 
             raise
@@ -420,7 +420,7 @@ class Tokenicer():
     @classmethod
     def _resolve_serialized_tokenizer(
         cls,
-        pretrained_model_name_or_path: str,
+        model_id_or_path: str,
         tokenizer,
         load_kwargs: dict,
         prefer_serialized_tokenizer: bool = True,
@@ -434,7 +434,7 @@ class Tokenicer():
         # compare both and keep the serialized one when they disagree.
 
         # The caller opted out, or the load did not produce a usable tokenizer.
-        if not prefer_serialized_tokenizer or not isinstance(tokenizer, PreTrainedTokenizerBase):
+        if not prefer_serialized_tokenizer or not isinstance(tokenizer, TokenizerBase):
             return tokenizer
 
         tokenizer_cls = type(tokenizer)
@@ -450,11 +450,11 @@ class Tokenicer():
 
         # Only checkpoints that ask for a `*TokenizerFast` class are affected; checkpoints that
         # declare a legacy class keep the class the package resolver selected.
-        declared_cls_name = cls._declared_tokenizer_class(pretrained_model_name_or_path, load_kwargs)
+        declared_cls_name = cls._declared_tokenizer_class(model_id_or_path, load_kwargs)
         if declared_cls_name is None or not declared_cls_name.endswith("Fast"):
             return tokenizer
 
-        serialized_file = cls._serialized_tokenizer_file(pretrained_model_name_or_path, load_kwargs)
+        serialized_file = cls._serialized_tokenizer_file(model_id_or_path, load_kwargs)
         if serialized_file is None:
             return tokenizer
 
@@ -471,7 +471,7 @@ class Tokenicer():
         # (`fix_mistral_regex`, special tokens, ...) stay applied.
         try:
             serialized_tokenizer = TokenizersBackend.load(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 **{key: value for key, value in load_kwargs.items() if key != "config"},
             )
         except Exception:
@@ -485,22 +485,22 @@ class Tokenicer():
             "Tokenicer: `%s` tokenizes `%s` differently from the serialized `tokenizer.json` "
             "requested by `%s`; loading the serialized tokenizer instead.",
             tokenizer_cls.__name__,
-            pretrained_model_name_or_path,
+            model_id_or_path,
             declared_cls_name,
         )
         return serialized_tokenizer
 
     @staticmethod
-    def _declared_tokenizer_class(pretrained_model_name_or_path, load_kwargs=None) -> Optional[str]:
+    def _declared_tokenizer_class(model_id_or_path, load_kwargs=None) -> Optional[str]:
         # The tokenizer class the checkpoint asks for in `tokenizer_config.json`, or `None`.
         if load_kwargs is None:
             load_kwargs = {}
-        if not isinstance(pretrained_model_name_or_path, (str, os.PathLike)):
+        if not isinstance(model_id_or_path, (str, os.PathLike)):
             return None
 
         try:
             tokenizer_config = _tokenizer_metadata(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 "tokenizer_config.json",
                 **load_kwargs,
             )
@@ -513,10 +513,10 @@ class Tokenicer():
         return None
 
     @staticmethod
-    def _serialized_tokenizer_file(pretrained_model_name_or_path, load_kwargs: dict) -> Optional[str]:
+    def _serialized_tokenizer_file(model_id_or_path, load_kwargs: dict) -> Optional[str]:
         # Path of the checkpoint's `tokenizer.json`, or `None` when the checkpoint has none.
         try:
-            return serialized_tokenizer_file(pretrained_model_name_or_path, **load_kwargs)
+            return serialized_tokenizer_file(model_id_or_path, **load_kwargs)
         except Exception:
             return None
 
@@ -555,24 +555,24 @@ class Tokenicer():
             return None
 
     @staticmethod
-    def _warning_filters(pretrained_model_name_or_path):
-        if not isinstance(pretrained_model_name_or_path, str):
+    def _warning_filters(model_id_or_path):
+        if not isinstance(model_id_or_path, str):
             return
 
-        model_path = pretrained_model_name_or_path
+        model_path = model_id_or_path
         for model_parts, warning_category, pattern in _KNOWN_LOAD_WARNING_SUPPRESSIONS:
             if any(part in model_path for part in model_parts):
                 yield warning_category, pattern
 
     @staticmethod
     def _resolve_tokenizer_class(
-        pretrained_model_name_or_path: str,
+        model_id_or_path: str,
         tokenizer_cls_name: str,
         *,
         trust_remote_code: bool = False,
     ):
         if tokenizer_cls_name == "PreTrainedTokenizer":
-            return tokenizer_class_from_name("PreTrainedTokenizerFast")
+            return TokenizersBackend
 
         tokenizer_cls = tokenizer_class_from_name(tokenizer_cls_name)
         if tokenizer_cls is not None:
@@ -595,12 +595,12 @@ class Tokenicer():
                 return tokenizer_cls
 
         # Fallback scan local tokenizer files for custom class names.
-        if not isinstance(pretrained_model_name_or_path, str) or not os.path.isdir(pretrained_model_name_or_path):
+        if not isinstance(model_id_or_path, str) or not os.path.isdir(model_id_or_path):
             return None
 
         local_modules = [
             f[:-3]
-            for f in os.listdir(pretrained_model_name_or_path)
+            for f in os.listdir(model_id_or_path)
             if f.endswith(".py") and (f.startswith("tokenization_") or f in {"tiktoken.py"})
         ]
 
@@ -608,7 +608,7 @@ class Tokenicer():
             try:
                 tokenizer_cls = get_class_from_dynamic_module(
                     f"{module_name}.{tokenizer_cls_name}",
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                 )
                 return tokenizer_cls
             except Exception:
@@ -660,7 +660,7 @@ class Tokenicer():
                     return
 
                 raise ValueError(
-                    "Tokenicer: Auto model config retrieval from `pretrained_model_name_or_path` failed. "
+                    "Tokenicer: Auto model config retrieval from `model_id_or_path` failed. "
                     "Please pass `model_config=` to `load()` or a valid `model_or_path` argument to `auto_assign_pad_token()`.",
             )
 

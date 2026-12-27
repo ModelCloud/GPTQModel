@@ -37,8 +37,8 @@ from .tokenization_base import (
     INIT_TOKENIZER_DOCSTRING,
     BatchEncoding,
     PreTokenizedInput,
-    PreTrainedTokenizerBase,
     TextInput,
+    TokenizerBase,
     generate_merges,
 )
 from .tokenization_integrations import (
@@ -85,11 +85,11 @@ VOCAB_FILES_NAMES = {"tokenizer_file": TOKENIZER_FILE, "vocab_file": TIKTOKEN_VO
 
 
 @add_end_docstrings(INIT_TOKENIZER_DOCSTRING)
-class TokenizersBackend(PreTrainedTokenizerBase):
+class TokenizersBackend(TokenizerBase):
     """
     Base class for all fast tokenizers (wrapping HuggingFace tokenizers library).
 
-    Inherits from [`~tokenization_utils_base.PreTrainedTokenizerBase`].
+    Inherits from [`~tokenization_utils_base.TokenizerBase`].
 
     Handles all the shared methods for tokenization and special tokens, as well as methods for
     downloading/caching/loading pretrained tokenizers, as well as adding tokens to the vocabulary.
@@ -579,7 +579,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
         Save the full tokenizer state.
 
 
-        Extends [`~tokenization_utils_base.PreTrainedTokenizerBase.save_pretrained`] with
+        Extends [`~tokenization_utils_base.TokenizerBase.save`] with
         `save_format` support, for tokenizers converted from a native vocabulary file
         (e.g. Mistral's `tekken.json`). See the base method for `legacy_format`,
         `filename_prefix`, and `push_to_hub`.
@@ -1244,7 +1244,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
                 Additional keyword arguments passed along to the trainer from the 🤗 Tokenizers library.
 
         Returns:
-            [`PreTrainedTokenizerFast`]: A new tokenizer of the same type as the original one, trained on
+            [`TokenizersBackend`]: A new tokenizer of the same type as the original one, trained on
             `text_iterator`.
 
         """
@@ -1364,7 +1364,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
 
         kwargs = self.init_kwargs.copy()
         # V5: Map pad/cls/mask token at the Transformers level (named tokens only)
-        for token in PreTrainedTokenizerBase.SPECIAL_TOKENS_ATTRIBUTES:
+        for token in TokenizerBase.SPECIAL_TOKENS_ATTRIBUTES:
             if getattr(self, token) is not None:
                 special_token = getattr(self, token)
                 if special_tokens_map is not None and special_token in special_tokens_map:
@@ -1413,7 +1413,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
 
     @staticmethod
     def _tokenizer_json_has_byte_level(
-        pretrained_model_name_or_path: str | os.PathLike[str],
+        model_id_or_path: str | os.PathLike[str],
         cache_dir: str | os.PathLike[str] | None = None,
         force_download: bool = False,
         proxies: dict[str, str] | None = None,
@@ -1429,7 +1429,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
         byte-level, so AutoTokenizer loads with `TokenizersBackend` instead.
         """
         resolved_file = cached_file(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             TOKENIZER_FILE,
             cache_dir=cache_dir,
             force_download=force_download,
@@ -1453,7 +1453,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
     def _patch_mistral_regex(
         cls,
         tokenizer,
-        pretrained_model_name_or_path,
+        model_id_or_path,
         token=None,
         cache_dir=None,
         local_files_only=False,
@@ -1487,11 +1487,11 @@ class TokenizersBackend(PreTrainedTokenizerBase):
         if local_files_only or is_offline_mode():
             is_local = True
 
-        if pretrained_model_name_or_path is not None and (
-            is_local or (not is_local and is_base_mistral(pretrained_model_name_or_path))
+        if model_id_or_path is not None and (
+            is_local or (not is_local and is_base_mistral(model_id_or_path))
         ):
             _config_file = cached_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 "config.json",
                 cache_dir=cache_dir,
                 token=token,
@@ -1531,7 +1531,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
 
                 mistral_config_detected = True
 
-            if mistral_config_detected or (not is_local and is_base_mistral(pretrained_model_name_or_path)):
+            if mistral_config_detected or (not is_local and is_base_mistral(model_id_or_path)):
                 # Expose the `fix_mistral_regex` flag on the tokenizer when provided, even if no correction is applied.
                 if init_kwargs and "fix_mistral_regex" in init_kwargs:
                     setattr(tokenizer, "fix_mistral_regex", init_kwargs["fix_mistral_regex"])
@@ -1540,7 +1540,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
                 if fix_mistral_regex is None and not getattr(tokenizer, "fix_mistral_regex", False):
                     setattr(tokenizer, "fix_mistral_regex", False)
                     logger.warning(
-                        f"The tokenizer you are loading from '{pretrained_model_name_or_path}'"
+                        f"The tokenizer you are loading from '{model_id_or_path}'"
                         f" with an incorrect regex pattern: https://huggingface.co/mistralai/Mistral-Small-3.1-24B-Instruct-2503/discussions/84#69121093e8b480e709447d5e."
                         " This will lead to incorrect tokenization. You should set the `fix_mistral_regex=True` flag when loading this tokenizer to fix this issue."
                     )
@@ -1576,7 +1576,3 @@ class TokenizersBackend(PreTrainedTokenizerBase):
                         )
 
         return tokenizer
-
-
-# Backward-compatible alias: allow referring to TokenizersBackend as PreTrainedTokenizerFast
-PreTrainedTokenizerFast = TokenizersBackend

@@ -26,9 +26,9 @@ from ._tokenizer_classes import (
 
 
 _EXPORTS = {
-    "PreTrainedTokenizerBase": (
+    "TokenizerBase": (
         "gptqmodel_torch.runtime.tokenization",
-        "PreTrainedTokenizerBase",
+        "TokenizerBase",
     ),
     "_get_prepend_scheme": (
         "gptqmodel_torch.runtime.tokenization",
@@ -170,7 +170,7 @@ def _load_leaf_tokenizer(path, kwargs):
     return load_provider(tokenizer_class, path, **kwargs)
 
 
-def load_tokenizer(pretrained_model_name_or_path, *inputs, **kwargs):
+def load_tokenizer(model_id_or_path, *inputs, **kwargs):
     """Resolve a package-owned tokenizer from checkpoint metadata."""
     if inputs:
         raise ValueError(
@@ -179,16 +179,16 @@ def load_tokenizer(pretrained_model_name_or_path, *inputs, **kwargs):
             "`gptqmodel_torch.tokenization` or load it through `trust_remote_code=True` / "
             "`get_class_from_dynamic_module`."
         )
-    reason = _unsupported_checkpoint_reason(pretrained_model_name_or_path, kwargs)
+    reason = _unsupported_checkpoint_reason(model_id_or_path, kwargs)
     if reason is not None:
         raise ValueError(
-            f"Cannot load tokenizer for `{pretrained_model_name_or_path}`: {reason}. "
+            f"Cannot load tokenizer for `{model_id_or_path}`: {reason}. "
             "Port the tokenizer class into `gptqmodel_torch.tokenization` or load it through "
             "`trust_remote_code=True` / `get_class_from_dynamic_module`."
         )
     if _NATIVE_TOKENIZER is not None:
-        return _NATIVE_TOKENIZER.load(pretrained_model_name_or_path, **kwargs)
-    return _load_leaf_tokenizer(pretrained_model_name_or_path, kwargs)
+        return _NATIVE_TOKENIZER.load(model_id_or_path, **kwargs)
+    return _load_leaf_tokenizer(model_id_or_path, kwargs)
 
 
 def __getattr__(name):

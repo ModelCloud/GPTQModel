@@ -13,14 +13,14 @@ import torch
 from torch import LongTensor, Tensor
 from torch.utils.data import DataLoader
 
-from ..models.ports.runtime import PreTrainedTokenizer
+from ..models.ports.runtime import TokenizerBase
 
 
 def make_data_block(
     samples: Dict[str, List[str]],
     prompt_col_name: str,
     label_col_name: str,
-    tokenizer: PreTrainedTokenizer,
+    tokenizer: TokenizerBase,
     preprocess_fn: Optional[Callable] = None,
     sample_max_len: int = 1024,
     block_max_len: int = 2048,
@@ -282,7 +282,7 @@ def get_dataloader(
     data_path_or_name: str,
     prompt_col_name: str,
     label_col_name: str,
-    tokenizer: PreTrainedTokenizer,
+    tokenizer: TokenizerBase,
     load_fn: Optional[Callable] = None,
     preprocess_fn: Optional[Callable] = None,
     num_samples: int = 128,

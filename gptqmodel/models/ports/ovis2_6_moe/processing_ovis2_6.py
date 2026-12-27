@@ -24,7 +24,7 @@ from .vision import (
 class Ovis26Processor(ProcessorMixin):
     attributes = ["image_processor", "tokenizer"]
     image_processor_class = "SiglipImageProcessor"
-    tokenizer_class = "PreTrainedTokenizerBase"
+    tokenizer_class = "TokenizerBase"
     model_input_names = ["input_ids", "attention_mask", "pixel_values", "grid_thws"]
 
     def __init__(self, config, tokenizer, image_processor=None):

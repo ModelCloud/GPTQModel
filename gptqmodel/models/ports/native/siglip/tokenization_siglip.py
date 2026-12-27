@@ -44,7 +44,7 @@ class SiglipTokenizer(SentencePieceBackend):
     """
     Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
 
-    This tokenizer inherits from [`PreTrainedTokenizer`] which contains most of the main methods. Users should refer to
+    This tokenizer inherits from [`PythonBackend`] which contains most of the main methods. Users should refer to
     this superclass for more information regarding those methods.
 
     Args:

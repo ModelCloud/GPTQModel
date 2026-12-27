@@ -28,7 +28,7 @@ from tokenicer.local_asset import bind_bytelevel_bpe as _bind_native_bytelevel_b
 
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
 
-from ..runtime import AddedToken, PreTrainedTokenizer, TokenizersBackend, logging
+from ..runtime import AddedToken, PythonBackend, TokenizersBackend, logging
 
 
 logger = logging.get_logger(__name__)
@@ -64,7 +64,7 @@ class _LegacyBPEMapping:
         setattr(tokenizer, self.storage, value)
 
 
-class DreamBPETokenizer(PreTrainedTokenizer):
+class DreamBPETokenizer(PythonBackend):
     """
     Construct a Dream byte-level BPE tokenizer.
 
@@ -85,7 +85,7 @@ class DreamBPETokenizer(PreTrainedTokenizer):
 
     You should not use GPT2Tokenizer instead, because of the different pretokenization rules.
 
-    This tokenizer inherits from [`PreTrainedTokenizer`] which contains most of the main methods. Users should refer to
+    This tokenizer inherits from [`PythonBackend`] which contains most of the main methods. Users should refer to
     this superclass for more information regarding those methods.
 
     Args:

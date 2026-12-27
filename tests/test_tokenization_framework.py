@@ -14,17 +14,16 @@ from gptqmodel_torch.tokenization import _framework
 def test_framework_seam_preserves_framework_identities():
     from transformers.tokenization_utils_tokenizers import TokenizersBackend as FrameworkTokenizersBackend
 
-    from gptqmodel.models.ports.runtime import PreTrainedTokenizerBase as PackagePreTrainedTokenizerBase
     from gptqmodel.models.ports.runtime import PythonBackend as PackagePythonBackend
+    from gptqmodel.models.ports.runtime import TokenizerBase as PackageTokenizerBase
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
-    assert _framework.PreTrainedTokenizerBase is PackagePreTrainedTokenizerBase
+    assert _framework.TokenizerBase is PackageTokenizerBase
     assert _framework.PythonBackend is PackagePythonBackend
-    assert issubclass(_framework.PythonBackend, _framework.PreTrainedTokenizerBase)
+    assert issubclass(_framework.PythonBackend, _framework.TokenizerBase)
     assert _framework.TokenizersBackend is TokenizersBackend
     assert _framework.TokenizersBackend is not FrameworkTokenizersBackend
-    assert not hasattr(_framework, "FrameworkPreTrainedTokenizerBase")
     assert tokenizer_class_from_name("PreTrainedTokenizerFast") is TokenizersBackend
     assert tokenizer_class_from_name("TokenizersBackend") is TokenizersBackend
     assert tokenizer_class_from_name("BloomTokenizer") is TokenizersBackend
@@ -45,7 +44,6 @@ def test_framework_seam_routes_converters_through_package():
     assert _framework.SentencePieceExtractor is tokenization_converters.SentencePieceExtractor
     assert _framework.SpmConverter is tokenization_converters.SpmConverter
     assert _framework.TikTokenConverter is tokenization_converters.TikTokenConverter
-    assert not hasattr(_framework, "FrameworkPreTrainedTokenizerBase")
 
 
 def test_owned_tokenizer_registry_is_package_only():

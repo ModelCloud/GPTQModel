@@ -35,7 +35,7 @@ from .model_output import ModelOutput
 
 if TYPE_CHECKING:
     from .model_base import ModelBase
-    from .tokenization_base import PreTrainedTokenizerBase
+    from .tokenization_base import TokenizerBase
 
 
 class CandidateGenerator:
@@ -370,9 +370,9 @@ class AssistedCandidateGeneratorDifferentTokenizers(AssistedCandidateGenerator):
             Indices of input sequence tokens in the vocabulary. [What are input IDs?](../glossary#input-ids)
         assistant_model (`ModelBase`):
             The model to be used for generating candidates. This model should be smaller than the main model.
-        target_tokenizer (`PreTrainedTokenizerBase`):
+        target_tokenizer (`TokenizerBase`):
             The tokenizer used for the target model.
-        assistant_tokenizer (`PreTrainedTokenizerBase`):
+        assistant_tokenizer (`TokenizerBase`):
             The tokenizer used for the assistant model.
         generation_config (`~generation.GenerationConfig`, *optional*):
             The generation configuration to be used as base parametrization for the generation call.
@@ -390,8 +390,8 @@ class AssistedCandidateGeneratorDifferentTokenizers(AssistedCandidateGenerator):
         self,
         input_ids: torch.LongTensor,
         assistant_model: "ModelBase",
-        target_tokenizer: "PreTrainedTokenizerBase",
-        assistant_tokenizer: "PreTrainedTokenizerBase",
+        target_tokenizer: "TokenizerBase",
+        assistant_tokenizer: "TokenizerBase",
         generation_config: "GenerationConfig",
         model_kwargs: dict,
         inputs_tensor: torch.Tensor | None = None,
@@ -708,9 +708,9 @@ class AssistantToTargetTranslator:
     It maintains mappings between the two vocabularies and handles token/logit conversion.
 
     Args:
-        target_tokenizer (`PreTrainedTokenizerBase`):
+        target_tokenizer (`TokenizerBase`):
             The tokenizer used by the target (main) model.
-        assistant_tokenizer (`PreTrainedTokenizerBase`):
+        assistant_tokenizer (`TokenizerBase`):
             The tokenizer used by the assistant model.
         target_vocab_size (`int`):
             The size of the target model's vocabulary. If not provided, will be inferred from the target tokenizer.
@@ -725,14 +725,14 @@ class AssistantToTargetTranslator:
 
     def __init__(
         self,
-        target_tokenizer: "PreTrainedTokenizerBase",
-        assistant_tokenizer: "PreTrainedTokenizerBase",
+        target_tokenizer: "TokenizerBase",
+        assistant_tokenizer: "TokenizerBase",
         target_vocab_size: int,  # required since target_vocab_size can be different from the length of target_tokenizer.get_vocab()
         assistant_model: Optional["ModelBase"] = None,
         assistant_prune_lm_head: bool = False,
     ):
-        self._target_tokenizer: PreTrainedTokenizerBase = target_tokenizer
-        self._assistant_tokenizer: PreTrainedTokenizerBase = assistant_tokenizer
+        self._target_tokenizer: TokenizerBase = target_tokenizer
+        self._assistant_tokenizer: TokenizerBase = assistant_tokenizer
         self._assistant_model_device = assistant_model.device if assistant_model is not None else "cpu"
         self.target_vocab_size: int = target_vocab_size
         self._assistant_to_target_input_ids, self.target_to_assistant_input_ids = (
@@ -871,8 +871,8 @@ class AssistantVocabTranslatorCache:
     @classmethod
     def get_translator(
         cls,
-        target_tokenizer: "PreTrainedTokenizerBase",
-        assistant_tokenizer: "PreTrainedTokenizerBase",
+        target_tokenizer: "TokenizerBase",
+        assistant_tokenizer: "TokenizerBase",
         target_vocab_size: int,
         assistant_model: Optional["ModelBase"] = None,
         assistant_prune_lm_head: bool = False,
@@ -924,8 +924,8 @@ class UniversalSpeculativeDecodingGenerator(AssistedCandidateGeneratorDifferentT
         self,
         input_ids: torch.LongTensor,
         assistant_model: "ModelBase",
-        target_tokenizer: "PreTrainedTokenizerBase",
-        assistant_tokenizer: "PreTrainedTokenizerBase",
+        target_tokenizer: "TokenizerBase",
+        assistant_tokenizer: "TokenizerBase",
         generation_config: "GenerationConfig",
         model_kwargs: dict,
         atm_translator: AssistantToTargetTranslator,

@@ -14,8 +14,9 @@ from __future__ import annotations
 _TOKENIZER_CLASS_RESOLVERS = []
 
 _LEAF_TOKENIZER_CLASSES = {
-    "PreTrainedTokenizerBase": ("gptqmodel_torch.runtime.tokenization", "PreTrainedTokenizerBase"),
-    "PreTrainedTokenizer": ("gptqmodel_torch.runtime.tokenization", "PreTrainedTokenizer"),
+    "TokenizerBase": ("gptqmodel_torch.runtime.tokenization", "TokenizerBase"),
+    # External tokenizer_config.json declarations select native implementations.
+    "PreTrainedTokenizer": ("gptqmodel_torch.runtime.tokenization", "PythonBackend"),
     "PythonBackend": ("gptqmodel_torch.runtime.tokenization", "PythonBackend"),
     "TokenizersBackend": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "PreTrainedTokenizerFast": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),

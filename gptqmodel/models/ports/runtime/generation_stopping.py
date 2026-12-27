@@ -43,7 +43,7 @@ from .logging import get_logger
 
 
 if TYPE_CHECKING:
-    from .tokenization_base import PreTrainedTokenizerBase
+    from .tokenization_base import TokenizerBase
 
 
 logger = get_logger(__name__)
@@ -53,8 +53,8 @@ STOPPING_CRITERIA_INPUTS_DOCSTRING = r"""
         input_ids (`torch.LongTensor` of shape `(batch_size, sequence_length)`):
             Indices of input sequence tokens in the vocabulary.
 
-            Indices can be obtained using [`AutoTokenizer`]. See [`PreTrainedTokenizer.encode`] and
-            [`PreTrainedTokenizer.__call__`] for details.
+            Indices can be obtained using [`AutoTokenizer`]. See [`TokenizerBase.encode`] and
+            [`TokenizerBase.__call__`] for details.
 
             [What are input IDs?](../glossary#input-ids)
         scores (`tuple(torch.Tensor)`):
@@ -222,7 +222,7 @@ class StopStringCriteria(StoppingCriteria):
 
 
     Args:
-        tokenizer (`PreTrainedTokenizer`):
+        tokenizer (`TokenizerBase`):
             The model's associated tokenizer (necessary to extract vocab and tokenize the termination sequences)
         stop_strings (`Union[str, list[str]]`):
             A list of strings that should end generation. If a string is passed, it will be treated like a
@@ -254,7 +254,7 @@ class StopStringCriteria(StoppingCriteria):
     ```
     """
 
-    def __init__(self, tokenizer: PreTrainedTokenizerBase, stop_strings: str | list[str]):
+    def __init__(self, tokenizer: TokenizerBase, stop_strings: str | list[str]):
         if isinstance(stop_strings, str):
             stop_strings = [stop_strings]
         self.stop_strings: tuple[str, ...] = tuple(stop_strings)

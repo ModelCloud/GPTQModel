@@ -116,7 +116,7 @@ from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whol
 from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
 from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE
 from .ports.native.auto import get_tokenizer_config
-from .ports.runtime import DecisionConfig, PreTrainedTokenizerFast, is_processor
+from .ports.runtime import DecisionConfig, TokenizersBackend, is_processor
 
 
 log = setup_logger()
@@ -3167,7 +3167,7 @@ def ModelWriter(cls):
             if source_tokenizer_class:
                 # fix https://github.com/huggingface/transformers/issues/35832
                 # if source tokenizer_class lacks "Fast" suffix but tokenizer is actually fast, add it
-                if (not source_tokenizer_class.endswith("Fast")) and isinstance(self.tokenizer.tokenizer, PreTrainedTokenizerFast):
+                if (not source_tokenizer_class.endswith("Fast")) and isinstance(self.tokenizer.tokenizer, TokenizersBackend):
                     source_tokenizer_class = source_tokenizer_class + "Fast"
 
                 saved_tokenizer_config = get_tokenizer_config(save_dir)

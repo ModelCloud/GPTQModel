@@ -632,6 +632,9 @@ def _port_names(text):
         .replace("PreTrainedConfig", "ConfigBase")
         .replace("PretrainedConfig", "ConfigBase")
         .replace("PreTrainedModel", "ModelBase")
+        .replace("PreTrainedTokenizerBase", "TokenizerBase")
+        .replace("PreTrainedTokenizerFast", "TokenizersBackend")
+        .replace("PreTrainedTokenizer", "PythonBackend")
         .replace("PretrainedModel", "Model")
     )
 

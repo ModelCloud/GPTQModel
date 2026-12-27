@@ -50,7 +50,7 @@ def test_wrapper_exposes_only_its_own_checkpoint_interface():
 
 
 def test_native_assets_round_trip(tmp_path):
-    from gptqmodel import ConfigBase, ModelConfig, Tokenizer
+    from gptqmodel import ConfigBase, ModelConfig, Tokenizer, TokenizerBase
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -65,7 +65,11 @@ def test_native_assets_round_trip(tmp_path):
     assert isinstance(config, ConfigBase)
     assert config.hidden_size == 16
     assert config.auto_map == metadata
-    assert Tokenizer.load(tmp_path).get_vocab() == tokenizer.get_vocab()
+    restored = Tokenizer.load(model_id_or_path=tmp_path)
+    assert isinstance(restored, TokenizerBase)
+    assert isinstance(restored, type(tokenizer))
+    assert restored.encode("hello world") == tokenizer.encode("hello world")
+    assert restored.get_vocab() == tokenizer.get_vocab()
 
 
 @pytest.mark.parametrize("filename", ["generation_config.json", "config.json"])

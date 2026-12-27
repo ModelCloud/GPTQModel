@@ -197,7 +197,7 @@ class UnlimitedOcrProcessor(ProcessorMixin):
 
     def batch_decode(self, *args, return_detections: bool = False, **kwargs):
         """
-        This method forwards all its arguments to PreTrainedTokenizer's [`~PreTrainedTokenizer.batch_decode`]. Please refer to
+        This method forwards all its arguments to PythonBackend's [`~PythonBackend.batch_decode`]. Please refer to
         the docstring of this method for more information.
 
         Args:
@@ -218,7 +218,7 @@ class UnlimitedOcrProcessor(ProcessorMixin):
 
     def decode(self, *args, return_detections: bool = False, **kwargs):
         """
-        This method forwards all its arguments to PreTrainedTokenizer's [`~PreTrainedTokenizer.decode`]. Please refer to
+        This method forwards all its arguments to PythonBackend's [`~PythonBackend.decode`]. Please refer to
         the docstring of this method for more information.
 
         Args:

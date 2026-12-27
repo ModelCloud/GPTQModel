@@ -102,15 +102,15 @@ def test_gptqmodel_imports_without_transformers():
         from gptqmodel import BaseQuantizeConfig, GPTQConfig, GPTQModel
         from gptqmodel.models.ports.runtime import (
             ContinuousBatchingConfig,
-            PreTrainedTokenizerBase,
+            TokenizerBase,
             PythonBackend,
             TokenizersBackend,
         )
 
         assert GPTQConfig(bits=4, group_size=128).bits == 4
         assert BaseQuantizeConfig is not None and GPTQModel is not None
-        assert issubclass(PythonBackend, PreTrainedTokenizerBase)
-        assert issubclass(TokenizersBackend, PreTrainedTokenizerBase)
+        assert issubclass(PythonBackend, TokenizerBase)
+        assert issubclass(TokenizersBackend, TokenizerBase)
         assert ContinuousBatchingConfig is not None
         assert not any(
             name == "transformers" or name.startswith("transformers.") for name in sys.modules
@@ -928,7 +928,7 @@ def test_package_tokenizers_ignore_late_framework_import():
         assert not isinstance(slow, PreTrainedTokenizerBase)
         assert fast.__class__ is type(fast)
         assert slow.__class__ is type(slow)
-        assert runtime.PreTrainedTokenizerBase.__getattribute__ is object.__getattribute__
+        assert runtime.TokenizerBase.__getattribute__ is object.__getattribute__
         print("LATE_FRAMEWORK_BASE_OK")
         """
     )

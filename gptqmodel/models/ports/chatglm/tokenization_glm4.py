@@ -10,10 +10,10 @@ import pcre
 
 from gptqmodel_torch.tokenization import Encoding
 
-from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PreTrainedTokenizer
+from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PythonBackend
 
 
-class ChatGLM4Tokenizer(PreTrainedTokenizer):
+class ChatGLM4Tokenizer(PythonBackend):
     vocab_files_names = {"vocab_file": "tokenizer.model"}
     model_input_names = ["input_ids", "attention_mask", "position_ids"]
 

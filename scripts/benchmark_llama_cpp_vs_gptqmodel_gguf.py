@@ -17,7 +17,7 @@ from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
 
 from gptqmodel import BACKEND, GGUFConfig, GPTQModel
-from gptqmodel_torch.tokenization._framework import PreTrainedTokenizerBase, load_tokenizer
+from gptqmodel_torch.tokenization._framework import TokenizerBase, load_tokenizer
 
 
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
@@ -163,7 +163,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         torch.cuda.empty_cache()
 
 
-def _build_prompt(tokenizer: PreTrainedTokenizerBase, target_tokens: int) -> tuple[str, int]:
+def _build_prompt(tokenizer: TokenizerBase, target_tokens: int) -> tuple[str, int]:
     sentence = (
         "Summarize the scientific, historical, and economic significance of the Atlantic Ocean "
         "for intercontinental trade, climate, and biodiversity. "

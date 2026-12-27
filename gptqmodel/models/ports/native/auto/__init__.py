@@ -567,7 +567,7 @@ def _tokenizer_by_name(name):
     """Vendored/framework tokenizer class for a declared name (Transformers 5.23
     ``tokenizer_class_from_name`` aliases), or None. Never ``transformers.models``."""
 
-    from ...runtime import PreTrainedTokenizerBase, TokenizersBackend
+    from ...runtime import PythonBackend, TokenizerBase, TokenizersBackend
 
     if not isinstance(name, str) or not name.isidentifier():
         return None
@@ -591,8 +591,8 @@ def _tokenizer_by_name(name):
             from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
             found = tokenizer_class_from_name(candidate)
-        if isinstance(found, type) and issubclass(found, PreTrainedTokenizerBase):
-            if found.__name__ == "PythonBackend":
+        if isinstance(found, type) and issubclass(found, TokenizerBase):
+            if found is PythonBackend:
                 # Transformers 5.23 maps the resolved abstract Python backend to
                 # the serialized backend; the declared alias ``PreTrainedTokenizer``
                 # resolves here without carrying the ``PythonBackend`` spelling.

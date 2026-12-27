@@ -21,26 +21,26 @@ from .configuration_minicpm import MiniCPMVConfig
 
 class MiniCPMVTokenizer:
     @classmethod
-    def load(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = MiniCPMVConfig.load(pretrained_model_name_or_path, **kwargs)
-        path = cached_file(pretrained_model_name_or_path, "tokenizer_config.json", **kwargs)
+        config = MiniCPMVConfig.load(model_id_or_path, **kwargs)
+        path = cached_file(model_id_or_path, "tokenizer_config.json", **kwargs)
         declared = json.loads(Path(path).read_text()).get("tokenizer_class")
         allowed = {"MiniCPMVTokenizerFast", "LlamaTokenizerWrapper", "PreTrainedTokenizerFast",
                    "TokenizersBackend", "TokenizersBackendFast", "LlamaTokenizer", "LlamaTokenizerFast", "Qwen2Tokenizer",
                    "Qwen2TokenizerFast", "MiniCPMVTokenizer"}
         if declared not in allowed:
             raise ValueError(f"Unqualified MiniCPM-V tokenizer class {declared!r}")
-        asset = cached_file(pretrained_model_name_or_path, "tokenizer.json",
+        asset = cached_file(model_id_or_path, "tokenizer.json",
                             _raise_exceptions_for_missing_entries=False, **kwargs)
         if config.version < 2.5 and asset is None:
             # The original LlamaTokenizerWrapper adds only marker properties.
             # Native LlamaTokenizer owns the exact SentencePiece implementation.
-            return Tokenicer.load_provider(LlamaTokenizer, pretrained_model_name_or_path, **kwargs)
+            return Tokenicer.load_provider(LlamaTokenizer, model_id_or_path, **kwargs)
         # All four modern wrappers have an authoritative serialized backend;
         # bind it directly so no checkpoint class or native-family fallback can
         # replace its pre-tokenizer/model/post-processor.
         if not asset:
             raise OSError("MiniCPM-V requires tokenizer.json")
-        return Tokenicer.load_provider(OwnedTokenizersBackend, pretrained_model_name_or_path, **kwargs)
+        return Tokenicer.load_provider(OwnedTokenizersBackend, model_id_or_path, **kwargs)

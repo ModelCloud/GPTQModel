@@ -132,7 +132,7 @@ class ParakeetProcessor(ProcessorMixin):
 
     def decode(self, *args, durations=None, **kwargs):
         """
-        Forward arguments to [`~PreTrainedTokenizer.decode`] and post-process the timestamps (if provided for TDT) as
+        Forward arguments to [`~PythonBackend.decode`] and post-process the timestamps (if provided for TDT) as
         in the NeMo library.
         """
         kwargs.setdefault("group_tokens", self._decoder_type == "ctc")
