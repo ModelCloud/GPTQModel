@@ -11,7 +11,7 @@ from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
     LlamaForCausalLM,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
@@ -74,7 +74,7 @@ class MoshiDecoderLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class MoshiModel(LlamaPreTrainedModel):
+class MoshiModel(LlamaModelBase):
     config_class = MoshiConfig
     output_class = MistralModel.output_class
     _no_split_modules = ["MoshiDecoderLayer"]
@@ -100,7 +100,7 @@ class MoshiForCausalLM(LlamaForCausalLM):
         if "MoshiForConditionalGeneration" in (config.architectures or ()):
             raise ValueError("MoshiForCausalLM requires the temporal decoder checkpoint. "
                              "Save the composite model's decoder with decoder.save_pretrained() first.")
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.model = MoshiModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

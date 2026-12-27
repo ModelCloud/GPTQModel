@@ -9,7 +9,7 @@ from ..hy_v4_vl.modeling import HYV4VLTextModel, language_head_output
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32ForCausalLM,
-    DeepseekV32PreTrainedModel,
+    DeepseekV32ModelBase,
     DeepseekV32RotaryEmbedding,
 )
 from ..runtime import can_return_tuple, load_checkpoint_weights
@@ -51,7 +51,7 @@ class HYV4ForCausalLM(DeepseekV32ForCausalLM):
     _keys_to_ignore_on_load_unexpected = []
 
     def __init__(self, config):
-        DeepseekV32PreTrainedModel.__init__(self, config)
+        DeepseekV32ModelBase.__init__(self, config)
         self.model = HYV4Model(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

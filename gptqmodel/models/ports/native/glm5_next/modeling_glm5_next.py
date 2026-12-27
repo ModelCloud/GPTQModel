@@ -61,7 +61,7 @@ class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
         self.topk_group = config.topk_group
 
 
-class Glm5NextPreTrainedModel(core.DeepseekV3PreTrainedModel):
+class Glm5NextModelBase(core.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
         "router.weight",
@@ -155,7 +155,7 @@ class Glm5NextVisionPatchMerger(nn.Module):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
-class Glm5NextVisionModel(Glm5NextPreTrainedModel):
+class Glm5NextVisionModel(Glm5NextModelBase):
     block_class = Glm5NextVisionBlock
     merger_class = Glm5NextVisionPatchMerger
     config_class = Glm5NextVisionConfig
@@ -535,7 +535,7 @@ class Glm5NextTextHyperHead(nn.Module):
         return hidden_streams.mean(-2)
 
 
-class Glm5NextTextModel(Glm5NextPreTrainedModel):
+class Glm5NextTextModel(Glm5NextModelBase):
     config_class = Glm5NextTextConfig
     _can_record_outputs = {
         "hidden_states": Glm5NextTextDecoderLayer,
@@ -593,7 +593,7 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(self.hc_head(states)), cache=cache)
 
 
-class Glm5NextModel(Glm5NextPreTrainedModel, CompositeModel):
+class Glm5NextModel(Glm5NextModelBase, CompositeModel):
     text_class = Glm5NextTextModel
     vision_class = Glm5NextVisionModel
     output_class = MultimodalMoeBaseModelOutputWithPast
@@ -603,7 +603,7 @@ class Glm5NextModel(Glm5NextPreTrainedModel, CompositeModel):
         return None
 
 
-class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextPreTrainedModel, ConditionalGeneration):
+class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextModelBase, ConditionalGeneration):
     composite_class = Glm5NextModel
     output_class = MultimodalMoeCausalLMOutputWithPast
     _can_record_outputs = None
@@ -675,7 +675,7 @@ class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextPreTrai
 
 
 __all__ = [
-    "Glm5NextPreTrainedModel",
+    "Glm5NextModelBase",
     "Glm5NextTextModel",
     "Glm5NextVisionModel",
     "Glm5NextModel",

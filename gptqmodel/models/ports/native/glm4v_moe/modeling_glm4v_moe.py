@@ -7,13 +7,13 @@ from ...runtime import (
 )
 from .._qwen2_multimodal import ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
 from ..glm4_moe import modeling_glm4_moe as core
-from ..glm4_moe.modeling_glm4_moe import Glm4MoeDecoderLayer, Glm4MoePreTrainedModel
+from ..glm4_moe.modeling_glm4_moe import Glm4MoeDecoderLayer, Glm4MoeModelBase
 from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vVisionModel
 from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm4v_moe import Glm4vMoeConfig, Glm4vMoeTextConfig, Glm4vMoeVisionConfig
 
 
-class Glm4vMoePreTrainedModel(Glm4MoePreTrainedModel):
+class Glm4vMoeModelBase(Glm4MoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = Glm4vMoeConfig
 
@@ -67,16 +67,16 @@ class Glm4vMoeTextRotaryEmbedding(MultimodalRotaryEmbedding):
     compute_default_rope_parameters = staticmethod(PhiRotaryEmbedding.compute_default_rope_parameters)
 
 
-class Glm4vMoeTextModel(MultimodalTextModel, Glm4vMoePreTrainedModel):
+class Glm4vMoeTextModel(MultimodalTextModel, Glm4vMoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = Glm4vMoeTextConfig
     layer_class = Glm4vMoeTextDecoderLayer
     rotary_class = Glm4vMoeTextRotaryEmbedding
     output_class = MoeModelOutputWithPast
-    _can_record_outputs = Glm4MoePreTrainedModel._can_record_outputs
+    _can_record_outputs = Glm4MoeModelBase._can_record_outputs
 
 
-class Glm4vMoeModel(Glm4vModel, Glm4vMoePreTrainedModel):
+class Glm4vMoeModel(Glm4vModel, Glm4vMoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = Glm4vMoeConfig
     vision_class = Glm4vMoeVisionModel
@@ -84,7 +84,7 @@ class Glm4vMoeModel(Glm4vModel, Glm4vMoePreTrainedModel):
     output_class = MultimodalMoeBaseModelOutputWithPast
 
 
-class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoePreTrainedModel):
+class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = Glm4vMoeConfig
     composite_class = Glm4vMoeModel
@@ -94,7 +94,7 @@ class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoePreTrained
 __all__ = [
     "Glm4vMoeForConditionalGeneration",
     "Glm4vMoeModel",
-    "Glm4vMoePreTrainedModel",
+    "Glm4vMoeModelBase",
     "Glm4vMoeTextModel",
     "Glm4vMoeVisionModel",
 ]

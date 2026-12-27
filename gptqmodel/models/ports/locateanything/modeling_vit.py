@@ -12,11 +12,11 @@ from gptqmodel_torch.locateanything_vision import (
     rope_2d_frequencies,
 )
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from .configuration_locateanything import MoonViTConfig
 
 
-class MoonViTPreTrainedModel(MoonViT, TypedPreTrainedModel):
+class MoonViTModelBase(MoonViT, TypedModelBase):
     config_class = MoonViTConfig
     config: MoonViTConfig
     base_model_prefix = "vision_model"
@@ -33,4 +33,4 @@ class MoonViTPreTrainedModel(MoonViT, TypedPreTrainedModel):
         self.post_init()
 
 
-__all__ = ["MoonViTPositionTable", "MoonViTPreTrainedModel", "apply_rope_2d", "merge_patches", "rope_2d_frequencies"]
+__all__ = ["MoonViTPositionTable", "MoonViTModelBase", "apply_rope_2d", "merge_patches", "rope_2d_frequencies"]

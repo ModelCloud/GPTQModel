@@ -29,7 +29,7 @@ from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5DecoderLayer,
     Qwen3_5ForConditionalGeneration,
     Qwen3_5Model,
-    Qwen3_5PreTrainedModel,
+    Qwen3_5ModelBase,
     Qwen3_5RMSNorm,
     Qwen3_5TextModel,
     Qwen3_5TextRotaryEmbedding,
@@ -163,7 +163,7 @@ def _cache_is_empty(cache):
 
 
 def _init_sensenova_weights(model, module):
-    Qwen3_5PreTrainedModel._init_weights(model, module)
+    Qwen3_5ModelBase._init_weights(model, module)
     if isinstance(module, MHCRouter):
         init.zeros_(module.weight)
         init.copy_(module.bias, module.initial_bias())
@@ -177,7 +177,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
     _no_split_modules = _NO_SPLIT
 
     def __init__(self, config, loop_plan, mhc=None):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         mhc_range = range(mhc["start"], mhc["end"]) if mhc is not None else range(0)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
@@ -281,7 +281,7 @@ class SenseNovaLoopModel(Qwen3_5Model):
     _keys_to_ignore_on_load_unexpected = _IGNORE_UNEXPECTED
 
     def __init__(self, config):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         plan = execution_plan(config)
         self.visual = Qwen3_5VisionModel.build(config.vision_config)
         self.language_model = SenseNovaLoopTextModel.build(config.text_config, loop_plan=plan, mhc=config.mhc)
@@ -299,7 +299,7 @@ class SenseNovaLoopForConditionalGeneration(Qwen3_5ForConditionalGeneration):
     _keys_to_ignore_on_load_unexpected = _IGNORE_UNEXPECTED
 
     def __init__(self, config):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         self.model = SenseNovaLoopModel(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()

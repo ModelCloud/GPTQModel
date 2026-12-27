@@ -17,7 +17,7 @@ from ..native.qwen2.modeling_qwen2 import (
     Qwen2ForCausalLM,
     Qwen2MLP,
     Qwen2Model,
-    Qwen2PreTrainedModel,
+    Qwen2ModelBase,
     Qwen2RMSNorm,
 )
 from ..runtime import Cache
@@ -87,7 +87,7 @@ class MiMoForCausalLM(Qwen2ForCausalLM):
     config_class = MiMoConfig
 
     def __init__(self, config: MiMoConfig):
-        Qwen2PreTrainedModel.__init__(self, config)
+        Qwen2ModelBase.__init__(self, config)
         self.model = MiMoModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

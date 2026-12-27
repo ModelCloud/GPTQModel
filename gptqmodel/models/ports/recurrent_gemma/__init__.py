@@ -13,7 +13,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..native.falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..native.gemma.modeling_gemma import GemmaRMSNorm
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaPreTrainedModel
+from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModelBase
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -158,7 +158,7 @@ class GriffinLayer(nn.Module):
         return x + self.mlp(self.channel_pre_norm(x))
 
 
-class RecurrentGemmaModel(LlamaPreTrainedModel):
+class RecurrentGemmaModel(LlamaModelBase):
     config_class = RecurrentGemmaConfig
     _no_split_modules = ["GriffinLayer"]
 
@@ -193,7 +193,7 @@ class RecurrentGemmaModel(LlamaPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=x, hidden_states=tuple(hiddens) or None, cache=cache)
 
 
-class RecurrentGemmaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class RecurrentGemmaForCausalLM(LlamaModelBase, GenerationMixin):
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     _tp_plan = LlamaForCausalLM._tp_plan
     _pp_plan = LlamaForCausalLM._pp_plan

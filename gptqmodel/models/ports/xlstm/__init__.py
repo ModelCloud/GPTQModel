@@ -9,7 +9,7 @@ from gptqmodel_torch.xlstm_blocks import MatrixMemory as MatrixMemory
 from gptqmodel_torch.xlstm_blocks import Norm, soft_cap, xLSTMBlock
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GenerationMixin
 
 
@@ -61,7 +61,7 @@ class xLSTMCache:
             self.rnn_state[idx] = tuple(x.index_select(0, beam_idx.to(x.device)) for x in state)
 
 
-class xLSTMModel(NativePreTrainedModel):
+class xLSTMModel(NativeModelBase):
     config_class = xLSTMConfig
     base_model_prefix = "backbone"
     _no_split_modules = ["xLSTMBlock"]
@@ -91,7 +91,7 @@ class xLSTMModel(NativePreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.out_norm(x), cache=cache)
 
 
-class xLSTMForCausalLM(NativePreTrainedModel, GenerationMixin):
+class xLSTMForCausalLM(NativeModelBase, GenerationMixin):
     config_class = xLSTMConfig
     base_model_prefix = "backbone"
     _no_split_modules = ["xLSTMBlock"]

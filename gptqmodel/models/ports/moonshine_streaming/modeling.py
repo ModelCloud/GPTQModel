@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..moonshine.modeling import (
     EncoderMLP,
     MoonshineAttention,
@@ -106,7 +106,7 @@ def local_window(left, right):
     return in_window
 
 
-class MoonshineStreamingEncoder(TypedPreTrainedModel):
+class MoonshineStreamingEncoder(TypedModelBase):
     config_class = MoonshineStreamingEncoderConfig
     main_input_name = "input_values"
     _supports_sdpa = True

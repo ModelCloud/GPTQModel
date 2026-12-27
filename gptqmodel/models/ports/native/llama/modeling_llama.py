@@ -15,7 +15,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from ..dense_attention import DenseGqaAttention
@@ -70,7 +70,7 @@ class LlamaDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
         self.post_attention_layernorm = LlamaRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class LlamaPreTrainedModel(NativePreTrainedModel):
+class LlamaModelBase(NativeModelBase):
     config_class = LlamaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -83,7 +83,7 @@ class LlamaPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": LlamaDecoderLayer, "attentions": LlamaAttention}
 
 
-class LlamaModel(DenseDecoderForward, LlamaPreTrainedModel):
+class LlamaModel(DenseDecoderForward, LlamaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -96,7 +96,7 @@ class LlamaModel(DenseDecoderForward, LlamaPreTrainedModel):
         self.post_init()
 
 
-class LlamaForCausalLM(IndexedCausalLMForward, LlamaPreTrainedModel, GenerationMixin):
+class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -110,28 +110,28 @@ class LlamaForCausalLM(IndexedCausalLMForward, LlamaPreTrainedModel, GenerationM
         self.post_init()
 
 
-class LlamaForSequenceClassification(GenericForSequenceClassification, LlamaPreTrainedModel):
+class LlamaForSequenceClassification(GenericForSequenceClassification, LlamaModelBase):
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = LlamaModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class LlamaForQuestionAnswering(GenericForQuestionAnswering, LlamaPreTrainedModel):
+class LlamaForQuestionAnswering(GenericForQuestionAnswering, LlamaModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.transformer = LlamaModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
 
-class LlamaForTokenClassification(GenericForTokenClassification, LlamaPreTrainedModel):
+class LlamaForTokenClassification(GenericForTokenClassification, LlamaModelBase):
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = LlamaModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -140,6 +140,6 @@ class LlamaForTokenClassification(GenericForTokenClassification, LlamaPreTrained
 
 
 __all__ = [
-    "LlamaModel", "LlamaPreTrainedModel", "LlamaForCausalLM", "LlamaForSequenceClassification",
+    "LlamaModel", "LlamaModelBase", "LlamaForCausalLM", "LlamaForSequenceClassification",
     "LlamaForQuestionAnswering", "LlamaForTokenClassification",
 ]

@@ -573,12 +573,12 @@ def test_public_package_exports_and_config_defaults():
     from gptqmodel.models.ports.phi3small import (
         Phi3Small,
         Phi3SmallModel,
-        Phi3SmallPreTrainedModel,
+        Phi3SmallModelBase,
         Phi3SmallTokenizer,
     )
 
     assert Phi3Small is Phi3SmallModel
-    assert issubclass(Phi3SmallPreTrainedModel, Phi3SmallModel.__mro__[1])
+    assert issubclass(Phi3SmallModelBase, Phi3SmallModel.__mro__[1])
     assert Phi3SmallTokenizer.__name__ == "Phi3SmallTokenizer"
     released = json.loads(
         (Path(__file__).parent / "fixtures/ports/phi3small/released_config.json").read_text()

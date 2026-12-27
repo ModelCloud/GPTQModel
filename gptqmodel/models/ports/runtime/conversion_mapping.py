@@ -3,7 +3,7 @@
 """Compatibility shim for the leaf implementation.
 
 The model-conversion helpers live here because they inspect the integrated
-package's ``PreTrainedModel`` base, which the leaf package does not own.
+package's ``ModelBase`` base, which the leaf package does not own.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from gptqmodel_torch.runtime import conversion_mapping as _impl
 
 
 if TYPE_CHECKING:
-    from .model_base import PreTrainedModel
+    from .model_base import ModelBase
 
     HfQuantizer = Any
 
@@ -24,7 +24,7 @@ globals().update({name: value for name, value in vars(_impl).items() if not name
 
 
 def extract_weight_conversions_for_model(
-    model: PreTrainedModel,
+    model: ModelBase,
 ) -> list | None:
     """Return the registered conversion list for ``model``, or ``None``.
 
@@ -42,21 +42,21 @@ def extract_weight_conversions_for_model(
 
 
 def get_model_conversion_mapping(
-    model: PreTrainedModel,
+    model: ModelBase,
     key_mapping: dict[str, str] | None = None,
     hf_quantizer: HfQuantizer | None = None,
     add_legacy: bool = True,
 ) -> list:
     """Collect the ordered list of weight transforms for ``model``.
 
-    Each ``PreTrainedModel`` sub-module is looked up by class name then
+    Each ``ModelBase`` sub-module is looked up by class name then
     ``model_type``. Root transforms are applied globally; sub-module transforms
     have their ``scope_prefix`` set so they only match keys under that prefix.
     After a sub-module is processed, both its class name and ``model_type`` are
     marked seen to prevent ``XForY`` / ``XModel`` pairs from applying the same
     mapping twice via different lookup paths.
     """
-    from .model_base import PreTrainedModel
+    from .model_base import ModelBase
 
     # note: this function is used in PEFT, so changing the API requires coordination
     weight_conversions = []
@@ -76,7 +76,7 @@ def get_model_conversion_mapping(
 
     for module_name, submodule in model.named_modules():
         # Skip if it's not a submodel
-        if not isinstance(submodule, PreTrainedModel):
+        if not isinstance(submodule, ModelBase):
             continue
 
         class_name = type(submodule).__name__

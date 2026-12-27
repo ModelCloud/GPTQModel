@@ -1074,7 +1074,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         When adding new tokens to the vocabulary, you should make sure to also resize the token embedding matrix of the
         model so that its embedding matrix matches the tokenizer.
 
-        In order to do that, please use the [`~PreTrainedModel.resize_token_embeddings`] method.
+        In order to do that, please use the [`~ModelBase.resize_token_embeddings`] method.
 
         Using `add_special_tokens` will ensure your special tokens can be used in several ways:
 

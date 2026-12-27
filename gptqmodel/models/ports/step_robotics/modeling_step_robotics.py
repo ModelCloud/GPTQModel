@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_adjacent_pairs
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..runtime import (
@@ -153,7 +153,7 @@ class StepRoboticsVisionBlock(GradientCheckpointingLayer):
         )
 
 
-class StepRoboticsVisionModel(NativePreTrainedModel):
+class StepRoboticsVisionModel(NativeModelBase):
     config_class = StepRoboticsVisionConfig
     _no_split_modules = ["StepRoboticsVisionBlock"]
 
@@ -301,7 +301,7 @@ class _StepRoboticsCheckpointLoad:
 
 
 class Step3VL10BForCausalLM(
-    _StepRoboticsCheckpointLoad, NativePreTrainedModel, GenerationMixin
+    _StepRoboticsCheckpointLoad, NativeModelBase, GenerationMixin
 ):
     config_class = StepRoboticsConfig
     _tied_weights_keys = {}

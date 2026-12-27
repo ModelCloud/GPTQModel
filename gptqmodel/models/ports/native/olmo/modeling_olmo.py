@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from ..dense_attention import DenseGqaAttention
@@ -74,7 +74,7 @@ class OlmoDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
         self.post_attention_layernorm = OlmoLayerNorm(self.hidden_size)
 
 
-class OlmoPreTrainedModel(NativePreTrainedModel):
+class OlmoModelBase(NativeModelBase):
     config_class = OlmoConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -87,7 +87,7 @@ class OlmoPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": OlmoDecoderLayer, "attentions": OlmoAttention}
 
 
-class OlmoModel(DenseDecoderForward, OlmoPreTrainedModel):
+class OlmoModel(DenseDecoderForward, OlmoModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -100,7 +100,7 @@ class OlmoModel(DenseDecoderForward, OlmoPreTrainedModel):
         self.post_init()
 
 
-class OlmoForCausalLM(IndexedCausalLMForward, OlmoPreTrainedModel, GenerationMixin):
+class OlmoForCausalLM(IndexedCausalLMForward, OlmoModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -114,13 +114,13 @@ class OlmoForCausalLM(IndexedCausalLMForward, OlmoPreTrainedModel, GenerationMix
         self.post_init()
 
 
-class OlmoForSequenceClassification(GenericForSequenceClassification, OlmoPreTrainedModel):
+class OlmoForSequenceClassification(GenericForSequenceClassification, OlmoModelBase):
     def __init__(self, config):
-        OlmoPreTrainedModel.__init__(self, config)
+        OlmoModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = OlmoModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-__all__ = ["OlmoForCausalLM", "OlmoForSequenceClassification", "OlmoModel", "OlmoPreTrainedModel"]
+__all__ = ["OlmoForCausalLM", "OlmoForSequenceClassification", "OlmoModel", "OlmoModelBase"]

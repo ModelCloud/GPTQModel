@@ -155,7 +155,7 @@ class Dots3NoteTextDecoderLayer(mla.DeepseekV3DecoderLayer):
     moe_class = Dots3NoteTextMoE
 
 
-class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class Dots3NoteModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     _supports_flash_attn = False
@@ -176,7 +176,7 @@ class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class Dots3NoteTextModel(Dots3NotePreTrainedModel, mla.DeepseekV3Model):
+class Dots3NoteTextModel(Dots3NoteModelBase, mla.DeepseekV3Model):
     input_modalities = "text"
     layer_class = Dots3NoteTextDecoderLayer
     norm_class = Dots3NoteRMSNorm
@@ -228,7 +228,7 @@ class Dots3NoteTextModel(Dots3NotePreTrainedModel, mla.DeepseekV3Model):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class Dots3NoteForCausalLM(Dots3NotePreTrainedModel, mla.DeepseekV3ForCausalLM):
+class Dots3NoteForCausalLM(Dots3NoteModelBase, mla.DeepseekV3ForCausalLM):
     config_class = Dots3NoteTextConfig
     decoder_class = Dots3NoteTextModel
 
@@ -333,7 +333,7 @@ class Dots3NoteAudioAdapter(nn.Module):
         return self.fc2(self.activation(self.fc1(self.norm(x))))
 
 
-class Dots3NoteAudioPreTrainedModel(Dots3NotePreTrainedModel):
+class Dots3NoteAudioModelBase(Dots3NoteModelBase):
     input_modalities = "text"
     _supports_flash_attn = True
     _supports_flex_attn = True
@@ -341,7 +341,7 @@ class Dots3NoteAudioPreTrainedModel(Dots3NotePreTrainedModel):
     _can_record_outputs = {"hidden_states": Dots3NoteAudioLayer, "attentions": Dots3NoteAudioAttention}
 
 
-class Dots3NoteAudioModel(Dots3NoteAudioPreTrainedModel):
+class Dots3NoteAudioModel(Dots3NoteAudioModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.conv_stem = Dots3NoteAudioConvStem(config)
@@ -491,14 +491,14 @@ class Dots3NoteVisionMerger(nn.Module):
         return self.mlp(self.ln_q(x).reshape(-1, self.mlp[0].in_features))
 
 
-class Dots3NoteVisionPreTrainedModel(Dots3NotePreTrainedModel):
+class Dots3NoteVisionModelBase(Dots3NoteModelBase):
     input_modalities = ("image", "video")
     _supports_flash_attn = True
     config_class = Dots3NoteVisionConfig
     _can_record_outputs = None
 
 
-class Dots3NoteVisionModel(Dots3NoteVisionPreTrainedModel):
+class Dots3NoteVisionModel(Dots3NoteVisionModelBase):
     _can_record_outputs = {"hidden_states": Dots3NoteVisionBlock}
 
     def __init__(self, config):
@@ -531,7 +531,7 @@ class Dots3NoteVisionModel(Dots3NoteVisionPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.merger(x))
 
 
-class Dots3NoteModel(Dots3NotePreTrainedModel):
+class Dots3NoteModel(Dots3NoteModelBase):
     input_modalities = ("image", "video", "audio", "text")
 
     def __init__(self, config):
@@ -614,7 +614,7 @@ class Dots3NoteModel(Dots3NotePreTrainedModel):
         )
 
 
-class Dots3NoteForConditionalGeneration(Dots3NotePreTrainedModel, GenerationMixin):
+class Dots3NoteForConditionalGeneration(Dots3NoteModelBase, GenerationMixin):
     input_modalities = ("image", "video", "audio", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 

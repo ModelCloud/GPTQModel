@@ -10,7 +10,7 @@ from gptqmodel_torch.model_nodes import inherit_module_node
 from ..configuration import ModelingConfig
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM
-from ..native.opt.modeling_opt import OPTAttention, OPTPreTrainedModel
+from ..native.opt.modeling_opt import OPTAttention, OPTModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     DynamicCache,
@@ -67,7 +67,7 @@ class BioGptDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.dropout(self.down(self.act_dropout(activated)))
 
 
-class BioGptModel(OPTPreTrainedModel):
+class BioGptModel(OPTModelBase):
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
     _no_split_modules = ["BioGptDecoderLayer"]
@@ -105,7 +105,7 @@ class BioGptModel(OPTPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.layer_norm(x), cache=cache)
 
 
-class BioGptForCausalLM(OPTPreTrainedModel, GenerationMixin):
+class BioGptForCausalLM(OPTModelBase, GenerationMixin):
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
     _no_split_modules = BioGptModel._no_split_modules

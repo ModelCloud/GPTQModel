@@ -90,7 +90,7 @@ class Dots1DecoderLayer(mla.DeepseekV3DecoderLayer):
     mlp_class = Dots1MLP
 
 
-class Dots1PreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class Dots1ModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = Dots1Config
@@ -102,7 +102,7 @@ class Dots1PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class Dots1Model(Dots1PreTrainedModel, mla.DeepseekV3Model):
+class Dots1Model(Dots1ModelBase, mla.DeepseekV3Model):
     layer_class = Dots1DecoderLayer
     rotary_class = Dots1RotaryEmbedding
     norm_class = Dots1RMSNorm
@@ -112,5 +112,5 @@ class Dots1Model(Dots1PreTrainedModel, mla.DeepseekV3Model):
         return create_masks_for_generate(config, states, mask, cache, position_ids=position_ids)
 
 
-class Dots1ForCausalLM(Dots1PreTrainedModel, mla.DeepseekV3ForCausalLM):
+class Dots1ForCausalLM(Dots1ModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = Dots1Model

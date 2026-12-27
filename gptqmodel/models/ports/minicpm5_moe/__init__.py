@@ -12,8 +12,8 @@ from ..native.glm4_moe.modeling_glm4_moe import (
     Glm4MoeForCausalLM,
     Glm4MoeMLP,
     Glm4MoeModel,
+    Glm4MoeModelBase,
     Glm4MoeMoE,
-    Glm4MoePreTrainedModel,
     Glm4MoeRMSNorm,
     Glm4MoeTopkRouter,
 )
@@ -126,7 +126,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
     }
 
     def __init__(self, config):
-        Glm4MoePreTrainedModel.__init__(self, config)
+        Glm4MoeModelBase.__init__(self, config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(MiniCPM5DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -142,7 +142,7 @@ class MiniCPM5MoeForCausalLM(Glm4MoeForCausalLM):
     _keys_to_ignore_on_load_unexpected = []
 
     def __init__(self, config):
-        Glm4MoePreTrainedModel.__init__(self, config)
+        Glm4MoeModelBase.__init__(self, config)
         self.model = MiniCPM5MoeModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

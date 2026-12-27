@@ -73,7 +73,7 @@ class HYV3DecoderLayer(mistral.MistralDecoderLayer):
         self.post_attention_layernorm = HYV3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class HYV3PreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class HYV3ModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = HYV3Config
@@ -85,11 +85,11 @@ class HYV3PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class HYV3Model(HYV3PreTrainedModel, mla.DeepseekV3Model):
+class HYV3Model(HYV3ModelBase, mla.DeepseekV3Model):
     layer_class = HYV3DecoderLayer
     rotary_class = HYV3RotaryEmbedding
     norm_class = HYV3RMSNorm
 
 
-class HYV3ForCausalLM(HYV3PreTrainedModel, mla.DeepseekV3ForCausalLM):
+class HYV3ForCausalLM(HYV3ModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = HYV3Model

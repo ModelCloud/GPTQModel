@@ -7,7 +7,7 @@ from contextvars import ContextVar
 import torch
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.granite.modeling_granite import GraniteAttention, GraniteDecoderLayer, GraniteModel
 from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, GenerationMixin, slice_logits_to_keep
 from .audio import GraniteSpeechEncoder, GraniteSpeechProjector
@@ -69,7 +69,7 @@ class GraniteSpeechModel(nn.Module):
         return BaseModelOutputWithPooling(last_hidden_state=acoustic, pooler_output=embedding)
 
 
-class GraniteSpeechForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class GraniteSpeechForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = GraniteSpeechConfig
     model_class = GraniteSpeechModel
     base_model_prefix = "model"

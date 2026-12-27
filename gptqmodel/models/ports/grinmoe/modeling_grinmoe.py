@@ -26,7 +26,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     DynamicCache,
@@ -357,7 +357,7 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
         return residual + hidden_states
 
 
-class GRINMoEPreTrainedModel(TypedPreTrainedModel):
+class GRINMoEModelBase(TypedModelBase):
     config_class = GRINMoEConfig
     base_model_prefix = "model"
     _no_split_modules = ["GRINMoEDecoderLayer"]
@@ -376,7 +376,7 @@ class GRINMoEPreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, module.frequencies().to(module.inv_freq.device))
 
 
-class GRINMoEModel(GRINMoEPreTrainedModel):
+class GRINMoEModel(GRINMoEModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -444,7 +444,7 @@ class GRINMoEModel(GRINMoEPreTrainedModel):
         )
 
 
-class GRINMoEForCausalLM(GRINMoEPreTrainedModel, GenerationMixin):
+class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

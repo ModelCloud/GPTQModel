@@ -11,7 +11,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
 
 from ..layer_rotary import LayerRotaryEmbedding
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attention_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -19,8 +19,8 @@ from ..runtime import (
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
+    ModelBase,
     OutputRecorder,
-    PreTrainedModel,
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
@@ -118,7 +118,7 @@ class DoryDecoderLayer(GradientCheckpointingLayer):
         return dory_interpolate(state, proposal, self.lambda_2, self.alpha_scale)
 
 
-class DoryPreTrainedModel(TypedPreTrainedModel):
+class DoryModelBase(TypedModelBase):
     config_class = DoryConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -133,7 +133,7 @@ class DoryPreTrainedModel(TypedPreTrainedModel):
             module.reset_frequencies()
 
 
-class DoryModel(DoryPreTrainedModel):
+class DoryModel(DoryModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -189,7 +189,7 @@ class DoryLMHead(nn.Linear):
         return super().forward(x).float() * (self.logit_scale.float() / self.initial_scale)
 
 
-class DoryForCausalLM(DoryPreTrainedModel, GenerationMixin):
+class DoryForCausalLM(DoryModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 
@@ -198,7 +198,7 @@ class DoryForCausalLM(DoryPreTrainedModel, GenerationMixin):
 
     def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         conversions = [*weight_mapping(self.config), *(load_config.weight_mapping or ())]
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, replace(load_config, weight_mapping=conversions),
         )
 

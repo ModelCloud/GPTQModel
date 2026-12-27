@@ -15,7 +15,7 @@ from ...runtime import (
     deprecate_kwarg,
     torch_compilable_check,
 )
-from ..auto import NativeForCausalLM, NativeModel, NativePreTrainedModel
+from ..auto import NativeForCausalLM, NativeModel, NativeModelBase
 from ..nemotron_h.modeling_nemotron_h import NemotronHRMSNorm
 from .configuration_nemotron_h_omni import NemotronH_Omni_Reasoning_V3_Config
 
@@ -37,7 +37,7 @@ class NemotronH_Omni_Reasoning_V3MultiModalProjector(nn.Module):
         return self.linear_2(self.act(self.linear_1(self.layer_norm(image_features))))
 
 
-class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
+class NemotronH_Omni_Reasoning_V3(NativeModelBase, GenerationMixin):
     config_class = NemotronH_Omni_Reasoning_V3_Config
     _supports_sdpa = True
     _supports_flash_attn = True
@@ -51,7 +51,7 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         r"vision_model\.input_conditioner\.",
     ]
     # `summary_idxs` is derived from the vision config; released checkpoints
-    # do not carry it, and RadioPreTrainedModel re-initializes it from config.
+    # do not carry it, and RadioModelBase re-initializes it from config.
     _keys_to_ignore_on_load_missing = [r"vision_model\.summary_idxs"]
 
     def __init__(self, config):

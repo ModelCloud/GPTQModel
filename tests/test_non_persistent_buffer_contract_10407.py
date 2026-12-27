@@ -11,7 +11,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel.models.ports.runtime import PreTrainedConfig, PreTrainedModel
+from gptqmodel.models.ports.runtime import ModelBase, PreTrainedConfig
 from gptqmodel.models.ports.runtime.checkpoint_io import _move_missing_keys_from_meta_to_device
 from gptqmodel.utils.structure import (
     NonPersistentBufferRequest,
@@ -72,7 +72,7 @@ class _ContractBuffers(nn.Module):
         )
 
 
-class _ContractModel(PreTrainedModel):
+class _ContractModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -110,7 +110,7 @@ class _RebuiltNoTemplateBuffers(_NoTemplateBuffers):
         return {"probe": probe, "probe_alias": probe}
 
 
-class _NoTemplateModel(PreTrainedModel):
+class _NoTemplateModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -119,7 +119,7 @@ class _NoTemplateModel(PreTrainedModel):
         self.post_init()
 
 
-class _RebuiltNoTemplateModel(PreTrainedModel):
+class _RebuiltNoTemplateModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -154,7 +154,7 @@ class _WrongShapeRebuiltBuffers(_ShapeMismatchBuffers):
         return {"position_ids": values, "position_ids_alias": values}
 
 
-class _ShapeMismatchModel(PreTrainedModel):
+class _ShapeMismatchModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -163,7 +163,7 @@ class _ShapeMismatchModel(PreTrainedModel):
         self.post_init()
 
 
-class _RebuiltShapeMismatchModel(PreTrainedModel):
+class _RebuiltShapeMismatchModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -172,7 +172,7 @@ class _RebuiltShapeMismatchModel(PreTrainedModel):
         self.post_init()
 
 
-class _WrongShapeRebuiltModel(PreTrainedModel):
+class _WrongShapeRebuiltModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -202,7 +202,7 @@ class _OwnedBuffers(_OwnedBuffersBase):
         buffer.copy_(torch.tensor([10.0, 11.0]))
 
 
-class _OwnedModel(PreTrainedModel):
+class _OwnedModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -225,7 +225,7 @@ class _OwnedAliasedBuffers(nn.Module):
         buffer.copy_(torch.arange(4, dtype=torch.float32))
 
 
-class _OwnedAliasedModel(PreTrainedModel):
+class _OwnedAliasedModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -248,7 +248,7 @@ class _AliasOwnerSecondBuffers(nn.Module):
         buffer.copy_(torch.arange(4, dtype=torch.float32))
 
 
-class _AliasOwnerSecondModel(PreTrainedModel):
+class _AliasOwnerSecondModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -257,7 +257,7 @@ class _AliasOwnerSecondModel(PreTrainedModel):
         self.post_init()
 
 
-class _UndeclaredOwnedModel(PreTrainedModel):
+class _UndeclaredOwnedModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -507,7 +507,7 @@ def test_template_rng_consumption_is_restored(tmp_path):
             self.register_buffer("anchor", torch.zeros(1), persistent=True)
             self.register_buffer("sample", torch.rand(4), persistent=False)
 
-    class _RandomModel(PreTrainedModel):
+    class _RandomModel(ModelBase):
         config_class = _ContractConfig
 
         def __init__(self, config):
@@ -617,7 +617,7 @@ class _StridedBuffers(nn.Module):
         return {"transposed": values.T.contiguous(), "row": values[1].clone()}
 
 
-class _StridedBufferModel(PreTrainedModel):
+class _StridedBufferModel(ModelBase):
     config_class = _ContractConfig
 
     def __init__(self, config):
@@ -651,7 +651,7 @@ class _DerivedFirstBuffers(nn.Module):
         return {"derived_alias": torch.arange(4, dtype=torch.float32)}
 
 
-class _DerivedFirstModel(PreTrainedModel):
+class _DerivedFirstModel(ModelBase):
     config_class = _ContractConfig
     holder_class = _DerivedFirstBuffers
 

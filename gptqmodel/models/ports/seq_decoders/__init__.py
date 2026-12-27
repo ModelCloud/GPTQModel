@@ -8,7 +8,7 @@ from torch import nn
 
 from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
 
-from ..native.bart.modeling_bart import BartAttention, BartDecoderLayer, BartPreTrainedModel, BartScaledWordEmbedding
+from ..native.bart.modeling_bart import BartAttention, BartDecoderLayer, BartModelBase, BartScaledWordEmbedding
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -54,7 +54,7 @@ class _SinusoidalTable(nn.Embedding):
         self.weight.requires_grad_(False)
 
 
-class _Decoder(BartPreTrainedModel):
+class _Decoder(BartModelBase):
     _can_record_outputs = {
         "hidden_states": [BartDecoderLayer, XGLMDecoderLayer],
         "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
@@ -143,7 +143,7 @@ class _Decoder(BartPreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=x, cache=cache)
 
 
-class DecoderForCausalLM(BartPreTrainedModel, GenerationMixin):
+class DecoderForCausalLM(BartModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     _no_split_modules = ["BartDecoderLayer", "XGLMDecoderLayer"]
     head_name = "lm_head"

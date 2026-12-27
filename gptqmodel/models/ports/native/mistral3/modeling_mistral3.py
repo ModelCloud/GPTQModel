@@ -17,7 +17,7 @@ from ...runtime import (
     slice_logits_to_keep,
     torch_compilable_check,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..mistral.modeling_mistral import MistralRMSNorm
 from .configuration_mistral3 import Mistral3Config
 
@@ -42,7 +42,7 @@ class Mistral3ModelOutputWithPast(_ImageFeatures, MultimodalMoeBaseModelOutputWi
     pass
 
 
-class Mistral3PreTrainedModel(NativePreTrainedModel):
+class Mistral3ModelBase(NativeModelBase):
     config_class = Mistral3Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -54,7 +54,7 @@ class Mistral3PreTrainedModel(NativePreTrainedModel):
     _supports_attention_backend = True
 
 
-class Mistral3Model(Mistral3PreTrainedModel):
+class Mistral3Model(Mistral3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = NativeModel.build(config.vision_config)
@@ -116,7 +116,7 @@ class Mistral3Model(Mistral3PreTrainedModel):
         return Mistral3ModelOutputWithPast(**text, image_outputs=image)
 
 
-class Mistral3ForConditionalGeneration(Mistral3PreTrainedModel, GenerationMixin):
+class Mistral3ForConditionalGeneration(Mistral3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     backbone_class = Mistral3Model

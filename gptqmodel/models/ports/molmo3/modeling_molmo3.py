@@ -9,7 +9,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
@@ -44,7 +44,7 @@ from .grounding import (
 )
 
 
-class Molmo3PreTrainedModel(TypedPreTrainedModel):
+class Molmo3ModelBase(TypedModelBase):
     # This port provides its own renames and fused projection conversions.
     # Native Transformers rules would rename the same weights a second time.
     base_model_prefix = "model"
@@ -60,7 +60,7 @@ class MolmoTextOutput(BaseModelOutputWithPast):
     pre_norm: torch.Tensor | None = None
 
 
-class Molmo3TextModel(Molmo3PreTrainedModel):
+class Molmo3TextModel(Molmo3ModelBase):
     config_class = Molmo3TextConfig
     _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attention}
 
@@ -141,7 +141,7 @@ class MolmoVisionBlock(GradientCheckpointingLayer):
         return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
-class Molmo3VisionModel(Molmo3PreTrainedModel):
+class Molmo3VisionModel(Molmo3ModelBase):
     config_class = Molmo3VisionConfig
     _can_record_outputs = {"hidden_states": MolmoVisionBlock, "attentions": VisionAttention}
 
@@ -218,7 +218,7 @@ class MolmoModelOutput(BaseModelOutputWithPast):
     grounding_queries: tuple | None = None
 
 
-class Molmo3Model(Molmo3PreTrainedModel):
+class Molmo3Model(Molmo3ModelBase):
     config_class = Molmo3Config
 
     def __init__(self, config):
@@ -315,7 +315,7 @@ class MolmoGenerationOutput(CausalLMOutputWithPast):
     grounding_ids: torch.Tensor | None = None
 
 
-class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
+class Molmo3ForConditionalGeneration(Molmo3ModelBase, GenerationMixin):
     config_class = Molmo3Config
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _checkpoint_conversion_mapping = checkpoint_mapping()

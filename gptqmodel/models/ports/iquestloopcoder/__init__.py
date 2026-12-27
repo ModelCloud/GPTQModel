@@ -9,7 +9,7 @@ from .modeling import (
     IQuestLoopCoderDecoderLayer,
     IQuestLoopCoderForCausalLM,
     IQuestLoopCoderModel,
-    IQuestLoopCoderPreTrainedModel,
+    IQuestLoopCoderModelBase,
     IQuestLoopForCausalLM,
     QueryGate,
 )
@@ -22,7 +22,7 @@ __all__ = [
     "IQuestLoopCoderDecoderLayer",
     "IQuestLoopCoderForCausalLM",
     "IQuestLoopCoderModel",
-    "IQuestLoopCoderPreTrainedModel",
+    "IQuestLoopCoderModelBase",
     "IQuestLoopForCausalLM",
     "QueryGate",
 ]

@@ -93,7 +93,7 @@ class OlmoeDecoderLayer(mixtral.MixtralDecoderLayer):
     norm_class = OlmoeRMSNorm
 
 
-class OlmoePreTrainedModel(mixtral.MixtralPreTrainedModel):
+class OlmoeModelBase(mixtral.MixtralModelBase):
     config_class = OlmoeConfig
     _no_split_modules = ["OlmoeDecoderLayer"]
     _can_record_outputs = {"hidden_states": OlmoeDecoderLayer, "attentions": OlmoeAttention,
@@ -105,7 +105,7 @@ class OlmoePreTrainedModel(mixtral.MixtralPreTrainedModel):
             init.normal_(module.weight, std=self.config.initializer_range)
 
 
-class OlmoeModel(OlmoePreTrainedModel, mixtral.MixtralModel):
+class OlmoeModel(OlmoeModelBase, mixtral.MixtralModel):
     layer_class = OlmoeDecoderLayer
     norm_class = OlmoeRMSNorm
     rotary_class = OlmoeRotaryEmbedding
@@ -131,9 +131,9 @@ class OlmoeModel(OlmoePreTrainedModel, mixtral.MixtralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class OlmoeForCausalLM(OlmoePreTrainedModel, mixtral.MixtralForCausalLM):
+class OlmoeForCausalLM(OlmoeModelBase, mixtral.MixtralForCausalLM):
     decoder_class = OlmoeModel
     forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(mixtral.MixtralForCausalLM.forward)
 
 
-__all__ = ["OlmoeForCausalLM", "OlmoeModel", "OlmoePreTrainedModel"]
+__all__ = ["OlmoeForCausalLM", "OlmoeModel", "OlmoeModelBase"]

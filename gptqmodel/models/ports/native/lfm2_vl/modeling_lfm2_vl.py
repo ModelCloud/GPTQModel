@@ -9,7 +9,7 @@ from ...runtime import (
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from .configuration_lfm2_vl import Lfm2VlConfig
 
@@ -22,7 +22,7 @@ class Lfm2VlCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     pass
 
 
-class Lfm2VlPreTrainedModel(NativePreTrainedModel):
+class Lfm2VlModelBase(NativeModelBase):
     config_class = Lfm2VlConfig
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -33,7 +33,7 @@ class Lfm2VlPreTrainedModel(NativePreTrainedModel):
     _supports_flash_attn = True
 
 
-class Lfm2VlModel(ImageTokenDecoder, Lfm2VlPreTrainedModel):
+class Lfm2VlModel(ImageTokenDecoder, Lfm2VlModelBase):
     output_type = Lfm2VlModelOutputWithPast
 
     def __init__(self, config):
@@ -88,7 +88,7 @@ class Lfm2VlModel(ImageTokenDecoder, Lfm2VlPreTrainedModel):
         )
 
 
-class Lfm2VlForConditionalGeneration(ImageTokenGeneration, Lfm2VlPreTrainedModel, GenerationMixin):
+class Lfm2VlForConditionalGeneration(ImageTokenGeneration, Lfm2VlModelBase, GenerationMixin):
     decoder_type = Lfm2VlModel
     output_type = Lfm2VlCausalLMOutputWithPast
 
@@ -128,4 +128,4 @@ class Lfm2VlForConditionalGeneration(ImageTokenGeneration, Lfm2VlPreTrainedModel
         )
 
 
-__all__ = ["Lfm2VlPreTrainedModel", "Lfm2VlModel", "Lfm2VlForConditionalGeneration"]
+__all__ = ["Lfm2VlModelBase", "Lfm2VlModel", "Lfm2VlForConditionalGeneration"]

@@ -29,7 +29,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5Attention,
     Qwen3_5MLP,
@@ -432,7 +432,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
         return skip + h
 
 
-class AgnesPreTrainedModel(TypedPreTrainedModel):
+class AgnesModelBase(TypedModelBase):
     config: AgnesConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -486,7 +486,7 @@ class AgnesVisionBlock(Qwen3_5VisionBlock):
     pass
 
 
-class AgnesVisionModel(AgnesPreTrainedModel):
+class AgnesVisionModel(AgnesModelBase):
     config: AgnesVisionConfig
     config_class = AgnesVisionConfig
     input_modalities = ("image", "video")
@@ -598,7 +598,7 @@ def _text_positions_and_lengths(inputs_embeds, attention_mask, cache):
 # ---------------------------------------------------------------------------
 
 
-class AgnesTextModel(AgnesPreTrainedModel):
+class AgnesTextModel(AgnesModelBase):
     config: AgnesTextConfig
     config_class = AgnesTextConfig
 
@@ -693,7 +693,7 @@ class AgnesTextModel(AgnesPreTrainedModel):
 
 
 @auto_docstring
-class AgnesModel(AgnesPreTrainedModel):
+class AgnesModel(AgnesModelBase):
     config: AgnesConfig
     config_class = AgnesConfig
     base_model_prefix = "model"
@@ -971,7 +971,7 @@ class AgnesModel(AgnesPreTrainedModel):
 
 
 @auto_docstring
-class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
+class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
     """Text-only head over `AgnesTextModel`."""
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -1025,7 +1025,7 @@ class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
         return result
 
 
-class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
+class AgnesForConditionalGeneration(AgnesModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     accepts_loss_kwargs = False
     config: AgnesConfig
@@ -1268,7 +1268,7 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
 
 
 __all__ = [
-    "AgnesPreTrainedModel",
+    "AgnesModelBase",
     "AgnesVisionModel",
     "AgnesTextModel",
     "AgnesModel",

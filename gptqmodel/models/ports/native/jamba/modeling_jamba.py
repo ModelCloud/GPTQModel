@@ -220,7 +220,7 @@ class JambaMambaDecoderLayer(GradientCheckpointingLayer):
         return x + self.mlp(self.pre_ff_layernorm(x))
 
 
-class JambaPreTrainedModel(mistral.MistralPreTrainedModel):
+class JambaModelBase(mistral.MistralModelBase):
     config_class = JambaConfig
     _can_set_experts_implementation_cached_value = True
     _no_split_modules = ["JambaAttentionDecoderLayer", "JambaMambaDecoderLayer"]
@@ -238,7 +238,7 @@ class JambaPreTrainedModel(mistral.MistralPreTrainedModel):
                 init.normal_(parameter, std=self.config.initializer_range)
 
 
-class JambaModel(JambaPreTrainedModel):
+class JambaModel(JambaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -275,13 +275,13 @@ class JambaModel(JambaPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(x), cache=cache)
 
 
-class JambaForCausalLM(JambaPreTrainedModel, mixtral.MixtralForCausalLM):
+class JambaForCausalLM(JambaModelBase, mixtral.MixtralForCausalLM):
     decoder_class = JambaModel
 
 
-class JambaForSequenceClassification(GenericForSequenceClassification, JambaPreTrainedModel):
+class JambaForSequenceClassification(GenericForSequenceClassification, JambaModelBase):
     def __init__(self, config):
-        JambaPreTrainedModel.__init__(self, config)
+        JambaModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = JambaModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)

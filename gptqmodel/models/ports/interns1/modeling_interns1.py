@@ -26,7 +26,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -154,7 +154,7 @@ class InternS1VisionAttention(nn.Module):
         return output, attn_weights
 
 
-class InternS1VisionPreTrainedModel(TypedPreTrainedModel):
+class InternS1VisionModelBase(TypedModelBase):
     config_class = InternS1VisionConfig
     base_model_prefix = "interns1_vision"
     main_input_name = "pixel_values"
@@ -399,7 +399,7 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
         return self.drop_path2(layer_output) + hidden_states
 
 
-InternS1VisionPreTrainedModel._can_record_outputs = {
+InternS1VisionModelBase._can_record_outputs = {
     "hidden_states": InternS1VisionLayer,
     "attentions": InternS1VisionAttention,
 }
@@ -418,7 +418,7 @@ class InternS1VisionEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class InternS1VisionModel(InternS1VisionPreTrainedModel):
+class InternS1VisionModel(InternS1VisionModelBase):
     def __init__(self, config: InternS1VisionConfig) -> None:
         super().__init__(config)
         self.config = config
@@ -453,7 +453,7 @@ class InternS1VisionModel(InternS1VisionPreTrainedModel):
         return InternS1VisionModelOutputWithPooling(last_hidden_state=sequence_output)
 
 
-class InternS1PreTrainedModel(TypedPreTrainedModel):
+class InternS1ModelBase(TypedModelBase):
     config_class = InternS1Config
     base_model_prefix = ""
     supports_gradient_checkpointing = True
@@ -526,7 +526,7 @@ class InternS1ModelOutputWithPast(ModelOutput):
     image_hidden_states: Optional[torch.FloatTensor] = None
 
 
-class InternS1Model(InternS1PreTrainedModel):
+class InternS1Model(InternS1ModelBase):
     config_class = InternS1Config
 
     def __init__(self, config: InternS1Config):
@@ -767,7 +767,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
     image_hidden_states: Optional[torch.FloatTensor] = None
 
 
-class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin):
+class InternS1ForConditionalGeneration(InternS1ModelBase, GenerationMixin):
     config_class = InternS1Config
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
@@ -939,9 +939,9 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
 
 
 __all__ = [
-    "InternS1VisionPreTrainedModel",
+    "InternS1VisionModelBase",
     "InternS1VisionModel",
-    "InternS1PreTrainedModel",
+    "InternS1ModelBase",
     "InternS1Model",
     "InternS1ForConditionalGeneration",
 ]

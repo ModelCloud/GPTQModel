@@ -4,29 +4,29 @@
 
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from .._qwen2_vision import PackedVisionModel, apply_rotary_pos_emb_vision
-from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel
+from ..qwen2.modeling_qwen2 import Qwen2ModelBase
 from .configuration_qwen2_5_vl import Qwen2_5_VLConfig, Qwen2_5_VLTextConfig, Qwen2_5_VLVisionConfig
 
 
-class Qwen2_5_VLPreTrainedModel(Qwen2PreTrainedModel):
+class Qwen2_5_VLModelBase(Qwen2ModelBase):
     config_class = Qwen2_5_VLConfig
 
 
-class Qwen2_5_VLTextModel(MultimodalTextModel, Qwen2_5_VLPreTrainedModel):
+class Qwen2_5_VLTextModel(MultimodalTextModel, Qwen2_5_VLModelBase):
     config_class = Qwen2_5_VLTextConfig
 
 
-class Qwen2_5_VisionTransformerPretrainedModel(PackedVisionModel, Qwen2_5_VLPreTrainedModel):
+class Qwen2_5_VisionTransformerModel(PackedVisionModel, Qwen2_5_VLModelBase):
     config_class = Qwen2_5_VLVisionConfig
 
 
-class Qwen2_5_VLModel(CompositeModel, Qwen2_5_VLPreTrainedModel):
+class Qwen2_5_VLModel(CompositeModel, Qwen2_5_VLModelBase):
     config_class = Qwen2_5_VLConfig
-    vision_class = Qwen2_5_VisionTransformerPretrainedModel
+    vision_class = Qwen2_5_VisionTransformerModel
     text_class = Qwen2_5_VLTextModel
 
 
-class Qwen2_5_VLForConditionalGeneration(ConditionalGeneration, Qwen2_5_VLPreTrainedModel):
+class Qwen2_5_VLForConditionalGeneration(ConditionalGeneration, Qwen2_5_VLModelBase):
     config_class = Qwen2_5_VLConfig
     composite_class = Qwen2_5_VLModel
 
@@ -35,7 +35,7 @@ __all__ = [
     "Qwen2_5_VLForConditionalGeneration",
     "Qwen2_5_VLModel",
     "Qwen2_5_VLTextModel",
-    "Qwen2_5_VLPreTrainedModel",
-    "Qwen2_5_VisionTransformerPretrainedModel",
+    "Qwen2_5_VLModelBase",
+    "Qwen2_5_VisionTransformerModel",
     "apply_rotary_pos_emb_vision",
 ]

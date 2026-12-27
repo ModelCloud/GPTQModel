@@ -20,7 +20,7 @@ from ..lfm2_moe.modeling_lfm2_moe import (
     Lfm2MoeExperts,
     Lfm2MoeForCausalLM,
     Lfm2MoeModel,
-    Lfm2MoePreTrainedModel,
+    Lfm2MoeModelBase,
     Lfm2MoeTopKRouter,
 )
 from .configuration_laguna import LagunaConfig
@@ -84,7 +84,7 @@ class LagunaRotaryEmbedding(Lfm2RotaryEmbedding):
     pass
 
 
-class LagunaPreTrainedModel(Lfm2MoePreTrainedModel):
+class LagunaModelBase(Lfm2MoeModelBase):
     output_class = MoeModelOutputWithPast
     config_class = LagunaConfig
     _can_record_outputs = {
@@ -99,7 +99,7 @@ class LagunaPreTrainedModel(Lfm2MoePreTrainedModel):
             init.zeros_(module.e_score_correction_bias)
 
 
-class LagunaModel(Lfm2MoeModel, LagunaPreTrainedModel):
+class LagunaModel(Lfm2MoeModel, LagunaModelBase):
     config_class = LagunaConfig
     rotary_class = LagunaRotaryEmbedding
     layer_class = LagunaDecoderLayer
@@ -111,7 +111,7 @@ class LagunaModel(Lfm2MoeModel, LagunaPreTrainedModel):
         return self.norm(x)
 
 
-class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaPreTrainedModel):
+class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaModelBase):
     config_class = LagunaConfig
     model_class = LagunaModel
 
@@ -141,4 +141,4 @@ class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaPreTrainedModel):
         )
 
 
-__all__ = ["LagunaForCausalLM", "LagunaModel", "LagunaPreTrainedModel"]
+__all__ = ["LagunaForCausalLM", "LagunaModel", "LagunaModelBase"]

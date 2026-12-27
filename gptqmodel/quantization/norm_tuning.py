@@ -422,9 +422,9 @@ def tune_norm_params(
             history = []
             skipped = 0
             start = time.time()
-            from ..models.ports.native.auto import NativePreTrainedModel
+            from ..models.ports.native.auto import NativeModelBase
 
-            reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
+            reuse_target = isinstance(teacher, NativeModelBase) and teacher is not model
             share_inputs = reuse_target and teacher_device == student_device
             targets: OrderedDict[int, torch.Tensor] = OrderedDict()
             target_bytes = 0

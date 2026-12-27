@@ -27,7 +27,7 @@ from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
 from ..native._qwen2_vision import AxialRotaryEmbedding, apply_rotary_pos_emb_vision
 from ..native._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
-from ..native._qwen_hybrid import HybridAttention, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel
+from ..native._qwen_hybrid import HybridAttention, HybridModelBase, HybridMultimodalRotaryEmbedding
 from ..native.causal_lm_forward import RoutedCausalLMForward
 from ..native.qwen2.modeling_qwen2 import eager_attention_forward
 from ..native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
@@ -222,7 +222,7 @@ class InternS2MobiusDecoderLayer(GradientCheckpointingLayer):
         return residual + combined
 
 
-class InternS2MobiusPreTrainedModel(HybridPreTrainedModel):
+class InternS2MobiusModelBase(HybridModelBase):
     config_class = InternS2MobiusConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -259,7 +259,7 @@ def _create_linear_mask(attention_mask, hidden_states, cache):
     return attention_mask[:, -hidden_states.shape[1] :].contiguous()
 
 
-class InternS2MobiusTextModel(InternS2MobiusPreTrainedModel):
+class InternS2MobiusTextModel(InternS2MobiusModelBase):
     config_class = InternS2MobiusTextConfig
     output_class = MoeModelOutputWithPast
     _gptqmodel_state_quant = None
@@ -442,7 +442,7 @@ class InternS2MobiusVisionBlock(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class InternS2MobiusVisionModel(InternS2MobiusPreTrainedModel):
+class InternS2MobiusVisionModel(InternS2MobiusModelBase):
     config_class = InternS2MobiusVisionConfig
     vision_output_class = BaseModelOutputWithPooling
     input_modalities = ("image", "video")
@@ -512,7 +512,7 @@ class InternS2MobiusCausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
     pass
 
 
-class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
+class InternS2MobiusModel(InternS2MobiusModelBase):
     config_class = InternS2MobiusConfig
     output_class = InternS2MobiusBaseModelOutputWithPast
     input_modalities = ("image", "video", "text")
@@ -933,7 +933,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         )
 
 
-class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward, InternS2MobiusPreTrainedModel):
+class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward, InternS2MobiusModelBase):
     config_class = InternS2MobiusTextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
@@ -955,7 +955,7 @@ class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward,
         self.model.set_input_embeddings(value)
 
 
-class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2MobiusPreTrainedModel):
+class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2MobiusModelBase):
     config_class = InternS2MobiusConfig
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     output_class = InternS2MobiusCausalLMOutputWithPast
@@ -1188,7 +1188,7 @@ __all__ = [
     "InternS2MobiusForCausalLM",
     "InternS2MobiusForConditionalGeneration",
     "InternS2MobiusModel",
-    "InternS2MobiusPreTrainedModel",
+    "InternS2MobiusModelBase",
     "InternS2MobiusTextModel",
     "InternS2MobiusVisionModel",
 ]

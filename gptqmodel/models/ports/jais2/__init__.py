@@ -11,7 +11,7 @@ from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaModel,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRotaryEmbedding,
 )
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
@@ -56,7 +56,7 @@ class Jais2DecoderLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
 
-class Jais2Model(LlamaPreTrainedModel):
+class Jais2Model(LlamaModelBase):
     config_class = Jais2Config
     _no_split_modules = ["Jais2DecoderLayer"]
     _can_record_outputs = {"hidden_states": Jais2DecoderLayer, "attentions": LlamaAttention}
@@ -72,7 +72,7 @@ class Jais2Model(LlamaPreTrainedModel):
         self.post_init()
 
 
-class Jais2ForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class Jais2ForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     _tp_plan = LlamaForCausalLM._tp_plan

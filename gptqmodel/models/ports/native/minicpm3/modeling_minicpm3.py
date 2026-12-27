@@ -59,7 +59,7 @@ class MiniCPM3DecoderLayer(granite.GraniteDecoderLayer):
         self.post_attention_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class MiniCPM3PreTrainedModel(granite.GranitePreTrainedModel):
+class MiniCPM3ModelBase(granite.GraniteModelBase):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, MiniCPM3ScaledWordEmbedding):
@@ -70,9 +70,9 @@ class MiniCPM3PreTrainedModel(granite.GranitePreTrainedModel):
     _can_record_outputs = {"hidden_states": MiniCPM3DecoderLayer, "attentions": MiniCPM3Attention}
 
 
-class MiniCPM3Model(MiniCPM3PreTrainedModel, granite.GraniteModel):
+class MiniCPM3Model(MiniCPM3ModelBase, granite.GraniteModel):
     def __init__(self, config):
-        MiniCPM3PreTrainedModel.__init__(self, config)
+        MiniCPM3ModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.embedding_multiplier = 1.0
@@ -86,7 +86,7 @@ class MiniCPM3Model(MiniCPM3PreTrainedModel, granite.GraniteModel):
         self.post_init()
 
 
-class MiniCPM3ForCausalLM(MiniCPM3PreTrainedModel, granite.GraniteForCausalLM):
+class MiniCPM3ForCausalLM(MiniCPM3ModelBase, granite.GraniteForCausalLM):
     model_class = MiniCPM3Model
 
     @can_return_tuple
@@ -125,8 +125,8 @@ class MiniCPM3ForCausalLM(MiniCPM3PreTrainedModel, granite.GraniteForCausalLM):
         )
 
 
-class MiniCPM3ForSequenceClassification(MiniCPM3PreTrainedModel, MistralForSequenceClassification):
+class MiniCPM3ForSequenceClassification(MiniCPM3ModelBase, MistralForSequenceClassification):
     decoder_class = MiniCPM3Model
 
 
-__all__ = ["MiniCPM3PreTrainedModel", "MiniCPM3Model", "MiniCPM3ForCausalLM", "MiniCPM3ForSequenceClassification"]
+__all__ = ["MiniCPM3ModelBase", "MiniCPM3Model", "MiniCPM3ForCausalLM", "MiniCPM3ForSequenceClassification"]

@@ -23,7 +23,7 @@ from ..dbrx_ops import (
     load_balancing_loss_func,
     router_query_mask,
 )
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     DynamicCache,
@@ -206,7 +206,7 @@ class DbrxBlock(GradientCheckpointingLayer):
         return residual + F.dropout(self.ffn(hidden_states), p=self.resid_pdrop, training=self.training)
 
 
-class DbrxPreTrainedModel(TypedPreTrainedModel):
+class DbrxModelBase(TypedModelBase):
     config_class = DbrxConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -239,7 +239,7 @@ class DbrxPreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, module.compute_inv_freq())
 
 
-class DbrxModel(DbrxPreTrainedModel):
+class DbrxModel(DbrxModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
@@ -280,7 +280,7 @@ class DbrxModel(DbrxPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden_states), past_key_values=cache)
 
 
-class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
+class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = DbrxModel(config)

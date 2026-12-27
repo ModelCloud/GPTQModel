@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
@@ -125,7 +125,7 @@ class EncoderLayer(GradientCheckpointingLayer):
         return x + self.dropout(self.mlp(self.final_layernorm(x)))
 
 
-class OmniASRAudioModel(TypedPreTrainedModel):
+class OmniASRAudioModel(TypedModelBase):
     config_class = OmniASRAudioConfig
     main_input_name = "input_values"
     _supports_sdpa = True

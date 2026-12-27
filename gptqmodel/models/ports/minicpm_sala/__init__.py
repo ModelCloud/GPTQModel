@@ -7,7 +7,7 @@ from .modeling_minicpm_sala import (
     MiniCPMSALACache,
     MiniCPMSALAForCausalLM,
     MiniCPMSALAModel,
-    MiniCPMSALAPreTrainedModel,
+    MiniCPMSALAModelBase,
 )
 
 
@@ -16,6 +16,6 @@ __all__ = [
     "MiniCPMSALAConfig",
     "MiniCPMSALAForCausalLM",
     "MiniCPMSALAModel",
-    "MiniCPMSALAPreTrainedModel",
+    "MiniCPMSALAModelBase",
     "MiniCPMSALASparseConfig",
 ]

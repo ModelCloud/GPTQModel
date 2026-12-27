@@ -8,7 +8,7 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import GenerationMixin, deprecate_kwarg
 from ..runtime import initialization as init
 from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
@@ -96,7 +96,7 @@ class MlpProjector(nn.Module):
         return self.layers(x)
 
 
-class DeepseekVLV2PreTrainedModel(TypedPreTrainedModel):
+class DeepseekVLV2ModelBase(TypedModelBase):
     config_class = DeepseekVLV2Config
     base_model_prefix = "deepseek_vl_v2"
     _no_split_modules = []
@@ -104,7 +104,7 @@ class DeepseekVLV2PreTrainedModel(TypedPreTrainedModel):
     _supports_sdpa = True  # dispatched to the text decoder; the vision tower has its own attention
 
 
-class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
+class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
     _tied_weights_keys = {"language.lm_head.weight": "language.model.token_embedding.weight"}
 
     def __init__(self, config: DeepseekVLV2Config):

@@ -13,7 +13,7 @@ from gptqmodel.models.ports.runtime import (
     select_hidden_states,
     selected_hidden_states,
 )
-from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
+from gptqmodel.models.ports.runtime.model_base import ModelBase
 from gptqmodel.models.ports.runtime.output_capturing import (
     _CAN_RECORD_REGISTRY,
     maybe_install_capturing_hooks,
@@ -46,7 +46,7 @@ def _model():
 def test_registry_is_keyed_on_the_class_and_owned_by_the_package():
     model = _model()
 
-    assert issubclass(type(model), PreTrainedModel)
+    assert issubclass(type(model), ModelBase)
     # The package model base fills the package registry, not the framework one.
     assert _CAN_RECORD_REGISTRY.get(model) is type(model)._can_record_outputs
     assert _FRAMEWORK_REGISTRY.get(model) == {}

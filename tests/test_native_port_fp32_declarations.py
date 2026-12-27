@@ -21,48 +21,48 @@ import pytest
 
 
 CASES = [
-    ("afmoe", "modeling_afmoe", "AfmoePreTrainedModel", ["expert_bias"], []),
+    ("afmoe", "modeling_afmoe", "AfmoeModelBase", ["expert_bias"], []),
     (
-        "axk2", "modeling_axk2", "AXK2PreTrainedModel",
+        "axk2", "modeling_axk2", "AXK2ModelBase",
         ["e_score_correction_bias", "router.weight"], ["indexer.weights_proj"],
     ),
     (
-        "bailing_hybrid", "modeling_bailing_hybrid", "BailingHybridPreTrainedModel",
+        "bailing_hybrid", "modeling_bailing_hybrid", "BailingHybridModelBase",
         ["e_score_correction_bias", "router.weight", "conv1d", "dt_bias", "A_log"], [],
     ),
-    ("deepseek_ocr2", "modeling_deepseek_ocr2", "DeepseekOcr2TextPreTrainedModel", ["router.weight"], []),
-    ("deepseek_v2", "modeling_deepseek_v2", "DeepseekV2PreTrainedModel", ["router.weight"], []),
+    ("deepseek_ocr2", "modeling_deepseek_ocr2", "DeepseekOcr2TextModelBase", ["router.weight"], []),
+    ("deepseek_v2", "modeling_deepseek_v2", "DeepseekV2ModelBase", ["router.weight"], []),
     (
-        "deepseek_v3", "modeling_deepseek_v3", "DeepseekV3PreTrainedModel",
+        "deepseek_v3", "modeling_deepseek_v3", "DeepseekV3ModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "deepseek_v32", "modeling_deepseek_v32", "DeepseekV32PreTrainedModel",
+        "deepseek_v32", "modeling_deepseek_v32", "DeepseekV32ModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "dots1", "modeling_dots1", "Dots1PreTrainedModel",
+        "dots1", "modeling_dots1", "Dots1ModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "dots3_note", "modeling_dots3_note", "Dots3NotePreTrainedModel",
+        "dots3_note", "modeling_dots3_note", "Dots3NoteModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
         "ernie4_5_vl_moe", "modeling_ernie4_5_vl_moe", "Ernie4_5_VLMoeForConditionalGeneration",
         ["router.weight", "e_score_correction_bias"], [],
     ),
-    ("flint", "modeling_flint", "FlintPreTrainedModel", ["router.weight", "sinks"], []),
+    ("flint", "modeling_flint", "FlintModelBase", ["router.weight", "sinks"], []),
     (
         "glm4v_moe", "modeling_glm4v_moe", "Glm4vMoeForConditionalGeneration",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "glm_moe_dsa", "modeling_glm_moe_dsa", "GlmMoeDsaPreTrainedModel",
+        "glm_moe_dsa", "modeling_glm_moe_dsa", "GlmMoeDsaModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "glm5_next", "modeling_glm5_next", "Glm5NextPreTrainedModel",
+        "glm5_next", "modeling_glm5_next", "Glm5NextModelBase",
         [
             "e_score_correction_bias",
             "router.weight",
@@ -77,15 +77,15 @@ CASES = [
         [],
     ),
     (
-        "hy_v3", "modeling_hy_v3", "HYV3PreTrainedModel",
+        "hy_v3", "modeling_hy_v3", "HYV3ModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "inkling", "modeling_inkling", "InklingPreTrainedModel",
+        "inkling", "modeling_inkling", "InklingModelBase",
         ["attn_sconv", "mlp_sconv", "k_sconv", "v_sconv", "e_score_correction_bias", "router.global_scale"], [],
     ),
     (
-        "mimo_v2_flash", "modeling_mimo_v2_flash", "MiMoV2FlashPreTrainedModel",
+        "mimo_v2_flash", "modeling_mimo_v2_flash", "MiMoV2FlashModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
@@ -97,14 +97,14 @@ CASES = [
         ["token2wav"], [],
     ),
     (
-        "solar_open", "modeling_solar_open", "SolarOpenPreTrainedModel",
+        "solar_open", "modeling_solar_open", "SolarOpenModelBase",
         ["e_score_correction_bias", "router.weight"], [],
     ),
     (
-        "unlimited_ocr", "modeling_unlimited_ocr", "UnlimitedOcrTextPreTrainedModel",
+        "unlimited_ocr", "modeling_unlimited_ocr", "UnlimitedOcrTextModelBase",
         ["router.weight"], [],
     ),
-    ("zamba", "modeling_zamba", "ZambaPreTrainedModel", ["A_log"], []),
+    ("zamba", "modeling_zamba", "ZambaModelBase", ["A_log"], []),
 ]
 
 

@@ -13,7 +13,7 @@ from gptqmodel.models.ports.native.minimax.configuration_minimax import MiniMaxC
 from gptqmodel.models.ports.native.minimax.modeling_minimax import MiniMaxForCausalLM
 from gptqmodel.models.ports.native.radio.modeling_radio import RadioConfig, RadioModel
 from gptqmodel.models.ports.runtime import initialization as init
-from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
+from gptqmodel.models.ports.runtime.model_base import ModelBase
 
 
 CASES = {
@@ -75,7 +75,7 @@ def test_torch_init_functions_are_snapshotted():
 def test_multihead_attention_partial_load_keeps_loaded_tensors():
     from types import SimpleNamespace
 
-    model = object.__new__(PreTrainedModel)
+    model = object.__new__(ModelBase)
     model.config = SimpleNamespace(initializer_range=0.02)
     attention = nn.MultiheadAttention(embed_dim=8, num_heads=2)
     loaded_weight = 0.123
@@ -91,7 +91,7 @@ def test_multihead_attention_partial_load_keeps_loaded_tensors():
 
 
 def test_nested_pretrained_model_in_plain_wrapper_uses_its_own_initializer():
-    class Nested(PreTrainedModel):
+    class Nested(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.weight = nn.Parameter(torch.empty(2))
@@ -112,7 +112,7 @@ def test_nested_pretrained_model_in_plain_wrapper_uses_its_own_initializer():
             self.nested = nested
             self.linear = nn.Linear(2, 2)
 
-    class Parent(PreTrainedModel):
+    class Parent(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.direct = Nested()
@@ -162,7 +162,7 @@ def test_generic_initializer_skips_incomplete_rotary_embedding(missing):
         def compute_default_rope_parameters(self, config):
             raise AssertionError("incomplete rotary embedding must be skipped")
 
-    model = object.__new__(PreTrainedModel)
+    model = object.__new__(ModelBase)
     model.config = SimpleNamespace(initializer_range=0.02)
     module = IncompleteRotaryEmbedding()
 
@@ -187,7 +187,7 @@ def test_generic_initializer_updates_complete_rotary_embedding():
         def compute_default_rope_parameters(self, config):
             return torch.tensor([1.0, 2.0]), 1.0
 
-    model = object.__new__(PreTrainedModel)
+    model = object.__new__(ModelBase)
     model.config = SimpleNamespace(initializer_range=0.02)
     module = CompleteRotaryEmbedding()
 
@@ -283,7 +283,7 @@ def test_cross_module_initializer_destination_tracking():
             self.scale = nn.Parameter(torch.empty(4))
             self.proj = nn.Linear(4, 4)
 
-    class ToyModel(PreTrainedModel):
+    class ToyModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.config = SimpleNamespace(initializer_range=0.02)
@@ -366,7 +366,7 @@ def test_nested_owner_with_declared_child_targets():
             self.scale = nn.Parameter(torch.empty(2))
             self.proj = nn.Linear(2, 2)
 
-    class NestedModel(PreTrainedModel):
+    class NestedModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.config = SimpleNamespace(initializer_range=0.02)
@@ -381,7 +381,7 @@ def test_nested_owner_with_declared_child_targets():
                 init.constant_(module.proj.weight, 2.5)
                 init.constant_(module.proj.bias, -1.5)
 
-    class OuterModel(PreTrainedModel):
+    class OuterModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.config = SimpleNamespace(initializer_range=0.02)

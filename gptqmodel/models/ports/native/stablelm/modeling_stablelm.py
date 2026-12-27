@@ -8,7 +8,7 @@ from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
 from ..dense_mlp import DenseDecoderMLP
@@ -125,7 +125,7 @@ class StableLmDecoderLayer(GradientCheckpointingLayer):
         return residual + self.dropout(self.mlp(self.post_attention_layernorm(residual)))
 
 
-class StableLmPreTrainedModel(NativePreTrainedModel):
+class StableLmModelBase(NativeModelBase):
     config_class = StableLmConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -138,7 +138,7 @@ class StableLmPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": StableLmDecoderLayer, "attentions": StableLmAttention}
 
 
-class StableLmModel(DenseDecoderForward, StableLmPreTrainedModel):
+class StableLmModel(DenseDecoderForward, StableLmModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -151,7 +151,7 @@ class StableLmModel(DenseDecoderForward, StableLmPreTrainedModel):
         self.post_init()
 
 
-class StableLmForCausalLM(IndexedCausalLMForward, StableLmPreTrainedModel, GenerationMixin):
+class StableLmForCausalLM(IndexedCausalLMForward, StableLmModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -165,18 +165,18 @@ class StableLmForCausalLM(IndexedCausalLMForward, StableLmPreTrainedModel, Gener
         self.post_init()
 
 
-class StableLmForSequenceClassification(GenericForSequenceClassification, StableLmPreTrainedModel):
+class StableLmForSequenceClassification(GenericForSequenceClassification, StableLmModelBase):
     def __init__(self, config):
-        StableLmPreTrainedModel.__init__(self, config)
+        StableLmModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = StableLmModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class StableLmForTokenClassification(GenericForTokenClassification, StableLmPreTrainedModel):
+class StableLmForTokenClassification(GenericForTokenClassification, StableLmModelBase):
     def __init__(self, config):
-        StableLmPreTrainedModel.__init__(self, config)
+        StableLmModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = StableLmModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -188,7 +188,7 @@ class StableLmForTokenClassification(GenericForTokenClassification, StableLmPreT
 
 __all__ = [
     "StableLmModel",
-    "StableLmPreTrainedModel",
+    "StableLmModelBase",
     "StableLmForCausalLM",
     "StableLmForSequenceClassification",
     "StableLmForTokenClassification",

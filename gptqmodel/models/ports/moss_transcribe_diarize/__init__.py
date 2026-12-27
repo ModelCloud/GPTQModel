@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.whisper.configuration_whisper import WhisperConfig
@@ -91,7 +91,7 @@ _RELEASE_PREFIXES = (
 )
 
 
-class _MossPreTrainedModel(NativePreTrainedModel):
+class _MossModelBase(NativeModelBase):
     @classmethod
     def load(cls, pretrained_model_name_or_path, *args, **kwargs):
         mapping = {
@@ -102,7 +102,7 @@ class _MossPreTrainedModel(NativePreTrainedModel):
         return super().load(pretrained_model_name_or_path, *args, key_mapping=mapping, **kwargs)
 
 
-class MossTranscribeDiarizeModel(_MossPreTrainedModel):
+class MossTranscribeDiarizeModel(_MossModelBase):
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -149,7 +149,7 @@ class MossTranscribeDiarizeModel(_MossPreTrainedModel):
         return MossTranscribeDiarizeModelOutput(**out, audio_hidden_states=audio)
 
 
-class MossTranscribeDiarizeForConditionalGeneration(_MossPreTrainedModel, GenerationMixin):
+class MossTranscribeDiarizeForConditionalGeneration(_MossModelBase, GenerationMixin):
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
     _supports_sdpa = True

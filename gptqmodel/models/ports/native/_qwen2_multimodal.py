@@ -27,7 +27,7 @@ from .qwen2.modeling_qwen2 import (
     Qwen2Attention,
     Qwen2DecoderLayer,
     Qwen2MLP,
-    Qwen2PreTrainedModel,
+    Qwen2ModelBase,
     Qwen2RMSNorm,
     Qwen2RotaryEmbedding,
     apply_rotary_pos_emb,
@@ -81,7 +81,7 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
         self.post_attention_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class MultimodalTextModel(Qwen2PreTrainedModel):
+class MultimodalTextModel(Qwen2ModelBase):
     rotary_axes = 3
     norm_class = Qwen2RMSNorm
     output_class = BaseModelOutputWithPast
@@ -150,7 +150,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
         return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 
-class CompositeModel(Qwen2PreTrainedModel):
+class CompositeModel(Qwen2ModelBase):
     output_class = MultimodalBaseModelOutputWithPast
     input_modalities = ("image", "video", "text")
     _can_record_outputs = None
@@ -345,7 +345,7 @@ class CompositeModel(Qwen2PreTrainedModel):
         )
 
 
-class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
+class ConditionalGeneration(Qwen2ModelBase, GenerationMixin):
     output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -27,7 +27,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_gptj import GPTJConfig
 from ...runtime import initialization as init
 
@@ -127,7 +127,7 @@ class GPTJBlock(GradientCheckpointingLayer):
         return attended + self.mlp(normalized) + hidden_states
 
 
-class GPTJPreTrainedModel(NativePreTrainedModel):
+class GPTJModelBase(NativeModelBase):
     config_class = GPTJConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -147,7 +147,7 @@ class GPTJPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": GPTJBlock, "attentions": GPTJAttention}
 
 
-class GPTJModel(GPTJPreTrainedModel):
+class GPTJModel(GPTJModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -207,7 +207,7 @@ class GPTJModel(GPTJPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
-class GPTJForCausalLM(GPTJPreTrainedModel, GenerationMixin):
+class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -257,22 +257,22 @@ class GPTJForCausalLM(GPTJPreTrainedModel, GenerationMixin):
         )
 
 
-class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJPreTrainedModel):
+class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTJPreTrainedModel.__init__(self, config)
+        GPTJModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTJModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJPreTrainedModel):
+class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTJPreTrainedModel.__init__(self, config)
+        GPTJModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTJModel(config)
         self.qa_outputs = nn.Linear(config.n_embd, 2)
@@ -288,7 +288,7 @@ class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJPreTrainedModel)
 __all__ = [
     "GPTJForCausalLM",
     "GPTJModel",
-    "GPTJPreTrainedModel",
+    "GPTJModelBase",
     "GPTJForQuestionAnswering",
     "GPTJForSequenceClassification",
 ]

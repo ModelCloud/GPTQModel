@@ -22,7 +22,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import TransformerCausalLMForward
 from .configuration_mpt import MptConfig
 
@@ -46,7 +46,7 @@ class MptBlock(_MptBlock, GradientCheckpointingLayer):
     pass
 
 
-class MptPreTrainedModel(NativePreTrainedModel):
+class MptModelBase(NativeModelBase):
     config_class = MptConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -55,7 +55,7 @@ class MptPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": MptBlock, "attentions": MptAttention}
 
 
-class MptModel(MptPreTrainedModel):
+class MptModel(MptModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.wpe = (
@@ -143,7 +143,7 @@ class MptModel(MptPreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
-class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationMixin):
+class MptForCausalLM(TransformerCausalLMForward, MptModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -193,22 +193,22 @@ class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationM
         )
 
 
-class MptForSequenceClassification(GenericForSequenceClassification, MptPreTrainedModel):
+class MptForSequenceClassification(GenericForSequenceClassification, MptModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        MptPreTrainedModel.__init__(self, config)
+        MptModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = MptModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class MptForTokenClassification(GenericForTokenClassification, MptPreTrainedModel):
+class MptForTokenClassification(GenericForTokenClassification, MptModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        MptPreTrainedModel.__init__(self, config)
+        MptModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = MptModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -220,11 +220,11 @@ class MptForTokenClassification(GenericForTokenClassification, MptPreTrainedMode
         return self.classifier
 
 
-class MptForQuestionAnswering(GenericForQuestionAnswering, MptPreTrainedModel):
+class MptForQuestionAnswering(GenericForQuestionAnswering, MptModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        MptPreTrainedModel.__init__(self, config)
+        MptModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = MptModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -241,7 +241,7 @@ __all__ = [
     "MptForQuestionAnswering",
     "MptForCausalLM",
     "MptModel",
-    "MptPreTrainedModel",
+    "MptModelBase",
     "MptForSequenceClassification",
     "MptForTokenClassification",
 ]

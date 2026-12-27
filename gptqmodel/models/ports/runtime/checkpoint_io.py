@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned checkpoint I/O for the port model base.
 
-``runtime.model_base.PreTrainedModel`` delegates model construction, checkpoint
+``runtime.model_base.ModelBase`` delegates model construction, checkpoint
 loading, saving and token-embedding resizing here. The state-dict conversion
 engine, transform primitives and conversion mapping table are package-owned
 (``runtime.checkpoint_engine`` / ``runtime.conversion_mapping``); no modeling
@@ -1170,10 +1170,10 @@ def load(
             if getattr(hf_quantizer.quantization_config, "dequantize", False):
                 model.config.__dict__.pop("quantization_config", None)
             else:
-                from .model_base import PreTrainedModel
+                from .model_base import ModelBase
 
                 for module in model.modules():
-                    if isinstance(module, PreTrainedModel):
+                    if isinstance(module, ModelBase):
                         module.config._is_quantized = True
 
     if output_loading_info:

@@ -18,7 +18,7 @@ from ..native.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2Attention,
     DeepseekV2Experts,
     DeepseekV2MLP,
-    DeepseekV2PreTrainedModel,
+    DeepseekV2ModelBase,
     DeepseekV2RMSNorm,
 )
 from ..native.deepseek_v2.modeling_deepseek_v2 import (
@@ -177,7 +177,7 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
     config_class = DeepseekV2Config
 
     def __init__(self, config):
-        DeepseekV2PreTrainedModel.__init__(self, config)
+        DeepseekV2ModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
@@ -204,7 +204,7 @@ class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM
     config_class = DeepseekV2Config
 
     def __init__(self, config):
-        DeepseekV2PreTrainedModel.__init__(self, config)
+        DeepseekV2ModelBase.__init__(self, config)
         self.model = DeepseekV2Model(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

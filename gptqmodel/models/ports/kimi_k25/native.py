@@ -15,8 +15,8 @@ from ..native.kimi_k25.modeling_kimi_k25 import (
 )
 from ..native.kimi_k25.modeling_kimi_k25 import Kimi_K25Model as NativeKimiModel
 from ..native.kimi_k25.modeling_kimi_k25 import (
+    Kimi_K25ModelBase,
     Kimi_K25MultimodalProjection,
-    Kimi_K25PreTrainedModel,
     Kimi_K25VisionModel,
 )
 from ..runtime import can_return_tuple
@@ -39,7 +39,7 @@ def __getattr__(name):
 
 class Kimi_K25Model(NativeKimiModel):
     def __init__(self, config):
-        Kimi_K25PreTrainedModel.__init__(self, config)
+        Kimi_K25ModelBase.__init__(self, config)
         self.vision_tower = Kimi_K25VisionModel.build(config.vision_config)
         self.language_model = NativeModel.build(config.text_config)
         self.mm_projector = Kimi_K25MultimodalProjection(config)
@@ -60,7 +60,7 @@ class Kimi_K25Model(NativeKimiModel):
 
 class Kimi_K25ForConditionalGeneration(NativeKimiForConditionalGeneration):
     def __init__(self, config):
-        Kimi_K25PreTrainedModel.__init__(self, config)
+        Kimi_K25ModelBase.__init__(self, config)
         self.model = Kimi_K25Model(config)
         text_config = self.model.language_model.config
         self.lm_head = nn.Linear(text_config.hidden_size, text_config.vocab, bias=False)

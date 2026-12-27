@@ -18,7 +18,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from .configuration_vision_geometry import axial_rope_parameters
-from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_attention_forward, rotate_half
+from .qwen2.modeling_qwen2 import Qwen2ModelBase, Qwen2RMSNorm, eager_attention_forward, rotate_half
 
 
 class PatchEmbedding(SpatiotemporalPatchEmbedding):
@@ -139,7 +139,7 @@ class SpatialMerger(nn.Module):
         return self.mlp(self.ln_q(x).reshape(-1, self.mlp[0].in_features))
 
 
-class PackedVisionModel(Qwen2PreTrainedModel):
+class PackedVisionModel(Qwen2ModelBase):
     input_modalities = ("image", "video")
     windowed = True
     _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttention}

@@ -670,7 +670,7 @@ class CheckpointTranslator:
         """Reverse the conversion maps Transformers applies inside nested submodules.
 
         Transformers' ``get_model_conversion_mapping`` looks up every
-        ``PreTrainedModel`` submodule by class name first and then by its
+        ``ModelBase`` submodule by class name first and then by its
         ``config.model_type``, and scopes the resulting transforms to that
         submodule (for example the ``lfm3`` map rewrites
         ``self_attn.gate_proj`` inside ``model.language_model`` and the

@@ -152,7 +152,7 @@ Modeling code imports framework primitives from
 | `runtime.model_output` | package-owned `ModelOutput` (`OrderedDict` behavior, legacy cache aliases, pytree registration) |
 | `runtime.outputs` | output dataclasses (`BaseModelOutput*`, `CausalLMOutput*`, `Moe*Output*`, multimodal, classification and seq2seq outputs) |
 | `runtime.generation_outputs` | package-owned generate output dataclasses (`GenerateDecoderOnlyOutput`, `GenerateEncoderDecoderOutput`, `GenerateBeamDecoderOnlyOutput`, `GenerateBeamEncoderDecoderOutput`) and the `GenerateOutput` union |
-| `runtime.base` | `PreTrainedModel` re-export, `PreTrainedAudioTokenizerBase`, `load_checkpoint` |
+| `runtime.base` | `ModelBase` re-export, `AudioTokenizerBase`, `load_checkpoint` |
 | `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr`, `forward_wrapper_callback` (fusion decorator unwrapping) |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
 | `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, `to_numpy`, `to_py_obj`, torch/numpy type predicates |
@@ -206,8 +206,8 @@ Modeling code imports framework primitives from
 | `runtime.continuous_batching` | package-owned continuous-batching runtime: request/future state containers, `FIFOScheduler`/`PrefillFirstScheduler`, continuous-batching logits processors, I/O buffers (`ContinuousBatchingIOs`, `HostDeviceIOPair`), config initialization/validation, offloading manager, model runner, manager (`ContinuousBatchProcessor`, `ContinuousBatchingManager`), mixin (`ContinuousMixin`), output routing/background-thread control, and helpers |
 | `runtime.mtp_layers` | package-owned multi-token prediction layers and helper model (`MtpLayer`, `MtpLayerHC`, `MtpModel`) used by `MTPCandidateGenerator`; builds on the port's decoder layer, norm, rotary and cache classes, and loads MTP checkpoint tensors through the package checkpoint engine |
 
-`runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
-`PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
+`runtime/model_base.py` is the package-owned model base (`ModelBase`,
+`AudioTokenizerBase`) that every port inherits. Checkpoint loading
 and saving are package-owned in `runtime/checkpoint_io.py`; the state-dict
 conversion engine and its transform wrappers live in
 `runtime/checkpoint_engine.py`, the tensor conversion operations in

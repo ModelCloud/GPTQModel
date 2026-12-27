@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
@@ -179,7 +179,7 @@ class QWenBlock(nn.Module):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)), weights
 
 
-class QWenPreTrainedModel(TypedPreTrainedModel):
+class QWenModelBase(TypedModelBase):
     config_class = QWenConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["QWenBlock"]
@@ -196,7 +196,7 @@ class QWenPreTrainedModel(TypedPreTrainedModel):
             init.ones_(module.weight)
 
 
-class QWenModel(QWenPreTrainedModel):
+class QWenModel(QWenModelBase):
     def __init__(self, config):
         super().__init__(config)
         if config.use_cache_quantization:
@@ -326,7 +326,7 @@ class StopWordsLogitsProcessor(LogitsProcessor):
         return scores
 
 
-class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
+class QWenLMHeadModel(QWenModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):

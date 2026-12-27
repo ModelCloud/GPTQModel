@@ -12,7 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention
 from gptqmodel_torch.nn import rotate_adjacent_pairs
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import INTERLEAVED, RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -155,7 +155,7 @@ def frame_attention_mask(mask, frames):
     return None if mask is None else mask[:, ::SAMPLES_PER_FRAME][:, :frames]
 
 
-class MoonshineEncoder(TypedPreTrainedModel):
+class MoonshineEncoder(TypedModelBase):
     config_class = MoonshineTowerConfig
     main_input_name = "input_values"
     _supports_sdpa = True
@@ -190,7 +190,7 @@ class MoonshineEncoder(TypedPreTrainedModel):
         return MoonshineEncoderOutput(last_hidden_state=self.final_layernorm(hidden), attention_mask=keep)
 
 
-class MoonshineDecoder(TypedPreTrainedModel):
+class MoonshineDecoder(TypedModelBase):
     config_class = MoonshineTowerConfig
     _supports_sdpa = True
     _can_record_outputs = {
@@ -237,7 +237,7 @@ class MoonshineModel(nn.Module):
         self.decoder = MoonshineDecoder(config.decoder)
 
 
-class MoonshineForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = MoonshineConfig
     base_model_prefix = "model"
     main_input_name = "input_values"

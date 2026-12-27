@@ -18,7 +18,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_ocr2.modeling_deepseek_ocr2 import (
     DeepseekOcr2CausalLMOutputWithPast,
@@ -26,11 +26,11 @@ from ..deepseek_ocr2.modeling_deepseek_ocr2 import (
     DeepseekOcr2Model,
     DeepseekOcr2ModelOutputWithPast,
     DeepseekOcr2ModelOutputWithPooling,
-    DeepseekOcr2PreTrainedModel,
+    DeepseekOcr2ModelBase,
     DeepseekOcr2SamVisionEncoder,
     DeepseekOcr2TextDecoderLayer,
     DeepseekOcr2TextModel,
-    DeepseekOcr2TextPreTrainedModel,
+    DeepseekOcr2TextModelBase,
 )
 from ..llama.modeling_llama import LlamaAttention, apply_rotary_pos_emb
 from .configuration_unlimited_ocr import (
@@ -90,7 +90,7 @@ class UnlimitedOcrVisionEmbeddings(nn.Module):
         return tokens + pos
 
 
-class UnlimitedOcrVisionEncoder(NativePreTrainedModel):
+class UnlimitedOcrVisionEncoder(NativeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -122,7 +122,7 @@ class UnlimitedOcrVisionEncoder(NativePreTrainedModel):
         return self.encoder(self.pre_layrnorm(self.embeddings(patch_embeds)), **kwargs)
 
 
-class UnlimitedOcrVisionModel(NativePreTrainedModel):
+class UnlimitedOcrVisionModel(NativeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -320,11 +320,11 @@ class UnlimitedOcrTextDecoderLayer(DeepseekOcr2TextDecoderLayer):
     attention_class = UnlimitedOcrTextAttention
 
 
-class UnlimitedOcrTextPreTrainedModel(DeepseekOcr2TextPreTrainedModel):
+class UnlimitedOcrTextModelBase(DeepseekOcr2TextModelBase):
     config_class = UnlimitedOcrTextConfig
 
 
-class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedModel):
+class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextModelBase):
     config_class = UnlimitedOcrTextConfig
     layer_class = UnlimitedOcrTextDecoderLayer
 
@@ -375,7 +375,7 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedMod
         )
 
 
-class UnlimitedOcrPreTrainedModel(DeepseekOcr2PreTrainedModel):
+class UnlimitedOcrModelBase(DeepseekOcr2ModelBase):
     config_class = UnlimitedOcrConfig
     _keys_to_ignore_on_load_unexpected = [
         r"model\.vision_model\.embeddings\.patch_embedding\.",
@@ -383,7 +383,7 @@ class UnlimitedOcrPreTrainedModel(DeepseekOcr2PreTrainedModel):
     ]
 
 
-class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrPreTrainedModel):
+class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrModelBase):
     config_class = UnlimitedOcrConfig
     output_type = UnlimitedOcrModelOutputWithPast
     image_type = UnlimitedOcrModelOutputWithPooling
@@ -457,7 +457,7 @@ class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrPreTrainedModel):
 
 
 class UnlimitedOcrForConditionalGeneration(
-    UnlimitedOcrGenerationMixin, DeepseekOcr2ForConditionalGeneration, UnlimitedOcrPreTrainedModel
+    UnlimitedOcrGenerationMixin, DeepseekOcr2ForConditionalGeneration, UnlimitedOcrModelBase
 ):
     config_class = UnlimitedOcrConfig
     decoder_type = UnlimitedOcrModel
@@ -528,8 +528,8 @@ class UnlimitedOcrForConditionalGeneration(
 __all__ = [
     "UnlimitedOcrModel",
     "UnlimitedOcrForConditionalGeneration",
-    "UnlimitedOcrPreTrainedModel",
+    "UnlimitedOcrModelBase",
     "UnlimitedOcrTextModel",
-    "UnlimitedOcrTextPreTrainedModel",
+    "UnlimitedOcrTextModelBase",
     "UnlimitedOcrVisionModel",
 ]

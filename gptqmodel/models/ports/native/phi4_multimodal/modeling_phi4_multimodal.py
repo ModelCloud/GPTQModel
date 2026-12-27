@@ -21,7 +21,7 @@ from ..phi3.modeling_phi3 import (
 from ..phi3.modeling_phi3 import (
     Phi3ForCausalLM,
     Phi3Model,
-    Phi3PreTrainedModel,
+    Phi3ModelBase,
     apply_rotary_pos_emb,
     eager_attention_forward,
     repeat_kv,
@@ -58,7 +58,7 @@ from .audio_encoder import (
     Phi4MultimodalAudioMLP,
     Phi4MultimodalAudioModel,
     Phi4MultimodalAudioNemoConvSubsampling,
-    Phi4MultimodalAudioPreTrainedModel,
+    Phi4MultimodalAudioModelBase,
     Phi4MultimodalAudioRelativeAttentionBias,
     adaptive_enc_mask,
     unfold_tensor,
@@ -117,7 +117,7 @@ class Phi4MultimodalVisionEmbeddings(nn.Module):
         return tokens + self.position_embedding(positions.flatten(1))
 
 
-class Phi4MultimodalVisionPreTrainedModel(Phi3PreTrainedModel):
+class Phi4MultimodalVisionModelBase(Phi3ModelBase):
     config_class = Phi4MultimodalVisionConfig
     main_input_name = "pixel_values"
     _can_record_outputs = {
@@ -126,7 +126,7 @@ class Phi4MultimodalVisionPreTrainedModel(Phi3PreTrainedModel):
     }
 
 
-class Phi4MultimodalVisionModel(Phi4MultimodalVisionPreTrainedModel):
+class Phi4MultimodalVisionModel(Phi4MultimodalVisionModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = Phi4MultimodalVisionEmbeddings(config)
@@ -256,11 +256,11 @@ class Phi4MultimodalFeatureEmbedding(nn.Module):
         return inputs_embeds
 
 
-class Phi4MultimodalPreTrainedModel(Phi3PreTrainedModel):
+class Phi4MultimodalModelBase(Phi3ModelBase):
     config_class = Phi4MultimodalConfig
 
 
-class Phi4MultimodalModel(Phi3Model, Phi4MultimodalPreTrainedModel):
+class Phi4MultimodalModel(Phi3Model, Phi4MultimodalModelBase):
     config_class = Phi4MultimodalConfig
 
     def __init__(self, config):
@@ -308,11 +308,11 @@ class Phi4MultimodalModel(Phi3Model, Phi4MultimodalPreTrainedModel):
         )
 
 
-class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalPreTrainedModel):
+class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalModelBase):
     config_class = Phi4MultimodalConfig
 
     def __init__(self, config):
-        Phi4MultimodalPreTrainedModel.__init__(self, config)
+        Phi4MultimodalModelBase.__init__(self, config)
         self.model = Phi4MultimodalModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
@@ -397,11 +397,11 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalPreTrainedModel):
 
 
 __all__ = [
-    "Phi4MultimodalAudioPreTrainedModel",
+    "Phi4MultimodalAudioModelBase",
     "Phi4MultimodalAudioModel",
-    "Phi4MultimodalVisionPreTrainedModel",
+    "Phi4MultimodalVisionModelBase",
     "Phi4MultimodalVisionModel",
-    "Phi4MultimodalPreTrainedModel",
+    "Phi4MultimodalModelBase",
     "Phi4MultimodalModel",
     "Phi4MultimodalForCausalLM",
 ]

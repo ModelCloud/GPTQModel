@@ -7,7 +7,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
 
 from ..native.roberta.configuration_roberta import RobertaConfig
-from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaLMHead, RobertaPreTrainedModel
+from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaLMHead, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -80,7 +80,7 @@ class _CharacterEmbeddings(_AbsoluteEmbeddings, CharacterEmbeddings):
         return self.combine_character_features(hidden, features)
 
 
-class _Backbone(RobertaPreTrainedModel):
+class _Backbone(RobertaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.relative_to_pad = config.model_type in {
@@ -242,7 +242,7 @@ class _PredictionHead(nn.Module):
         return self.decoder(self.transform(hidden))
 
 
-class _Decoder(RobertaPreTrainedModel, GenerationMixin):
+class _Decoder(RobertaModelBase, GenerationMixin):
     backbone_class = _Backbone
     head_path = "lm_head"
     base_model_prefix = "roberta"

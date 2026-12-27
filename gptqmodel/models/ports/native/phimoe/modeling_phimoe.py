@@ -76,7 +76,7 @@ class PhimoeDecoderLayer(mixtral.MixtralDecoderLayer):
     mlp_class = PhimoeSparseMoeBlock
 
 
-class PhimoePreTrainedModel(mixtral.MixtralPreTrainedModel):
+class PhimoeModelBase(mixtral.MixtralModelBase):
     config_class = PhimoeConfig
     _no_split_modules = ["PhimoeDecoderLayer"]
     _can_record_outputs = {
@@ -86,13 +86,13 @@ class PhimoePreTrainedModel(mixtral.MixtralPreTrainedModel):
     }
 
 
-class PhimoeModel(PhimoePreTrainedModel, mixtral.MixtralModel):
+class PhimoeModel(PhimoeModelBase, mixtral.MixtralModel):
     rotary_class = PhimoeRotaryEmbedding
     norm_class = nn.LayerNorm
     layer_class = PhimoeDecoderLayer
 
 
-class PhimoeForCausalLM(PhimoePreTrainedModel, mixtral.MixtralForCausalLM):
+class PhimoeForCausalLM(PhimoeModelBase, mixtral.MixtralForCausalLM):
     decoder_class = PhimoeModel
     forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(mixtral.MixtralForCausalLM.forward)
 
@@ -103,8 +103,8 @@ class PhimoeForCausalLM(PhimoePreTrainedModel, mixtral.MixtralForCausalLM):
             self.post_init()
 
 
-class PhimoeForSequenceClassification(PhimoePreTrainedModel, mixtral.MixtralForSequenceClassification):
+class PhimoeForSequenceClassification(PhimoeModelBase, mixtral.MixtralForSequenceClassification):
     decoder_class = PhimoeModel
 
 
-__all__ = ["PhimoePreTrainedModel", "PhimoeModel", "PhimoeForCausalLM", "PhimoeForSequenceClassification"]
+__all__ = ["PhimoeModelBase", "PhimoeModel", "PhimoeForCausalLM", "PhimoeForSequenceClassification"]

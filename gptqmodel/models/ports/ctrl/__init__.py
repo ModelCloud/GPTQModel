@@ -6,7 +6,7 @@ from torch import nn
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..configuration import ModelingConfig
-from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2PreTrainedModel
+from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2ModelBase
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
@@ -67,7 +67,7 @@ class CTRLDecoderLayer(GradientCheckpointingLayer):
         return x + self.dropout(self.mlp(self.layernorm2(x)))
 
 
-class CTRLModel(AbsoluteDecoder, GPT2PreTrainedModel):
+class CTRLModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = CTRLConfig
     _no_split_modules = ["CTRLDecoderLayer"]
     _can_record_outputs = {"hidden_states": CTRLDecoderLayer, "attentions": CTRLAttention}
@@ -92,7 +92,7 @@ class CTRLModel(AbsoluteDecoder, GPT2PreTrainedModel):
         return torch.cat((angles.sin(), angles[..., :width // 2].cos()), dim=-1)
 
 
-class CTRLLMHeadModel(GPT2PreTrainedModel, GenerationMixin):
+class CTRLLMHeadModel(GPT2ModelBase, GenerationMixin):
     config_class = CTRLConfig
     _no_split_modules = CTRLModel._no_split_modules
     _can_record_outputs = CTRLModel._can_record_outputs

@@ -26,7 +26,7 @@ from typing import Optional, Tuple, Union
 import torch
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP as DreamMLP,
 )
@@ -186,7 +186,7 @@ class DreamDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class DreamPreTrainedModel(TypedPreTrainedModel):
+class DreamModelBase(TypedModelBase):
     config_class = DreamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -195,10 +195,10 @@ class DreamPreTrainedModel(TypedPreTrainedModel):
     generation_config_class = DreamGenerationConfig
     _supports_sdpa = True
     _can_record_outputs = {"hidden_states": DreamDecoderLayer, "attentions": DreamAttention}
-    # Weight and RoPE buffer init is the native PreTrainedModel._init_weights.
+    # Weight and RoPE buffer init is the native ModelBase._init_weights.
 
 
-class DreamBaseModel(DreamPreTrainedModel):
+class DreamBaseModel(DreamModelBase):
     """
     Transformer decoder consisting of *config.layers_hidden* layers. Each layer is a [`DreamDecoderLayer`]
 
@@ -288,7 +288,7 @@ class DreamBaseModel(DreamPreTrainedModel):
         )
 
 
-class DreamModel(DreamGenerationMixin, DreamPreTrainedModel):
+class DreamModel(DreamGenerationMixin, DreamModelBase):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

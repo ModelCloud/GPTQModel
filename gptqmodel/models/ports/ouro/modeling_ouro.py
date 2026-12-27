@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP,
     Qwen2RMSNorm,
@@ -152,7 +152,7 @@ class OuroDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class OuroPreTrainedModel(TypedPreTrainedModel):
+class OuroModelBase(TypedModelBase):
     config_class = OuroConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -162,7 +162,7 @@ class OuroPreTrainedModel(TypedPreTrainedModel):
     _can_record_outputs = {"hidden_states": OuroDecoderLayer, "attentions": OuroAttention}
 
 
-class OuroModel(OuroPreTrainedModel):
+class OuroModel(OuroModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -252,7 +252,7 @@ class OuroModel(OuroPreTrainedModel):
         )
 
 
-class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
+class OuroForCausalLM(OuroModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -336,7 +336,7 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
 
 
 __all__ = [
-    "OuroPreTrainedModel",
+    "OuroModelBase",
     "OuroModel",
     "OuroModelOutputWithPast",
     "OuroForCausalLM",

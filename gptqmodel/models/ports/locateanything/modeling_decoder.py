@@ -10,7 +10,7 @@ from torch import nn
 
 from ...dispatch import is_dispatch_cache
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
-from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model, Qwen2PreTrainedModel
+from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model, Qwen2ModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -207,7 +207,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
 
 class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCausalLM):
     def __init__(self, config: Qwen2Config):
-        Qwen2PreTrainedModel.__init__(self, config)
+        Qwen2ModelBase.__init__(self, config)
         self.model = LocateAnythingQwen2Model(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

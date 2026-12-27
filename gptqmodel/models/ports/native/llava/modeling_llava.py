@@ -12,7 +12,7 @@ from ...runtime import (
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from .configuration_llava import LlavaConfig
 
@@ -39,7 +39,7 @@ class LlavaMultiModalProjector(nn.Module):
         return self.linear_2(self.act(self.linear_1(features)))
 
 
-class LlavaPreTrainedModel(NativePreTrainedModel):
+class LlavaModelBase(NativeModelBase):
     config_class = LlavaConfig
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -49,7 +49,7 @@ class LlavaPreTrainedModel(NativePreTrainedModel):
     _can_compile_fullgraph = True
 
 
-class LlavaModel(ImageTokenDecoder, LlavaPreTrainedModel):
+class LlavaModel(ImageTokenDecoder, LlavaModelBase):
     output_type = LlavaModelOutputWithPast
 
     def __init__(self, config):
@@ -104,7 +104,7 @@ class LlavaModel(ImageTokenDecoder, LlavaPreTrainedModel):
                                   position_ids=position_ids, cache=cache, **kwargs)
 
 
-class LlavaForConditionalGeneration(ImageTokenGeneration, LlavaPreTrainedModel, GenerationMixin):
+class LlavaForConditionalGeneration(ImageTokenGeneration, LlavaModelBase, GenerationMixin):
     decoder_type = LlavaModel
     output_type = LlavaCausalLMOutputWithPast
 

@@ -185,7 +185,7 @@ class ZambaHybridLayer(GradientCheckpointingLayer):
         )
 
 
-class ZambaPreTrainedModel(mistral.MistralPreTrainedModel):
+class ZambaModelBase(mistral.MistralModelBase):
     # ``ZambaMambaMixer`` builds ``A_log`` from an explicit fp32 ``A`` and reads
     # it back as fp32; keep it fp32 under every half dtype (issue #6136).
     _keep_in_fp32_modules_strict = ["A_log"]
@@ -195,7 +195,7 @@ class ZambaPreTrainedModel(mistral.MistralPreTrainedModel):
     _can_record_outputs = {"hidden_states": ZambaMambaDecoderLayer, "attentions": ZambaAttention}
 
 
-class ZambaModel(ZambaPreTrainedModel):
+class ZambaModel(ZambaModelBase):
     recurrent_class = ZambaMambaDecoderLayer
     hybrid_class = ZambaHybridLayer
     norm_class = ZambaRMSNorm
@@ -263,9 +263,9 @@ class ZambaModel(ZambaPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(x), cache=cache)
 
 
-class ZambaForCausalLM(ZambaPreTrainedModel, mistral.MistralForCausalLM):
+class ZambaForCausalLM(ZambaModelBase, mistral.MistralForCausalLM):
     decoder_class = ZambaModel
 
 
-class ZambaForSequenceClassification(ZambaPreTrainedModel, mistral.MistralForSequenceClassification):
+class ZambaForSequenceClassification(ZambaModelBase, mistral.MistralForSequenceClassification):
     decoder_class = ZambaModel

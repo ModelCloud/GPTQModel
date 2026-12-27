@@ -2212,7 +2212,7 @@ def _definition_model_class(definition, config: PretrainedConfig):
     """
 
     from .local import LocalModelLoader, _local_class
-    from .ports.runtime import PreTrainedModel
+    from .ports.runtime import ModelBase
 
     loader = getattr(definition, "loader", None)
     if not isinstance(loader, LocalModelLoader):
@@ -2232,14 +2232,14 @@ def _definition_model_class(definition, config: PretrainedConfig):
             return resolver(config)
         except (TypeError, ValueError):
             return None
-    if isinstance(target, type) and issubclass(target, PreTrainedModel):
+    if isinstance(target, type) and issubclass(target, ModelBase):
         return target
     # Port factory: the package class its module names for this architecture,
     # else the vendored class registered for config.model_type.
     def _package_model(candidate):
         return (
             isinstance(candidate, type)
-            and issubclass(candidate, PreTrainedModel)
+            and issubclass(candidate, ModelBase)
             and candidate.__module__.startswith("gptqmodel.")
         )
 

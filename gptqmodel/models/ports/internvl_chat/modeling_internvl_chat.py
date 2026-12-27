@@ -7,7 +7,7 @@ import warnings
 import torch
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.phi3.modeling_phi3 import Phi3ForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
@@ -33,7 +33,7 @@ def decoder_model_class(architecture):
     }[architecture]
 
 
-class InternVLChatModel(TypedPreTrainedModel, GenerationMixin):
+class InternVLChatModel(TypedModelBase, GenerationMixin):
     config_class = InternVLChatConfig
     main_input_name = "input_ids"
     base_model_prefix = ""

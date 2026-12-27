@@ -15,7 +15,7 @@ from .._qwen_hybrid import (
     HybridAttention,
     HybridDecoderLayer,
     HybridMultimodalRotaryEmbedding,
-    HybridPreTrainedModel,
+    HybridModelBase,
     HybridTextModel,
 )
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM
@@ -66,7 +66,7 @@ class Qwen3_5DecoderLayer(HybridDecoderLayer):
     norm_class = Qwen3_5RMSNorm
 
 
-class Qwen3_5PreTrainedModel(HybridPreTrainedModel):
+class Qwen3_5ModelBase(HybridModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return False
@@ -75,7 +75,7 @@ class Qwen3_5PreTrainedModel(HybridPreTrainedModel):
     _no_split_modules = ["Qwen3_5DecoderLayer", "Qwen3_5VisionBlock"]
 
 
-class Qwen3_5TextModel(HybridTextModel, Qwen3_5PreTrainedModel):
+class Qwen3_5TextModel(HybridTextModel, Qwen3_5ModelBase):
     config_class = Qwen3_5TextConfig
     norm_class = Qwen3_5RMSNorm
     layer_class = Qwen3_5DecoderLayer
@@ -84,12 +84,12 @@ class Qwen3_5TextModel(HybridTextModel, Qwen3_5PreTrainedModel):
     _can_record_outputs = {"hidden_states": Qwen3_5DecoderLayer, "attentions": Qwen3_5Attention}
 
 
-class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5PreTrainedModel):
+class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5ModelBase):
     config_class = Qwen3_5TextConfig
-    _no_split_modules = Qwen3_5PreTrainedModel._no_split_modules
+    _no_split_modules = Qwen3_5ModelBase._no_split_modules
 
     def __init__(self, config):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
@@ -121,7 +121,7 @@ class Qwen3_5VisionBlock(Qwen3VLVisionBlock):
     mlp_class = Qwen3_5VisionMLP
 
 
-class Qwen3_5VisionModel(Qwen3VLVisionModel, Qwen3_5PreTrainedModel):
+class Qwen3_5VisionModel(Qwen3VLVisionModel, Qwen3_5ModelBase):
     config_class = Qwen3_5VisionConfig
     has_deepstack = False
     merger_class = Qwen3_5VisionPatchMerger
@@ -133,46 +133,46 @@ class Qwen3_5VisionModel(Qwen3VLVisionModel, Qwen3_5PreTrainedModel):
     vision_output_class = BaseModelOutputWithPooling
 
 
-class Qwen3_5Model(Qwen3VLModel, Qwen3_5PreTrainedModel):
+class Qwen3_5Model(Qwen3VLModel, Qwen3_5ModelBase):
     config_class = Qwen3_5Config
-    _no_split_modules = Qwen3_5PreTrainedModel._no_split_modules
+    _no_split_modules = Qwen3_5ModelBase._no_split_modules
     vision_class = Qwen3_5VisionModel
     text_class = Qwen3_5TextModel
 
 
-class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5PreTrainedModel):
+class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5ModelBase):
     config_class = Qwen3_5Config
-    _no_split_modules = Qwen3_5PreTrainedModel._no_split_modules
+    _no_split_modules = Qwen3_5ModelBase._no_split_modules
     composite_class = Qwen3_5Model
 
 
-class Qwen3_5TextForSequenceClassification(GenericForSequenceClassification, Qwen3_5PreTrainedModel):
+class Qwen3_5TextForSequenceClassification(GenericForSequenceClassification, Qwen3_5ModelBase):
     config_class = Qwen3_5TextConfig
 
     def __init__(self, config):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
         self.num_labels = config.labels
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class Qwen3_5ForSequenceClassification(GenericForSequenceClassification, Qwen3_5PreTrainedModel):
+class Qwen3_5ForSequenceClassification(GenericForSequenceClassification, Qwen3_5ModelBase):
     config_class = Qwen3_5Config
 
     def __init__(self, config):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         self.model = Qwen3_5Model(config)
         self.num_labels = config.labels
         self.score = nn.Linear(config.text_config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5PreTrainedModel):
+class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5ModelBase):
     config_class = Qwen3_5TextConfig
 
     def __init__(self, config):
-        Qwen3_5PreTrainedModel.__init__(self, config)
+        Qwen3_5ModelBase.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
         self.num_labels = config.labels
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -180,4 +180,4 @@ class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5PreTra
         self.post_init()
 
 
-__all__ = ['Qwen3_5PreTrainedModel', 'Qwen3_5TextModel', 'Qwen3_5ForCausalLM', 'Qwen3_5VisionModel', 'Qwen3_5Model', 'Qwen3_5ForConditionalGeneration', 'Qwen3_5TextForSequenceClassification', 'Qwen3_5ForSequenceClassification', 'Qwen3_5ForTokenClassification']
+__all__ = ['Qwen3_5ModelBase', 'Qwen3_5TextModel', 'Qwen3_5ForCausalLM', 'Qwen3_5VisionModel', 'Qwen3_5Model', 'Qwen3_5ForConditionalGeneration', 'Qwen3_5TextForSequenceClassification', 'Qwen3_5ForSequenceClassification', 'Qwen3_5ForTokenClassification']

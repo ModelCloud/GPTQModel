@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..rotary import VisionRotaryEmbedding
@@ -107,7 +107,7 @@ class Ovis2_5Config(ModelingConfig):
         self.video_end_token_id = video_end_token_id
 
 
-class Ovis2_5PreTrainedModel(NativePreTrainedModel):
+class Ovis2_5ModelBase(NativeModelBase):
     config_class = Ovis2_5Config
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -115,7 +115,7 @@ class Ovis2_5PreTrainedModel(NativePreTrainedModel):
     input_modalities = ("text", "image", "video")
 
 
-class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
+class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5ModelBase):
     config_class = Ovis2_5VisionConfig
     main_input_name = "pixel_values"
     _can_record_outputs = {"hidden_states": Siglip2EncoderLayer, "attentions": OutputRecorder(Siglip2Attention, index=1)}
@@ -200,7 +200,7 @@ def merge_media(config, input_ids, embeds, embedding, media, visual_table):
     return result
 
 
-class Ovis2_5Model(Ovis2_5PreTrainedModel):
+class Ovis2_5Model(Ovis2_5ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Ovis2_5VisionModel(config.vision_config)
@@ -247,7 +247,7 @@ class Ovis2_5Model(Ovis2_5PreTrainedModel):
         return MultimodalBaseModelOutputWithPast(**output, image_outputs=media.get("image"), video_outputs=media.get("video"))
 
 
-class Ovis2_5ForConditionalGeneration(Ovis2_5PreTrainedModel, GenerationMixin):
+class Ovis2_5ForConditionalGeneration(Ovis2_5ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

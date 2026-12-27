@@ -8,7 +8,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..aria_text import AriaTextConfig, AriaTextModel
 from ..configuration import ModelingConfig
-from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel, LlavaPreTrainedModel
+from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel, LlavaModelBase
 from ..native.smolvlm.configuration_smolvlm import SmolVLMVisionConfig
 from ..native.smolvlm.modeling_smolvlm import SmolVLMVisionTransformer
 from ..runtime import (
@@ -96,7 +96,7 @@ class _AriaProjector(nn.Module):
         return self.feed_forward(self.layer_norm(self.cross_attn(queries, features, mask)))
 
 
-class AriaModel(LlavaPreTrainedModel):
+class AriaModel(LlavaModelBase):
     config_class = AriaConfig
     get_placeholder_mask = LlavaModel.get_placeholder_mask
     _no_split_modules = ["AriaTextDecoderLayer", "SmolVLMEncoderLayer"]
@@ -171,7 +171,7 @@ class AriaForConditionalGeneration(LlavaForConditionalGeneration):
     _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
-        LlavaPreTrainedModel.__init__(self, config)
+        LlavaModelBase.__init__(self, config)
         self.model = AriaModel(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()

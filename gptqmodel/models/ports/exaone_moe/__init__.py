@@ -7,13 +7,13 @@ from torch import nn
 from ..native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
+    DeepseekV3ModelBase,
     DeepseekV3MoE,
-    DeepseekV3PreTrainedModel,
     DeepseekV3TopkRouter,
 )
 from ..native.exaone4.configuration_exaone4 import Exaone4Config
 from ..native.exaone4.modeling_exaone4 import Exaone4Attention, Exaone4RMSNorm, Exaone4RotaryEmbedding
-from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM, Qwen3MoePreTrainedModel
+from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM, Qwen3MoeModelBase
 from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
@@ -61,7 +61,7 @@ class ExaoneMoeDecoderLayer(GradientCheckpointingLayer):
         self.mlp = DeepseekV3MLP(config) if config.mlp_layer_types[idx] == "dense" else DeepseekV3MoE(config)
 
 
-class ExaoneMoeModel(DeepseekV3PreTrainedModel):
+class ExaoneMoeModel(DeepseekV3ModelBase):
     config_class = ExaoneMoeConfig
     output_class = Cohere2MoeModel.output_class
     forward = Cohere2MoeModel.forward
@@ -90,7 +90,7 @@ class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
     _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
-        Qwen3MoePreTrainedModel.__init__(self, config)
+        Qwen3MoeModelBase.__init__(self, config)
         self.model = ExaoneMoeModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

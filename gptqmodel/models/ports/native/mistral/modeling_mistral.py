@@ -29,7 +29,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_mistral import MistralConfig
 
 
@@ -118,7 +118,7 @@ class MistralDecoderLayer(GradientCheckpointingLayer):
         return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
-class MistralPreTrainedModel(NativePreTrainedModel):
+class MistralModelBase(NativeModelBase):
     config_class = MistralConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -131,7 +131,7 @@ class MistralPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": MistralDecoderLayer, "attentions": MistralAttention}
 
 
-class MistralModel(MistralPreTrainedModel):
+class MistralModel(MistralModelBase):
     layer_class = MistralDecoderLayer
     rotary_class = MistralRotaryEmbedding
     norm_class = MistralRMSNorm
@@ -170,7 +170,7 @@ class MistralModel(MistralPreTrainedModel):
         return self.output_class(last_hidden_state=self.norm(states), cache=cache if use_cache else None)
 
 
-class MistralForCausalLM(MistralPreTrainedModel, GenerationMixin):
+class MistralForCausalLM(MistralModelBase, GenerationMixin):
     decoder_class = MistralModel
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -200,22 +200,22 @@ class MistralForCausalLM(MistralPreTrainedModel, GenerationMixin):
                                       hidden_states=output.hidden_states, attentions=output.attentions)
 
 
-class MistralForSequenceClassification(GenericForSequenceClassification, MistralPreTrainedModel):
+class MistralForSequenceClassification(GenericForSequenceClassification, MistralModelBase):
     decoder_class = MistralModel
 
     def __init__(self, config):
-        MistralPreTrainedModel.__init__(self, config)
+        MistralModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = self.decoder_class(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class MistralForTokenClassification(GenericForTokenClassification, MistralPreTrainedModel):
+class MistralForTokenClassification(GenericForTokenClassification, MistralModelBase):
     decoder_class = MistralModel
 
     def __init__(self, config):
-        MistralPreTrainedModel.__init__(self, config)
+        MistralModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = self.decoder_class(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -223,11 +223,11 @@ class MistralForTokenClassification(GenericForTokenClassification, MistralPreTra
         self.post_init()
 
 
-class MistralForQuestionAnswering(GenericForQuestionAnswering, MistralPreTrainedModel):
+class MistralForQuestionAnswering(GenericForQuestionAnswering, MistralModelBase):
     decoder_class = MistralModel
 
     def __init__(self, config):
-        MistralPreTrainedModel.__init__(self, config)
+        MistralModelBase.__init__(self, config)
         self.model = self.decoder_class(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()

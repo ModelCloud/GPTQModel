@@ -16,7 +16,7 @@ from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import SPLIT_HALF, PatternRotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -346,7 +346,7 @@ class Plamo3DecoderLayer(GradientCheckpointingLayer):
         return residual + self.post_feedforward_layernorm(hidden_states)
 
 
-class Plamo3PreTrainedModel(TypedPreTrainedModel):
+class Plamo3ModelBase(TypedModelBase):
     config_class = Plamo3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -389,7 +389,7 @@ class Plamo3PreTrainedModel(TypedPreTrainedModel):
             module.reset_frequencies()
 
 
-class Plamo3Model(Plamo3PreTrainedModel):
+class Plamo3Model(Plamo3ModelBase):
     def __init__(self, config: Plamo3Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -543,7 +543,7 @@ class Plamo3Model(Plamo3PreTrainedModel):
         )
 
 
-class Plamo3ForCausalLM(Plamo3PreTrainedModel, GenerationMixin):
+class Plamo3ForCausalLM(Plamo3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: Plamo3Config):
@@ -626,7 +626,7 @@ __all__ = [
     "Plamo3ForCausalLM",
     "Plamo3MLP",
     "Plamo3Model",
-    "Plamo3PreTrainedModel",
+    "Plamo3ModelBase",
     "Plamo3RMSNorm",
     "Plamo3RotaryEmbedding",
 ]

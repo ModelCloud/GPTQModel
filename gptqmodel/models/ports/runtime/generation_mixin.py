@@ -143,10 +143,9 @@ from .tokenization_python import ExtensionsTrie
 
 if TYPE_CHECKING:
     from .generation_primitives import BaseStreamer
-    from .model_base import PreTrainedModel
+    from .model_base import ModelBase
     from .tokenization_base import PreTrainedTokenizerBase
 
-    GenerativePreTrainedModel = PreTrainedModel
 
 
 logger = get_logger(__name__)
@@ -388,7 +387,7 @@ class GenerationMixin(ContinuousMixin):
     output_modalities = ("text",)
 
     def configure_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config,
         model_id_or_path,
         *,
@@ -442,7 +441,7 @@ class GenerationMixin(ContinuousMixin):
                  Can be either:
                     - A string, the *model id* of a pretrained model hosted inside a model repo on huggingface.co.
                     - A path to a *directory* containing model weights saved using
-                      [`~PreTrainedModel.save_pretrained`], e.g., `./my_model_directory/`.
+                      [`~ModelBase.save`], e.g., `./my_model_directory/`.
             trust_remote_code (`bool`, *optional*):
                 Whether or not to allow for custom models defined on the Hub in their own modeling files. This option
                 should only be set to `True` for repositories you trust and in which you have read the code, as it will
@@ -507,7 +506,7 @@ class GenerationMixin(ContinuousMixin):
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         input_ids: torch.LongTensor,
         next_sequence_length: int | None = None,
         cache: Cache | None = None,
@@ -630,7 +629,7 @@ class GenerationMixin(ContinuousMixin):
         return model_inputs
 
     def _prepare_model_inputs(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         inputs: torch.Tensor | None,
         bos_token_id: torch.Tensor | None,
         model_kwargs: dict[str, torch.Tensor],
@@ -695,7 +694,7 @@ class GenerationMixin(ContinuousMixin):
         return inputs, input_name, model_kwargs
 
     def _maybe_initialize_input_ids_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         inputs: torch.Tensor | None,
         bos_token_id: torch.Tensor | None,
         model_kwargs: dict[str, torch.Tensor],
@@ -793,7 +792,7 @@ class GenerationMixin(ContinuousMixin):
         return attention_mask
 
     def _maybe_prepare_encoder_kwargs_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         inputs_tensor: torch.Tensor,
         model_kwargs: dict[str, Any],
         model_input_name: str | None,
@@ -821,7 +820,7 @@ class GenerationMixin(ContinuousMixin):
             return self._prepare_multimodal_encoder_kwargs_for_generation(model_kwargs)
 
     def _prepare_text_encoder_decoder_kwargs_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         inputs_tensor: torch.Tensor,
         model_kwargs: dict[str, Any],
         model_input_name: str | None,
@@ -855,7 +854,7 @@ class GenerationMixin(ContinuousMixin):
         return model_kwargs
 
     def _prepare_multimodal_encoder_kwargs_for_generation(
-        self: "GenerativePreTrainedModel", model_kwargs: dict[str, Any]
+        self: "ModelBase", model_kwargs: dict[str, Any]
     ) -> torch.Tensor:
         """Prepares image/video hidden states if model support this modality"""
         model_kwargs.setdefault("mm_encoder_outputs", {})
@@ -889,7 +888,7 @@ class GenerationMixin(ContinuousMixin):
         return model_kwargs
 
     def _prepare_decoder_input_ids_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         batch_size: int,
         model_input_name: str,
         model_kwargs: dict[str, torch.Tensor],
@@ -948,7 +947,7 @@ class GenerationMixin(ContinuousMixin):
         return decoder_input_ids, model_kwargs
 
     def _expand_multimodal_outputs(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         input_ids: torch.LongTensor,
         mm_encoder_output: dict,
         expand_size: int = 1,
@@ -1019,7 +1018,7 @@ class GenerationMixin(ContinuousMixin):
         return mm_encoder_output
 
     def _expand_inputs_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         expand_size: int = 1,
         is_encoder_decoder: bool = False,
         input_ids: torch.LongTensor | None = None,
@@ -1114,13 +1113,13 @@ class GenerationMixin(ContinuousMixin):
         return model_kwargs
 
     def _get_candidate_generator(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config: GenerationConfig,
         input_ids: torch.LongTensor,
         inputs_tensor: torch.Tensor,
         logits_processor: LogitsProcessorList,
         model_kwargs: dict[str, Any],
-        assistant_model: Optional["PreTrainedModel"] = None,
+        assistant_model: Optional["ModelBase"] = None,
         target_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
         assistant_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
     ) -> CandidateGenerator:
@@ -1186,7 +1185,7 @@ class GenerationMixin(ContinuousMixin):
                 logits_processor=logits_processor,
             )
         elif different_tokenizers:
-            assistant_model = cast("PreTrainedModel", assistant_model)
+            assistant_model = cast("ModelBase", assistant_model)
             target_tokenizer = cast("PreTrainedTokenizerBase", target_tokenizer)
             assistant_tokenizer = cast("PreTrainedTokenizerBase", assistant_tokenizer)
             if generation_config.do_sample is True:
@@ -1237,7 +1236,7 @@ class GenerationMixin(ContinuousMixin):
         return candidate_generator
 
     def _get_logits_processor(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config: GenerationConfig,
         input_ids_seq_length: int | None = None,
         encoder_input_ids: torch.LongTensor | None = None,
@@ -1486,7 +1485,7 @@ class GenerationMixin(ContinuousMixin):
         return processors
 
     def _get_stopping_criteria(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config: GenerationConfig,
         stopping_criteria: StoppingCriteriaList | None,
         tokenizer: Optional["PreTrainedTokenizerBase"] = None,
@@ -1561,7 +1560,7 @@ class GenerationMixin(ContinuousMixin):
         return final_list
 
     def compute_transition_scores(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         sequences: torch.Tensor,
         scores: tuple[torch.Tensor],
         beam_indices: torch.Tensor | None = None,
@@ -1685,7 +1684,7 @@ class GenerationMixin(ContinuousMixin):
         return transition_scores
 
     def _validate_generation_mode(
-        self: "GenerativePreTrainedModel", generation_mode, generation_config, generation_mode_kwargs
+        self: "ModelBase", generation_mode, generation_config, generation_mode_kwargs
     ):
         supported_modes = getattr(self, "_supported_generation_modes", None)
         if supported_modes is not None and generation_mode not in supported_modes:
@@ -1735,7 +1734,7 @@ class GenerationMixin(ContinuousMixin):
                         f"The main and assistant models have different tokenizers. Please provide `tokenizer` and `assistant_tokenizer` to `generate()` {doc_reference}."
                     )
 
-    def _validate_model_kwargs(self: "GenerativePreTrainedModel", model_kwargs: dict[str, Any]):
+    def _validate_model_kwargs(self: "ModelBase", model_kwargs: dict[str, Any]):
         """Validates model kwargs for generation. Generate argument typos will also be caught here."""
         # Excludes arguments that are handled before calling any model function
         if self.config.is_encoder_decoder:
@@ -1791,7 +1790,7 @@ class GenerationMixin(ContinuousMixin):
             )
 
     def _validate_generated_length(
-        self: "GenerativePreTrainedModel", generation_config, input_ids_length, has_default_max_length
+        self: "ModelBase", generation_config, input_ids_length, has_default_max_length
     ):
         """Performs validation related to the resulting generated length"""
         # 1. Max length warnings related to poor parameterization
@@ -1837,7 +1836,7 @@ class GenerationMixin(ContinuousMixin):
                 )
 
     def _prepare_generated_length(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config,
         has_default_max_length,
         has_default_min_length,
@@ -1893,7 +1892,7 @@ class GenerationMixin(ContinuousMixin):
         return generation_config
 
     def _prepare_generation_config(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config: GenerationConfig | None,
         **kwargs: Any,
     ) -> tuple[GenerationConfig, dict]:
@@ -1960,7 +1959,7 @@ class GenerationMixin(ContinuousMixin):
         return generation_config, model_kwargs
 
     def _get_static_cache_init_shape(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
     ) -> tuple[int | list[int], int | list[int]] | None:
         """
         Returns the per-rank `(num_heads, head_dim)` to eagerly initialize a `StaticCache`, with the head count sharded
@@ -1985,7 +1984,7 @@ class GenerationMixin(ContinuousMixin):
         return num_heads, head_dim
 
     def _prepare_static_cache(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         cache_implementation: str,
         batch_size: int,
         max_cache_len: int,
@@ -2034,7 +2033,7 @@ class GenerationMixin(ContinuousMixin):
         return cache
 
     @classmethod
-    def _supports_default_dynamic_cache(cls: type["GenerativePreTrainedModel"]) -> bool:
+    def _supports_default_dynamic_cache(cls: type["ModelBase"]) -> bool:
         """
         Return `True` if current model can use a `DynamicCache` instance when initializing the `cache`.
         """
@@ -2056,7 +2055,7 @@ class GenerationMixin(ContinuousMixin):
         )
 
     def _prepare_cache_for_generation(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config: GenerationConfig,
         model_kwargs: dict,
         generation_mode: GenerationMode,
@@ -2158,14 +2157,14 @@ class GenerationMixin(ContinuousMixin):
                 recurrent_states_to_keep=generation_config.num_assistant_tokens
             )
 
-    def _supports_logits_to_keep(self: "GenerativePreTrainedModel") -> bool:
+    def _supports_logits_to_keep(self: "ModelBase") -> bool:
         """
         Return True if the current model supports the keyword argument `logits_to_keep` in forward()
         to save memory. Checking it in this way allows to avoid using a new model attribute.
         """
         return "logits_to_keep" in set(inspect.signature(self.forward).parameters.keys())
 
-    def _supports_mm_encoder_outputs(self: "GenerativePreTrainedModel") -> bool:
+    def _supports_mm_encoder_outputs(self: "ModelBase") -> bool:
         """
         Return True if the current model supports the keyword argument `mm_encoder_outputs` in forward()
         to pre-encoder multimodal data before prefill.
@@ -2173,7 +2172,7 @@ class GenerationMixin(ContinuousMixin):
         return "mm_encoder_outputs" in set(inspect.signature(self.forward).parameters.keys())
 
     def _prepare_special_tokens(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         generation_config: GenerationConfig,
         kwargs_has_attention_mask: bool | None = None,
         device: torch.device | str | None = None,
@@ -2255,7 +2254,7 @@ class GenerationMixin(ContinuousMixin):
         generation_config._decoder_start_token_tensor = decoder_start_token_tensor
 
     def _valid_auto_compile_criteria(
-        self: "GenerativePreTrainedModel", model_kwargs: dict[str, Any], generation_config: GenerationConfig
+        self: "ModelBase", model_kwargs: dict[str, Any], generation_config: GenerationConfig
     ) -> bool:
         """
         Determines whether to trigger auto-compilation of the model's forward pass at generation time.
@@ -2316,7 +2315,7 @@ class GenerationMixin(ContinuousMixin):
         return can_compile
 
     @contextmanager
-    def _optimize_model_for_decode(self: "GenerativePreTrainedModel"):
+    def _optimize_model_for_decode(self: "ModelBase"):
         # On non-CPU devices, 'batched_mm' can trade off a bit of memory (by duplicating selected experts weights)
         # for much better speed during decoding, especially for smaller inputs. On CPU, grouped_mm is usually better,
         # and so is it on MPS with torch>=2.15 (native grouped_mm kernel).
@@ -2404,14 +2403,14 @@ class GenerationMixin(ContinuousMixin):
     @deprecate_kwarg("cache_params", "6.0.0", new_name="cache")
     @torch.no_grad()
     def generate(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         inputs: torch.Tensor | None = None,
         generation_config: GenerationConfig | None = None,
         logits_processor: LogitsProcessorList | None = None,
         stopping_criteria: StoppingCriteriaList | None = None,
         prefix_allowed_tokens_fn: Callable[[int, torch.Tensor], list[int]] | None = None,
         synced_gpus: bool | None = None,
-        assistant_model: Optional["PreTrainedModel"] = None,
+        assistant_model: Optional["ModelBase"] = None,
         streamer: Optional["BaseStreamer"] = None,
         negative_prompt_ids: torch.Tensor | None = None,
         negative_prompt_attention_mask: torch.Tensor | None = None,
@@ -2467,7 +2466,7 @@ class GenerationMixin(ContinuousMixin):
                 Whether to continue running the while loop until max_length. Unless overridden, this flag will be set
                 to `True` if using `FullyShardedDataParallel` or DeepSpeed ZeRO Stage 3 with multiple GPUs to avoid
                 deadlocking if one GPU finishes generating before other GPUs. Otherwise, defaults to `False`.
-            assistant_model (`PreTrainedModel`, *optional*):
+            assistant_model (`ModelBase`, *optional*):
                 An assistant model that can be used to accelerate generation. The assistant model must have the exact
                 same tokenizer. The acceleration is achieved when forecasting candidate tokens with the assistant model
                 is much faster than running generation with the model you're calling generate from. As such, the
@@ -2943,7 +2942,7 @@ class GenerationMixin(ContinuousMixin):
         return input_ids
 
     def _sample(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         input_ids: torch.LongTensor,
         logits_processor: LogitsProcessorList,
         stopping_criteria: StoppingCriteriaList,
@@ -3399,7 +3398,7 @@ class GenerationMixin(ContinuousMixin):
     # end of auxiliary functions for beam search
 
     def _beam_search(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         input_ids: torch.LongTensor,
         logits_processor: LogitsProcessorList,
         stopping_criteria: StoppingCriteriaList,
@@ -3743,7 +3742,7 @@ class GenerationMixin(ContinuousMixin):
             return sequences
 
     def _assisted_decoding(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         input_ids: torch.LongTensor,
         logits_processor: LogitsProcessorList,
         stopping_criteria: StoppingCriteriaList,
@@ -3751,7 +3750,7 @@ class GenerationMixin(ContinuousMixin):
         synced_gpus: bool = False,
         streamer: Optional["BaseStreamer"] = None,
         inputs_tensor: torch.Tensor | None = None,
-        assistant_model: Optional["PreTrainedModel"] = None,
+        assistant_model: Optional["ModelBase"] = None,
         assistant_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
         tokenizer: Optional["PreTrainedTokenizerBase"] = None,
         **model_kwargs,
@@ -3782,7 +3781,7 @@ class GenerationMixin(ContinuousMixin):
             inputs_tensor (`torch.Tensor`, *optional*):
                 The input tensor for generation. For decoder models, usually `input_ids`. For encoder-decoder models,
                 the tensor that produced `model_kwargs["encoder_outputs"]`.
-            assistant_model (`PreTrainedModel`, *optional*):
+            assistant_model (`ModelBase`, *optional*):
                 The model used to assist the generation process. If not provided, the main model will be used.
             assistant_tokenizer (`PreTrainedTokenizerBase`, *optional*):
                 The tokenizer used for the assistant model. If not provided, the token space is assumed to be the same.
@@ -4122,7 +4121,7 @@ class GenerationMixin(ContinuousMixin):
 
     # TODO: v5.1: make public once API stabilized
     def _prefill(
-        self: "GenerativePreTrainedModel",
+        self: "ModelBase",
         input_ids: torch.LongTensor,
         generation_config: GenerationConfig,
         model_kwargs: dict,

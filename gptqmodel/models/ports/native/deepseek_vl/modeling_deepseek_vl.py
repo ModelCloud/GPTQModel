@@ -11,7 +11,7 @@ from ...runtime import (
     can_return_tuple,
     slice_logits_to_keep,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from .configuration_deepseek_vl import DeepseekVLConfig
 
 
@@ -35,7 +35,7 @@ class DeepseekVLAligner(nn.Module):
         return self.linear2(self.activation(self.linear1(patches)))
 
 
-class DeepseekVLPreTrainedModel(NativePreTrainedModel):
+class DeepseekVLModelBase(NativeModelBase):
     config_class = DeepseekVLConfig
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -85,7 +85,7 @@ class ImageTokenDecoder:
         return self.output_type(**result, image_outputs=image)
 
 
-class DeepseekVLModel(ImageTokenDecoder, DeepseekVLPreTrainedModel):
+class DeepseekVLModel(ImageTokenDecoder, DeepseekVLModelBase):
     output_type = DeepseekVLBaseModelOutputWithPast
 
     def __init__(self, config):
@@ -131,6 +131,6 @@ class ImageTokenGeneration:
                                 attentions=result.attentions, image_outputs=result.image_outputs)
 
 
-class DeepseekVLForConditionalGeneration(ImageTokenGeneration, DeepseekVLPreTrainedModel, GenerationMixin):
+class DeepseekVLForConditionalGeneration(ImageTokenGeneration, DeepseekVLModelBase, GenerationMixin):
     decoder_type = DeepseekVLModel
     output_type = DeepseekVLCausalLMOutputWithPast

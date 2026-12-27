@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.qwen3_omni_moe.thinker import Qwen3OmniMoeAudioEncoder
 from ..runtime import CausalLMOutputWithPast, GenerationMixin, slice_logits_to_keep
@@ -28,7 +28,7 @@ class Qwen3ASRModel(nn.Module):
         self.language_model = Qwen3Model(config.text_config)
 
 
-class Qwen3ASRForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class Qwen3ASRForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Qwen3ASRConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -41,7 +41,7 @@ from ..native.codegen.modeling_codegen import (
     CodeGenModel as NativeCodeGenModel,
 )
 from ..native.codegen.modeling_codegen import (
-    CodeGenPreTrainedModel as NativeCodeGenPreTrainedModel,
+    CodeGenModelBase as NativeCodeGenModelBase,
 )
 from ..runtime import (
     GradientCheckpointingLayer,
@@ -84,7 +84,7 @@ class CodeGen2Model(NativeCodeGenModel):
     _no_split_modules = ["CodeGen2Block"]
 
     def __init__(self, config):
-        NativeCodeGenPreTrainedModel.__init__(self, config)
+        NativeCodeGenModelBase.__init__(self, config)
         self.embed_dim = config.n_embd
         self.vocab_size = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, self.embed_dim)
@@ -105,7 +105,7 @@ class CodeGenForCausalLM(NativeCodeGenForCausalLM):
 
     def __init__(self, config):
         config.validate_layout()
-        NativeCodeGenPreTrainedModel.__init__(self, config)
+        NativeCodeGenModelBase.__init__(self, config)
         model_class = CodeGen2Model if config.qkv_partitions == 8 else NativeCodeGenModel
         self.transformer = model_class(config)
         self.lm_head = nn.Linear(config.n_embd, config.vocab)

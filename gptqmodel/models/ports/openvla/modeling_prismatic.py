@@ -27,7 +27,7 @@ from gptqmodel_torch.openvla_ops import (
 
 from ....utils.dependency import require_timm_version
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin, deprecate_kwarg
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
@@ -85,7 +85,7 @@ class PrismaticCausalLMOutputWithPast(CausalLMOutputWithPast):
     projector_features: torch.Tensor | None = None
 
 
-class PrismaticForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = PrismaticConfig
     base_model_prefix = ""
     main_input_name = "input_ids"

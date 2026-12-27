@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     import torch
     from torch import nn
 
-    from .model_base import PreTrainedModel
+    from .model_base import ModelBase
 
 
 def _is_compiling() -> bool:
@@ -41,10 +41,10 @@ def _is_compiling() -> bool:
 class _CanRecordRegistry(dict):
     """The ``_can_record_outputs`` of each model class, keyed by class name."""
 
-    def __setitem__(self, model: PreTrainedModel, can_record_outputs: dict | None) -> None:
+    def __setitem__(self, model: ModelBase, can_record_outputs: dict | None) -> None:
         super().__setitem__(str(model.__class__), can_record_outputs)
 
-    def get(self, model: PreTrainedModel) -> dict:
+    def get(self, model: ModelBase) -> dict:
         """The ``_can_record_outputs`` registered for ``model``'s class, or ``{}``."""
         return super().get(str(model.__class__)) or {}
 
@@ -153,15 +153,15 @@ def recursively_install_hooks(
     """Install the capture hooks on ``parent_module`` and, recursively, its children.
 
     Recursion respects each submodel's own ``capture_tasks``: once a submodel
-    (a package ``PreTrainedModel``) is reached, its children are handled from its
+    (a package ``ModelBase``) is reached, its children are handled from its
     own declarations, while unrelated branches keep the incoming tasks.
     """
-    from .model_base import PreTrainedModel
+    from .model_base import ModelBase
 
     # First dispatch to children if needed
     for name, module in parent_module.named_children():
         # Keep dispatching the same `capture_tasks`
-        if not isinstance(module, PreTrainedModel):
+        if not isinstance(module, ModelBase):
             recursively_install_hooks(module, f"{module_name}.{name}", capture_tasks)
         # New Submodel: we need to dispatch its own `capture_tasks`
         else:
@@ -188,7 +188,7 @@ def recursively_install_hooks(
             install_output_capturing_hook(parent_module, key, specs.index, specs.capture_initial_hidden_state)
 
 
-def install_all_output_capturing_hooks(model: PreTrainedModel, prefix: str | None = None) -> None:
+def install_all_output_capturing_hooks(model: ModelBase, prefix: str | None = None) -> None:
     """Install the output recording hooks on every module of ``model``.
 
     This dispatches each submodel's ``_can_record_outputs`` correctly for
@@ -220,7 +220,7 @@ def install_all_output_capturing_hooks(model: PreTrainedModel, prefix: str | Non
 _hook_installation_lock = threading.Lock()
 
 
-def maybe_install_capturing_hooks(model: PreTrainedModel) -> None:
+def maybe_install_capturing_hooks(model: ModelBase) -> None:
     """Install the capture hooks on ``model`` once, thread-safely."""
     # First check
     if getattr(model, "_output_capturing_hooks_installed", False):
@@ -245,7 +245,7 @@ def selected_hidden_states(output_hidden_states: bool | int | list[int] | None) 
 
 
 def resolve_hidden_states_indices(
-    model: PreTrainedModel, selected: list[int], num_hidden_states: int | None = None
+    model: ModelBase, selected: list[int], num_hidden_states: int | None = None
 ) -> set[int]:
     """Resolve negative indices in ``selected`` against the number of returned hidden states.
 
@@ -268,7 +268,7 @@ def resolve_hidden_states_indices(
     return {i % num_hidden_states for i in selected if -num_hidden_states <= i < num_hidden_states}
 
 
-def select_hidden_states(selection: str | Callable[[PreTrainedModel], int | list[int]]):
+def select_hidden_states(selection: str | Callable[[ModelBase], int | list[int]]):
     """Capture only the hidden states selected by an argument (or a callable).
 
     Decorates methods that forward to submodels so the ``output_hidden_states``

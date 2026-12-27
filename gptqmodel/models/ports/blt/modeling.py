@@ -28,7 +28,7 @@ from gptqmodel_torch.blt_ops import (
 )
 from gptqmodel_torch.nn import rotate_pairs
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.llama.modeling_llama import (
     LlamaAttention,
     LlamaDecoderLayer,
@@ -85,7 +85,7 @@ class _BltBlock(GradientCheckpointingLayer):
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class _Backbone(NativePreTrainedModel):
+class _Backbone(NativeModelBase):
     base_model_prefix = "model"
     _no_split_modules = ["_BltBlock", "_CrossAttention"]
     _supports_sdpa = True
@@ -243,7 +243,7 @@ class BltLocalDecoder(_Backbone):
         return self.norm(x)
 
 
-class BltModel(NativePreTrainedModel):
+class BltModel(NativeModelBase):
     config_class = BltConfig
     base_model_prefix = "model"
     _no_split_modules = _Backbone._no_split_modules
@@ -326,7 +326,7 @@ class BltModel(NativePreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden)
 
 
-class BltForCausalLM(NativePreTrainedModel, GenerationMixin):
+class BltForCausalLM(NativeModelBase, GenerationMixin):
     config_class = BltConfig
     base_model_prefix = "model"
     _no_split_modules = _Backbone._no_split_modules

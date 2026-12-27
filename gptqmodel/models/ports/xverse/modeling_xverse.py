@@ -12,7 +12,7 @@ from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.nn import inverse_rms
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -233,7 +233,7 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + (mlp[0] if isinstance(mlp, tuple) else mlp)
 
 
-class XversePreTrainedModel(TypedPreTrainedModel):
+class XverseModelBase(TypedModelBase):
     config_class = XverseConfig
     base_model_prefix = "model"
     _no_split_modules = ["XverseDecoderLayer"]
@@ -267,7 +267,7 @@ class XversePreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, frequencies)
 
 
-class XverseModel(XversePreTrainedModel):
+class XverseModel(XverseModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -333,7 +333,7 @@ class XverseModel(XversePreTrainedModel):
         return output_class(last_hidden_state=x, cache=active_cache if use_cache else None)
 
 
-class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
+class XverseForCausalLM(XverseModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

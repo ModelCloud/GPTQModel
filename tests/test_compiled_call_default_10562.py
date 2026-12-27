@@ -13,7 +13,7 @@ import torch
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.runtime import CompileConfig
-from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
+from gptqmodel.models.ports.runtime.model_base import ModelBase
 
 
 pytestmark = [pytest.mark.cpu]
@@ -70,7 +70,7 @@ def test_get_compiled_call_resolves_default_and_caches_by_config(monkeypatch):
 
 @pytest.mark.parametrize("device_type", ["cuda", "xpu", "mps", "cpu"])
 def test_default_compile_config_uses_standard_defaults(device_type):
-    config = PreTrainedModel._default_compile_config(
+    config = ModelBase._default_compile_config(
         SimpleNamespace(device=SimpleNamespace(type=device_type))
     )
     assert config == CompileConfig()
@@ -78,7 +78,7 @@ def test_default_compile_config_uses_standard_defaults(device_type):
 
 @pytest.mark.parametrize("device_type", ["tpu", "neuron"])
 def test_default_compile_config_routes_special_accelerators(device_type):
-    config = PreTrainedModel._default_compile_config(
+    config = ModelBase._default_compile_config(
         SimpleNamespace(device=SimpleNamespace(type=device_type))
     )
     assert config == CompileConfig(

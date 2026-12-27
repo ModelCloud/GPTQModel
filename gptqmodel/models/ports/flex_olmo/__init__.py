@@ -9,7 +9,7 @@ from ..native.olmoe.configuration_olmoe import OlmoeConfig
 from ..native.olmoe.modeling_olmoe import (
     OlmoeForCausalLM,
     OlmoeModel,
-    OlmoePreTrainedModel,
+    OlmoeModelBase,
     OlmoeSparseMoeBlock,
     OlmoeTopKRouter,
 )
@@ -42,7 +42,7 @@ class FlexOlmoDecoderLayer(GradientCheckpointingLayer):
         self.post_feedforward_layernorm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class FlexOlmoModel(OlmoePreTrainedModel):
+class FlexOlmoModel(OlmoeModelBase):
     config_class = FlexOlmoConfig
     _no_split_modules = ["FlexOlmoDecoderLayer"]
     _can_record_outputs = {
@@ -62,7 +62,7 @@ class FlexOlmoModel(OlmoePreTrainedModel):
         self.post_init()
 
 
-class FlexOlmoForCausalLM(OlmoePreTrainedModel, GenerationMixin):
+class FlexOlmoForCausalLM(OlmoeModelBase, GenerationMixin):
     forward = OlmoeForCausalLM.forward
     _tied_weights_keys = OlmoeForCausalLM._tied_weights_keys
     _tp_plan = OlmoeForCausalLM._tp_plan

@@ -31,7 +31,7 @@ from .._qwen_hybrid import (
     HybridDecoderLayer,
     HybridMoE,
     HybridMultimodalRotaryEmbedding,
-    HybridPreTrainedModel,
+    HybridModelBase,
     HybridRotaryEmbedding,
     HybridTextModel,
     apply_rotary_pos_emb,
@@ -105,12 +105,12 @@ class Qwen3_5MoeDecoderLayer(HybridDecoderLayer):
     norm_class = Qwen3_5MoeRMSNorm
 
 
-class Qwen3_5MoePreTrainedModel(HybridPreTrainedModel):
+class Qwen3_5MoeModelBase(HybridModelBase):
     config_class = Qwen3_5MoeConfig
     _no_split_modules = ["Qwen3_5MoeDecoderLayer", "Qwen3_5MoeVisionBlock"]
 
 
-class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoePreTrainedModel):
+class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeTextConfig
     norm_class = Qwen3_5MoeRMSNorm
     layer_class = Qwen3_5MoeDecoderLayer
@@ -120,11 +120,11 @@ class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoePreTrainedModel):
     output_class = MoeModelOutputWithPast
 
 
-class Qwen3_5MoeForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3_5MoePreTrainedModel):
+class Qwen3_5MoeForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeTextConfig
 
     def __init__(self, config):
-        Qwen3_5MoePreTrainedModel.__init__(self, config)
+        Qwen3_5MoeModelBase.__init__(self, config)
         self.model = Qwen3_5MoeTextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
@@ -169,7 +169,7 @@ class Qwen3_5MoeVisionBlock(Qwen3VLVisionBlock):
     mlp_class = Qwen3_5MoeVisionMLP
 
 
-class Qwen3_5MoeVisionModel(Qwen3VLVisionModel, Qwen3_5MoePreTrainedModel):
+class Qwen3_5MoeVisionModel(Qwen3VLVisionModel, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeVisionConfig
     has_deepstack = False
     merger_class = Qwen3_5MoeVisionPatchMerger
@@ -181,19 +181,19 @@ class Qwen3_5MoeVisionModel(Qwen3VLVisionModel, Qwen3_5MoePreTrainedModel):
     vision_output_class = BaseModelOutputWithPooling
 
 
-class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoePreTrainedModel):
+class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeConfig
-    _no_split_modules = Qwen3_5MoePreTrainedModel._no_split_modules
+    _no_split_modules = Qwen3_5MoeModelBase._no_split_modules
     vision_class = Qwen3_5MoeVisionModel
     text_class = Qwen3_5MoeTextModel
     output_class = Qwen3_5MoeBaseModelOutputWithPast
 
 
-class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoePreTrainedModel):
+class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeConfig
-    _no_split_modules = Qwen3_5MoePreTrainedModel._no_split_modules
+    _no_split_modules = Qwen3_5MoeModelBase._no_split_modules
     composite_class = Qwen3_5MoeModel
     output_class = Qwen3_5MoeCausalLMOutputWithPast
 
 
-__all__ = ['Qwen3_5MoePreTrainedModel', 'Qwen3_5MoeTextModel', 'Qwen3_5MoeForCausalLM', 'Qwen3_5MoeVisionModel', 'Qwen3_5MoeModel', 'Qwen3_5MoeForConditionalGeneration']
+__all__ = ['Qwen3_5MoeModelBase', 'Qwen3_5MoeTextModel', 'Qwen3_5MoeForCausalLM', 'Qwen3_5MoeVisionModel', 'Qwen3_5MoeModel', 'Qwen3_5MoeForConditionalGeneration']

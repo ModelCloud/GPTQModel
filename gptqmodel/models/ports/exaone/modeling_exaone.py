@@ -18,7 +18,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -217,7 +217,7 @@ class ExaoneBlock(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class ExaonePreTrainedModel(TypedPreTrainedModel):
+class ExaoneModelBase(TypedModelBase):
     config_class = ExaoneConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -244,7 +244,7 @@ class ExaonePreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, module.frequencies(device=module.inv_freq.device)[0])
 
 
-class ExaoneModel(ExaonePreTrainedModel):
+class ExaoneModel(ExaoneModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -310,7 +310,7 @@ class ExaoneModel(ExaonePreTrainedModel):
         )
 
 
-class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
+class ExaoneForCausalLM(ExaoneModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):

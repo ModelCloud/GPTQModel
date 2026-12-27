@@ -9,8 +9,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..apertus.configuration_wavtokenizer import WavTokenizerConfig
-from ..apertus.modeling_wavtokenizer import WavTokenizerEncoderModel, WavTokenizerPreTrainedModel
-from ..runtime import ModelOutput, PreTrainedModel, WeightRenaming, can_return_tuple
+from ..apertus.modeling_wavtokenizer import WavTokenizerEncoderModel, WavTokenizerModelBase
+from ..runtime import ModelBase, ModelOutput, WeightRenaming, can_return_tuple
 from ..runtime import initialization as init
 
 
@@ -136,7 +136,7 @@ class FourierHead(nn.Module):
         return samples[..., trim:length - trim] / envelope[..., trim:length - trim]
 
 
-class WavTokenizerModel(WavTokenizerPreTrainedModel):
+class WavTokenizerModel(WavTokenizerModelBase):
     """Encode mono waveforms and reconstruct them from discrete audio codes."""
 
     config_class = WavTokenizerConfig
@@ -152,7 +152,7 @@ class WavTokenizerModel(WavTokenizerPreTrainedModel):
         )
         renames.append(WeightRenaming(r"backbone\.final_layer_norm\.", "backbone.final_layernorm."))
         mappings = [*renames, *(load_config.weight_mapping or ())]
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, replace(load_config, weight_mapping=mappings),
         )
 

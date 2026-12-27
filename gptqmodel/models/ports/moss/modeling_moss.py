@@ -16,7 +16,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
 from ..inkling2_loop.conversion import CheckpointRename
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -146,7 +146,7 @@ class MossBlock(nn.Module):
         return attended + self.mlp(normalized) + hidden_states, weights
 
 
-class MossPreTrainedModel(TypedPreTrainedModel):
+class MossModelBase(TypedModelBase):
     config_class = MossConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["MossBlock"]
@@ -159,7 +159,7 @@ class MossPreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.causal_mask, torch.ones_like(module.causal_mask).tril())
 
 
-class MossModel(MossPreTrainedModel):
+class MossModel(MossModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.n_embd)
@@ -239,7 +239,7 @@ class MossModel(MossPreTrainedModel):
         return result if return_dict else result.to_tuple()
 
 
-class MossForCausalLM(MossPreTrainedModel, GenerationMixin):
+class MossForCausalLM(MossModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):

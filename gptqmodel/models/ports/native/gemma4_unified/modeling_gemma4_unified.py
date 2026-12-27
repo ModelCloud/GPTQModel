@@ -24,7 +24,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import (
     Gemma3RotaryEmbedding,
@@ -150,7 +150,7 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
         return hidden_states * self.layer_scalar
 
 
-class Gemma4UnifiedPreTrainedModel(NativePreTrainedModel):
+class Gemma4UnifiedModelBase(NativeModelBase):
     config_class = Gemma4UnifiedConfig
     base_model_prefix = "model"
     _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
@@ -177,7 +177,7 @@ class Gemma4UnifiedTextModelOutputWithPast(BaseModelOutputWithPast):
     shared_kv_states: dict | None = None
 
 
-class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
+class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
     hidden_size_per_layer_input = 0
     config_class = Gemma4UnifiedTextConfig
     input_modalities = ("text",)
@@ -291,7 +291,7 @@ class Gemma4UnifiedCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     audio_hidden_states = Gemma4UnifiedModelOutputWithPast.audio_hidden_states
 
 
-class Gemma4UnifiedForCausalLM(Gemma4UnifiedPreTrainedModel, GenerationMixin):
+class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
     config_class = Gemma4UnifiedTextConfig
     text_class = Gemma4UnifiedTextModel
     output_class = Gemma4UnifiedCausalLMOutputWithPast
@@ -384,7 +384,7 @@ class Gemma4UnifiedAudioModelOutput(BaseModelOutputWithPooling):
     attention_mask: torch.Tensor | None = None
 
 
-class Gemma4UnifiedModel(Gemma4UnifiedPreTrainedModel):
+class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
     text_class = Gemma4UnifiedTextModel
     output_class = Gemma4UnifiedModelOutputWithPast
 
@@ -539,7 +539,7 @@ def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids
     )
 
 
-class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedPreTrainedModel, GenerationMixin):
+class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     output_class = Gemma4UnifiedCausalLMOutputWithPast
     model_class = Gemma4UnifiedModel
@@ -623,7 +623,7 @@ class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedPreTrainedModel, Genera
 
 
 __all__ = [
-    "Gemma4UnifiedPreTrainedModel",
+    "Gemma4UnifiedModelBase",
     "Gemma4UnifiedTextModel",
     "Gemma4UnifiedForCausalLM",
     "Gemma4UnifiedModel",

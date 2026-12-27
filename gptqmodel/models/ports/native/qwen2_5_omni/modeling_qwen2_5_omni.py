@@ -17,7 +17,7 @@ from .configuration_qwen2_5_omni import (  # noqa: F401 (configuration exports)
     Qwen2_5OmniToken2WavConfig,
     Qwen2_5OmniConfig,
 )
-from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
+from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
 from .thinker import (  # noqa: F401 (encoder exports)
     Qwen2_5OmniThinkerForConditionalGeneration,
     Qwen2_5OmniThinkerModel,
@@ -29,7 +29,7 @@ from .talker import Qwen2_5OmniTalkerForConditionalGeneration, Qwen2_5OmniTalker
 from .token2wav import Qwen2_5OmniToken2WavModel, Qwen2_5OmniToken2WavDiTModel, Qwen2_5OmniToken2WavBigVGANModel
 
 
-class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedModel, GenerationMixin):
+class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniModelBase, GenerationMixin):
     # ``enable_talker`` builds the DiT/vocoder and calls ``self.token2wav.float()``
     # exactly as upstream Transformers does; keep it fp32 under every half dtype
     # (issue #6199).
@@ -151,6 +151,6 @@ __all__ = [
     "Qwen2_5OmniToken2WavDiTModel",
     "Qwen2_5OmniToken2WavBigVGANModel",
     "Qwen2_5OmniToken2WavModel",
-    "Qwen2_5OmniPreTrainedModel",
-    "Qwen2_5OmniPreTrainedModelForConditionalGeneration",
+    "Qwen2_5OmniModelBase",
+    "Qwen2_5OmniModelBaseForConditionalGeneration",
 ]

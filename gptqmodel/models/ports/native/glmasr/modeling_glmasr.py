@@ -17,7 +17,7 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
 from ..voxtral.modeling_voxtral import VoxtralForConditionalGeneration, VoxtralModel, VoxtralModelOutputWithPast
 from .configuration_glmasr import GlmAsrConfig, GlmAsrEncoderConfig
@@ -82,7 +82,7 @@ class GlmAsrEncoderLayer(GradientCheckpointingLayer):
         return state + self.mlp(self.post_attention_layernorm(state))
 
 
-class GlmAsrPreTrainedModel(NativePreTrainedModel):
+class GlmAsrModelBase(NativeModelBase):
     config_class = GlmAsrConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -90,7 +90,7 @@ class GlmAsrPreTrainedModel(NativePreTrainedModel):
     _supports_flash_attn = True
 
 
-class GlmAsrEncoder(GlmAsrPreTrainedModel):
+class GlmAsrEncoder(GlmAsrModelBase):
     config_class = GlmAsrEncoderConfig
     _can_record_outputs = {"attentions": GlmAsrAttention, "hidden_states": GlmAsrEncoderLayer}
 
@@ -136,7 +136,7 @@ class GlmAsrCausalLMOutputWithPast(CausalLMOutputWithPast):
     audio_hidden_states: torch.Tensor | None = None
 
 
-class GlmAsrModel(VoxtralModel, GlmAsrPreTrainedModel):
+class GlmAsrModel(VoxtralModel, GlmAsrModelBase):
     config_class = GlmAsrConfig
     encoder_class = GlmAsrEncoder
     projector_class = GlmAsrMultiModalProjector
@@ -153,11 +153,11 @@ class GlmAsrModel(VoxtralModel, GlmAsrPreTrainedModel):
         return output
 
 
-class GlmAsrForConditionalGeneration(VoxtralForConditionalGeneration, GlmAsrPreTrainedModel):
+class GlmAsrForConditionalGeneration(VoxtralForConditionalGeneration, GlmAsrModelBase):
     config_class = GlmAsrConfig
     model_class = GlmAsrModel
     output_class = GlmAsrCausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
 
-__all__ = ["GlmAsrEncoder", "GlmAsrPreTrainedModel", "GlmAsrModel", "GlmAsrForConditionalGeneration"]
+__all__ = ["GlmAsrEncoder", "GlmAsrModelBase", "GlmAsrModel", "GlmAsrForConditionalGeneration"]

@@ -16,7 +16,7 @@
   "status": "patched"
  },
  "auto/_registry.py": {
-  "sha256": "3f5af6e44f959e533172597012fa1f82776ced25c833a4c2ce1e5a0ddca08936",
+  "sha256": "691642e983929cdf2d9e70da750392d103f9737fec622b3acacb04803a44c989",
   "status": "generated"
  },
  "axk2/__init__.py": {

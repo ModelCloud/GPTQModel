@@ -39,7 +39,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..clip.modeling_clip import CLIPMLP
 from ..llama.modeling_llama import (
     LlamaAttention,
@@ -53,7 +53,7 @@ from ..llama.modeling_llama import (
 from .configuration_mllama import MllamaConfig, MllamaTextConfig, MllamaVisionConfig
 
 
-class MllamaPreTrainedModel(NativePreTrainedModel):
+class MllamaModelBase(NativeModelBase):
     config_class = MllamaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -171,7 +171,7 @@ class MllamaCrossAttentionDecoderLayer(GradientCheckpointingLayer):
         return gated_cross_residual(self, hidden_states, y, full_text_row_masked_out_mask)
 
 
-class MllamaTextModel(MllamaPreTrainedModel):
+class MllamaTextModel(MllamaModelBase):
     config_class = MllamaTextConfig
     input_modalities = ("text",)
     base_model_prefix = "language_model.model"
@@ -252,7 +252,7 @@ class MllamaForCausalLM(LlamaForCausalLM):
     _supports_flash_attn = False
 
     def __init__(self, config):
-        NativePreTrainedModel.__init__(self, config)
+        NativeModelBase.__init__(self, config)
         self.model = MllamaTextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
@@ -289,7 +289,7 @@ class MllamaForCausalLM(LlamaForCausalLM):
         )
 
 
-class MllamaVisionModel(MllamaPreTrainedModel):
+class MllamaVisionModel(MllamaModelBase):
     config_class = MllamaVisionConfig
     _can_record_outputs = MllamaTextModel._can_record_outputs
     base_model_prefix = "vision_model"
@@ -327,7 +327,7 @@ class MllamaVisionModel(MllamaPreTrainedModel):
         return BaseModelOutput(last_hidden_state=features)
 
 
-class MllamaModel(MllamaPreTrainedModel):
+class MllamaModel(MllamaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_model = MllamaVisionModel(config.vision_config)
@@ -378,7 +378,7 @@ class MllamaModel(MllamaPreTrainedModel):
         return MultimodalBaseModelOutputWithPast(**out, image_outputs=image)
 
 
-class MllamaForConditionalGeneration(MllamaPreTrainedModel, GenerationMixin):
+class MllamaForConditionalGeneration(MllamaModelBase, GenerationMixin):
     output_modalities = ("text",)
 
     def __init__(self, config):
@@ -450,6 +450,6 @@ __all__ = [
     "MllamaForCausalLM",
     "MllamaTextModel",
     "MllamaVisionModel",
-    "MllamaPreTrainedModel",
+    "MllamaModelBase",
     "MllamaModel",
 ]

@@ -25,7 +25,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..mistral.modeling_mistral import MistralRotaryEmbedding
 from .configuration_dbrx import DbrxConfig
 from ...runtime import initialization as init
@@ -158,7 +158,7 @@ class DbrxBlock(GradientCheckpointingLayer):
         return residual + F.dropout(self.ffn(normalized), self.resid_pdrop, self.training)
 
 
-class DbrxPreTrainedModel(NativePreTrainedModel):
+class DbrxModelBase(NativeModelBase):
     config_class = DbrxConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["DbrxBlock"]
@@ -178,7 +178,7 @@ class DbrxPreTrainedModel(NativePreTrainedModel):
                 init.normal_(parameter, std=self.config.initializer_range)
 
 
-class DbrxModel(DbrxPreTrainedModel):
+class DbrxModel(DbrxModelBase):
     _input_embed_layer = "token_embedding"
 
     def __init__(self, config):
@@ -211,7 +211,7 @@ class DbrxModel(DbrxPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(x), cache=cache)
 
 
-class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
+class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = DbrxModel(config)

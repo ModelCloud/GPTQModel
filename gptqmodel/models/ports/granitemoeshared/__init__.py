@@ -9,7 +9,7 @@ from ..native.granitemoe.modeling_granitemoe import (
     GraniteMoeDecoderLayer,
     GraniteMoeForCausalLM,
     GraniteMoeModel,
-    GraniteMoePreTrainedModel,
+    GraniteMoeModelBase,
 )
 from ..native.granitemoe_swa.modeling_granitemoe_swa import GraniteMoeSWADecoderLayer, GraniteMoeSWAMLP
 
@@ -37,7 +37,7 @@ class GraniteMoeSharedForCausalLM(GraniteMoeForCausalLM):
     config_class = GraniteMoeSharedConfig
 
     def __init__(self, config):
-        GraniteMoePreTrainedModel.__init__(self, config)
+        GraniteMoeModelBase.__init__(self, config)
         self.model = GraniteMoeSharedModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

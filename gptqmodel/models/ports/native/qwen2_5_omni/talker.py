@@ -10,7 +10,7 @@ from ...runtime import GenerationMixin
 
 from ...runtime import CausalLMOutputWithPast, can_return_tuple
 from .._qwen2_multimodal import MultimodalTextModel
-from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
+from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
 from .configuration_qwen2_5_omni import Qwen2_5OmniTalkerConfig
 
 
@@ -19,7 +19,7 @@ class Qwen2_5OmniTalkerCausalLMOutputWithPast(CausalLMOutputWithPast):
     thinker_reply_part: torch.Tensor | None = None
 
 
-class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniPreTrainedModel):
+class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniModelBase):
     config_class = Qwen2_5OmniTalkerConfig
 
     def __init__(self, config):
@@ -28,7 +28,7 @@ class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniPreTrainedModel):
         self.post_init()
 
 
-class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniPreTrainedModelForConditionalGeneration, GenerationMixin):
+class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniModelBaseForConditionalGeneration, GenerationMixin):
     config_class = Qwen2_5OmniTalkerConfig
 
     def __init__(self, config):

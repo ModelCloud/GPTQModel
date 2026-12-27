@@ -21,7 +21,7 @@ from gptqmodel_torch.iquestloopcoder_ops import (
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -276,7 +276,7 @@ class IQuestLoopCoderDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class IQuestLoopCoderPreTrainedModel(TypedPreTrainedModel):
+class IQuestLoopCoderModelBase(TypedModelBase):
     config_class = IQuestLoopCoderConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -338,7 +338,7 @@ def _normalize_position_ids(position_ids, batch, length, past, device):
     return position_ids.to(device=device)
 
 
-class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
+class IQuestLoopCoderModel(IQuestLoopCoderModelBase):
     _can_record_outputs = {
         "hidden_states": IQuestLoopCoderDecoderLayer,
         "attentions": OutputRecorder(IQuestLoopCoderAttention, index=1),
@@ -473,7 +473,7 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden, cache=return_cache)
 
 
-class IQuestLoopCoderForCausalLM(IQuestLoopCoderPreTrainedModel, GenerationMixin):
+class IQuestLoopCoderForCausalLM(IQuestLoopCoderModelBase, GenerationMixin):
     _tied_weights_keys = {}
 
     def __init__(self, config):
@@ -618,7 +618,7 @@ __all__ = [
     "IQuestLoopCoderDecoderLayer",
     "IQuestLoopCoderForCausalLM",
     "IQuestLoopCoderModel",
-    "IQuestLoopCoderPreTrainedModel",
+    "IQuestLoopCoderModelBase",
     "IQuestLoopForCausalLM",
     "QueryGate",
 ]

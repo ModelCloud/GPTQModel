@@ -5,7 +5,7 @@
 
 import torch
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from ..native.qwen3_next.modeling_qwen3_next import Qwen3NextForCausalLM
 from ..runtime import GenerationMixin
@@ -14,7 +14,7 @@ from .configuration_ovis2_6 import Ovis2_6_Moe_Config, Ovis2_6_Next_Config
 from .vision import INDICATOR_IDS, VISUAL_ATOM_ID, Siglip2NavitModel, VisualTokenizer
 
 
-class Ovis2_6_MoeForCausalLM(TypedPreTrainedModel, GenerationMixin):
+class Ovis2_6_MoeForCausalLM(TypedModelBase, GenerationMixin):
     config_class = Ovis2_6_Moe_Config
     base_model_prefix = "ovis2_6_moe"
     decoder_class = Qwen3MoeForCausalLM

@@ -35,7 +35,7 @@ from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attention_m
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -349,7 +349,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
         return residual + hidden_states.to(residual.device)
 
 
-class LLaDA2MoePreTrainedModel(TypedPreTrainedModel):
+class LLaDA2MoeModelBase(TypedModelBase):
     config_class = LLaDA2MoeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -372,7 +372,7 @@ class LLaDA2MoePreTrainedModel(TypedPreTrainedModel):
             init.zeros_(module.expert_bias)
 
 
-class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
+class LLaDA2MoeModel(LLaDA2MoeModelBase):
     def __init__(self, config: LLaDA2MoeConfig):
         config.validate_local_architecture()
         super().__init__(config)
@@ -440,7 +440,7 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
-class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMixin):
+class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: LLaDA2MoeConfig, llada_version=None):

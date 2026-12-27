@@ -21,7 +21,7 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_parakeet import ParakeetCTCConfig, ParakeetEncoderConfig, ParakeetRNNTConfig, ParakeetTDTConfig
 from .generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerationMixin, ParakeetTDTGenerationMixin
 from ...runtime import initialization as init
@@ -219,7 +219,7 @@ class ParakeetEncoderBlock(GradientCheckpointingLayer):
         return self.norm_out(self.residual(state, self.feed_forward2(self.norm_feed_forward2(state)), 0.5))
 
 
-class ParakeetPreTrainedModel(NativePreTrainedModel):
+class ParakeetModelBase(NativeModelBase):
     config_class = ParakeetEncoderConfig
     main_input_name = "input_features"
     supports_gradient_checkpointing = True
@@ -246,7 +246,7 @@ class ParakeetPreTrainedModel(NativePreTrainedModel):
         return torch.arange(target_length, device=lengths.device)[None] < lengths[:, None]
 
 
-class ParakeetEncoder(ParakeetPreTrainedModel):
+class ParakeetEncoder(ParakeetModelBase):
     def _get_subsampling_output_length(self, input_lengths):
         factor = self.config.subsampling_factor
         return (input_lengths + factor - 1) // factor
@@ -286,7 +286,7 @@ class ParakeetEncoderCTCHead(nn.Conv1d):
         return super().forward(hidden_states.transpose(1, 2)).transpose(1, 2)
 
 
-class ParakeetForCTC(ParakeetPreTrainedModel, GenerationMixin):
+class ParakeetForCTC(ParakeetModelBase, GenerationMixin):
     config_class = ParakeetCTCConfig
 
     def __init__(self, config):
@@ -365,7 +365,7 @@ class ParakeetRNNTJointNetwork(nn.Module):
         return self.head(self.activation(encoder_hidden_states.unsqueeze(2) + decoder_hidden_states.unsqueeze(1)))
 
 
-class ParakeetForRNNT(ParakeetPreTrainedModel, ParakeetRNNTGenerationMixin):
+class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
     config_class = ParakeetRNNTConfig
 
     def __init__(self, config):
@@ -440,4 +440,4 @@ class ParakeetForTDT(ParakeetTDTGenerationMixin, ParakeetForRNNT):
     config_class = ParakeetTDTConfig
 
 
-__all__ = ["ParakeetForCTC", "ParakeetForRNNT", "ParakeetForTDT", "ParakeetEncoder", "ParakeetPreTrainedModel"]
+__all__ = ["ParakeetForCTC", "ParakeetForRNNT", "ParakeetForTDT", "ParakeetEncoder", "ParakeetModelBase"]

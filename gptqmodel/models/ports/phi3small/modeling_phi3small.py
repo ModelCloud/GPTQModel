@@ -14,7 +14,7 @@ from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -536,7 +536,7 @@ class Phi3SmallDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class Phi3SmallPreTrainedModel(TypedPreTrainedModel):
+class Phi3SmallModelBase(TypedModelBase):
     config_class = Phi3SmallConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -569,7 +569,7 @@ class Phi3SmallPreTrainedModel(TypedPreTrainedModel):
         super()._init_weights(module)
 
 
-class Phi3SmallModel(Phi3SmallPreTrainedModel):
+class Phi3SmallModel(Phi3SmallModelBase):
     def __init__(self, config: Phi3SmallConfig):
         super().__init__(config)
         padding_idx = config.pad_token_id
@@ -796,7 +796,7 @@ def _configure_generation_config(generation_config, config):
         generation_config.suppress_tokens = merged
 
 
-class Phi3SmallForCausalLM(Phi3SmallPreTrainedModel, GenerationMixin):
+class Phi3SmallForCausalLM(Phi3SmallModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: Phi3SmallConfig):
@@ -903,7 +903,7 @@ __all__ = [
     "Phi3SmallForCausalLM",
     "Phi3SmallMLP",
     "Phi3SmallModel",
-    "Phi3SmallPreTrainedModel",
+    "Phi3SmallModelBase",
     "Phi3SmallRotaryEmbedding",
     "gegelu",
 ]

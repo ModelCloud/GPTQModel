@@ -193,7 +193,7 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class BailingHybridPreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class BailingHybridModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
         "router.weight",
@@ -215,7 +215,7 @@ class BailingHybridPreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class BailingHybridModel(BailingHybridPreTrainedModel, mla.DeepseekV3Model):
+class BailingHybridModel(BailingHybridModelBase, mla.DeepseekV3Model):
     output_class = mla.MoeModelOutputWithPast
     layer_class = BailingHybridDecoderLayer
     # Full-attention and linear-attention layers both track cached tokens;
@@ -225,5 +225,5 @@ class BailingHybridModel(BailingHybridPreTrainedModel, mla.DeepseekV3Model):
     forward = GraniteMoeHybridModel.forward
 
 
-class BailingHybridForCausalLM(BailingHybridPreTrainedModel, mla.DeepseekV3ForCausalLM):
+class BailingHybridForCausalLM(BailingHybridModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = BailingHybridModel

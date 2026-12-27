@@ -30,7 +30,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_bart import BartConfig
 
 
@@ -162,7 +162,7 @@ class BartDecoderLayer(BartEncoderLayer):
         return self.feed_forward(state)
 
 
-class BartPreTrainedModel(NativePreTrainedModel):
+class BartModelBase(NativeModelBase):
     config_class = BartConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -172,16 +172,13 @@ class BartPreTrainedModel(NativePreTrainedModel):
     _no_split_modules = ["BartEncoderLayer", "BartDecoderLayer"]
 
 
-BartPretrainedModel = BartPreTrainedModel
-PretrainedBartModel = BartPreTrainedModel
-
 
 def _word_table(config):
     scale = math.sqrt(config.d_model) if config.scale_embedding else 1.0
     return BartScaledWordEmbedding(config.vocab, config.d_model, config.pad_token_id, scale)
 
 
-class _BartStack(BartPreTrainedModel):
+class _BartStack(BartModelBase):
     def __init__(self, config, layer_class, depth, layerdrop):
         super().__init__(config)
         self.token_embedding = _word_table(config)
@@ -250,7 +247,7 @@ class BartDecoder(_BartStack):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=state, cache=cache)
 
 
-class BartModel(BartPreTrainedModel):
+class BartModel(BartModelBase):
     _tied_weights_keys = {"decoder.token_embedding.weight": "shared.weight", "encoder.token_embedding.weight": "shared.weight"}
 
     def __init__(self, config):
@@ -291,7 +288,7 @@ def _head_fields(outputs):
     return {key: value for key, value in outputs.items() if key != "last_hidden_state"}
 
 
-class BartForConditionalGeneration(BartPreTrainedModel, GenerationMixin):
+class BartForConditionalGeneration(BartModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
     def __init__(self, config):
@@ -326,13 +323,13 @@ class BartForConditionalGeneration(BartPreTrainedModel, GenerationMixin):
         return Seq2SeqLMOutput(logits=logits, loss=loss, **_head_fields(outputs))
 
 
-class BartDecoderWrapper(BartPreTrainedModel):
+class BartDecoderWrapper(BartModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.decoder = BartDecoder(config)
 
 
-class BartForCausalLM(BartPreTrainedModel, GenerationMixin):
+class BartForCausalLM(BartModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
     def __init__(self, config):
@@ -372,7 +369,7 @@ class BartClassificationHead(nn.Module):
         return self.out_proj(self.dropout(self.dense(self.dropout(hidden_states)).tanh()))
 
 
-class BartForSequenceClassification(BartPreTrainedModel):
+class BartForSequenceClassification(BartModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = BartModel(config)
@@ -396,7 +393,7 @@ class BartForSequenceClassification(BartPreTrainedModel):
         return Seq2SeqSequenceClassifierOutput(loss=loss, logits=logits, **_head_fields(outputs))
 
 
-class BartForQuestionAnswering(BartPreTrainedModel):
+class BartForQuestionAnswering(BartModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = BartModel(config)
@@ -418,4 +415,4 @@ class BartForQuestionAnswering(BartPreTrainedModel):
 
 
 __all__ = ["BartForCausalLM", "BartForConditionalGeneration", "BartForQuestionAnswering", "BartForSequenceClassification",
-           "BartModel", "BartPreTrainedModel", "BartPretrainedModel", "PretrainedBartModel"]
+           "BartModel", "BartModelBase"]

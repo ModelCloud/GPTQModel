@@ -17,9 +17,9 @@ from .configuration_qwen3_omni_moe import (  # noqa: F401 (configuration exports
     Qwen3OmniMoeConfig,
 )
 from .base import (
-    Qwen3OmniMoePreTrainedModel,
-    Qwen3OmniMoePreTrainedModelForConditionalGeneration,
-    Qwen3OmniMoeThinkerTextPreTrainedModel,
+    Qwen3OmniMoeModelBase,
+    Qwen3OmniMoeModelBaseForConditionalGeneration,
+    Qwen3OmniMoeThinkerTextModelBase,
 )
 from .thinker import (  # noqa: F401 (encoder exports)
     Qwen3OmniMoeThinkerForConditionalGeneration,
@@ -37,7 +37,7 @@ from .talker import (
 from .code2wav import Qwen3OmniMoeCode2Wav, Qwen3OmniMoeCode2WavTransformerModel, Qwen3OmniMoeCode2WavDecoderBlock
 
 
-class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoePreTrainedModel, GenerationMixin):
+class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoeModelBase, GenerationMixin):
     config_class = Qwen3OmniMoeConfig
     thinker_class = Qwen3OmniMoeThinkerForConditionalGeneration
     talker_class = Qwen3OmniMoeTalkerForConditionalGeneration
@@ -183,10 +183,10 @@ __all__ = [
     "Qwen3OmniMoeThinkerModel",
     "Qwen3OmniMoeThinkerForConditionalGeneration",
     "Qwen3OmniMoeTalkerForConditionalGeneration",
-    "Qwen3OmniMoePreTrainedModel",
-    "Qwen3OmniMoePreTrainedModelForConditionalGeneration",
+    "Qwen3OmniMoeModelBase",
+    "Qwen3OmniMoeModelBaseForConditionalGeneration",
     "Qwen3OmniMoeTalkerModel",
-    "Qwen3OmniMoeThinkerTextPreTrainedModel",
+    "Qwen3OmniMoeThinkerTextModelBase",
     "Qwen3OmniMoeCode2Wav",
     "Qwen3OmniMoeCode2WavDecoderBlock",
     "Qwen3OmniMoeCode2WavTransformerModel",

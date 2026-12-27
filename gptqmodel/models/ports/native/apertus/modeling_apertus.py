@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 
 from ...rotary import RotaryEmbedding
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
 from ..dense_attention import DenseGqaAttention
@@ -71,7 +71,7 @@ class ApertusDecoderLayer(GradientCheckpointingLayer):
         return residual + self.mlp(self.feedforward_layernorm(residual))
 
 
-class ApertusPreTrainedModel(NativePreTrainedModel):
+class ApertusModelBase(NativeModelBase):
     config_class = ApertusConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -81,7 +81,7 @@ class ApertusPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": ApertusDecoderLayer, "attentions": ApertusAttention}
 
 
-class ApertusModel(CausalMaskDecoderForward, ApertusPreTrainedModel):
+class ApertusModel(CausalMaskDecoderForward, ApertusModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -94,7 +94,7 @@ class ApertusModel(CausalMaskDecoderForward, ApertusPreTrainedModel):
         self.post_init()
 
 
-class ApertusForCausalLM(SlicedCausalLMForward, ApertusPreTrainedModel, GenerationMixin):
+class ApertusForCausalLM(SlicedCausalLMForward, ApertusModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -108,9 +108,9 @@ class ApertusForCausalLM(SlicedCausalLMForward, ApertusPreTrainedModel, Generati
         self.post_init()
 
 
-class ApertusForTokenClassification(GenericForTokenClassification, ApertusPreTrainedModel):
+class ApertusForTokenClassification(GenericForTokenClassification, ApertusModelBase):
     def __init__(self, config):
-        ApertusPreTrainedModel.__init__(self, config)
+        ApertusModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = ApertusModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -118,4 +118,4 @@ class ApertusForTokenClassification(GenericForTokenClassification, ApertusPreTra
         self.post_init()
 
 
-__all__ = ["ApertusModel", "ApertusForCausalLM", "ApertusForTokenClassification", "ApertusPreTrainedModel"]
+__all__ = ["ApertusModel", "ApertusForCausalLM", "ApertusForTokenClassification", "ApertusModelBase"]

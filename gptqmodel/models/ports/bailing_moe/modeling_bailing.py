@@ -29,7 +29,7 @@ from gptqmodel_torch.attention import expanded_eager_attention as eager_attentio
 from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     Cache,
@@ -452,7 +452,7 @@ class BailingCausalLMOutput(MoeCausalLMOutputWithPast):
     mtp_loss: tuple | None = None
 
 
-class BailingPreTrainedModel(TypedPreTrainedModel):
+class BailingModelBase(TypedModelBase):
     config_class = BailingConfig
     base_model_prefix = "model"
     _no_split_modules = ["DecoderLayer", "MTPLayer"]
@@ -493,7 +493,7 @@ class BailingPreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.slope, slope)
 
 
-class BailingModel(BailingPreTrainedModel):
+class BailingModel(BailingModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -573,7 +573,7 @@ class BailingModel(BailingPreTrainedModel):
         )
 
 
-class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
+class BailingForCausalLM(BailingModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     @classmethod

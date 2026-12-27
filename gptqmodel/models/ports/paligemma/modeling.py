@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ..configuration import ModelingConfig
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.auto import NativeConfig
 from ..native.deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from ..native.gemma.modeling_gemma import GemmaModel
@@ -55,14 +55,14 @@ class PaliGemmaProjector(nn.Module):
         return self.linear(features)
 
 
-class PaliGemmaPreTrainedModel(TypedPreTrainedModel):
+class PaliGemmaModelBase(TypedModelBase):
     config_class = PaliGemmaConfig
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     _supports_sdpa = True
 
 
-class PaliGemmaModel(ImageTokenDecoder, PaliGemmaPreTrainedModel):
+class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):
     output_type = MultimodalBaseModelOutputWithPast
 
     def __init__(self, config):
@@ -138,7 +138,7 @@ class PaliGemmaModel(ImageTokenDecoder, PaliGemmaPreTrainedModel):
         return self.output_type(**text, image_outputs=image)
 
 
-class PaliGemmaForConditionalGeneration(ImageTokenGeneration, PaliGemmaPreTrainedModel, GenerationMixin):
+class PaliGemmaForConditionalGeneration(ImageTokenGeneration, PaliGemmaModelBase, GenerationMixin):
     decoder_type = PaliGemmaModel
     output_type = MultimodalCausalLMOutputWithPast
 

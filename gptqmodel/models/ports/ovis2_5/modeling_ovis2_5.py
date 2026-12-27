@@ -7,7 +7,7 @@ from typing import Optional, Union
 
 import torch
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..runtime import GenerateOutput, GenerationMixin
 from ..visual_embedding import VisualEmbedding
@@ -20,7 +20,7 @@ from .vision_ovis2_5 import (
 )
 
 
-class Ovis2_5(TypedPreTrainedModel, GenerationMixin):
+class Ovis2_5(TypedModelBase, GenerationMixin):
     config_class = Ovis2_5_Config
     base_model_prefix = "ovis2_5"
     _supports_sdpa = True

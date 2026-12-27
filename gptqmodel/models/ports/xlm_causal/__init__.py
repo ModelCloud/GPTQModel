@@ -6,13 +6,13 @@ import torch
 from torch import nn
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..runtime import (
     CausalLMOutputWithPast,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
-    PreTrainedModel,
+    ModelBase,
     WeightRenaming,
     can_return_tuple,
 )
@@ -126,7 +126,7 @@ class _Layer(GradientCheckpointingLayer):
         return (hidden, weights) if output_attentions else hidden
 
 
-class XLMWithLMHeadModel(NativePreTrainedModel, GenerationMixin):
+class XLMWithLMHeadModel(NativeModelBase, GenerationMixin):
     base_model_prefix = "transformer"
     config_class = XLMConfig
     _tied_weights_keys = {"pred_layer.proj.weight": "transformer.embeddings.weight"}
@@ -179,7 +179,7 @@ class XLMWithLMHeadModel(NativePreTrainedModel, GenerationMixin):
             WeightRenaming("^" + old.replace(".", r"\.") + "$", new)
             for new, old in release_names(self.config).items()
         ]
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self,
             state_dict,
             checkpoint_files,

@@ -18,7 +18,7 @@ from gptqmodel_torch.power_retention import exponential_retention
 from gptqmodel_torch.power_retention import power_retention as power_retention
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3MLP as BrumbyMLP
 from ..native.qwen3.modeling_qwen3 import Qwen3RMSNorm as BrumbyRMSNorm
 from ..native.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding as BrumbyRotaryEmbedding
@@ -204,7 +204,7 @@ class BrumbyDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class BrumbyPreTrainedModel(TypedPreTrainedModel):
+class BrumbyModelBase(TypedModelBase):
     config_class = BrumbyConfig
     base_model_prefix = "model"
     _no_split_modules = ["BrumbyDecoderLayer"]
@@ -215,7 +215,7 @@ class BrumbyPreTrainedModel(TypedPreTrainedModel):
     _can_record_outputs = {"hidden_states": BrumbyDecoderLayer}
 
 
-class BrumbyModel(BrumbyPreTrainedModel):
+class BrumbyModel(BrumbyModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -277,7 +277,7 @@ class BrumbyModel(BrumbyPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=active_cache)
 
 
-class BrumbyForCausalLM(BrumbyPreTrainedModel, GenerationMixin):
+class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

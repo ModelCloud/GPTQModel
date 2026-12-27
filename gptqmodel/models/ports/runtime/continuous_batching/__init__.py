@@ -21,7 +21,7 @@ from .continuous_api import (
     ContinuousBatchProcessor,
     ContinuousMixin,
     OutputRouter,
-    ProtoPretrainedModel,
+    ProtoModel,
 )
 from .distributed import DistributedHelper
 from .initialization import (
@@ -109,7 +109,7 @@ __all__ = [
     "OutputRouter",
     "PagedAttentionArgs",
     "PrefillFirstScheduler",
-    "ProtoPretrainedModel",
+    "ProtoModel",
     "RequestState",
     "RequestStatus",
     "Scheduler",

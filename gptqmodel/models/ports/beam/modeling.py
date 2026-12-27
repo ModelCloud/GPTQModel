@@ -17,7 +17,7 @@ from gptqmodel_torch.beam import (
 )
 from gptqmodel_torch.nn import softcap_logits
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from ..runtime import (
@@ -27,10 +27,10 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     MergeModulelist,
+    ModelBase,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
-    PreTrainedModel,
     TokenClassifierOutput,
     WeightConverter,
     can_return_tuple,
@@ -192,7 +192,7 @@ class BeamLayer(GradientCheckpointingLayer):
         return self.add_contribution(x, update, count + 1)
 
 
-class BeamPreTrainedModel(TypedPreTrainedModel):
+class BeamModelBase(TypedModelBase):
     config_class = BeamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -235,12 +235,12 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
                 operations=[MergeModulelist(dim=0)],
             ),
         ])
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, replace(load_config, weight_mapping=mappings)
         )
 
 
-class BeamModel(BeamPreTrainedModel):
+class BeamModel(BeamModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -281,7 +281,7 @@ class BeamModel(BeamPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class BeamForTokenClassification(BeamPreTrainedModel):
+class BeamForTokenClassification(BeamModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = BeamModel(config)
@@ -299,7 +299,7 @@ class BeamForTokenClassification(BeamPreTrainedModel):
         return TokenClassifierOutput(logits=logits, loss=loss, hidden_states=out.hidden_states, attentions=out.attentions)
 
 
-class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
+class BeamForCausalLM(BeamModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

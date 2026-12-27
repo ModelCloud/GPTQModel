@@ -2995,7 +2995,7 @@ def _build_checkpoint_conversion_mapping():
 
     # NVIDIA's NeMo export (`model.safetensors`, also loaded by NeMo and vLLM). Its multi-token prediction head, the
     # feature extractor constants, an unused speaker head, the TransformerEngine metadata and the word timestamp head's
-    # constants are left unexpected (see `Nemotron3_5TranscribePreTrainedModel._keys_to_ignore_on_load_unexpected`).
+    # constants are left unexpected (see `Nemotron3_5TranscribeModelBase._keys_to_ignore_on_load_unexpected`).
     diarization = r"^perception\.encoder\.diarization_model\.sortformer_modules\."
     mapping["nemo_speechlm"] = [
         WeightRenaming(r"^perception\.encoder\.asr_encoder\.", r"^model\.audio_tower\.asr_encoder\."),

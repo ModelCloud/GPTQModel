@@ -13,7 +13,7 @@ from gptqmodel_torch.gptj_ops import eager_attention_forward as eager_attention_
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..gptj.modeling_gptj import GPTJBlock, GPTJForCausalLM, GPTJModel
 from .configuration_codegen import CodeGenConfig
 from ...runtime import initialization as init
@@ -109,7 +109,7 @@ class CodeGenBlock(GradientCheckpointingLayer):
     forward = GPTJBlock.forward
 
 
-class CodeGenPreTrainedModel(NativePreTrainedModel):
+class CodeGenModelBase(NativeModelBase):
     config_class = CodeGenConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -129,7 +129,7 @@ class CodeGenPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": CodeGenBlock, "attentions": CodeGenAttention}
 
 
-class CodeGenModel(CodeGenPreTrainedModel):
+class CodeGenModel(CodeGenModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -151,7 +151,7 @@ class CodeGenModel(CodeGenPreTrainedModel):
     forward = GPTJModel.forward
 
 
-class CodeGenForCausalLM(CodeGenPreTrainedModel, GenerationMixin):
+class CodeGenForCausalLM(CodeGenModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -166,4 +166,4 @@ class CodeGenForCausalLM(CodeGenPreTrainedModel, GenerationMixin):
     forward = GPTJForCausalLM.forward
 
 
-__all__ = ["CodeGenForCausalLM", "CodeGenModel", "CodeGenPreTrainedModel"]
+__all__ = ["CodeGenForCausalLM", "CodeGenModel", "CodeGenModelBase"]

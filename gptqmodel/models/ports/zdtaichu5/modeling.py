@@ -12,7 +12,7 @@ from torch import nn
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from ..runtime import DynamicCache, GenerationMixin, deprecate_kwarg, logging
 from ..runtime import initialization as init
@@ -33,7 +33,7 @@ class RMSNorm(Float32GainRMSNorm):
         super().__init__(hidden_size, eps)
 
 
-class ZDTaichu5_0_ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class ZDTaichu5_0_ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = ZDTaichu5_0_Config
     main_input_name = "input_ids"
     _supports_sdpa = True

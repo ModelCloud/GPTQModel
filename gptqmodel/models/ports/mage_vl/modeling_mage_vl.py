@@ -13,7 +13,7 @@ from torch.nn import LayerNorm
 from gptqmodel_torch.attention import eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.auto import NativeModel
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
@@ -560,7 +560,7 @@ class MageVLVisionEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class MageVLPreTrainedModel(TypedPreTrainedModel):
+class MageVLModelBase(TypedModelBase):
     config_class = MageVLConfig
     base_model_prefix = "model"
     input_modalities = ["image", "video", "text"]
@@ -620,7 +620,7 @@ class Siglip2MultiheadAttentionPoolingHead(nn.Module):
 # ---------------------------------------------------------------------------
 
 
-class MageVLVisionPretrainedModel(MageVLPreTrainedModel):
+class MageVLVisionModel(MageVLModelBase):
     """
     Mage-VL Vision Model.
 
@@ -871,7 +871,7 @@ class MageVLVisionPretrainedModel(MageVLPreTrainedModel):
 
 
 @auto_docstring
-class MageVLModel(MageVLPreTrainedModel):
+class MageVLModel(MageVLModelBase):
     base_model_prefix = ""
     # Reference: fix gemma3 grad acc #37208
     accepts_loss_kwargs = False
@@ -880,7 +880,7 @@ class MageVLModel(MageVLPreTrainedModel):
 
     def __init__(self, config: MageVLConfig):
         super().__init__(config)
-        self.visual = MageVLVisionPretrainedModel.build(config.vision_config)
+        self.visual = MageVLVisionModel.build(config.vision_config)
         self.language_model = NativeModel.build(config.text_config)
         self.streammind_gate = None
         self._streammind_model_path: str | None = None
@@ -1185,7 +1185,7 @@ class MageVLModel(MageVLPreTrainedModel):
 
 
 @auto_docstring
-class MageVLForConditionalGeneration(MageVLPreTrainedModel, GenerationMixin):
+class MageVLForConditionalGeneration(MageVLModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     # Reference: fix gemma3 grad acc #37208
     accepts_loss_kwargs = False
@@ -1519,5 +1519,5 @@ class MageVLForConditionalGeneration(MageVLPreTrainedModel, GenerationMixin):
 __all__ = [
     "MageVLForConditionalGeneration",
     "MageVLModel",
-    "MageVLPreTrainedModel",
+    "MageVLModelBase",
 ]

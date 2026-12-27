@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen2_5_vl.modeling_qwen2_5_vl import apply_rotary_pos_emb_vision
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attention_forward
@@ -190,7 +190,7 @@ class Siglip2VisionTransformer(nn.Module):
         return BaseModelOutputWithNoAttention(last_hidden_state=last_hidden_state, hidden_states=hidden_states)
 
 
-class Siglip2PreTrainedModel(TypedPreTrainedModel):
+class Siglip2ModelBase(TypedModelBase):
     config_class = Siglip2NavitConfig
     base_model_prefix = "siglip2_navit"
     supports_gradient_checkpointing = True
@@ -211,7 +211,7 @@ class Siglip2PreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, frequencies)
 
 
-class Siglip2NavitModel(Siglip2PreTrainedModel):
+class Siglip2NavitModel(Siglip2ModelBase):
     config_class = Siglip2NavitConfig
     main_input_name = "pixel_values"
 

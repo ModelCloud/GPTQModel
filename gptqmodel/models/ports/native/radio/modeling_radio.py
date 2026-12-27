@@ -18,7 +18,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..llama.modeling_llama import eager_attention_forward
 from .configuration_radio import RadioConfig
 from ...runtime import initialization as init
@@ -198,7 +198,7 @@ class RadioLayer(GradientCheckpointingLayer):
         return hidden_states + self.drop_path(self.layer_scale2(self.mlp(self.post_attention_layernorm(hidden_states))))
 
 
-class RadioPreTrainedModel(NativePreTrainedModel):
+class RadioModelBase(NativeModelBase):
     config_class = RadioConfig
     main_input_name = "pixel_values"
     base_model_prefix = "model"
@@ -223,7 +223,7 @@ class RadioPreTrainedModel(NativePreTrainedModel):
             init.copy_(module.summary_idxs, torch.tensor(self.config.summary_idxs, dtype=module.summary_idxs.dtype))
 
 
-class RadioEncoder(RadioPreTrainedModel):
+class RadioEncoder(RadioModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.layer = nn.ModuleList(RadioLayer(config) for _ in range(config.layers_hidden))
@@ -237,7 +237,7 @@ class RadioEncoder(RadioPreTrainedModel):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class RadioModel(RadioPreTrainedModel):
+class RadioModel(RadioModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.register_buffer("summary_idxs", torch.tensor(config.summary_idxs))
@@ -280,4 +280,4 @@ class RadioModel(RadioPreTrainedModel):
         return RadioModelOutput(summary, features, last, outputs.hidden_states, outputs.attentions)
 
 
-__all__ = ["RadioModel", "RadioPreTrainedModel"]
+__all__ = ["RadioModel", "RadioModelBase"]

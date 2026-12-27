@@ -23,7 +23,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..decoder_forward import CacheAliasPreNormForward
 from ..expert_forward import GatedExpertsForward
 from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention, HunYuanDenseV1MLP
@@ -93,7 +93,7 @@ class HunYuanMoEV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLa
         self.post_attention_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class HunYuanMoEV1PreTrainedModel(NativePreTrainedModel):
+class HunYuanMoEV1ModelBase(NativeModelBase):
     config_class = HunYuanMoEV1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -118,7 +118,7 @@ class HunYuanMoEV1PreTrainedModel(NativePreTrainedModel):
     }
 
 
-class HunYuanMoEV1Model(HunYuanMoEV1PreTrainedModel):
+class HunYuanMoEV1Model(HunYuanMoEV1ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -166,7 +166,7 @@ class HunYuanMoEV1Model(HunYuanMoEV1PreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class HunYuanMoEV1ForCausalLM(HunYuanMoEV1PreTrainedModel, GenerationMixin):
+class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -225,9 +225,9 @@ class HunYuanMoEV1ForCausalLM(HunYuanMoEV1PreTrainedModel, GenerationMixin):
         )
 
 
-class HunYuanMoEV1ForSequenceClassification(GenericForSequenceClassification, HunYuanMoEV1PreTrainedModel):
+class HunYuanMoEV1ForSequenceClassification(GenericForSequenceClassification, HunYuanMoEV1ModelBase):
     def __init__(self, config):
-        HunYuanMoEV1PreTrainedModel.__init__(self, config)
+        HunYuanMoEV1ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = HunYuanMoEV1Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
@@ -238,5 +238,5 @@ __all__ = [
     "HunYuanMoEV1Model",
     "HunYuanMoEV1ForCausalLM",
     "HunYuanMoEV1ForSequenceClassification",
-    "HunYuanMoEV1PreTrainedModel",
+    "HunYuanMoEV1ModelBase",
 ]

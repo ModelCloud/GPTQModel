@@ -24,9 +24,8 @@ from ...runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     slice_logits_to_keep,
-    merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_gpt_neo import GPTNeoConfig
 
 
@@ -136,7 +135,7 @@ class GPTNeoBlock(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)), weights
 
 
-class GPTNeoPreTrainedModel(NativePreTrainedModel):
+class GPTNeoModelBase(NativeModelBase):
     @classmethod
     def _can_set_attn_implementation(cls):
         # GPT-Neo chooses the attention module when constructing each layer.
@@ -150,7 +149,7 @@ class GPTNeoPreTrainedModel(NativePreTrainedModel):
     _can_compile_fullgraph = True
 
 
-class GPTNeoModel(GPTNeoPreTrainedModel):
+class GPTNeoModel(GPTNeoModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -216,7 +215,7 @@ class GPTNeoModel(GPTNeoPreTrainedModel):
               attentions=tuple(attentions) if attentions is not None else None)
 
 
-class GPTNeoForCausalLM(GPTNeoPreTrainedModel, GenerationMixin):
+class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -266,22 +265,22 @@ class GPTNeoForCausalLM(GPTNeoPreTrainedModel, GenerationMixin):
         )
 
 
-class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoPreTrainedModel):
+class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTNeoPreTrainedModel.__init__(self, config)
+        GPTNeoModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTNeoModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoPreTrainedModel):
+class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTNeoPreTrainedModel.__init__(self, config)
+        GPTNeoModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTNeoModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -294,11 +293,11 @@ class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoPreTrainedMo
         self.transformer.token_embedding = value
 
 
-class GPTNeoForTokenClassification(GenericForTokenClassification, GPTNeoPreTrainedModel):
+class GPTNeoForTokenClassification(GenericForTokenClassification, GPTNeoModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTNeoPreTrainedModel.__init__(self, config)
+        GPTNeoModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTNeoModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout or 0.0)
@@ -314,7 +313,7 @@ __all__ = [
     "GPTNeoForTokenClassification",
     "GPTNeoForCausalLM",
     "GPTNeoModel",
-    "GPTNeoPreTrainedModel",
+    "GPTNeoModelBase",
     "GPTNeoForQuestionAnswering",
     "GPTNeoForSequenceClassification",
 ]

@@ -19,7 +19,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward
 from ..dense_attention import DenseGqaAttention
@@ -73,7 +73,7 @@ class SmolLM3DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
         self.post_attention_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class SmolLM3PreTrainedModel(NativePreTrainedModel):
+class SmolLM3ModelBase(NativeModelBase):
     config_class = SmolLM3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -86,7 +86,7 @@ class SmolLM3PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": SmolLM3DecoderLayer, "attentions": SmolLM3Attention}
 
 
-class SmolLM3Model(SmolLM3PreTrainedModel):
+class SmolLM3Model(SmolLM3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -141,7 +141,7 @@ class SmolLM3Model(SmolLM3PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3PreTrainedModel, GenerationMixin):
+class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -155,28 +155,28 @@ class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3PreTrainedModel, Generat
         self.post_init()
 
 
-class SmolLM3ForSequenceClassification(GenericForSequenceClassification, SmolLM3PreTrainedModel):
+class SmolLM3ForSequenceClassification(GenericForSequenceClassification, SmolLM3ModelBase):
     def __init__(self, config):
-        SmolLM3PreTrainedModel.__init__(self, config)
+        SmolLM3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = SmolLM3Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class SmolLM3ForQuestionAnswering(GenericForQuestionAnswering, SmolLM3PreTrainedModel):
+class SmolLM3ForQuestionAnswering(GenericForQuestionAnswering, SmolLM3ModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        SmolLM3PreTrainedModel.__init__(self, config)
+        SmolLM3ModelBase.__init__(self, config)
         self.transformer = SmolLM3Model(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
 
-class SmolLM3ForTokenClassification(GenericForTokenClassification, SmolLM3PreTrainedModel):
+class SmolLM3ForTokenClassification(GenericForTokenClassification, SmolLM3ModelBase):
     def __init__(self, config):
-        SmolLM3PreTrainedModel.__init__(self, config)
+        SmolLM3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = SmolLM3Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -188,7 +188,7 @@ class SmolLM3ForTokenClassification(GenericForTokenClassification, SmolLM3PreTra
 
 __all__ = [
     "SmolLM3Model",
-    "SmolLM3PreTrainedModel",
+    "SmolLM3ModelBase",
     "SmolLM3ForCausalLM",
     "SmolLM3ForSequenceClassification",
     "SmolLM3ForQuestionAnswering",

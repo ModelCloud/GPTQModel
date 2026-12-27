@@ -7,9 +7,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.granite.modeling_granite import GraniteModel
-from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipPreTrainedModel, SiglipVisionEmbeddings
+from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipModelBase, SiglipVisionEmbeddings
 from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
@@ -103,7 +103,7 @@ class Connector(nn.Module):
         return self.ln_out(self.mlp_fc2(F.gelu(self.ln_mid(x)))).flatten(0, 1), deep
 
 
-class GraniteDoclingVisionModel(SiglipPreTrainedModel):
+class GraniteDoclingVisionModel(SiglipModelBase):
     config_class = GraniteDoclingVisionConfig
     _supports_sdpa = True
 
@@ -195,7 +195,7 @@ class GraniteDoclingTextModel(GraniteModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class GraniteDoclingModel(NativePreTrainedModel):
+class GraniteDoclingModel(NativeModelBase):
     config_class = GraniteDoclingConfig
     _supports_sdpa = True
 
@@ -270,7 +270,7 @@ class GraniteDoclingModel(NativePreTrainedModel):
         )
 
 
-class GraniteDoclingForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
+class GraniteDoclingForConditionalGeneration(NativeModelBase, GenerationMixin):
     config_class = GraniteDoclingConfig
     _supports_sdpa = True
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]

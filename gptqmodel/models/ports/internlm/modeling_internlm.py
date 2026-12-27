@@ -11,7 +11,7 @@ import torch
 from torch import nn
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -201,7 +201,7 @@ class InternLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, weights
 
 
-class InternLMPreTrainedModel(TypedPreTrainedModel):
+class InternLMModelBase(TypedModelBase):
     config_class = InternLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -217,7 +217,7 @@ class InternLMPreTrainedModel(TypedPreTrainedModel):
             super()._init_weights(module)
 
 
-class InternLMModel(InternLMPreTrainedModel):
+class InternLMModel(InternLMModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -295,7 +295,7 @@ class InternLMModel(InternLMPreTrainedModel):
                                        hidden_states=all_hidden, attentions=all_attn)
 
 
-class InternLMForCausalLM(InternLMPreTrainedModel, GenerationMixin):
+class InternLMForCausalLM(InternLMModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

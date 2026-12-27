@@ -21,7 +21,7 @@ from ...runtime import (
     is_weight_converter,
     is_weight_renaming,
 )
-from ...runtime.model_base import PreTrainedModel as _PortModel
+from ...runtime.model_base import ModelBase as _PortModel
 
 
 def _checkpoint_keys(state_dict, checkpoint_files):
@@ -143,9 +143,9 @@ def _canonical_converter_targets(conversions, runtime):
 def _scoped_submodule_conversions(model):
     """Framework conversions that only apply inside a nested port submodel.
 
-    The framework walks every ``PreTrainedModel`` submodule and scopes its
+    The framework walks every ``ModelBase`` submodule and scopes its
     registered mapping to that submodule's prefix. The ports are not framework
-    ``PreTrainedModel`` instances, so that walk skips them and a composite port
+    ``ModelBase`` instances, so that walk skips them and a composite port
     (an omni thinker, a text decoder nested in a multimodal wrapper) loses the
     key renames and expert fusions its own ``model_type`` registers.
     """

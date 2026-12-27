@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -89,7 +89,7 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.dropout(self.down(self.activation_dropout(ff)))
 
 
-class XGLMPreTrainedModel(NativePreTrainedModel):
+class XGLMModelBase(NativeModelBase):
     config_class = XGLMConfig
     base_model_prefix = "model"
     _no_split_modules = ["XGLMDecoderLayer"]
@@ -102,7 +102,7 @@ class XGLMPreTrainedModel(NativePreTrainedModel):
     }
 
 
-class XGLMModel(XGLMPreTrainedModel):
+class XGLMModel(XGLMModelBase):
     def __init__(self, config):
         super().__init__(config)
         scale = math.sqrt(config.d_model) if config.scale_embedding else 1.0
@@ -155,7 +155,7 @@ class XGLMModel(XGLMPreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.layer_norm(hidden), cache=cache)
 
 
-class XGLMForCausalLM(XGLMPreTrainedModel, GenerationMixin):
+class XGLMForCausalLM(XGLMModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

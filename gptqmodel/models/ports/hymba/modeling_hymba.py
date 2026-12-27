@@ -20,7 +20,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     Cache,
     GenerationMixin,
@@ -422,7 +422,7 @@ class HymbaDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, router, shared
 
 
-class HymbaPreTrainedModel(TypedPreTrainedModel):
+class HymbaModelBase(TypedModelBase):
     config_class = HymbaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -448,7 +448,7 @@ class HymbaPreTrainedModel(TypedPreTrainedModel):
             init.normal_(module.memory_tokens)
 
 
-class HymbaModel(HymbaPreTrainedModel):
+class HymbaModel(HymbaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -591,7 +591,7 @@ class HymbaModel(HymbaPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=hidden, past_key_values=cache if use_cache else None)
 
 
-class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
+class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

@@ -20,9 +20,9 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe, DeepseekV2TopkRouter
-from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Model, DeepseekV3PreTrainedModel
+from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Model, DeepseekV3ModelBase
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from ..got_ocr2.modeling_got_ocr2 import GotOcr2VisionEncoder
 from ..llama.modeling_llama import LlamaAttention, LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
@@ -86,7 +86,7 @@ class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
         return BaseModelOutput(last_hidden_state=self.proj(self.encode(pixel_values)))
 
 
-class DeepseekOcr2VisionEncoder(NativePreTrainedModel):
+class DeepseekOcr2VisionEncoder(NativeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -122,7 +122,7 @@ class DeepseekOcr2VisionEncoder(NativePreTrainedModel):
         return BaseModelOutput(last_hidden_state=self.norm(hidden))
 
 
-class DeepseekOcr2VisionModel(NativePreTrainedModel):
+class DeepseekOcr2VisionModel(NativeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -159,7 +159,7 @@ class DeepseekOcr2TextDecoderLayer(DeepseekV3DecoderLayer):
     moe_class = DeepseekV2Moe
 
 
-class DeepseekOcr2TextPreTrainedModel(DeepseekV3PreTrainedModel):
+class DeepseekOcr2TextModelBase(DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["router.weight"]
 
     config_class = DeepseekOcr2TextConfig
@@ -171,13 +171,13 @@ class DeepseekOcr2TextPreTrainedModel(DeepseekV3PreTrainedModel):
     }
 
 
-class DeepseekOcr2TextModel(DeepseekOcr2TextPreTrainedModel, DeepseekV3Model):
+class DeepseekOcr2TextModel(DeepseekOcr2TextModelBase, DeepseekV3Model):
     layer_class = DeepseekOcr2TextDecoderLayer
     rotary_class = LlamaRotaryEmbedding
     norm_class = LlamaRMSNorm
 
 
-class DeepseekOcr2PreTrainedModel(NativePreTrainedModel):
+class DeepseekOcr2ModelBase(NativeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -189,7 +189,7 @@ class DeepseekOcr2PreTrainedModel(NativePreTrainedModel):
     _supports_sdpa = True
 
 
-class DeepseekOcr2Model(ImageTokenDecoder, DeepseekOcr2PreTrainedModel):
+class DeepseekOcr2Model(ImageTokenDecoder, DeepseekOcr2ModelBase):
     output_type = DeepseekOcr2ModelOutputWithPast
     image_type = DeepseekOcr2ModelOutputWithPooling
     vision_type = DeepseekOcr2VisionModel
@@ -269,7 +269,7 @@ class DeepseekOcr2Model(ImageTokenDecoder, DeepseekOcr2PreTrainedModel):
         )
 
 
-class DeepseekOcr2ForConditionalGeneration(ImageTokenGeneration, DeepseekOcr2PreTrainedModel, GenerationMixin):
+class DeepseekOcr2ForConditionalGeneration(ImageTokenGeneration, DeepseekOcr2ModelBase, GenerationMixin):
     decoder_type = DeepseekOcr2Model
     output_type = DeepseekOcr2CausalLMOutputWithPast
 
@@ -327,8 +327,8 @@ class DeepseekOcr2ForConditionalGeneration(ImageTokenGeneration, DeepseekOcr2Pre
 __all__ = [
     "DeepseekOcr2ForConditionalGeneration",
     "DeepseekOcr2Model",
-    "DeepseekOcr2PreTrainedModel",
+    "DeepseekOcr2ModelBase",
     "DeepseekOcr2TextModel",
-    "DeepseekOcr2TextPreTrainedModel",
+    "DeepseekOcr2TextModelBase",
     "DeepseekOcr2VisionModel",
 ]

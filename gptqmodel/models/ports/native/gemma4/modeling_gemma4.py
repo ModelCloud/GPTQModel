@@ -86,7 +86,7 @@ from ..gemma4_unified.modeling_gemma4_unified import (
     Gemma4UnifiedModel,
     Gemma4UnifiedModelOutputWithPast,
     Gemma4UnifiedMultimodalEmbedder,
-    Gemma4UnifiedPreTrainedModel,
+    Gemma4UnifiedModelBase,
     Gemma4UnifiedTextAttention,
     Gemma4UnifiedTextDecoderLayer,
     Gemma4UnifiedTextModel,
@@ -196,7 +196,7 @@ class Gemma4TextDecoderLayer(Gemma4UnifiedTextDecoderLayer):
         return x * self.layer_scalar
 
 
-class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
+class Gemma4ModelBase(Gemma4UnifiedModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -227,7 +227,7 @@ class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
             init.normal_(module.position_embedding_table, std=self.config.initializer_range)
 
 
-class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4PreTrainedModel):
+class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4ModelBase):
     config_class = Gemma4TextConfig
     layer_class = Gemma4TextDecoderLayer
     output_class = Gemma4TextModelOutputWithPast
@@ -268,7 +268,7 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4PreTrainedModel):
         return x if per_layer_inputs is None else (x + per_layer_inputs) * 2**-0.5
 
 
-class Gemma4ForCausalLM(Gemma4UnifiedForCausalLM, Gemma4PreTrainedModel):
+class Gemma4ForCausalLM(Gemma4UnifiedForCausalLM, Gemma4ModelBase):
     config_class = Gemma4TextConfig
     text_class = Gemma4TextModel
     output_class = Gemma4CausalLMOutputWithPast
@@ -278,7 +278,7 @@ class Gemma4AudioModelOutput(Gemma4UnifiedAudioModelOutput):
     pass
 
 
-class Gemma4AudioModel(AudioTowerLayers, Gemma4PreTrainedModel):
+class Gemma4AudioModel(AudioTowerLayers, Gemma4ModelBase):
     config_class = Gemma4AudioConfig
     base_model_prefix = "model.audio_tower"
     main_input_name = "input_features"
@@ -296,7 +296,7 @@ class Gemma4AudioModel(AudioTowerLayers, Gemma4PreTrainedModel):
         return Gemma4AudioModelOutput(last_hidden_state=features, attention_mask=mask)
 
 
-class Gemma4VisionModel(VisionTowerLayers, Gemma4PreTrainedModel):
+class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
     config_class = Gemma4VisionConfig
     main_input_name = "pixel_values"
     base_model_prefix = "model.vision_tower"
@@ -319,7 +319,7 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4PreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=result)
 
 
-class Gemma4Model(Gemma4UnifiedModel, Gemma4PreTrainedModel):
+class Gemma4Model(Gemma4UnifiedModel, Gemma4ModelBase):
     config_class = Gemma4Config
     output_class = Gemma4ModelOutputWithPast
 
@@ -330,7 +330,7 @@ class Gemma4Model(Gemma4UnifiedModel, Gemma4PreTrainedModel):
         self.language_model.set_per_layer_input_embeddings(value)
 
     def __init__(self, config):
-        Gemma4PreTrainedModel.__init__(self, config)
+        Gemma4ModelBase.__init__(self, config)
         if config.vision_config is not None:
             self.vision_tower = Gemma4VisionModel(config.vision_config)
         self.language_model = Gemma4TextModel(config.text_config)
@@ -363,7 +363,7 @@ class Gemma4Model(Gemma4UnifiedModel, Gemma4PreTrainedModel):
         return out
 
 
-class Gemma4ForConditionalGeneration(Gemma4UnifiedForConditionalGeneration, Gemma4PreTrainedModel):
+class Gemma4ForConditionalGeneration(Gemma4UnifiedForConditionalGeneration, Gemma4ModelBase):
     config_class = Gemma4Config
     model_class = Gemma4Model
 
@@ -381,7 +381,7 @@ __all__ = [
     "Gemma4ForCausalLM",
     "Gemma4ForConditionalGeneration",
     "Gemma4Model",
-    "Gemma4PreTrainedModel",
+    "Gemma4ModelBase",
     "Gemma4TextModel",
     "Gemma4VisionModel",
 ]

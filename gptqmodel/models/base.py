@@ -210,7 +210,7 @@ from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
 from .module_plan import ModulePlan, iter_variants, split_spec
-from .ports.runtime import PreTrainedModel, PreTrainedTokenizerBase, ProcessorMixin
+from .ports.runtime import ModelBase, PreTrainedTokenizerBase, ProcessorMixin
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
@@ -271,7 +271,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
 
 def _is_model_object(model) -> bool:
     """Whether ``model`` is a package-owned model object."""
-    return isinstance(model, PreTrainedModel)
+    return isinstance(model, ModelBase)
 
 
 def _needs_deterministic_hessian(run_plan: QuantizationRunPlan) -> bool:
@@ -2153,7 +2153,7 @@ class BaseQModel(nn.Module):
 
     def __init__(
         self,
-        model: PreTrainedModel,
+        model: ModelBase,
         quantized: bool,
         quantize_config: Optional[BaseQuantizeConfig],
         tokenizer: Optional[PreTrainedTokenizerBase] = None,
@@ -10117,7 +10117,7 @@ class BaseQModel(nn.Module):
             raise exc
 
     @classmethod
-    def _auto_detect_module_tree(cls, model: PreTrainedModel, quant_method: METHOD):
+    def _auto_detect_module_tree(cls, model: ModelBase, quant_method: METHOD):
         """Build a module tree from a live model that has no registered definition.
 
         A model can expose more than one decoder stack as concurrent siblings

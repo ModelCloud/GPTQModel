@@ -15,7 +15,7 @@ from ...runtime import CausalLMOutputWithPast, MoeCausalLMOutputWithPast, can_re
 from .._qwen_hybrid import HybridMoE
 from ..qwen3.modeling_qwen3 import Qwen3Model
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextDecoderLayer
-from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoeThinkerTextPreTrainedModel
+from .base import Qwen3OmniMoeModelBase, Qwen3OmniMoeThinkerTextModelBase
 from .configuration_qwen3_omni_moe import (
     Qwen3OmniMoeTalkerCodePredictorConfig,
     Qwen3OmniMoeTalkerConfig,
@@ -34,7 +34,7 @@ class Qwen3OmniMoeTalkerOutputWithPast(MoeCausalLMOutputWithPast):
     generation_step: int | None = None
 
 
-class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
 
     @classmethod
@@ -53,7 +53,7 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoePreTrainedMod
         return self.codec_embedding
 
 
-class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoePreTrainedModel, GenerationMixin):
+class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoeModelBase, GenerationMixin):
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
     _tied_weights_keys = {}
 
@@ -149,7 +149,7 @@ class Qwen3OmniMoeTalkerModel(Qwen3OmniMoeThinkerTextModel):
         return super().forward(inputs_embeds=inputs_embeds, **kwargs)
 
 
-class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextPreTrainedModel, GenerationMixin):
+class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextModelBase, GenerationMixin):
     config_class = Qwen3OmniMoeTalkerConfig
     _tied_weights_keys = {}
 

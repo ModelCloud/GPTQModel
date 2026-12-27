@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.bart.configuration_bart import BartConfig
 from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
 from ..native.radio.configuration_radio import RadioConfig
@@ -165,7 +165,7 @@ class DocumentDecoder(nn.Module):
         return self.final_layernorm(x)
 
 
-class NemotronParseForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class NemotronParseForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = NemotronParseConfig
     main_input_name = "pixel_values"
     _tied_weights_keys = {"lm_head.weight": "decoder.token_embedding.weight"}

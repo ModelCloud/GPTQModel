@@ -24,7 +24,7 @@ import torch
 from torch import nn
 
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
-from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipPreTrainedModel
+from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipModelBase
 from ..native.siglip.modeling_siglip import SiglipVisionEmbeddings as NativeSiglipVisionEmbeddings
 from ..runtime import (
     BaseModelOutputWithPooling,
@@ -90,7 +90,7 @@ class SiglipVisionEmbeddings(NativeSiglipVisionEmbeddings):
         return embeddings
 
 
-class SiglipVisionTransformer(SiglipPreTrainedModel):
+class SiglipVisionTransformer(SiglipModelBase):
     config: SiglipVisionConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)

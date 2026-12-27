@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
@@ -16,8 +16,8 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32Experts,
     DeepseekV32Indexer,
     DeepseekV32MLP,
+    DeepseekV32ModelBase,
     DeepseekV32MoE,
-    DeepseekV32PreTrainedModel,
     DeepseekV32RMSNorm,
     DeepseekV32RotaryEmbedding,
     DeepseekV32TopkRouter,
@@ -245,7 +245,7 @@ class _DecoderLayer(nn.Module):
         return x + weights[..., None] * delta.unsqueeze(-2), indices
 
 
-class HYV4VLTextModel(DeepseekV32PreTrainedModel):
+class HYV4VLTextModel(DeepseekV32ModelBase):
     rotary_embedding_class = _RotaryEmbedding
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
@@ -352,7 +352,7 @@ class _PatchMerger(nn.Module):
         return torch.cat([x, newline], 2).flatten(1, 2)
 
 
-class HYV4VLVisionModel(TypedPreTrainedModel):
+class HYV4VLVisionModel(TypedModelBase):
     config_class = HYV4VLVisionConfig
 
     def __init__(self, config):
@@ -378,7 +378,7 @@ class HYV4VLVisionModel(TypedPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=torch.cat(encoded, 1), pooler_output=torch.cat(merged, 1))
 
 
-class HYV4VLModel(TypedPreTrainedModel):
+class HYV4VLModel(TypedModelBase):
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
 
@@ -515,7 +515,7 @@ def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
     return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
 
 
-class HYV4VLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class HYV4VLForConditionalGeneration(TypedModelBase, GenerationMixin):
     _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")

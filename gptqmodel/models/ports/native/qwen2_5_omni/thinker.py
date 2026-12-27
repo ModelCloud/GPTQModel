@@ -8,7 +8,7 @@ from .._qwen2_multimodal import MultimodalTextModel
 from .._qwen2_vision import PackedVisionModel, VisionAttention
 from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
-from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
+from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
 from .configuration_qwen2_5_omni import (
     Qwen2_5OmniAudioEncoderConfig,
     Qwen2_5OmniTextConfig,
@@ -37,7 +37,7 @@ class Qwen2_5OmniVisionAttention(VisionAttention):
         )
 
 
-class Qwen2_5OmniVisionEncoder(OmniVisionRotaryAlias, PackedVisionModel, Qwen2_5OmniPreTrainedModel):
+class Qwen2_5OmniVisionEncoder(OmniVisionRotaryAlias, PackedVisionModel, Qwen2_5OmniModelBase):
     config_class = Qwen2_5OmniVisionEncoderConfig
 
     def __init__(self, config):
@@ -47,21 +47,21 @@ class Qwen2_5OmniVisionEncoder(OmniVisionRotaryAlias, PackedVisionModel, Qwen2_5
         self.post_init()
 
 
-class Qwen2_5OmniAudioEncoder(OmniAudioEncoder, Qwen2_5OmniPreTrainedModel):
+class Qwen2_5OmniAudioEncoder(OmniAudioEncoder, Qwen2_5OmniModelBase):
     config_class = Qwen2_5OmniAudioEncoderConfig
 
 
-class Qwen2_5OmniThinkerTextModel(MultimodalTextModel, Qwen2_5OmniPreTrainedModel):
+class Qwen2_5OmniThinkerTextModel(MultimodalTextModel, Qwen2_5OmniModelBase):
     config_class = Qwen2_5OmniTextConfig
 
 
-class Qwen2_5OmniThinkerModel(OmniThinkerModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration):
+class Qwen2_5OmniThinkerModel(OmniThinkerModel, Qwen2_5OmniModelBaseForConditionalGeneration):
     config_class = Qwen2_5OmniThinkerConfig
     text_class = Qwen2_5OmniThinkerTextModel
     vision_class = Qwen2_5OmniVisionEncoder
     audio_class = Qwen2_5OmniAudioEncoder
 
 
-class Qwen2_5OmniThinkerForConditionalGeneration(OmniThinkerHead, Qwen2_5OmniPreTrainedModelForConditionalGeneration):
+class Qwen2_5OmniThinkerForConditionalGeneration(OmniThinkerHead, Qwen2_5OmniModelBaseForConditionalGeneration):
     config_class = Qwen2_5OmniThinkerConfig
     composite_class = Qwen2_5OmniThinkerModel

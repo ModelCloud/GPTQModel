@@ -13,7 +13,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -274,7 +274,7 @@ def _normalize_visibility_mask(mask, *, batch, heads, queries, keys, device):
     return shaped.expand(batch, -1, -1, -1)
 
 
-class SDARPreTrainedModel(TypedPreTrainedModel):
+class SDARModelBase(TypedModelBase):
     config: SDARConfig
     config_class = SDARConfig
     base_model_prefix = "model"
@@ -292,7 +292,7 @@ class SDARPreTrainedModel(TypedPreTrainedModel):
         super()._init_weights(module)
 
 
-class SDARModel(SDARPreTrainedModel):
+class SDARModel(SDARModelBase):
     def __init__(self, config: SDARConfig):
         super().__init__(config)
         pad_token_id = config.pad_token_id
@@ -492,7 +492,7 @@ def _block_visibility(length: int, block_size: int, device) -> torch.Tensor:
     return (blocks[:, None] >= blocks[None, :]).unsqueeze(0).unsqueeze(0)
 
 
-class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
+class SDARForCausalLM(SDARModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: SDARConfig):

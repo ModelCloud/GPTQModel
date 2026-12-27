@@ -24,7 +24,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ...runtime import initialization as init
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..gpt2.modeling_gpt2 import GPT2Block, GPT2LMHeadModel
 from .configuration_gpt_bigcode import GPTBigCodeConfig
 
@@ -126,7 +126,7 @@ class GPTBigCodeBlock(GradientCheckpointingLayer):
     forward = GPT2Block.forward
 
 
-class GPTBigCodePreTrainedModel(NativePreTrainedModel):
+class GPTBigCodeModelBase(NativeModelBase):
     config_class = GPTBigCodeConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -149,7 +149,7 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
             init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
-class GPTBigCodeModel(GPTBigCodePreTrainedModel):
+class GPTBigCodeModel(GPTBigCodeModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -214,7 +214,7 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=last, cache=cache)
 
 
-class GPTBigCodeForCausalLM(GPTBigCodePreTrainedModel, GenerationMixin):
+class GPTBigCodeForCausalLM(GPTBigCodeModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -229,22 +229,22 @@ class GPTBigCodeForCausalLM(GPTBigCodePreTrainedModel, GenerationMixin):
     forward = GPT2LMHeadModel.forward
 
 
-class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTBigCodePreTrainedModel):
+class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTBigCodeModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTBigCodePreTrainedModel.__init__(self, config)
+        GPTBigCodeModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTBigCodeModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class GPTBigCodeForTokenClassification(GenericForTokenClassification, GPTBigCodePreTrainedModel):
+class GPTBigCodeForTokenClassification(GenericForTokenClassification, GPTBigCodeModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPTBigCodePreTrainedModel.__init__(self, config)
+        GPTBigCodeModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPTBigCodeModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -260,6 +260,6 @@ __all__ = [
     "GPTBigCodeForTokenClassification",
     "GPTBigCodeForCausalLM",
     "GPTBigCodeModel",
-    "GPTBigCodePreTrainedModel",
+    "GPTBigCodeModelBase",
     "GPTBigCodeForSequenceClassification",
 ]

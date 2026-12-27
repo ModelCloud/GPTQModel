@@ -144,7 +144,7 @@ class AXK2DecoderLayer(mla.DeepseekV3DecoderLayer):
             self.post_attention_layernorm = AXK2GatedRMSNorm(config)
 
 
-class AXK2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class AXK2ModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _keep_in_fp32_modules = ["indexer.weights_proj"]
 
@@ -157,19 +157,19 @@ class AXK2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class AXK2Model(AXK2PreTrainedModel, indexed.DeepseekV32Model):
+class AXK2Model(AXK2ModelBase, indexed.DeepseekV32Model):
     layer_class = AXK2DecoderLayer
     rotary_class = AXK2RotaryEmbedding
     norm_class = AXK2RMSNorm
 
 
-class AXK2ForCausalLM(AXK2PreTrainedModel, mla.DeepseekV3ForCausalLM):
+class AXK2ForCausalLM(AXK2ModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = AXK2Model
 
 
-class AXK2ForSequenceClassification(AXK2PreTrainedModel, mistral.MistralForSequenceClassification):
+class AXK2ForSequenceClassification(AXK2ModelBase, mistral.MistralForSequenceClassification):
     decoder_class = AXK2Model
 
 
-class AXK2ForTokenClassification(AXK2PreTrainedModel, mistral.MistralForTokenClassification):
+class AXK2ForTokenClassification(AXK2ModelBase, mistral.MistralForTokenClassification):
     decoder_class = AXK2Model

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..mellum import MellumPreTrainedModel
+from ..mellum import MellumModelBase
 from ..native.laguna.modeling_laguna import LagunaRotaryEmbedding
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, eager_attention_forward
@@ -227,7 +227,7 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
         return self.post_mlp_residual_scale(branch, x), state
 
 
-class ZayaModel(MellumPreTrainedModel):
+class ZayaModel(MellumModelBase):
     # The expert dispatcher is defined in the module that provides the reused expert bank.
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
@@ -276,14 +276,14 @@ class ZayaModel(MellumPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x.to(self.norm.weight.dtype)), cache=cache)
 
 
-class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
+class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
     _no_split_modules = ZayaModel._no_split_modules
     _can_record_outputs = ZayaModel._can_record_outputs
 
     def __init__(self, config):
-        MellumPreTrainedModel.__init__(self, config)
+        MellumModelBase.__init__(self, config)
         self.model = ZayaModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.lm_head_bias)
         self.vocab_size = config.vocab

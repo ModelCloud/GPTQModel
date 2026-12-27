@@ -19,7 +19,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import BaseModelOutputWithNoAttention, GradientCheckpointingLayer, can_return_tuple
@@ -397,7 +397,7 @@ class Siglip2VisionTransformer(nn.Module):
             hidden_states=(encoder_state,),
         )
 
-class Siglip2PreTrainedModel(TypedPreTrainedModel):
+class Siglip2ModelBase(TypedModelBase):
     config_class = Siglip2NavitConfig
     base_model_prefix = "siglip2_navit"
     supports_gradient_checkpointing = True
@@ -418,7 +418,7 @@ class Siglip2PreTrainedModel(TypedPreTrainedModel):
                 torch.arange(0, module.dim, 2, dtype=torch.float32, device=module.inv_freq.device) / module.dim)))
 
 
-class Siglip2NavitModel(Siglip2PreTrainedModel):
+class Siglip2NavitModel(Siglip2ModelBase):
     config_class = Siglip2NavitConfig
     main_input_name = "pixel_values"
 

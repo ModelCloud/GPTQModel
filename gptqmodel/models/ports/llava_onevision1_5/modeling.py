@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLVisionAttention,
@@ -35,7 +35,7 @@ class VisionBlock(nn.Module):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class LlavaOnevision15VisionModel(NativePreTrainedModel):
+class LlavaOnevision15VisionModel(NativeModelBase):
     config_class = LlavaOnevision15VisionConfig
     _supports_sdpa = True
 
@@ -79,7 +79,7 @@ class LlavaOnevision15VisionModel(NativePreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.merger(x))
 
 
-class LlavaOnevision15Model(NativePreTrainedModel):
+class LlavaOnevision15Model(NativeModelBase):
     config_class = LlavaOnevision15Config
     _supports_sdpa = True
 
@@ -139,7 +139,7 @@ class LlavaOnevision15Model(NativePreTrainedModel):
         )
 
 
-class LlavaOnevision15ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
+class LlavaOnevision15ForConditionalGeneration(NativeModelBase, GenerationMixin):
     config_class = LlavaOnevision15Config
     _supports_sdpa = True
     input_modalities = ("image", "video", "text")

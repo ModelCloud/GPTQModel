@@ -8,8 +8,8 @@ import torch
 from torch import nn
 from ...runtime import ModelOutput
 
-from ..auto import NativePreTrainedModel
-from ..gpt2.modeling_gpt2 import GPT2Model, GPT2PreTrainedModel
+from ..auto import NativeModelBase
+from ..gpt2.modeling_gpt2 import GPT2Model, GPT2ModelBase
 from .configuration_decision_transformer import DecisionTransformerConfig
 
 
@@ -23,22 +23,22 @@ class DecisionTransformerOutput(ModelOutput):
     last_hidden_state: torch.Tensor | None = None
 
 
-class DecisionTransformerGPT2PreTrainedModel(GPT2PreTrainedModel):
+class DecisionTransformerGPT2ModelBase(GPT2ModelBase):
     config_class = DecisionTransformerConfig
 
 
-class DecisionTransformerGPT2Model(GPT2Model, DecisionTransformerGPT2PreTrainedModel):
+class DecisionTransformerGPT2Model(GPT2Model, DecisionTransformerGPT2ModelBase):
     config_class = DecisionTransformerConfig
 
 
-class DecisionTransformerPreTrainedModel(NativePreTrainedModel):
+class DecisionTransformerModelBase(NativeModelBase):
     config_class = DecisionTransformerConfig
     base_model_prefix = "decision_transformer"
     supports_gradient_checkpointing = True
     _supports_sdpa = True
 
 
-class DecisionTransformerModel(DecisionTransformerPreTrainedModel):
+class DecisionTransformerModel(DecisionTransformerModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.hidden_size = width = config.hidden_size
@@ -75,5 +75,5 @@ class DecisionTransformerModel(DecisionTransformerPreTrainedModel):
         return DecisionTransformerOutput(state, action, returns, encoded.hidden_states, encoded.attentions, encoded.last_hidden_state)
 
 
-__all__ = ["DecisionTransformerGPT2Model", "DecisionTransformerGPT2PreTrainedModel", "DecisionTransformerModel",
-           "DecisionTransformerPreTrainedModel"]
+__all__ = ["DecisionTransformerGPT2Model", "DecisionTransformerGPT2ModelBase", "DecisionTransformerModel",
+           "DecisionTransformerModelBase"]

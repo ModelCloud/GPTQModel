@@ -19,7 +19,7 @@ from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3DecoderLayer,
     DeepseekV3Experts,
     DeepseekV3MLP,
-    DeepseekV3PreTrainedModel,
+    DeepseekV3ModelBase,
     DeepseekV3RMSNorm,
     DeepseekV3TopkRouter,
 )
@@ -139,7 +139,7 @@ class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
     moe_class = MiMoV2FlashMoE
 
 
-class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
+class MiMoV2FlashModelBase(DeepseekV3ModelBase):
     # The checkpoint stores the router weight in float32, like the correction bias.
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
@@ -157,7 +157,7 @@ class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
             module.reset_frequencies()
 
 
-class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):
+class MiMoV2FlashModel(MiMoV2FlashModelBase, MixtralModel):
     norm_class = MiMoV2FlashRMSNorm
     layer_class = MiMoV2FlashDecoderLayer
     rotary_class = MiMoV2FlashRotaryEmbedding
@@ -199,8 +199,8 @@ class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
 
 
-class MiMoV2FlashForCausalLM(MiMoV2FlashPreTrainedModel, MixtralForCausalLM):
+class MiMoV2FlashForCausalLM(MiMoV2FlashModelBase, MixtralForCausalLM):
     decoder_class = MiMoV2FlashModel
 
 
-__all__ = ["MiMoV2FlashPreTrainedModel", "MiMoV2FlashModel", "MiMoV2FlashForCausalLM"]
+__all__ = ["MiMoV2FlashModelBase", "MiMoV2FlashModel", "MiMoV2FlashForCausalLM"]

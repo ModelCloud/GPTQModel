@@ -17,7 +17,7 @@ import torch
 from torch import nn
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, repeat_kv
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP
 from ..runtime import (
@@ -207,7 +207,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class InstellaPreTrainedModel(TypedPreTrainedModel):
+class InstellaModelBase(TypedModelBase):
     config: InstellaConfig
     config_class = InstellaConfig
     base_model_prefix = "model"
@@ -229,7 +229,7 @@ class InstellaPreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, module.default_inv_freq(device=module.inv_freq.device))
 
 
-class InstellaModel(InstellaPreTrainedModel):
+class InstellaModel(InstellaModelBase):
     def __init__(self, config: InstellaConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -297,7 +297,7 @@ class InstellaModel(InstellaPreTrainedModel):
         )
 
 
-class InstellaForCausalLM(InstellaPreTrainedModel, GenerationMixin):
+class InstellaForCausalLM(InstellaModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: InstellaConfig):
@@ -347,4 +347,4 @@ class InstellaForCausalLM(InstellaPreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["InstellaForCausalLM", "InstellaModel", "InstellaPreTrainedModel"]
+__all__ = ["InstellaForCausalLM", "InstellaModel", "InstellaModelBase"]

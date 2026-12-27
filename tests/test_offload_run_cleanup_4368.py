@@ -28,7 +28,7 @@ from safetensors.torch import save_file
 
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
-from gptqmodel.models.ports.runtime import PreTrainedModel
+from gptqmodel.models.ports.runtime import ModelBase
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.offload import (
@@ -40,7 +40,7 @@ from gptqmodel.utils.offload import (
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
-class _TinyModel(PreTrainedModel):
+class _TinyModel(ModelBase):
     def __init__(self) -> None:
         super().__init__(LlamaConfig(num_hidden_layers=1, hidden_size=32))
         self.norm = torch.nn.LayerNorm(32)

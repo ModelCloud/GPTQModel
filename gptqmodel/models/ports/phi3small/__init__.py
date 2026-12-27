@@ -20,7 +20,7 @@ from .modeling_phi3small import (
     Phi3Small,
     Phi3SmallForCausalLM,
     Phi3SmallModel,
-    Phi3SmallPreTrainedModel,
+    Phi3SmallModelBase,
     gegelu,
 )
 from .tokenization_phi3small import Phi3SmallTokenizer
@@ -32,7 +32,7 @@ __all__ = [
     "Phi3SmallConfig",
     "Phi3SmallForCausalLM",
     "Phi3SmallModel",
-    "Phi3SmallPreTrainedModel",
+    "Phi3SmallModelBase",
     "Phi3SmallTokenizer",
     "SPECIAL_TOKEN_IDS",
     "SUPPRESSED_TOKEN_IDS",

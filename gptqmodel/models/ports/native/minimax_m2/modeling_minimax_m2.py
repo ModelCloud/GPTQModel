@@ -22,7 +22,7 @@ from ..mixtral.modeling_mixtral import (
     MixtralExperts,
     MixtralForCausalLM,
     MixtralModel,
-    MixtralPreTrainedModel,
+    MixtralModelBase,
     MixtralTopKRouter,
 )
 from .configuration_minimax_m2 import MiniMaxM2Config
@@ -109,7 +109,7 @@ class MiniMaxM2DecoderLayer(MixtralDecoderLayer):
     mlp_class = MiniMaxM2SparseMoeBlock
 
 
-class MiniMaxM2PreTrainedModel(MixtralPreTrainedModel):
+class MiniMaxM2ModelBase(MixtralModelBase):
     config_class = MiniMaxM2Config
     _no_split_modules = ["MiniMaxM2DecoderLayer"]
     _can_record_outputs = {
@@ -119,7 +119,7 @@ class MiniMaxM2PreTrainedModel(MixtralPreTrainedModel):
     }
 
 
-class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
+class MiniMaxM2Model(MiniMaxM2ModelBase, MixtralModel):
     layer_class = MiniMaxM2DecoderLayer
     rotary_class = MiniMaxM2RotaryEmbedding
 
@@ -158,9 +158,9 @@ class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
 
 
-class MiniMaxM2ForCausalLM(MiniMaxM2PreTrainedModel, MixtralForCausalLM):
+class MiniMaxM2ForCausalLM(MiniMaxM2ModelBase, MixtralForCausalLM):
     decoder_class = MiniMaxM2Model
     forward = deprecate_kwarg("past_key_values", "5.40", new_name="cache")(MixtralForCausalLM.forward)
 
 
-__all__ = ["MiniMaxM2Model", "MiniMaxM2PreTrainedModel", "MiniMaxM2ForCausalLM"]
+__all__ = ["MiniMaxM2Model", "MiniMaxM2ModelBase", "MiniMaxM2ForCausalLM"]

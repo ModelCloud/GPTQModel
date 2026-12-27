@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.nn import rotate_half
 
 from ..configuration import ModelingConfig
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     BaseModelOutput,
@@ -208,7 +208,7 @@ class SpeechEncoder(CohereAsrV2Encoder):
         return SpeechEncoderOutput(last_hidden_state=x, attention_mask=valid, hidden_states=hidden[0] if hidden else None)
 
 
-class CohereAsrV2ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class CohereAsrV2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = CohereAsrV2Config
     main_input_name = "input_features"
     _keys_to_ignore_on_load_unexpected = [r"^preprocessor\.featurizer\."]

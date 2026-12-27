@@ -29,7 +29,7 @@ def test_dots3_note_load_hook_leaves_port_classes_untouched():
     from gptqmodel.models.loader import _call_before_model_load
     from gptqmodel.models.ports.native.dots3_note import modeling_dots3_note
 
-    owners = (modeling_dots3_note, modeling_dots3_note.Dots3NotePreTrainedModel)
+    owners = (modeling_dots3_note, modeling_dots3_note.Dots3NoteModelBase)
     before = [dict(vars(owner)) for owner in owners]
     _call_before_model_load(MODEL_MAP["dots3_note"], model_local_path="", load_quantized_model=False)
     assert [dict(vars(owner)) for owner in owners] == before

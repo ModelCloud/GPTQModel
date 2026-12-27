@@ -24,7 +24,7 @@ from ...runtime import (
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward, rotate_half
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 from ..gemma4.modeling_gemma4 import (
-    Gemma4PreTrainedModel,
+    Gemma4ModelBase,
     Gemma4TextDecoderLayer,
     Gemma4TextExperts,
     Gemma4TextRouter,
@@ -50,7 +50,7 @@ class DiffusionGemmaBlockDiffusionOutputWithPast(CausalLMOutputWithPast):
     encoder_last_hidden_state: torch.Tensor | None = None
 
 
-class DiffusionGemmaPreTrainedModel(Gemma4PreTrainedModel):
+class DiffusionGemmaModelBase(Gemma4ModelBase):
     config_class = DiffusionGemmaConfig
 
     _no_split_modules = ["DiffusionGemmaEncoderTextLayer", "DiffusionGemmaDecoderTextLayer"]
@@ -174,7 +174,7 @@ def _run_stack(module, config, x, position_ids, masks, cache, kwargs):
     return module.norm(x)
 
 
-class DiffusionGemmaEncoderTextModel(DiffusionGemmaPreTrainedModel):
+class DiffusionGemmaEncoderTextModel(DiffusionGemmaModelBase):
     config_class = DiffusionGemmaTextConfig
     _can_record_outputs = {"hidden_states": DiffusionGemmaEncoderTextLayer, "attentions": DiffusionGemmaAttention}
 
@@ -207,7 +207,7 @@ class DiffusionGemmaEncoderTextModel(DiffusionGemmaPreTrainedModel):
         )
 
 
-class DiffusionGemmaEncoderModel(DiffusionGemmaPreTrainedModel):
+class DiffusionGemmaEncoderModel(DiffusionGemmaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.language_model = DiffusionGemmaEncoderTextModel(config.text_config)
@@ -296,7 +296,7 @@ class DiffusionGemmaSelfConditioning(nn.Module):
         return self.post_norm(inputs_embeds + y)
 
 
-class DiffusionGemmaDecoderModel(DiffusionGemmaPreTrainedModel):
+class DiffusionGemmaDecoderModel(DiffusionGemmaModelBase):
     _can_record_outputs = {"hidden_states": DiffusionGemmaDecoderTextLayer, "attentions": DiffusionGemmaAttention}
 
     def __init__(self, config):
@@ -359,7 +359,7 @@ class DiffusionGemmaDecoderModel(DiffusionGemmaPreTrainedModel):
         return BaseModelOutput(last_hidden_state=h)
 
 
-class DiffusionGemmaModel(DiffusionGemmaPreTrainedModel):
+class DiffusionGemmaModel(DiffusionGemmaModelBase):
     _tied_weights_keys = {
         "encoder.language_model.norm.weight": "decoder.norm.weight",
         **{
@@ -447,7 +447,7 @@ class DiffusionGemmaModel(DiffusionGemmaPreTrainedModel):
         )
 
 
-class DiffusionGemmaForBlockDiffusion(DiffusionGemmaPreTrainedModel, DiffusionGemmaGenerationMixin):
+class DiffusionGemmaForBlockDiffusion(DiffusionGemmaModelBase, DiffusionGemmaGenerationMixin):
     generation_config_class = DiffusionGemmaGenerationConfig
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
@@ -500,7 +500,7 @@ class DiffusionGemmaForBlockDiffusion(DiffusionGemmaPreTrainedModel, DiffusionGe
 
 
 __all__ = [
-    "DiffusionGemmaPreTrainedModel",
+    "DiffusionGemmaModelBase",
     "DiffusionGemmaModel",
     "DiffusionGemmaDecoderModel",
     "DiffusionGemmaEncoderModel",

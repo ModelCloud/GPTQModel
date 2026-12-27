@@ -20,7 +20,7 @@ from ...runtime import (
     GradientCheckpointingLayer,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..decoder_forward import LayerTypeMaskDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
@@ -98,7 +98,7 @@ class Gemma2DecoderLayer(GradientCheckpointingLayer):
         return residual + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(residual)))
 
 
-class Gemma2PreTrainedModel(NativePreTrainedModel):
+class Gemma2ModelBase(NativeModelBase):
     config_class = Gemma2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -118,7 +118,7 @@ class Gemma2PreTrainedModel(NativePreTrainedModel):
             init.constant_(module.embed_scale, module.scalar_embed_scale)
 
 
-class Gemma2Model(Gemma2PreTrainedModel):
+class Gemma2Model(Gemma2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -135,7 +135,7 @@ class Gemma2Model(Gemma2PreTrainedModel):
     forward = LayerTypeMaskDecoderForward.forward
 
 
-class Gemma2ForCausalLM(Gemma2PreTrainedModel, GenerationMixin):
+class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -163,18 +163,18 @@ class Gemma2ForCausalLM(Gemma2PreTrainedModel, GenerationMixin):
                                       attentions=output.attentions)
 
 
-class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2PreTrainedModel):
+class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2ModelBase):
     def __init__(self, config):
-        Gemma2PreTrainedModel.__init__(self, config)
+        Gemma2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Gemma2Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class Gemma2ForTokenClassification(GenericForTokenClassification, Gemma2PreTrainedModel):
+class Gemma2ForTokenClassification(GenericForTokenClassification, Gemma2ModelBase):
     def __init__(self, config):
-        Gemma2PreTrainedModel.__init__(self, config)
+        Gemma2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Gemma2Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -182,5 +182,5 @@ class Gemma2ForTokenClassification(GenericForTokenClassification, Gemma2PreTrain
         self.post_init()
 
 
-__all__ = ["Gemma2PreTrainedModel", "Gemma2Model", "Gemma2ForCausalLM", "Gemma2ForSequenceClassification",
+__all__ = ["Gemma2ModelBase", "Gemma2Model", "Gemma2ForCausalLM", "Gemma2ForSequenceClassification",
            "Gemma2ForTokenClassification"]

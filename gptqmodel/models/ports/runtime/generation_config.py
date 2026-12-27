@@ -528,7 +528,7 @@ class GenerationConfig(PushToHubMixin):
         Returns the generation mode triggered by the [`GenerationConfig`] instance.
 
         Arg:
-            assistant_model (`PreTrainedModel`, *optional*):
+            assistant_model (`ModelBase`, *optional*):
                 The assistant model to be used for assisted generation. If set, the generation mode will be
                 assisted generation.
 

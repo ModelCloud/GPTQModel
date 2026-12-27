@@ -8,7 +8,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
-from ..native.gemma3.modeling_gemma3 import Gemma3PreTrainedModel, Gemma3RotaryEmbedding
+from ..native.gemma3.modeling_gemma3 import Gemma3ModelBase, Gemma3RotaryEmbedding
 from ..native.llama.modeling_llama import LlamaAttention
 from ..runtime import (
     CausalLMOutputWithPast,
@@ -134,7 +134,7 @@ class ModernBertRotaryEmbedding(Gemma3RotaryEmbedding):
         return {kind: rotary(x, position_ids, kind) for kind in self.layer_types}
 
 
-class ModernBertDecoderModel(Gemma3PreTrainedModel):
+class ModernBertDecoderModel(Gemma3ModelBase):
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
     _no_split_modules = ["ModernBertDecoderLayer"]
@@ -175,7 +175,7 @@ class ModernBertPredictionHead(nn.Module):
         return self.norm(self.act(self.dense(x)))
 
 
-class ModernBertDecoderForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
+class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
     _no_split_modules = ModernBertDecoderModel._no_split_modules

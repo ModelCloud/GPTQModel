@@ -21,7 +21,7 @@ from ..runtime import (
 from ._qwen_delta import GatedDeltaNet, OffsetRMSNorm
 from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
-from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoePreTrainedModel, Qwen3MoeTopKRouter
+from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeModelBase, Qwen3MoeTopKRouter
 from .qwen3_vl.modeling_qwen3_vl import Qwen3VLTextRotaryEmbedding
 
 
@@ -137,7 +137,7 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class HybridPreTrainedModel(Qwen3MoePreTrainedModel):
+class HybridModelBase(Qwen3MoeModelBase):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, OffsetRMSNorm):
@@ -151,7 +151,7 @@ class HybridPreTrainedModel(Qwen3MoePreTrainedModel):
         return True
 
 
-class HybridTextModel(HybridPreTrainedModel):
+class HybridTextModel(HybridModelBase):
     layer_class = HybridDecoderLayer
     rotary_class = HybridMultimodalRotaryEmbedding
     output_class = BaseModelOutputWithPast

@@ -22,7 +22,7 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..auto import NativeModel
-from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
+from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
 from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attention_forward
 from .configuration_ovis2 import Ovis2Config, Ovis2VisionConfig
 
@@ -129,11 +129,11 @@ class Ovis2VisionTransformer(nn.Module):
         return BaseModelOutput(last_hidden_state=self.rms_norm(x.last_hidden_state))
 
 
-class Ovis2PreTrainedModel(DeepseekVLPreTrainedModel):
+class Ovis2ModelBase(DeepseekVLModelBase):
     config_class = Ovis2Config
 
 
-class Ovis2VisionModel(Ovis2PreTrainedModel):
+class Ovis2VisionModel(Ovis2ModelBase):
     config_class = Ovis2VisionConfig
     _can_record_outputs = {"hidden_states": Ovis2VisionEncoderLayer, "attentions": Ovis2VisionAttention}
 
@@ -183,7 +183,7 @@ class Ovis2VisualEmbeddingTable(nn.Embedding):
         return super().forward(visual_tokens)
 
 
-class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
+class Ovis2Model(ImageTokenDecoder, Ovis2ModelBase):
     output_type = Ovis2ModelOutputWithPast
 
     def __init__(self, config):
@@ -252,7 +252,7 @@ class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
         return self.output_type(**out, image_outputs=image)
 
 
-class Ovis2ForConditionalGeneration(ImageTokenGeneration, Ovis2PreTrainedModel, GenerationMixin):
+class Ovis2ForConditionalGeneration(ImageTokenGeneration, Ovis2ModelBase, GenerationMixin):
     decoder_type = Ovis2Model
     output_type = Ovis2CausalLMOutputWithPast
 
@@ -260,4 +260,4 @@ class Ovis2ForConditionalGeneration(ImageTokenGeneration, Ovis2PreTrainedModel, 
         return self.model.get_image_features(pixel_values, **kwargs)
 
 
-__all__ = ["Ovis2PreTrainedModel", "Ovis2Model", "Ovis2ForConditionalGeneration"]
+__all__ = ["Ovis2ModelBase", "Ovis2Model", "Ovis2ForConditionalGeneration"]

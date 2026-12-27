@@ -56,7 +56,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
 from ...runtime import initialization as init
@@ -191,7 +191,7 @@ class Llama4TextDecoderLayer(GradientCheckpointingLayer):
         return hidden + update
 
 
-class Llama4PreTrainedModel(NativePreTrainedModel):
+class Llama4ModelBase(NativeModelBase):
     config_class = Llama4Config
     supports_gradient_checkpointing = True
     _supports_flash_attn = True
@@ -212,7 +212,7 @@ class Llama4PreTrainedModel(NativePreTrainedModel):
             init.normal_(module.positional_embedding_vlm, std=module.scale)
 
 
-class Llama4TextModel(Llama4PreTrainedModel):
+class Llama4TextModel(Llama4ModelBase):
     config_class = Llama4TextConfig
     base_model_prefix = "model"
     _no_split_modules = ["Llama4TextDecoderLayer"]
@@ -252,7 +252,7 @@ class Llama4TextModel(Llama4PreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Llama4ForCausalLM(Llama4PreTrainedModel, GenerationMixin):
+class Llama4ForCausalLM(Llama4ModelBase, GenerationMixin):
     config_class = Llama4TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     base_model_prefix = "language_model"
@@ -321,7 +321,7 @@ class Llama4VisionEncoder(nn.Module):
         return output if return_dict is not False else output.to_tuple()
 
 
-class Llama4VisionModel(Llama4PreTrainedModel):
+class Llama4VisionModel(Llama4ModelBase):
     config_class = Llama4VisionConfig
     base_model_prefix = "vision_model"
     _no_split_modules = ["Llama4VisionEncoderLayer"]
@@ -359,7 +359,7 @@ class Llama4VisionModel(Llama4PreTrainedModel):
                                           hidden_states=output.hidden_states, attentions=output.attentions)
 
 
-class Llama4ForConditionalGeneration(Llama4PreTrainedModel, GenerationMixin):
+class Llama4ForConditionalGeneration(Llama4ModelBase, GenerationMixin):
     base_model_prefix = "model"
     _no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]
 
@@ -428,5 +428,5 @@ class Llama4ForConditionalGeneration(Llama4PreTrainedModel, GenerationMixin):
                                             router_logits=output.router_logits, image_outputs=image)
 
 
-__all__ = ["Llama4PreTrainedModel", "Llama4TextModel", "Llama4ForCausalLM", "Llama4VisionModel",
+__all__ = ["Llama4ModelBase", "Llama4TextModel", "Llama4ForCausalLM", "Llama4VisionModel",
            "Llama4ForConditionalGeneration"]

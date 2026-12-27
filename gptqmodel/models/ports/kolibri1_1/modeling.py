@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts, DeepseekV3MLP
 from ..native.qwen3.modeling_qwen3 import (
     Qwen3RMSNorm,
@@ -197,7 +197,7 @@ class Layer(GradientCheckpointingLayer):
         return x + self.post_mlp_layernorm(self.mlp(self.post_attention_layernorm(x)))
 
 
-class KolibriPreTrainedModel(NativePreTrainedModel):
+class KolibriModelBase(NativeModelBase):
     config_class = Kolibri1_1Config
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -221,7 +221,7 @@ class KolibriPreTrainedModel(NativePreTrainedModel):
             init.normal_(module.down, std=self.config.initializer_range)
 
 
-class Kolibri1_1Model(KolibriPreTrainedModel):
+class Kolibri1_1Model(KolibriModelBase):
     def __init__(self, config):
         super().__init__(config)
         c = config
@@ -283,7 +283,7 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class Kolibri1_1ForCausalLM(KolibriPreTrainedModel, GenerationMixin):
+class Kolibri1_1ForCausalLM(KolibriModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

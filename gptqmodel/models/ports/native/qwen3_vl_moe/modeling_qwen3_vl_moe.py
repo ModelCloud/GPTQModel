@@ -10,7 +10,7 @@ from ...runtime import (
     MultimodalMoeCausalLMOutputWithPast,
     OutputRecorder,
 )
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoePreTrainedModel, Qwen3MoeSparseMoeBlock, Qwen3MoeTopKRouter
+from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeModelBase, Qwen3MoeSparseMoeBlock, Qwen3MoeTopKRouter
 from ..qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLForConditionalGeneration,
     Qwen3VLModel,
@@ -32,7 +32,7 @@ class Qwen3VLMoeCausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
     pass
 
 
-class Qwen3VLMoePreTrainedModel(Qwen3MoePreTrainedModel):
+class Qwen3VLMoeModelBase(Qwen3MoeModelBase):
     config_class = Qwen3VLMoeConfig
 
     @classmethod
@@ -58,7 +58,7 @@ class Qwen3VLMoeTextDecoderLayer(Qwen3VLTextDecoderLayer):
         return super().build_mlp(config, layer_idx)
 
 
-class Qwen3VLMoeTextModel(Qwen3VLTextModel, Qwen3VLMoePreTrainedModel):
+class Qwen3VLMoeTextModel(Qwen3VLTextModel, Qwen3VLMoeModelBase):
     config_class = Qwen3VLMoeTextConfig
     layer_class = Qwen3VLMoeTextDecoderLayer
     output_class = MoeModelOutputWithPast
@@ -69,18 +69,18 @@ class Qwen3VLMoeTextModel(Qwen3VLTextModel, Qwen3VLMoePreTrainedModel):
     }
 
 
-class Qwen3VLMoeVisionModel(Qwen3VLVisionModel, Qwen3VLMoePreTrainedModel):
+class Qwen3VLMoeVisionModel(Qwen3VLVisionModel, Qwen3VLMoeModelBase):
     config_class = Qwen3VLMoeVisionConfig
 
 
-class Qwen3VLMoeModel(Qwen3VLModel, Qwen3VLMoePreTrainedModel):
+class Qwen3VLMoeModel(Qwen3VLModel, Qwen3VLMoeModelBase):
     config_class = Qwen3VLMoeConfig
     vision_class = Qwen3VLMoeVisionModel
     text_class = Qwen3VLMoeTextModel
     output_class = Qwen3VLMoeBaseModelOutputWithPast
 
 
-class Qwen3VLMoeForConditionalGeneration(Qwen3VLForConditionalGeneration, Qwen3VLMoePreTrainedModel):
+class Qwen3VLMoeForConditionalGeneration(Qwen3VLForConditionalGeneration, Qwen3VLMoeModelBase):
     config_class = Qwen3VLMoeConfig
     composite_class = Qwen3VLMoeModel
     output_class = Qwen3VLMoeCausalLMOutputWithPast
@@ -90,6 +90,6 @@ __all__ = [
     "Qwen3VLMoeVisionModel",
     "Qwen3VLMoeForConditionalGeneration",
     "Qwen3VLMoeModel",
-    "Qwen3VLMoePreTrainedModel",
+    "Qwen3VLMoeModelBase",
     "Qwen3VLMoeTextModel",
 ]

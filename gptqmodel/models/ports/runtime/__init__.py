@@ -29,7 +29,7 @@ from .audio_utils import (
     spectrogram,
     window_function,
 )
-from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
+from .base import AudioTokenizerBase, ModelBase, load_checkpoint
 from .cache import (
     ALL_COMPRESSED_CACHES,
     Cache,
@@ -427,8 +427,8 @@ __all__ = [
     "ALL_ATTENTION_FUNCTIONS",
     "AttentionInterface",
     "slice_logits_to_keep",
-    "PreTrainedAudioTokenizerBase",
-    "PreTrainedModel",
+    "AudioTokenizerBase",
+    "ModelBase",
     "LOSS_MAPPING",
     "PreTrainedConfig",
     "PretrainedConfig",

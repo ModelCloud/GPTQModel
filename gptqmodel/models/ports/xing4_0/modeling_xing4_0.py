@@ -13,7 +13,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
 from gptqmodel_torch.nn import inverse_rms
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
     DeepseekV3TopkRouter,
@@ -401,7 +401,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
 
 
 @auto_docstring
-class Xing4_0PreTrainedModel(TypedPreTrainedModel):
+class Xing4_0ModelBase(TypedModelBase):
     config: Xing4_0Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -430,7 +430,7 @@ class Xing4_0PreTrainedModel(TypedPreTrainedModel):
 
 
 @auto_docstring
-class Xing4_0Model(Xing4_0PreTrainedModel):
+class Xing4_0Model(Xing4_0ModelBase):
     def __init__(self, config: Xing4_0Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -500,7 +500,7 @@ class Xing4_0Model(Xing4_0PreTrainedModel):
         )
 
 
-class Xing4_0ForCausalLM(Xing4_0PreTrainedModel, GenerationMixin):
+class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -556,7 +556,7 @@ class Xing4_0ForCausalLM(Xing4_0PreTrainedModel, GenerationMixin):
 
 
 __all__ = [
-    "Xing4_0PreTrainedModel",
+    "Xing4_0ModelBase",
     "Xing4_0Model",
     "Xing4_0ForCausalLM",
 ]

@@ -24,7 +24,7 @@ from gptqmodel_torch.tokenization._tokenizer_classes import (
     register_tokenizer_class_resolver as _register_tokenizer_class_resolver,
 )
 
-from ...model_entry import TypedPreTrainedModel
+from ...model_entry import TypedModelBase
 from ...owned_serialized_providers import OWNED_PROVIDERS as _OWNED_PROVIDERS
 from ...runtime import PreTrainedConfig, config_format_version
 from ...runtime.framework import known_tokenizer_class_names, resolve_framework_class
@@ -32,7 +32,7 @@ from . import _local_registry as _local
 from . import _registry
 
 
-class NativePreTrainedModel(TypedPreTrainedModel):
+class NativeModelBase(TypedModelBase):
     """Base for vendored Transformers models.
 
     Transformers treats any class outside ``transformers.*`` as custom code and
@@ -58,7 +58,7 @@ class NativePreTrainedModel(TypedPreTrainedModel):
         from .checkpoint import canonical_checkpoint_load_config
 
         config = canonical_checkpoint_load_config(self, state_dict, checkpoint_files, load_config)
-        return TypedPreTrainedModel._load_checkpoint_weights(self, state_dict, checkpoint_files, config)
+        return TypedModelBase._load_checkpoint_weights(self, state_dict, checkpoint_files, config)
 
     @classmethod
     def is_custom_code(cls) -> bool:
@@ -919,7 +919,7 @@ _register_owned_providers(_OWNED_PROVIDERS)
 
 
 __all__ = [
-    "NativePreTrainedModel",
+    "NativeModelBase",
     "NativeConfig",
     "NativeForAudioTokenization",
     "NativeForCTC",

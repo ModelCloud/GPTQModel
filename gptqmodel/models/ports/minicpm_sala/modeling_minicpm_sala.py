@@ -16,7 +16,7 @@ from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -497,7 +497,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class MiniCPMSALAPreTrainedModel(TypedPreTrainedModel):
+class MiniCPMSALAModelBase(TypedModelBase):
     config_class = MiniCPMSALAConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -510,7 +510,7 @@ class MiniCPMSALAPreTrainedModel(TypedPreTrainedModel):
     }
 
 
-class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
+class MiniCPMSALAModel(MiniCPMSALAModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -643,7 +643,7 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
         )
 
 
-class MiniCPMSALAForCausalLM(MiniCPMSALAPreTrainedModel, GenerationMixin):
+class MiniCPMSALAForCausalLM(MiniCPMSALAModelBase, GenerationMixin):
     config_class = MiniCPMSALAConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -745,5 +745,5 @@ __all__ = [
     "MiniCPMSALAConfig",
     "MiniCPMSALAForCausalLM",
     "MiniCPMSALAModel",
-    "MiniCPMSALAPreTrainedModel",
+    "MiniCPMSALAModelBase",
 ]

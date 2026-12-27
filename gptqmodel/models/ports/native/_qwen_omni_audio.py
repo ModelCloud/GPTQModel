@@ -16,7 +16,7 @@ from ..runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, eager_attention_forward
+from .qwen2.modeling_qwen2 import Qwen2ModelBase, eager_attention_forward
 from .whisper.modeling_whisper import sinusoids
 from ..runtime import initialization as init
 
@@ -92,7 +92,7 @@ class OmniAudioLayer(GradientCheckpointingLayer):
         return (x + self.down(self.activation_fn(self.up(self.final_layernorm(x)))),)
 
 
-class OmniAudioEncoder(Qwen2PreTrainedModel):
+class OmniAudioEncoder(Qwen2ModelBase):
     main_input_name = "input_features"
     _can_record_outputs = {"hidden_states": OmniAudioLayer, "attentions": OmniAudioAttention}
 

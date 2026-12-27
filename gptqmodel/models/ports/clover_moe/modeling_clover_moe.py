@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -770,7 +770,7 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, state
 
 
-class CloverMoePreTrainedModel(TypedPreTrainedModel):
+class CloverMoeModelBase(TypedModelBase):
     config_class = CloverMoeConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -950,7 +950,7 @@ def _penalize_logits(
     return penalized
 
 
-class CloverMoeModel(CloverMoePreTrainedModel):
+class CloverMoeModel(CloverMoeModelBase):
     def __init__(self,
         config: CloverMoeConfig,
     ):
@@ -1272,7 +1272,7 @@ class CloverMoeModel(CloverMoePreTrainedModel):
         )
 
 
-class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
+class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
     config_class = CloverMoeConfig
     base_model_prefix = "model"
     generation_config_class = CloverGenerationConfig

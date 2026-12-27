@@ -826,9 +826,9 @@ def test_unsupported_model_and_processor_fail_without_importing_transformers():
             BaseQModel,
             _is_model_object,
         )
-        from gptqmodel.models.ports.runtime import PreTrainedModel
+        from gptqmodel.models.ports.runtime import ModelBase
 
-        class PackageModel(PreTrainedModel):
+        class PackageModel(ModelBase):
             pass
 
         package_model = object.__new__(PackageModel)

@@ -72,8 +72,8 @@ All defaults are stored in ContinuousBatchingConfig.resolve_sentinel_values().
 """
 
 
-# We cannot use `PreTrainedModel` for circular import reasons, so this helps keep track of the basic types
-class ProtoPretrainedModel(nn.Module):
+# We cannot use `ModelBase` for circular import reasons, so this helps keep track of the basic types
+class ProtoModel(nn.Module):
     config: PretrainedConfig
     dtype: torch.dtype
     device: torch.device
@@ -673,7 +673,7 @@ class ContinuousBatchingManager:
 
     def __init__(
         self,
-        model: ProtoPretrainedModel,
+        model: ProtoModel,
         generation_config: GenerationConfig,
         continuous_batching_config: ContinuousBatchingConfig,
         workload_hints: WorkloadHints | None = None,
@@ -749,7 +749,7 @@ class ContinuousBatchingManager:
                 "to torch >= 2.14."
             )
 
-    def switch_to_cb_friendly_attn(self, model: ProtoPretrainedModel, auto_switch_to_flash: bool = True) -> None:
+    def switch_to_cb_friendly_attn(self, model: ProtoModel, auto_switch_to_flash: bool = True) -> None:
         """Switch the attn implementation to one that is CB compatible. If auto_switch_to_flash is True, and the attn
         implementation is SDPA or eager, also switch to flash if it is supported and available."""
         # The self._original_attn_impl is set only if the attn implementation is changed (makes this fn idempotent)

@@ -83,7 +83,7 @@ class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
         return residual + self.mlp(self.post_attention_layernorm(residual)), indices
 
 
-class GlmMoeDsaPreTrainedModel(core.DeepseekV3PreTrainedModel):
+class GlmMoeDsaModelBase(core.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _supports_flash_attn = False
     _supports_flex_attn = False
@@ -98,7 +98,7 @@ class GlmMoeDsaPreTrainedModel(core.DeepseekV3PreTrainedModel):
     }
 
 
-class GlmMoeDsaModel(GlmMoeDsaPreTrainedModel, indexed.DeepseekV32Model):
+class GlmMoeDsaModel(GlmMoeDsaModelBase, indexed.DeepseekV32Model):
     norm_class = GlmMoeDsaRMSNorm
     layer_class = GlmMoeDsaDecoderLayer
     rotary_class = GlmMoeDsaRotaryEmbedding
@@ -110,8 +110,8 @@ class GlmMoeDsaModel(GlmMoeDsaPreTrainedModel, indexed.DeepseekV32Model):
         return hidden_states
 
 
-class GlmMoeDsaForCausalLM(GlmMoeDsaPreTrainedModel, core.DeepseekV3ForCausalLM):
+class GlmMoeDsaForCausalLM(GlmMoeDsaModelBase, core.DeepseekV3ForCausalLM):
     decoder_class = GlmMoeDsaModel
 
 
-__all__ = ["GlmMoeDsaForCausalLM", "GlmMoeDsaModel", "GlmMoeDsaPreTrainedModel"]
+__all__ = ["GlmMoeDsaForCausalLM", "GlmMoeDsaModel", "GlmMoeDsaModelBase"]

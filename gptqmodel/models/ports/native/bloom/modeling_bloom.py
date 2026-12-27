@@ -21,7 +21,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import TransformerCausalLMForward
 from .configuration_bloom import BloomConfig
 
@@ -115,7 +115,7 @@ class BloomBlock(GradientCheckpointingLayer):
         return self.mlp(norm, norm if self.apply_residual_connection_post_layernorm else attended)
 
 
-class BloomPreTrainedModel(NativePreTrainedModel):
+class BloomModelBase(NativeModelBase):
     config_class = BloomConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -124,7 +124,7 @@ class BloomPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": BloomBlock, "attentions": BloomAttention}
 
 
-class BloomModel(BloomPreTrainedModel):
+class BloomModel(BloomModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
@@ -174,7 +174,7 @@ class BloomModel(BloomPreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
-class BloomForCausalLM(TransformerCausalLMForward, BloomPreTrainedModel, GenerationMixin):
+class BloomForCausalLM(TransformerCausalLMForward, BloomModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -188,22 +188,22 @@ class BloomForCausalLM(TransformerCausalLMForward, BloomPreTrainedModel, Generat
         self.post_init()
 
 
-class BloomForSequenceClassification(GenericForSequenceClassification, BloomPreTrainedModel):
+class BloomForSequenceClassification(GenericForSequenceClassification, BloomModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        BloomPreTrainedModel.__init__(self, config)
+        BloomModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = BloomModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class BloomForTokenClassification(GenericForTokenClassification, BloomPreTrainedModel):
+class BloomForTokenClassification(GenericForTokenClassification, BloomModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        BloomPreTrainedModel.__init__(self, config)
+        BloomModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = BloomModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -215,11 +215,11 @@ class BloomForTokenClassification(GenericForTokenClassification, BloomPreTrained
         return self.classifier
 
 
-class BloomForQuestionAnswering(GenericForQuestionAnswering, BloomPreTrainedModel):
+class BloomForQuestionAnswering(GenericForQuestionAnswering, BloomModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        BloomPreTrainedModel.__init__(self, config)
+        BloomModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = BloomModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -236,7 +236,7 @@ __all__ = [
     "BloomForQuestionAnswering",
     "BloomForCausalLM",
     "BloomModel",
-    "BloomPreTrainedModel",
+    "BloomModelBase",
     "BloomForSequenceClassification",
     "BloomForTokenClassification",
 ]

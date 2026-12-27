@@ -25,7 +25,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from .configuration_phi import PhiConfig
 
@@ -125,7 +125,7 @@ class PhiDecoderLayer(GradientCheckpointingLayer):
         return attended + feedforward + hidden_states
 
 
-class PhiPreTrainedModel(NativePreTrainedModel):
+class PhiModelBase(NativeModelBase):
     config_class = PhiConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -138,7 +138,7 @@ class PhiPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": PhiDecoderLayer, "attentions": PhiAttention}
 
 
-class PhiModel(PhiPreTrainedModel):
+class PhiModel(PhiModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -189,7 +189,7 @@ class PhiModel(PhiPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
-class PhiForCausalLM(SlicedCausalLMForward, PhiPreTrainedModel, GenerationMixin):
+class PhiForCausalLM(SlicedCausalLMForward, PhiModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -203,18 +203,18 @@ class PhiForCausalLM(SlicedCausalLMForward, PhiPreTrainedModel, GenerationMixin)
         self.post_init()
 
 
-class PhiForSequenceClassification(GenericForSequenceClassification, PhiPreTrainedModel):
+class PhiForSequenceClassification(GenericForSequenceClassification, PhiModelBase):
     def __init__(self, config):
-        PhiPreTrainedModel.__init__(self, config)
+        PhiModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = PhiModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class PhiForTokenClassification(GenericForTokenClassification, PhiPreTrainedModel):
+class PhiForTokenClassification(GenericForTokenClassification, PhiModelBase):
     def __init__(self, config):
-        PhiPreTrainedModel.__init__(self, config)
+        PhiModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = PhiModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -225,7 +225,7 @@ class PhiForTokenClassification(GenericForTokenClassification, PhiPreTrainedMode
 __all__ = [
     "PhiForCausalLM",
     "PhiModel",
-    "PhiPreTrainedModel",
+    "PhiModelBase",
     "PhiForSequenceClassification",
     "PhiForTokenClassification",
 ]

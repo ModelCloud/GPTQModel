@@ -30,7 +30,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_roberta import RobertaConfig
 
 
@@ -249,7 +249,7 @@ class RobertaPooler(nn.Module):
         return self.activation(self.dense(x[:, 0]))
 
 
-class RobertaPreTrainedModel(NativePreTrainedModel):
+class RobertaModelBase(NativeModelBase):
     _can_record_outputs = {
         "hidden_states": RobertaLayer,
         "attentions": RobertaSelfAttention,
@@ -263,7 +263,7 @@ class RobertaPreTrainedModel(NativePreTrainedModel):
     _no_split_modules = ["RobertaLayer"]
 
 
-class RobertaModel(RobertaPreTrainedModel):
+class RobertaModel(RobertaModelBase):
     def __init__(self, config, add_pooling_layer=True):
         super().__init__(config)
         self.embeddings = RobertaEmbeddings(config)
@@ -337,7 +337,7 @@ class RobertaLMHead(nn.Module):
         return self.decoder(self.layer_norm(F.gelu(self.dense(hidden_states))))
 
 
-class _RobertaLanguageModel(RobertaPreTrainedModel):
+class _RobertaLanguageModel(RobertaModelBase):
     _tied_weights_keys = {
         "lm_head.decoder.weight": "roberta.embeddings.token_embedding.weight",
         "lm_head.decoder.bias": "lm_head.bias",
@@ -428,7 +428,7 @@ class RobertaForMaskedLM(_RobertaLanguageModel):
         return MaskedLMOutput(loss=loss, logits=logits, hidden_states=out.hidden_states, attentions=out.attentions)
 
 
-class RobertaForMultipleChoice(RobertaPreTrainedModel):
+class RobertaForMultipleChoice(RobertaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.roberta = RobertaModel(config)
@@ -481,7 +481,7 @@ class RobertaClassificationHead(nn.Module):
         return self.out_proj(self.dropout(x))
 
 
-class RobertaForSequenceClassification(RobertaPreTrainedModel):
+class RobertaForSequenceClassification(RobertaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -517,7 +517,7 @@ class RobertaForSequenceClassification(RobertaPreTrainedModel):
         )
 
 
-class RobertaForTokenClassification(RobertaPreTrainedModel):
+class RobertaForTokenClassification(RobertaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -554,7 +554,7 @@ class RobertaForTokenClassification(RobertaPreTrainedModel):
         )
 
 
-class RobertaForQuestionAnswering(RobertaPreTrainedModel):
+class RobertaForQuestionAnswering(RobertaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.roberta = RobertaModel(config, add_pooling_layer=False)
@@ -598,5 +598,5 @@ __all__ = [
     "RobertaForSequenceClassification",
     "RobertaForTokenClassification",
     "RobertaModel",
-    "RobertaPreTrainedModel",
+    "RobertaModelBase",
 ]

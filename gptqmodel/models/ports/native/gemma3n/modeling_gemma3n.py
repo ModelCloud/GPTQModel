@@ -66,7 +66,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..gemma3.modeling_gemma3 import (
     Gemma3ForCausalLM,
     Gemma3RotaryEmbedding,
@@ -82,7 +82,7 @@ class Gemma3nAudioEncoderModelOutput(BaseModelOutputWithPooling):
     audio_mel_mask: torch.Tensor | None = None
 
 
-class Gemma3nPreTrainedModel(NativePreTrainedModel):
+class Gemma3nModelBase(NativeModelBase):
     config_class = Gemma3nConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -233,7 +233,7 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
         return decoder_step(self, hidden_states, per_layer_input, attend)
 
 
-class Gemma3nAudioEncoder(AudioTower, Gemma3nPreTrainedModel):
+class Gemma3nAudioEncoder(AudioTower, Gemma3nModelBase):
     config_class = Gemma3nAudioConfig
     _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttention}
     main_input_name = "audio_mel"
@@ -251,7 +251,7 @@ class Gemma3nAudioEncoder(AudioTower, Gemma3nPreTrainedModel):
         return Gemma3nAudioEncoderModelOutput(last_hidden_state=features, audio_mel_mask=mask)
 
 
-class Gemma3nTextModel(Gemma3nPreTrainedModel):
+class Gemma3nTextModel(Gemma3nModelBase):
     input_modalities = ("text",)
     config_class = Gemma3nTextConfig
     _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttention}
@@ -360,7 +360,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(torch.stack(decoded).mean(0)), cache=cache)
 
 
-class Gemma3nForCausalLM(Gemma3nPreTrainedModel, GenerationMixin):
+class Gemma3nForCausalLM(Gemma3nModelBase, GenerationMixin):
     config_class = Gemma3nTextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
@@ -389,7 +389,7 @@ class Gemma3nCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     audio_hidden_states = Gemma3nModelOutputWithPast.audio_hidden_states
 
 
-class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
+class Gemma3nModel(MediaInputs, Gemma3nModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = NativeModel.build(config.vision_config)
@@ -445,7 +445,7 @@ class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
         return Gemma3nModelOutputWithPast(**text, image_outputs=image, audio_outputs=audio)
 
 
-class Gemma3nForConditionalGeneration(Gemma3nPreTrainedModel, GenerationMixin):
+class Gemma3nForConditionalGeneration(Gemma3nModelBase, GenerationMixin):
     accepts_loss_kwargs = False
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
@@ -525,6 +525,6 @@ __all__ = [
     "Gemma3nForCausalLM",
     "Gemma3nForConditionalGeneration",
     "Gemma3nModel",
-    "Gemma3nPreTrainedModel",
+    "Gemma3nModelBase",
     "Gemma3nTextModel",
 ]

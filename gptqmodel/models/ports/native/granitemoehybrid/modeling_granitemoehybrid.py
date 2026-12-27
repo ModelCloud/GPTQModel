@@ -104,7 +104,7 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
         return residual + update * self.residual_multiplier
 
 
-class GraniteMoeHybridPreTrainedModel(granite.GraniteMoePreTrainedModel):
+class GraniteMoeHybridModelBase(granite.GraniteMoeModelBase):
     config_class = GraniteMoeHybridConfig
     _no_split_modules = ["GraniteMoeHybridDecoderLayer"]
     _can_record_outputs = {
@@ -114,7 +114,7 @@ class GraniteMoeHybridPreTrainedModel(granite.GraniteMoePreTrainedModel):
     }
 
 
-class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
+class GraniteMoeHybridModel(GraniteMoeHybridModelBase):
     output_class = MoeModelOutputWithPast
     has_cache_layers = True
     embedding_multiplier = 1.0
@@ -181,7 +181,7 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
         return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 
-class GraniteMoeHybridForCausalLM(GraniteMoeHybridPreTrainedModel, granite.GraniteMoeForCausalLM):
+class GraniteMoeHybridForCausalLM(GraniteMoeHybridModelBase, granite.GraniteMoeForCausalLM):
     model_class = GraniteMoeHybridModel
 
 

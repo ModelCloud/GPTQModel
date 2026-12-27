@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
 from ..native.kimi_linear.modeling_kimi_linear import (
     KimiLinearRMSNormGated,
@@ -478,7 +478,7 @@ class SolarOpen2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class SolarOpen2PreTrainedModel(TypedPreTrainedModel):
+class SolarOpen2ModelBase(TypedModelBase):
     config_class = SolarOpen2Config
     config: SolarOpen2Config
     base_model_prefix = "model"
@@ -556,7 +556,7 @@ class SolarOpen2DynamicCache(DynamicCache):
         return super().get_seq_length(layer_idx)
 
 
-class SolarOpen2Model(SolarOpen2PreTrainedModel):
+class SolarOpen2Model(SolarOpen2ModelBase):
     def __init__(self, config: SolarOpen2Config):
         super().__init__(config)
         if config.hc_rate > 0:
@@ -638,7 +638,7 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
         )
 
 
-class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
+class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
     @classmethod
     def _supports_default_dynamic_cache(cls):
         # `generate` would build a plain `DynamicCache`; the model creates `SolarOpen2DynamicCache` on prefill.
@@ -697,4 +697,4 @@ class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["SolarOpen2PreTrainedModel", "SolarOpen2Model", "SolarOpen2ForCausalLM"]
+__all__ = ["SolarOpen2ModelBase", "SolarOpen2Model", "SolarOpen2ForCausalLM"]

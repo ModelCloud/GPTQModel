@@ -13,7 +13,7 @@ from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaModel,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
@@ -86,7 +86,7 @@ class AriaTextDecoderLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class AriaTextModel(LlamaPreTrainedModel):
+class AriaTextModel(LlamaModelBase):
     config_class = AriaTextConfig
     _no_split_modules = ["AriaTextDecoderLayer"]
     _can_record_outputs = {"hidden_states": AriaTextDecoderLayer, "attentions": LlamaAttention}
@@ -114,7 +114,7 @@ class AriaTextForCausalLM(LlamaForCausalLM):
     _can_record_outputs = AriaTextModel._can_record_outputs
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.model = AriaTextModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

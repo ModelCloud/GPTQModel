@@ -10,10 +10,10 @@ from ..configuration_group import GroupedConfigMixin
 from ..native.granitemoehybrid.modeling_granitemoehybrid import (
     GraniteMoeHybridMambaLayer,
     GraniteMoeHybridModel,
-    GraniteMoeHybridPreTrainedModel,
+    GraniteMoeHybridModelBase,
 )
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaPreTrainedModel, LlamaRMSNorm
+from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaModelBase, LlamaRMSNorm
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
 from ..runtime import BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 
@@ -83,12 +83,12 @@ class BambaBlock(GradientCheckpointingLayer):
         return x + self.mlp(self.pre_ff_layernorm(x))
 
 
-class BambaModel(GraniteMoeHybridPreTrainedModel):
+class BambaModel(GraniteMoeHybridModelBase):
     output_class = BaseModelOutputWithPast
     config_class = BambaConfig
     _no_split_modules = ["BambaBlock"]
     # Transformers' Bamba modeling module has no experts interface; do not
-    # inherit the cached MoE capability from GraniteMoeHybridPreTrainedModel.
+    # inherit the cached MoE capability from GraniteMoeHybridModelBase.
     _can_set_experts_implementation_cached_value = False
     # Every Bamba layer is full attention or a mamba recurrent layer; both
     # track cached tokens. `GraniteMoeHybridModel.forward`, reused below, reads
@@ -120,7 +120,7 @@ class BambaModel(GraniteMoeHybridPreTrainedModel):
         return self.final_layernorm
 
 
-class BambaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class BambaForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     _tp_plan = LlamaForCausalLM._tp_plan

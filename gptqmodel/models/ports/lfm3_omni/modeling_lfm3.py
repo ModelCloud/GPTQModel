@@ -26,7 +26,7 @@ from gptqmodel_torch.attention import expanded_eager_attention as eager_attentio
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
@@ -465,7 +465,7 @@ def create_masks_by_layer_type(
 
 
 @auto_docstring
-class Lfm3PreTrainedModel(TypedPreTrainedModel):
+class Lfm3ModelBase(TypedModelBase):
     config_class = Lfm3Config
     config: Lfm3Config
     base_model_prefix = "model"
@@ -517,7 +517,7 @@ def packed_under_padding(position_ids: torch.Tensor, padding_mask: torch.Tensor,
 
 
 @auto_docstring
-class Lfm3Model(Lfm3PreTrainedModel):
+class Lfm3Model(Lfm3ModelBase):
     """LFM2 model with sliding-attention layers as a third layer type: the mask and the rotary embedding are built per
     layer type, and packed documents (`position_ids` restarting) reset the short-conv window through `seq_idx`."""
 

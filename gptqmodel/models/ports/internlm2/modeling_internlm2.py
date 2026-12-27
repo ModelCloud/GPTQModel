@@ -30,7 +30,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..inkling2_loop.conversion import CheckpointRename
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -184,7 +184,7 @@ class InternLM2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.ffn_norm(hidden_states))
 
 
-class InternLM2PreTrainedModel(TypedPreTrainedModel):
+class InternLM2ModelBase(TypedModelBase):
     config_class = InternLM2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -205,7 +205,7 @@ class InternLM2PreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, module.compute_inv_freq())
 
 
-class InternLM2Model(InternLM2PreTrainedModel):
+class InternLM2Model(InternLM2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -253,7 +253,7 @@ class InternLM2Model(InternLM2PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
 
 
-class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
+class InternLM2ForCausalLM(InternLM2ModelBase, GenerationMixin):
     _tied_weights_keys = {"output.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

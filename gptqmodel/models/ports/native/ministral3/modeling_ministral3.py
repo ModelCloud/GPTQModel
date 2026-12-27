@@ -45,29 +45,29 @@ class Ministral3DecoderLayer(mistral.MistralDecoderLayer):
     norm_class = Ministral3RMSNorm
 
 
-class Ministral3PreTrainedModel(mistral.MistralPreTrainedModel):
+class Ministral3ModelBase(mistral.MistralModelBase):
     config_class = Ministral3Config
     _no_split_modules = ["Ministral3DecoderLayer"]
     _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attention}
 
 
-class Ministral3Model(Ministral3PreTrainedModel, mistral.MistralModel):
+class Ministral3Model(Ministral3ModelBase, mistral.MistralModel):
     layer_class = Ministral3DecoderLayer
     rotary_class = Ministral3RotaryEmbedding
     norm_class = Ministral3RMSNorm
 
 
-class Ministral3ForCausalLM(Ministral3PreTrainedModel, mistral.MistralForCausalLM):
+class Ministral3ForCausalLM(Ministral3ModelBase, mistral.MistralForCausalLM):
     decoder_class = Ministral3Model
 
 
-class Ministral3ForTokenClassification(Ministral3PreTrainedModel, mistral.MistralForTokenClassification):
+class Ministral3ForTokenClassification(Ministral3ModelBase, mistral.MistralForTokenClassification):
     decoder_class = Ministral3Model
 
 
-class Ministral3ForSequenceClassification(Ministral3PreTrainedModel, mistral.MistralForSequenceClassification):
+class Ministral3ForSequenceClassification(Ministral3ModelBase, mistral.MistralForSequenceClassification):
     decoder_class = Ministral3Model
 
 
-class Ministral3ForQuestionAnswering(Ministral3PreTrainedModel, mistral.MistralForQuestionAnswering):
+class Ministral3ForQuestionAnswering(Ministral3ModelBase, mistral.MistralForQuestionAnswering):
     decoder_class = Ministral3Model

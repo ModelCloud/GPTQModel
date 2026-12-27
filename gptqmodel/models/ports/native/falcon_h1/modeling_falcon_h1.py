@@ -22,7 +22,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..llama.modeling_llama import (
@@ -250,7 +250,7 @@ class FalconH1DecoderLayer(GradientCheckpointingLayer):
         return residual + self.mlp(self.pre_ff_layernorm(residual))
 
 
-class FalconH1PreTrainedModel(NativePreTrainedModel):
+class FalconH1ModelBase(NativeModelBase):
     config_class = FalconH1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -273,7 +273,7 @@ class FalconH1PreTrainedModel(NativePreTrainedModel):
                 init.copy_(module.mup_vector, compute_mup_vector(module.config))
 
 
-class FalconH1Model(FalconH1PreTrainedModel):
+class FalconH1Model(FalconH1ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
@@ -323,7 +323,7 @@ class FalconH1Model(FalconH1PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(x), cache=cache)
 
 
-class FalconH1ForCausalLM(FalconH1PreTrainedModel, GenerationMixin):
+class FalconH1ForCausalLM(FalconH1ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -373,4 +373,4 @@ class FalconH1ForCausalLM(FalconH1PreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["FalconH1Model", "FalconH1ForCausalLM", "FalconH1PreTrainedModel"]
+__all__ = ["FalconH1Model", "FalconH1ForCausalLM", "FalconH1ModelBase"]

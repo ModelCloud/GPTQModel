@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned model base and checkpoint reader for every port.
 
-``PreTrainedModel`` is defined in :mod:`model_base`; checkpoint loading and
+``ModelBase`` is defined in :mod:`model_base`; checkpoint loading and
 saving live in :mod:`checkpoint_io` at the boundary.
 """
 
@@ -11,10 +11,10 @@ from abc import abstractmethod
 
 import torch
 
-from .model_base import PreTrainedModel
+from .model_base import ModelBase
 
 
-class PreTrainedAudioTokenizerBase(PreTrainedModel):
+class AudioTokenizerBase(ModelBase):
     """Audio-tokenizer model base: encode raw audio and decode its codes."""
 
     @abstractmethod
@@ -40,4 +40,4 @@ def load_checkpoint(checkpoint_file, map_location="cpu", weights_only=True):
     return torch.load(path, map_location=map_location, weights_only=weights_only)
 
 
-__all__ = ["PreTrainedAudioTokenizerBase", "PreTrainedModel", "load_checkpoint"]
+__all__ = ["AudioTokenizerBase", "ModelBase", "load_checkpoint"]

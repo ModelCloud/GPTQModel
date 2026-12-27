@@ -44,7 +44,7 @@ class Glm4MoeLiteDecoderLayer(core.DeepseekV3DecoderLayer):
     moe_class = Glm4MoeLiteMoE
 
 
-class Glm4MoeLitePreTrainedModel(core.DeepseekV3PreTrainedModel):
+class Glm4MoeLiteModelBase(core.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = [r"model\.layers\.47.*"]
     config_class = Glm4MoeLiteConfig
@@ -56,14 +56,14 @@ class Glm4MoeLitePreTrainedModel(core.DeepseekV3PreTrainedModel):
     }
 
 
-class Glm4MoeLiteModel(Glm4MoeLitePreTrainedModel, core.DeepseekV3Model):
+class Glm4MoeLiteModel(Glm4MoeLiteModelBase, core.DeepseekV3Model):
     norm_class = Glm4MoeLiteRMSNorm
     layer_class = Glm4MoeLiteDecoderLayer
     rotary_class = Glm4MoeLiteRotaryEmbedding
 
 
-class Glm4MoeLiteForCausalLM(Glm4MoeLitePreTrainedModel, core.DeepseekV3ForCausalLM):
+class Glm4MoeLiteForCausalLM(Glm4MoeLiteModelBase, core.DeepseekV3ForCausalLM):
     decoder_class = Glm4MoeLiteModel
 
 
-__all__ = ["Glm4MoeLiteForCausalLM", "Glm4MoeLiteModel", "Glm4MoeLitePreTrainedModel"]
+__all__ = ["Glm4MoeLiteForCausalLM", "Glm4MoeLiteModel", "Glm4MoeLiteModelBase"]

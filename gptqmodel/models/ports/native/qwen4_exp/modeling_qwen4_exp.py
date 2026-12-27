@@ -17,7 +17,7 @@ from ...qwen4.modeling_qwen4 import (
 from ...qwen4.modeling_qwen4 import Qwen4IndexedAttention
 from ...qwen4.modeling_qwen4 import Qwen4Indexer
 from .._qwen4_components import (
-    Qwen4ExpPreTrainedModel,
+    Qwen4ExpModelBase,
     Qwen4ExpTextExperts,
     Qwen4ExpTextGatedDeltaNet,
     Qwen4ExpTextGatedResidual,
@@ -66,11 +66,11 @@ class Qwen4ExpTextModel(Qwen4TextModel):
         return True
 
 
-class Qwen4ExpForCausalLM(Qwen3MoeForCausalLM, Qwen4ExpPreTrainedModel):
+class Qwen4ExpForCausalLM(Qwen3MoeForCausalLM, Qwen4ExpModelBase):
     config_class = Qwen4ExpTextConfig
 
     def __init__(self, config):
-        Qwen4ExpPreTrainedModel.__init__(self, config)
+        Qwen4ExpModelBase.__init__(self, config)
         self.model = Qwen4ExpTextModel(config)
         self.vocab_size = config.vocab
         self.num_experts = config.experts
@@ -118,7 +118,7 @@ __all__ = [
     "Qwen4ExpForCausalLM",
     "Qwen4ExpForConditionalGeneration",
     "Qwen4ExpModel",
-    "Qwen4ExpPreTrainedModel",
+    "Qwen4ExpModelBase",
     "Qwen4ExpTextAttention",
     "Qwen4ExpTextConfig",
     "Qwen4ExpTextDecoderLayer",

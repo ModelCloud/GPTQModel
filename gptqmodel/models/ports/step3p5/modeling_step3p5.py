@@ -11,7 +11,7 @@ from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -514,7 +514,7 @@ def _ensure_dynamic_cache_layout(cache, config):
     return cache
 
 
-class Step3p5Model(NativePreTrainedModel):
+class Step3p5Model(NativeModelBase):
     config_class = Step3p5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -771,7 +771,7 @@ class Step3p5Model(NativePreTrainedModel):
         )
 
 
-class Step3p5ForCausalLM(NativePreTrainedModel, GenerationMixin):
+class Step3p5ForCausalLM(NativeModelBase, GenerationMixin):
     config_class = Step3p5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

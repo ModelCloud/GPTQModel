@@ -20,7 +20,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import (
     LlamaAttention,
     LlamaMLP,
@@ -258,7 +258,7 @@ def _restore_state_on_error(layers, cache):
         raise
 
 
-class MobileLLMPreTrainedModel(TypedPreTrainedModel):
+class MobileLLMModelBase(TypedModelBase):
     config_class = MobileLLMConfig
     config: MobileLLMConfig
     base_model_prefix = "model"
@@ -281,7 +281,7 @@ class MobileLLMPreTrainedModel(TypedPreTrainedModel):
             module._base = module.rope_theta
 
 
-class MobileLLMModel(MobileLLMPreTrainedModel):
+class MobileLLMModel(MobileLLMModelBase):
     def __init__(self, config: MobileLLMConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -373,7 +373,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
-class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
+class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: MobileLLMConfig):
@@ -448,4 +448,4 @@ class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["MobileLLMForCausalLM", "MobileLLMModel", "MobileLLMPreTrainedModel"]
+__all__ = ["MobileLLMForCausalLM", "MobileLLMModel", "MobileLLMModelBase"]
