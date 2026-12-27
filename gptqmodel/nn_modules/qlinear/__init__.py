@@ -2740,12 +2740,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     self._own_assigned_qzeros()
                 from ...utils.model import convert_gptq_v1_to_v2_format_module
 
-                convert_gptq_v1_to_v2_format_module(
-                    self,
-                    bits=self.bits,
-                    pack_dtype=self.pack_dtype,
-                    module_name=module_name,
-                )
+                convert_gptq_v1_to_v2_format_module(self, module_name=module_name)
             else:
                 self._qzeros_format = 1
             return
@@ -2759,13 +2754,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             if getattr(self, "qzeros", None) is not None and self.qzeros.numel() > 0:
                 if assign:
                     self._own_assigned_qzeros()
-                from ...quantization import QuantizeConfig
                 from ...utils.model import convert_gptq_v2_to_v1_format_module
 
-                convert_gptq_v2_to_v1_format_module(
-                    module=self,
-                    quantize_config=QuantizeConfig(bits=self.bits),
-                )
+                convert_gptq_v2_to_v1_format_module(self)
             self._qzeros_format = 1
 
     def _load_from_state_dict(self, *args, **kwargs):

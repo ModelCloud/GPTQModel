@@ -29,7 +29,6 @@ from gptqmodel.quantization.config import (
     AutoModuleDecoderConfig,
     GGUFBits,
     GGUFConfig,
-    QuantizeConfig,
     RTNConfig,
     SmoothMAD,
     quant_bits_width,
@@ -224,15 +223,8 @@ def _build_rtn_gptq_module(case: dict[str, torch.Tensor | int | torch.dtype | to
     #
     # This helper intentionally performs that round-trip so the microbench
     # validates export + reload behavior, not just the raw in-memory pack path.
-    convert_gptq_v2_to_v1_format_module(
-        module,
-        QuantizeConfig(bits=module.bits, quant_method=METHOD.GPTQ),
-    )
-    convert_gptq_v1_to_v2_format_module(
-        module,
-        bits=module.bits,
-        pack_dtype=module.pack_dtype,
-    )
+    convert_gptq_v2_to_v1_format_module(module)
+    convert_gptq_v1_to_v2_format_module(module)
     # Skip the compile-heavy TorchLinear override; the microbench only
     # needs unpack buffers initialized for numerical comparisons.
     PackableQuantLinear.post_init(module)
@@ -382,11 +374,7 @@ def test_baseqmodel_quantize_uses_weight_only_rtn_pipeline():
 
         dequant_module = copy.deepcopy(qmodule)
         if dequant_module.qzero_format() == 1:
-            convert_gptq_v1_to_v2_format_module(
-                dequant_module,
-                bits=dequant_module.bits,
-                pack_dtype=dequant_module.pack_dtype,
-            )
+            convert_gptq_v1_to_v2_format_module(dequant_module)
         if not hasattr(dequant_module, "wf_unsqueeze_zero"):
             dequant_module.post_init()
 

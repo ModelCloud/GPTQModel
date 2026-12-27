@@ -832,7 +832,7 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     layer._checkpoint_format_on_disk = FORMAT.GPTQ
 
     expected = copy.deepcopy(layer)
-    convert_gptq_v1_to_v2_format_module(expected, 4, torch.int32)
+    convert_gptq_v1_to_v2_format_module(expected)
     expected.post_init()
     expected_tensors = {
         name: getattr(expected, name).detach().to("cpu").clone()

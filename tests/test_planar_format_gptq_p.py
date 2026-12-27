@@ -242,11 +242,11 @@ def test_planar_3bit_qzeros_v1_v2_conversion_roundtrip():
     qzeros_v2 = module.qzeros.clone()
     logical_v2 = planar_unpack_cols(qzeros_v2, 3)
 
-    convert_gptq_v2_to_v1_format_module(module, quantize_config=QuantizeConfig(bits=3))
+    convert_gptq_v2_to_v1_format_module(module)
     logical_v1 = planar_unpack_cols(module.qzeros, 3)
     assert torch.equal(logical_v1, (logical_v2 - 1) & 0x7)
 
-    convert_gptq_v1_to_v2_format_module(module, bits=3, pack_dtype=torch.int32)
+    convert_gptq_v1_to_v2_format_module(module)
     assert torch.equal(module.qzeros, qzeros_v2)
 
 

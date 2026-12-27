@@ -71,7 +71,7 @@ class TestPackable(unittest.TestCase):
             # tile layout (symmetric qzeros become an empty placeholder), so there are
             # no checkpoint words to convert; the rows below only assert that the
             # repack happened. Saving goes through GPTQModel.save, not this helper.
-            model = convert_gptq_v2_to_v1_format(model, model.quantize_config, self.QLINEAR_DICT[backend])
+            model = convert_gptq_v2_to_v1_format(model)
 
         module = find_modules(model.model, [self.QLINEAR_DICT[backend]])[self.RUNTIME_TARGET]
         state_dict = module.state_dict()

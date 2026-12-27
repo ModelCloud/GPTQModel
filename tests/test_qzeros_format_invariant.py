@@ -121,7 +121,7 @@ def _checkpoint_state(fmt):
         quant.pack_original(linear, scales, zeros)
         model.set_submodule(name, quant)
     if fmt == FORMAT.GPTQ:
-        convert_gptq_v2_to_v1_format(model, qcfg, TorchLinear)
+        convert_gptq_v2_to_v1_format(model)
     for module in model.modules():
         if isinstance(module, TorchLinear):
             module._checkpoint_format_on_disk = fmt

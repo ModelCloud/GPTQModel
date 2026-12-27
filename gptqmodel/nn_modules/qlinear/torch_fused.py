@@ -590,7 +590,7 @@ class TorchFusedLinear(PackableQuantLinear):
                 if self.qzero_format() == 1:
                     if not hasattr(self, "qzeros_data_v1"):
                         self.qzeros_data_v1 = self.qzeros.data.clone()
-                        convert_gptq_v1_to_v2_format_module(self, bits=self.bits, pack_dtype=self.pack_dtype)
+                        convert_gptq_v1_to_v2_format_module(self)
                         self.qzeros_data_v2 = self.qzeros.data
                     else:
                         self.qzeros.data = self.qzeros_data_v2
