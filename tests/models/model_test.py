@@ -1802,7 +1802,7 @@ class ModelTest(unittest.TestCase):
         except Exception as exc:
             log.warning(
                 f"Definition-declared processor load failed for `{model_id_or_path}` ({exc}); "
-                "falling back to NativeProcessor.from_pretrained"
+                "falling back to NativeProcessor.load"
             )
             processor = None
         if processor is not None:

@@ -1,12 +1,15 @@
 --- a/qwen2_audio/configuration_qwen2_audio.py
 +++ b/qwen2_audio/configuration_qwen2_audio.py
-@@ -18,13 +18,14 @@
+@@ -16,14 +16,14 @@
  
- from ...runtime import PreTrainedConfig, SubConfigSpec
- from ...runtime import auto_docstring
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
- from ..auto import AutoConfig
- from ..auto import SubConfigSpec  # package-local registry
++from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
@@ -16,7 +19,7 @@
      r"""
      max_source_positions (`int`, *optional*, defaults to 1500):
          The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
-@@ -69,7 +70,7 @@
+@@ -68,7 +68,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
  @strict
@@ -25,7 +28,19 @@
      r"""
      Example:
  
-@@ -116,6 +117,7 @@
+@@ -94,9 +94,9 @@
+     model_type = "qwen2_audio"
+     attribute_map = {"audio_token_id": "audio_token_index"}
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen2"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen2"),
+         "audio_config": SubConfigSpec(
+-            config_class=AutoConfig,
++            config_class=NativeConfig,
+             model_type="qwen2_audio_encoder",
+             init_kwargs={
+                 "d_model": 1280,
+@@ -115,6 +115,7 @@
      audio_config: dict | PreTrainedConfig | None = None
      text_config: dict | PreTrainedConfig | None = None
      audio_token_index: int = 151646

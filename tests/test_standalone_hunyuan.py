@@ -18,7 +18,7 @@ RELEASED_ROPE = {"type": "dynamic", "alpha": 1000.0, "factor": 1.0, "beta_fast":
 @pytest.fixture(scope="module", params=["hunyuan_v1_dense", "hunyuan_v1_moe"])
 def source(request, tmp_path_factory):
     from gptqmodel.models.local import local_model_loader
-    from gptqmodel.models.ports.native.auto import AutoConfig
+    from gptqmodel.models.ports.native.auto import NativeConfig
     from tests.test_llama_local_port import save_tokenizer
 
     family = request.param
@@ -33,7 +33,7 @@ def source(request, tmp_path_factory):
     else:
         settings["hidden_act"] = "gelu"
     torch.manual_seed(76)
-    model = local_model_loader(family).from_config(AutoConfig.for_model(family, **settings)).half().eval()
+    model = local_model_loader(family).build(NativeConfig.build(family, **settings)).half().eval()
     with torch.no_grad():
         for layer in model.model.layers:
             layer.self_attn.query_layernorm.weight.uniform_(0.4, 1.6)

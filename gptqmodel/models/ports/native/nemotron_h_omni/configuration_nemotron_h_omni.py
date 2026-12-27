@@ -15,12 +15,9 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
-from ...runtime import logging
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ..auto import NativeConfig
 
 
 __all__ = ["NemotronH_Omni_Reasoning_V3_Config"]
@@ -61,11 +58,11 @@ class NemotronH_Omni_Reasoning_V3_Config(ModelingConfig):
     model_type = "nemotron_h_omni"
     sub_configs_defaults = {
         "vision_config": SubConfigSpec(
-            config_class=AutoConfig, model_type="radio", init_kwargs={"video_temporal_patch_size": 2}
+            config_class=NativeConfig, model_type="radio", init_kwargs={"video_temporal_patch_size": 2}
         ),
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="nemotron_h"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="nemotron_h"),
         "audio_config": SubConfigSpec(
-            config_class=AutoConfig,
+            config_class=NativeConfig,
             model_type="parakeet_encoder",
             init_kwargs={"attention_bias": False, "scale_input": False},
             optional=True,

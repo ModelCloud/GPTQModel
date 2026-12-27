@@ -30,7 +30,7 @@ import torch
 
 from gptqmodel import GPTQModel
 from gptqmodel.utils.dataset_loader import load_dataset
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 def _load_model(path: str, device: torch.device):
@@ -104,7 +104,7 @@ def main() -> None:
     torch.cuda.set_device(device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.load(args.dense)
+    tokenizer = load_tokenizer(args.dense)
     dataset = load_dataset("allenai/ai2_arc", "ARC-Easy", local_only=False, split="test")
     rows = dataset.select(range(min(args.samples, len(dataset))))
 

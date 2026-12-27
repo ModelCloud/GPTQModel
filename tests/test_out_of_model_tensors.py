@@ -425,10 +425,6 @@ def _build_writer_from_real_model_config(model_local_path, expected_out_of_model
 
     if getattr(model_definition, "require_load_processor", False):
         assert monkeypatch is not None
-        monkeypatch.setattr(
-            "gptqmodel.models.base.AutoProcessor.from_pretrained",
-            lambda *args, **kwargs: None,
-        )
         monkeypatch.setattr(LocalModelLoader, "load_processor", lambda self, *args, **kwargs: None)
 
     if isinstance(model_definition.loader, LocalModelLoader):

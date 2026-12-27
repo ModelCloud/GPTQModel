@@ -3,9 +3,6 @@
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import patch_position_ids
@@ -13,14 +10,17 @@ from gptqmodel_torch.vision_patches import patch_position_ids
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
+    create_bidirectional_mask,
     merge_with_config_defaults,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import initialization as init
+from ..auto import NativeModel, NativePreTrainedModel
 from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
@@ -223,7 +223,7 @@ class Idefics2Model(Idefics2PreTrainedModel):
         super().__init__(config)
         self.vision_model = self.vision_type(config.vision_config)
         self.connector = self.connector_type(config)
-        self.text_model = AutoModel.build(config.text_config)
+        self.text_model = NativeModel.build(config.text_config)
         self.image_seq_len = self.image_sequence_length(config)
         self.image_token_id = config.image_token_id
         self.vocab_size = config.text_config.vocab

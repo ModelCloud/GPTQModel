@@ -78,9 +78,9 @@ def _eos(config):
 
 
 def cmd_generate(args):
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
-    tok = AutoTokenizer.load(args.checkpoint)
+    tok = load_tokenizer(args.checkpoint)
     prompts = args.prompt or ["What is the capital of France?"]
     ids = [tok(tok.apply_chat_template([{"role": "user", "content": p}], add_generation_prompt=True, tokenize=False),
                add_special_tokens=False).input_ids for p in prompts]
@@ -184,9 +184,9 @@ def _passkey_prompt(tok, ctx, key, depth, filler):
 
 
 def cmd_passkey(args):
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
-    tok = AutoTokenizer.load(args.checkpoint)
+    tok = load_tokenizer(args.checkpoint)
     if args.filler:
         with open(args.filler, encoding="utf-8") as f:
             filler_text = f.read()

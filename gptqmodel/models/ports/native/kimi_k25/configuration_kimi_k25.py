@@ -15,11 +15,9 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 
 
 @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
@@ -65,7 +63,7 @@ class Kimi_K25Config(ModelingConfig):
     model_type = "kimi_k25"
     _subconfig_type_aliases = {"text_config": {"kimi_k2": "deepseek_v3"}}
     sub_configs_defaults = {
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="deepseek_v3"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="deepseek_v3"),
         "vision_config": Kimi_K25VisionConfig,
     }
 

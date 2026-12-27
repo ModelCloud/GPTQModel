@@ -4,7 +4,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
-from ..native.auto import CONFIG_MAPPING, AutoConfig
+from ..native.auto import CONFIG_MAPPING, NativeConfig
 from ..runtime import PreTrainedConfig, classproperty
 
 
@@ -67,7 +67,7 @@ class MageVLConfig(ModelingConfig):
     # concrete config class via `CONFIG_MAPPING`.
     @classproperty
     def sub_configs(cls):
-        return {"vision_config": MageVLVisionConfig, "text_config": AutoConfig}
+        return {"vision_config": MageVLVisionConfig, "text_config": NativeConfig}
 
     keys_to_ignore_at_inference = ["cache"]
 

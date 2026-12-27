@@ -7,8 +7,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask
 
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 
@@ -16,10 +14,12 @@ from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    GenerationMixin,
     can_return_tuple,
     capture_outputs,
+    create_bidirectional_mask,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ..auto import NativeModel, NativePreTrainedModel
 from ..voxtral.modeling_voxtral import VoxtralEncoder
 from .configuration_qwen2_audio import Qwen2AudioConfig, Qwen2AudioEncoderConfig
 
@@ -71,7 +71,7 @@ class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
         super().__init__(config)
         self.audio_tower = Qwen2AudioEncoder(config.audio_config)
         self.multi_modal_projector = Qwen2AudioMultiModalProjector(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.padding_side = "left"
         self.post_init()
 

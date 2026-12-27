@@ -3,12 +3,16 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import (
+    GenerationMixin,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
+)
+from ..auto import NativeModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from .configuration_llava import LlavaConfig
 
@@ -50,9 +54,9 @@ class LlavaModel(ImageTokenDecoder, LlavaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.build(config.vision_config)
+        self.vision_tower = NativeModel.build(config.vision_config)
         self.multi_modal_projector = LlavaMultiModalProjector(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
     @can_return_tuple

@@ -392,7 +392,7 @@ def test_batch10_tokenizers_load_without_transformers(tmp_path):
 
         for path, expected in zip(sys.argv[1::2], sys.argv[2::2]):
             for tokenizer in (
-                NativeTokenizer.from_pretrained(path),
+                NativeTokenizer.load(path),
                 load_hf_tokenizer(path, local_files_only=True),
             ):
                 assert type(tokenizer).__name__ == expected, (type(tokenizer), expected)

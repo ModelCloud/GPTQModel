@@ -16,11 +16,9 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
@@ -51,8 +49,8 @@ class Glm46VConfig(ModelingConfig):
 
     model_type = "glm46v"
     sub_configs_defaults = {
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="glm4v_text"),
-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="glm4v_vision"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="glm4v_text"),
+        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="glm4v_vision"),
     }
 
     text_config: dict | PreTrainedConfig | None = None

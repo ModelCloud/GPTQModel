@@ -36,12 +36,12 @@ def corpus_documents(corpus_ref, text_file):
 
 @torch.inference_mode()
 def capture_first_layer(length, revision, local_only, head, corpus_ref, text_file=None):
-    from gptqmodel.models.ports.native.auto import AutoConfig, NativeForCausalLM
+    from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
     from gptqmodel_torch.nn import apply_rotary_pos_emb
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
-    tokenizer = AutoTokenizer.load(MODEL, revision=revision, local_files_only=local_only)
-    config = AutoConfig.load(MODEL, revision=revision, local_files_only=local_only)
+    tokenizer = load_tokenizer(MODEL, revision=revision, local_files_only=local_only)
+    config = NativeConfig.load(MODEL, revision=revision, local_files_only=local_only)
     config.max_position_embeddings = 131072
     config.rope_parameters = {
         **config.rope_parameters,

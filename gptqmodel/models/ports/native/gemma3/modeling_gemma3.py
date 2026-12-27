@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_masks_for_generate, create_sliding_window_causal_mask
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
@@ -18,22 +15,27 @@ from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GenericForSequenceClassification,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_masks_for_generate,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import initialization as init
+from ..auto import NativeModel, NativePreTrainedModel
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
-from ...runtime import initialization as init
 
 
 class Gemma3TextScaledWordEmbedding(nn.Embedding):
@@ -248,7 +250,7 @@ class Gemma3Model(Gemma3PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.build(config.vision_config)
+        self.vision_tower = NativeModel.build(config.vision_config)
         self.multi_modal_projector = Gemma3MultiModalProjector(config)
         self.language_model = Gemma3TextModel(config.text_config)
         self.vocab_size = config.text_config.vocab

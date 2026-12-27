@@ -23,12 +23,10 @@ from types import SimpleNamespace
 import pcre
 import pytest
 import torch
-import transformers
-from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from gptqmodel.models.auto import MODEL_MAP, select_model_definition
-from gptqmodel.models.local import LocalModelLoader, _local_class
-from gptqmodel.models.ports.native.auto import AutoConfig as NativeAutoConfig
+from gptqmodel.models.local import _local_class
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -38,18 +36,10 @@ def _auto_config(model_type, **kwargs):
         from tests.module_tree.awq_fold_inventory import CONFIG_VARIANTS
 
         kwargs = {**CONFIG_VARIANTS[model_type]["default"]["overrides"], **kwargs}
-    loader = getattr(MODEL_MAP.get(model_type), "loader", None)
-    if isinstance(loader, LocalModelLoader) and loader.config_class.startswith("gptqmodel.models.ports.native."):
-        return NativeAutoConfig.for_model(model_type, **kwargs)
-    if model_type == "bailing_hybrid":
-        # The package-owned Bailing loader routes vendored native hybrid configs
-        # to the vendored Transformers 5.23 hybrid model.
-        return NativeAutoConfig.for_model(model_type, **kwargs)
-    if isinstance(loader, LocalModelLoader):
-        # Package-owned ports parse their own config class; a native
-        # Transformers config would silently drop port-only fields.
-        return _local_class(loader.config_class)(**kwargs)
-    return transformers.AutoConfig.for_model(model_type, **kwargs)
+    loader = MODEL_MAP[model_type].loader
+    if loader.config_class.startswith("gptqmodel.models.ports.native.") or model_type == "bailing_hybrid":
+        return NativeConfig.build(model_type, **kwargs)
+    return _local_class(loader.config_class)(**kwargs)
 
 
 QC = SimpleNamespace(dynamic=None)

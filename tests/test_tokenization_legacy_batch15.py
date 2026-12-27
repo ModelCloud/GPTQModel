@@ -312,7 +312,7 @@ def test_perceiver_loads_through_package_loaders(tmp_path):
     )
     assert tokenizer("Hi")["input_ids"] == [4, 78, 111, 5]
 
-    auto = _framework.AutoTokenizer.load(str(path))
+    auto = _framework.load_tokenizer(str(path))
     assert type(auto).__module__ == "gptqmodel_torch.tokenization.legacy_perceiver"
     assert auto("Hi") == tokenizer("Hi")
 
@@ -371,8 +371,8 @@ def test_seamless_matches_framework(tmp_path, model_type):
     assert reloaded.prefix_tokens == framework_reloaded.prefix_tokens
 
     auto = __import__(
-        "gptqmodel_torch.tokenization._framework", fromlist=["AutoTokenizer"]
-    ).AutoTokenizer.from_pretrained(str(path))
+        "gptqmodel_torch.tokenization._framework", fromlist=["load_tokenizer"]
+    ).load_tokenizer(str(path))
     assert type(auto).__module__ == (
         "gptqmodel_torch.tokenization.legacy_seamless"
     )
@@ -421,7 +421,7 @@ def test_rag_loads_through_package_loaders(tmp_path):
     assert type(tokenizer).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
     assert tokenizer("hello world") == framework("hello world")
 
-    auto = _framework.AutoTokenizer.load(str(path))
+    auto = _framework.load_tokenizer(str(path))
     assert type(auto).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
     assert auto("hello world") == framework("hello world")
 

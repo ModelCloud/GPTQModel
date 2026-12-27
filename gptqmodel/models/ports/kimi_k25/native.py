@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 from torch import nn
 
-from ..native.auto import AutoModel
+from ..native.auto import NativeModel
 from ..native.kimi_k25.configuration_kimi_k25 import Kimi_K25Config
 from ..native.kimi_k25.modeling_kimi_k25 import (
     Kimi_K25ForConditionalGeneration as NativeKimiForConditionalGeneration,
@@ -41,7 +41,7 @@ class Kimi_K25Model(NativeKimiModel):
     def __init__(self, config):
         Kimi_K25PreTrainedModel.__init__(self, config)
         self.vision_tower = Kimi_K25VisionModel.build(config.vision_config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.mm_projector = Kimi_K25MultimodalProjection(config)
         self.post_init()
 

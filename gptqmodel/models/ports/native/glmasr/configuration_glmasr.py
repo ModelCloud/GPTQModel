@@ -17,12 +17,10 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 from ..decoder_geometry import InferredHeadDim
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
@@ -89,7 +87,7 @@ class GlmAsrConfig(ModelingConfig):
     model_type = "glmasr"
     sub_configs_defaults = {
         "text_config": SubConfigSpec(
-            config_class=AutoConfig,
+            config_class=NativeConfig,
             model_type="llama",
             init_kwargs={
                 "vocab_size": 59264,
@@ -105,7 +103,7 @@ class GlmAsrConfig(ModelingConfig):
                 "rope_parameters": {"rope_theta": 10000.0, "rope_type": "default"},
             },
         ),
-        "audio_config": SubConfigSpec(config_class=AutoConfig, model_type="glmasr_encoder"),
+        "audio_config": SubConfigSpec(config_class=NativeConfig, model_type="glmasr_encoder"),
     }
 
     audio_config: dict | PreTrainedConfig | None = None

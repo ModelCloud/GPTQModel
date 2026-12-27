@@ -34,7 +34,7 @@ from tabulate import tabulate
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.utils.torch import torch_empty_cache
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -245,7 +245,7 @@ def build_stream_workload(
     prompt_targets: list[int],
     shared_prefix_tokens: int,
 ) -> list[StreamRequest]:
-    decoder = AutoTokenizer.load(str(artifact_dir), trust_remote_code=False)
+    decoder = load_tokenizer(str(artifact_dir), trust_remote_code=False)
     shared_prefix = build_shared_prefix(decoder, shared_prefix_tokens)
     requests = []
     for index in range(request_count):

@@ -73,9 +73,9 @@ class _TaskHead:
     def _build_base_model(self, config):
         if self.base_model_class is not None:
             return self.base_model_class(config)
-        from ...native.auto import AutoModel
+        from ...native.auto import NativeModel
 
-        return AutoModel.build(config)
+        return NativeModel.build(config)
 
     def _register_base_model(self, config):
         """Register the decoder under ``base_model_prefix``."""

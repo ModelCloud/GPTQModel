@@ -1,17 +1,19 @@
 --- a/smolvlm/configuration_smolvlm.py
 +++ b/smolvlm/configuration_smolvlm.py
-@@ -19,7 +19,9 @@
+@@ -18,9 +18,9 @@
+ 
  from huggingface_hub.dataclasses import strict
  
- from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring, logging
-+from ...runtime import auto_docstring
-+from ...runtime import logging
+-from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
- from ..auto import AutoConfig
- from ..auto import SubConfigSpec  # package-local registry
++from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
++from ..auto import NativeConfig
  
-@@ -29,7 +31,7 @@
+ 
+ logger = logging.get_logger(__name__)
+@@ -28,7 +28,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
  @strict
@@ -20,7 +22,7 @@
      r"""
      Example:
  
-@@ -65,7 +67,7 @@
+@@ -64,7 +64,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
  @strict
@@ -29,6 +31,15 @@
      r"""
      scale_factor (`int`, *optional*, defaults to 2):
          The scale factor for the image encoder.
+@@ -82,7 +82,7 @@
+ 
+     model_type = "smolvlm"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama", init_kwargs={"rms_norm_eps": 1e-5}),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama", init_kwargs={"rms_norm_eps": 1e-5}),
+         "vision_config": SmolVLMVisionConfig,
+     }
+ 
 --- a/smolvlm/image_processing_pil_smolvlm.py
 +++ b/smolvlm/image_processing_pil_smolvlm.py
 @@ -23,16 +23,13 @@

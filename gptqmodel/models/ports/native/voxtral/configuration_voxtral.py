@@ -17,11 +17,9 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 
 
 @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
@@ -97,7 +95,7 @@ class VoxtralConfig(ModelingConfig):
     model_type = "voxtral"
     sub_configs_defaults = {
         "text_config": SubConfigSpec(
-            config_class=AutoConfig,
+            config_class=NativeConfig,
             model_type="llama",
             init_kwargs={
                 "vocab_size": 131072,
@@ -112,7 +110,7 @@ class VoxtralConfig(ModelingConfig):
                 "head_dim": 128,
             },
         ),
-        "audio_config": SubConfigSpec(config_class=AutoConfig, model_type="voxtral_encoder"),
+        "audio_config": SubConfigSpec(config_class=NativeConfig, model_type="voxtral_encoder"),
     }
 
     audio_config: dict | PreTrainedConfig | None = None

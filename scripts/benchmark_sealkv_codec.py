@@ -44,9 +44,9 @@ def load_codec():
 def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_text=None, all_head_layers=()):
     from gptqmodel.models.ports.native.auto import NativeForCausalLM
     from gptqmodel_torch.nn import apply_rotary_pos_emb
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
-    tokenizer = AutoTokenizer.load(MODEL, revision=revision, local_files_only=local_only)
+    tokenizer = load_tokenizer(MODEL, revision=revision, local_files_only=local_only)
     model = NativeForCausalLM.load(
         MODEL, revision=revision, local_files_only=local_only, dtype=torch.bfloat16,
     ).eval()

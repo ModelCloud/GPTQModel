@@ -17,11 +17,9 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM2-VL-1.6B")
@@ -36,8 +34,8 @@ class Lfm2VlConfig(ModelingConfig):
 
     model_type = "lfm2_vl"
     sub_configs_defaults = {
-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="siglip2_vision_model"),
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="lfm2"),
+        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip2_vision_model"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="lfm2"),
     }
 
     vision_config: dict | PreTrainedConfig | None = None

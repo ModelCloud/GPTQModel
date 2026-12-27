@@ -211,7 +211,7 @@ def test_legacy_batch17_loads_without_transformers(tmp_path):
 
         from gptqmodel.models.ports.native.auto import _tokenizer_by_name
         from gptqmodel_torch.tokenization import legacy
-        from gptqmodel_torch.tokenization._framework import AutoTokenizer
+        from gptqmodel_torch.tokenization._framework import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import (
             package_tokenizer_class_from_name,
             tokenizer_class_from_name,
@@ -237,7 +237,7 @@ def test_legacy_batch17_loads_without_transformers(tmp_path):
             ["hello", "world"],
             boxes=[[0, 0, 1, 1], [1, 1, 2, 2]],
         )["input_ids"] == [4, 5, 1]
-        assert type(AutoTokenizer.from_pretrained(sys.argv[1])) is UdopTokenizer
+        assert type(load_tokenizer(sys.argv[1])) is UdopTokenizer
 
         videoprism = legacy.load_legacy_tokenizer(
             sys.argv[2], model_config=SimpleNamespace(model_type="videoprism")
@@ -246,7 +246,7 @@ def test_legacy_batch17_loads_without_transformers(tmp_path):
         assert videoprism.tokenize("hello world") == ["▁hello", "▁world"]
         assert videoprism("hello world")["input_ids"] == [4, 5]
         assert (
-            type(AutoTokenizer.from_pretrained(sys.argv[2])) is VideoPrismTokenizer
+            type(load_tokenizer(sys.argv[2])) is VideoPrismTokenizer
         )
 
         assert not any(

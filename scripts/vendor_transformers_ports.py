@@ -643,14 +643,6 @@ def rewrite(text):
     # Model ports and the standalone runtime share the same activation registry.
     text = pcre.sub(r"^([ \t]*)from transformers\.activations import ", r"\1from gptqmodel_torch.activations import ", text, flags=pcre.M)
     text = AUTO.sub("from ..auto import", text)
-    if "SubConfigSpec" in text and "from ..auto import" in text:
-        # SubConfigSpec resolves model types through a registry; use the package-local one.
-        text = pcre.sub(
-            r"(\nfrom \.\.auto import [^\n]*\n|\nfrom \.\.auto import \([^)]*\)\n)",
-            lambda m: m.group(1) + "from ..auto import SubConfigSpec  # package-local registry\n",
-            text,
-            count=1,
-        )
     text = INITIALIZATION_IMPORT.sub(_rewrite_initialization_import, text)
     text = _move_runtime_imports(text)
     return text
@@ -972,17 +964,9 @@ _LEAF_OWNED_TOKENIZERS = {
 
 
 def tokenizer_selection(families):
-    """Data Transformers 5.26 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
-
-    ``TOKENIZER_CLASSES``: every vendored tokenizer class name -> module (a
-    checkpoint may declare any of them, not only the ones a model_type maps to).
-    ``TOKENIZER_HUB_CLASS_OVERRIDES`` / ``TOKENIZER_BACKEND_MODEL_IDS``: the
-    model types whose hub-declared class is known wrong and the model-id
-    patterns forced onto ``TokenizersBackend``.
-    """
+    """Index declared tokenizer classes independently of checkpoint selection policy."""
 
     import ast
-    from importlib import import_module
 
     classes = {}
     for family in families:
@@ -995,12 +979,7 @@ def tokenizer_selection(families):
     # hand-written compatibility shims that keep the historical class paths.
     for name, family in _LEAF_OWNED_TOKENIZERS.items():
         classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.tokenization_{family}")
-    auto = import_module("transformers.models.auto.tokenization_auto")
-    return {
-        "TOKENIZER_CLASSES": dict(sorted(classes.items())),
-        "TOKENIZER_HUB_CLASS_OVERRIDES": sorted(auto.MODELS_WITH_INCORRECT_HUB_TOKENIZER_CLASS),
-        "TOKENIZER_BACKEND_MODEL_IDS": list(auto.MODEL_IDS_TO_TOKENIZERS_BACKEND),
-    }
+    return {"TOKENIZER_CLASSES": dict(sorted(classes.items()))}
 
 
 def vendored_families():

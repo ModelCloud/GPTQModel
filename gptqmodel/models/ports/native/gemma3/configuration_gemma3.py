@@ -18,11 +18,9 @@ from typing import Any
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 
 
 @auto_docstring(checkpoint="google/gemma-3-4b-it")
@@ -197,7 +195,7 @@ class Gemma3Config(ModelingConfig):
     }
     sub_configs_defaults = {
         "text_config": Gemma3TextConfig,
-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="siglip_vision_model"),
+        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
     }
 
     text_config: PreTrainedConfig | dict[str, Any] | None = None

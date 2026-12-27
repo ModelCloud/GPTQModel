@@ -5,7 +5,7 @@
 Several multimodal checkpoints ship a processor that requires checkpoint Python
 (which GPT-QModel never executes) or that has no package-owned processor entry.
 The definition already declares the package-owned equivalent, so loading the
-checkpoint through ``NativeProcessor.from_pretrained`` alone fails even though
+checkpoint through ``NativeProcessor.load`` alone fails even though
 the model itself loads.
 """
 

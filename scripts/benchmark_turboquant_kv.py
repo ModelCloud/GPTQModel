@@ -40,7 +40,7 @@ from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_sync
 from gptqmodel.utils.turboquant import make_turboquant_cache
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -227,7 +227,7 @@ def main() -> None:
     dtype = getattr(torch, args.dtype)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.load(
+    tokenizer = load_tokenizer(
         args.model, local_files_only=args.local_files_only
     )
     tokens = _load_tokens(tokenizer, "test", args.eval_rows, args.eval_seq_len)

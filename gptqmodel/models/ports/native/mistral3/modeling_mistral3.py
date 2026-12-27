@@ -6,18 +6,18 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
 
 from ...runtime import (
+    GenerationMixin,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
     can_return_tuple,
     slice_logits_to_keep,
     torch_compilable_check,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ..auto import NativeModel, NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRMSNorm
 from .configuration_mistral3 import Mistral3Config
 
@@ -57,9 +57,9 @@ class Mistral3PreTrainedModel(NativePreTrainedModel):
 class Mistral3Model(Mistral3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.build(config.vision_config)
+        self.vision_tower = NativeModel.build(config.vision_config)
         self.multi_modal_projector = Mistral3MultiModalProjector(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
     def get_input_embeddings(self):

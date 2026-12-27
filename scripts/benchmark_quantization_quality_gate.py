@@ -50,7 +50,7 @@ from gptqmodel.quantization.config import (
     NVFP4Config,
     RTNConfig,
 )
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 WIKITEXT_ID = "Salesforce/wikitext"
@@ -278,7 +278,7 @@ def main() -> None:
     args = parser.parse_args()
 
     torch.manual_seed(0)
-    tokenizer = AutoTokenizer.load(args.model)
+    tokenizer = load_tokenizer(args.model)
     train_text = _load_wikitext_split("train")
     test_text = _load_wikitext_split("test")
     calib_ids = _token_ids(tokenizer, train_text, args.calibration_tokens)

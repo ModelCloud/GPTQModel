@@ -18,11 +18,9 @@ from typing import Literal
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import NativeConfig
 
 
 @auto_docstring(checkpoint="llava-hf/llava-1.5-7b-hf")
@@ -55,7 +53,7 @@ class LlavaConfig(ModelingConfig):
 
     sub_configs_defaults = {
         "vision_config": SubConfigSpec(
-            config_class=AutoConfig,
+            config_class=NativeConfig,
             model_type="clip_vision_model",
             init_kwargs={
                 "intermediate_size": 4096,
@@ -68,7 +66,7 @@ class LlavaConfig(ModelingConfig):
                 "projection_dim": 768,
             },
         ),
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
     }
 
     vision_config: dict | PreTrainedConfig | None = None

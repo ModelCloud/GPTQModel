@@ -1,12 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from ...runtime import GenerationMixin
-
 from gptqmodel_torch.lfm2_vl import Lfm2VlMultiModalProjector
 
-from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import (
+    GenerationMixin,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
+)
+from ..auto import NativeModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from .configuration_lfm2_vl import Lfm2VlConfig
 
@@ -35,9 +38,9 @@ class Lfm2VlModel(ImageTokenDecoder, Lfm2VlPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.build(config.vision_config)
+        self.vision_tower = NativeModel.build(config.vision_config)
         self.multi_modal_projector = Lfm2VlMultiModalProjector(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
     @can_return_tuple

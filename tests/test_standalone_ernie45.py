@@ -12,7 +12,7 @@ from tests.test_standalone_mixtral import check_packed_moe
 @pytest.fixture(scope="module", params=["ernie4_5", "ernie4_5_moe"])
 def ernie_source(request, tmp_path_factory):
     from gptqmodel.models.local import local_model_loader
-    from gptqmodel.models.ports.native.auto import AutoConfig
+    from gptqmodel.models.ports.native.auto import NativeConfig
     from tests.test_llama_local_port import save_tokenizer
 
     family = request.param
@@ -30,7 +30,7 @@ def ernie_source(request, tmp_path_factory):
         # ERNIE's dense query width can exceed the residual width.
         settings["head_dim"] = 32
     torch.manual_seed(514)
-    model = local_model_loader(family).from_config(AutoConfig.for_model(family, **settings)).half().eval()
+    model = local_model_loader(family).build(NativeConfig.build(family, **settings)).half().eval()
     with torch.no_grad():
         for name, value in model.named_parameters():
             if name.endswith(".bias"):

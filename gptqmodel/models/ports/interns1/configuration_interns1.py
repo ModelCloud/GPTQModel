@@ -16,7 +16,7 @@
 
 
 from ..configuration import ModelingConfig
-from ..native.auto import CONFIG_MAPPING, AutoConfig
+from ..native.auto import CONFIG_MAPPING, NativeConfig
 
 
 class InternS1VisionConfig(ModelingConfig):
@@ -184,7 +184,7 @@ class InternS1Config(ModelingConfig):
     ```"""
 
     model_type = "interns1"
-    sub_configs = {"text_config": AutoConfig, "vision_config": InternS1VisionConfig}
+    sub_configs = {"text_config": NativeConfig, "vision_config": InternS1VisionConfig}
 
     def __init__(
         self,

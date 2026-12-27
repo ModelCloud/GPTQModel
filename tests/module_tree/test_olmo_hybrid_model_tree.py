@@ -24,7 +24,7 @@ from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.native.auto import AutoConfig as NativeAutoConfig
+from gptqmodel.models.ports.native.auto import NativeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -96,7 +96,7 @@ FULL_LAYER_OWNERS = {
 
 
 def _tiny_config():
-    config = NativeAutoConfig.for_model(MODEL_TYPE)
+    config = NativeConfig.build(MODEL_TYPE)
     config.vocab_size = 64
     config.hidden_size = 128
     config.intermediate_size = 256

@@ -16,7 +16,7 @@ from transformers import PreTrainedTokenizerFast
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
-from gptqmodel.models.ports.native.auto import AutoConfig, AutoModelForCausalLM
+from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
@@ -78,7 +78,7 @@ def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, po
         )
     if head_dim is not None:
         values["head_dim"] = head_dim
-    config = AutoConfig.for_model(model_type, **values)
+    config = NativeConfig.build(model_type, **values)
     config._attn_implementation = "eager"
     return config
 
@@ -249,7 +249,7 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
 
 def test_original_partial_rope_changes_native_logits():
     model = tiny_model("minimax", layout="full")
-    native = AutoModelForCausalLM.build(tiny_config("minimax", layout="full")).eval()
+    native = NativeForCausalLM.build(tiny_config("minimax", layout="full")).eval()
     native.load_state_dict(model.state_dict())
     with torch.inference_mode():
         actual = model(IDS, use_cache=False).logits
@@ -341,7 +341,7 @@ def test_entire_pinned_checkpoint_inventory_matches_real_meta_model(model_type):
     if model_type == "minimax":
         config = MODEL_MAP[model_type].loader.load_config(FIXTURES / f"{model_type}_released_config.json")
     else:
-        config = AutoConfig.for_model(model_type, **{k: v for k, v in raw.items() if k != "model_type"})
+        config = NativeConfig.build(model_type, **{k: v for k, v in raw.items() if k != "model_type"})
     with torch.device("meta"):
         model = MODEL_MAP[model_type].loader.build(config)
     keys = read_port_json(ASSETS / f"{model_type}_checkpoint_keys.json")

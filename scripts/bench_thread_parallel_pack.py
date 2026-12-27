@@ -68,7 +68,7 @@ def capture(model_dir: str, jobs_file: str) -> list:
     import gptqmodel.quantization.cptc_yaqa as yaqa
     from gptqmodel import BACKEND, CPTCConfig, GPTQModel
     from gptqmodel.quantization.config import CalibrationConfig
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
     jobs: list = []
     original = yaqa.quantize_calibrated_weight
@@ -79,7 +79,7 @@ def capture(model_dir: str, jobs_file: str) -> list:
 
     yaqa.quantize_calibrated_weight = capture_hook
     try:
-        tok = AutoTokenizer.load(model_dir)
+        tok = load_tokenizer(model_dir)
         calib = [
             {
                 "input_ids": tok(text, return_tensors="pt")["input_ids"],

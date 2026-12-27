@@ -48,3 +48,33 @@ processor = Processor.load(directory, config=config, tokenizer=tokenizer)
 config.save(output)
 processor.save(output)
 ```
+
+### Constructing a model from a configuration
+
+Use `ModelConfig.build(model_type, **settings)` to create a configuration
+without reading a checkpoint. Inside a port, choose the native model class
+for the task. Constructing a model initializes weights and does not download them.
+
+```python
+from gptqmodel import ModelConfig
+from gptqmodel.models.ports.native.auto import NativeForCausalLM
+
+config = ModelConfig.build(
+    "llama", vocab_size=128, hidden_size=32, intermediate_size=64,
+    num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2,
+)
+model = NativeForCausalLM.build(config)
+```
+
+```mermaid
+flowchart LR
+    A[ModelConfig.build] --> B[Native config registry]
+    B --> C[Typed config]
+    C --> D[Native task factory]
+    D --> E[Resolve model and select task config]
+    E --> F[Construct model]
+```
+
+The native loader owns tokenizer selection for checkpoints with incorrect
+metadata. Regenerating a port updates the available classes while leaving
+these selection rules under package control.

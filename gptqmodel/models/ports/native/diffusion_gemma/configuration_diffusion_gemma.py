@@ -18,17 +18,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
-from ...runtime import auto_docstring
-from ...runtime import logging
 
 from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ...configuration import ModelingConfig
-from ..auto import (
-    AutoConfig,
-    SubConfigSpec,  # package-local registry
-)
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ..auto import NativeConfig
 
 
 logger = logging.get_logger(__name__)
@@ -210,7 +205,7 @@ class DiffusionGemmaConfig(ModelingConfig):
     model_type = "diffusion_gemma"
     sub_configs_defaults = {
         "text_config": DiffusionGemmaTextConfig,
-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="gemma4_vision"),
+        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="gemma4_vision"),
     }
 
     text_config: DiffusionGemmaTextConfig | dict[str, Any] | None = None

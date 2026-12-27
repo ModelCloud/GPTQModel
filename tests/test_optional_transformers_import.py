@@ -597,7 +597,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
             load_model_config,
             resolve_trust_remote_code,
         )
-        from gptqmodel_torch.tokenization._framework import AutoConfig, AutoTokenizer
+        from gptqmodel_torch.tokenization._framework import load_config, load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
         assert tokenizer_class_from_name("Qwen2Tokenizer") is not None
@@ -607,7 +607,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
 
         for load in (
             lambda: NativeTokenizer.load(qwen_path),
-            lambda: AutoTokenizer.load(qwen_path),
+            lambda: load_tokenizer(qwen_path),
             lambda: load_hf_tokenizer(qwen_path),
         ):
             tokenizer = load()
@@ -615,7 +615,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
 
         config = load_model_config(qwen_path)
         assert config.model_type == "qwen2"
-        assert AutoConfig.load(qwen_path).model_type == "qwen2"
+        assert load_config(qwen_path).model_type == "qwen2"
         assert resolve_trust_remote_code(qwen_path, trust_remote_code=True) is False
 
         tokenizer = load_hf_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
@@ -627,7 +627,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         assert tokenizer("a b")["input_ids"]
 
         try:
-            AutoTokenizer.load(unported_path)
+            load_tokenizer(unported_path)
         except ValueError as exc:
             message = str(exc)
             assert "not package-owned" in message, message
@@ -641,7 +641,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
             ({"mistral_format": "tekken"}, "mistral_format"),
         ):
             try:
-                AutoTokenizer.load(qwen_path, **kwargs)
+                load_tokenizer(qwen_path, **kwargs)
             except ValueError as exc:
                 assert option in str(exc), str(exc)
             else:
@@ -823,8 +823,6 @@ def test_unsupported_model_and_processor_fail_without_importing_transformers():
 
         import torch
         from gptqmodel.models.base import (
-            AutoModelForCausalLM,
-            AutoProcessor,
             BaseQModel,
             _is_model_object,
         )
@@ -849,8 +847,7 @@ def test_unsupported_model_and_processor_fail_without_importing_transformers():
         attempts.clear()
         for label, call in (
             ("base loader", lambda: BaseQModel.loader.load("unsupported")),
-            ("auto model", lambda: AutoModelForCausalLM.load("unsupported")),
-            ("auto processor", lambda: AutoProcessor.load("unsupported")),
+            ("base construction", lambda: BaseQModel.loader.build(None)),
             (
                 "required processor",
                 lambda: Unsupported._load_required_processor(owner, "unsupported"),

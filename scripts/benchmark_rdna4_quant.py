@@ -254,7 +254,7 @@ def _timed(device: torch.device, fn) -> tuple[float, Any]:
 def run(args: argparse.Namespace) -> int:
     from gptqmodel import CalibrationConfig, GPTQModel
     from gptqmodel.utils.backend import BACKEND
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
     device = torch.device(args.device)
     torch.cuda.set_device(device)
@@ -276,7 +276,7 @@ def run(args: argparse.Namespace) -> int:
         )
         print(json.dumps(rows[-1], sort_keys=True), flush=True)
 
-    seconds, tokenizer = _timed(device, lambda: AutoTokenizer.load(args.model))
+    seconds, tokenizer = _timed(device, lambda: load_tokenizer(args.model))
     record("tokenizer_load", seconds)
 
     seconds, calibration = _timed(

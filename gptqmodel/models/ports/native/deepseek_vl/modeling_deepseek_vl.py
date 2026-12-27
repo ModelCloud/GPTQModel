@@ -3,10 +3,15 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
-from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import (
+    GenerationMixin,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
+    slice_logits_to_keep,
+)
+from ..auto import NativeModel, NativePreTrainedModel
 from .configuration_deepseek_vl import DeepseekVLConfig
 
 
@@ -85,9 +90,9 @@ class DeepseekVLModel(ImageTokenDecoder, DeepseekVLPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_model = AutoModel.build(config.vision_config)
+        self.vision_model = NativeModel.build(config.vision_config)
         self.aligner = DeepseekVLAligner(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
     @can_return_tuple
