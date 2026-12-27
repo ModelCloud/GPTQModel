@@ -5778,6 +5778,10 @@
       "definition": "T5QModel",
       "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."
     },
+    "mt5": {
+      "definition": "MT5QModel",
+      "reason": "mT5 uses the split T5 attention projections with learned relative bias and encoder memory."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
