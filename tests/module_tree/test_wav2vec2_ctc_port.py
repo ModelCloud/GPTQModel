@@ -9,10 +9,13 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.hubert import HubertCTCQModel
+from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatCTCQModel
 from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hubert.configuration import HubertConfig
 from gptqmodel.models.ports.hubert.modeling import HubertForCTC
+from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
+from gptqmodel.models.ports.unispeech_sat.modeling import UniSpeechSatForCTC
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.configuration import Wav2Vec2Config
 from gptqmodel.models.ports.wav2vec2.modeling import Wav2Vec2ForCTC
@@ -67,6 +70,31 @@ def test_hubert_release_inventory_and_encoder_plan(width, layers, count, digest)
     assert HubertCTCQModel.awq_fold_declarations(None, model.hubert.encoder.layers[0]) == []
 
 
+@pytest.mark.parametrize(("stable", "vocab_size", "count", "digest"), [
+    (False, 32, 213, "c66455725f21828da547a3177f4e4d7552e833acec767a062495c4a987552c69"),
+    (True, 31, 424, "47aecb5286560f7ded49ca2e1f111d6f324cb87cd0067412b1e2a3f957dac54c"),
+])
+def test_unispeech_sat_release_inventory_and_encoder_plan(stable, vocab_size, count, digest):
+    width = 1024 if stable else 768
+    config = UniSpeechSatConfig(
+        hidden_size=width, intermediate_size=4 * width, num_attention_heads=width // 64,
+        num_hidden_layers=24 if stable else 12, vocab_size=vocab_size,
+        do_stable_layer_norm=stable, conv_bias=stable, feat_extract_norm="layer" if stable else "group",
+    )
+    with torch.device("meta"):
+        model = UniSpeechSatForCTC(config)
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == count
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+    plan = ModulePlan.from_tree(UniSpeechSatCTCQModel.module_tree)
+    layer = model.unispeech_sat.encoder.layers[0]
+    owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+    specs = [plan.find(name) for name in owners]
+    assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+    assert sum(spec.quantize for spec in specs) == 6
+    assert UniSpeechSatCTCQModel.awq_fold_declarations(None, layer) == []
+
+
 def settings(**changes):
     return {
         "architectures": ["Wav2Vec2ForCTC"], "vocab_size": 8, "hidden_size": 32, "intermediate_size": 48,
@@ -87,6 +115,8 @@ def waveforms():
     (Wav2Vec2ForCTC, True, True),
     (HubertForCTC, True, True),
     (HubertForCTC, False, False),
+    (UniSpeechSatForCTC, False, True),
+    (UniSpeechSatForCTC, True, True),
 ])
 @torch.no_grad()
 def test_ctc_independent_reference(model_class, stable, projection_norm):
@@ -136,7 +166,7 @@ def test_feature_padding_and_short_waveforms():
         Wav2Vec2ForCTC(Wav2Vec2Config(**settings()))(torch.zeros(1, 8))
 
 
-@pytest.fixture(params=[Wav2Vec2ForCTC, HubertForCTC])
+@pytest.fixture(params=[Wav2Vec2ForCTC, HubertForCTC, UniSpeechSatForCTC])
 def checkpoint(tmp_path, request):
     model_class = request.param
     vocabulary = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, "A": 4, "B": 5, "|": 6, "C": 7}
@@ -150,7 +180,7 @@ def checkpoint(tmp_path, request):
     weights = model.state_dict()
     prefix = model.base_model_prefix
     mask = weights.pop(f"{prefix}.mask_embedding.weight")
-    if model_class is HubertForCTC:
+    if model_class in (HubertForCTC, UniSpeechSatForCTC):
         weights[f"{prefix}.masked_spec_embed"] = mask
     position = f"{prefix}.encoder.position_embedding.conv.parametrizations.weight"
     for part, legacy in (("original0", "weight_g"), ("original1", "weight_v")):
@@ -165,7 +195,11 @@ def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
-    definition = HubertCTCQModel if type(checkpoint) is HubertForCTC else Wav2Vec2CTCQModel
+    definition = {
+        Wav2Vec2ForCTC: Wav2Vec2CTCQModel,
+        HubertForCTC: HubertCTCQModel,
+        UniSpeechSatForCTC: UniSpeechSatCTCQModel,
+    }[type(checkpoint)]
     assert type(wrapped) is definition
     assert wrapped.processor.tokenizer.encode("AB") == [4, 5]
     if method is GPTQConfig:

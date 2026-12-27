@@ -112,6 +112,7 @@ CONFIG = vendored.CONFIG | _entries({
     "idefics3_vision": "idefics3.configuration.Idefics3VisionConfig",
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "data2vec-audio": "data2vec_audio.configuration.Data2VecAudioConfig",
+    "unispeech-sat": "unispeech_sat.configuration.UniSpeechSatConfig",
     "hubert": "hubert.configuration.HubertConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
     "t5": "t5.configuration.T5Config",
@@ -304,6 +305,7 @@ AUDIO_TOKENIZATION = {"wavtokenizer": MODEL["wavtokenizer"]}
 CTC = _entries({
     "omniasr_ctc": "omniasr.OmniASRForCTC",
     "data2vec-audio": "data2vec_audio.modeling.Data2VecAudioForCTC",
+    "unispeech-sat": "unispeech_sat.modeling.UniSpeechSatForCTC",
     "hubert": "hubert.modeling.HubertForCTC",
     "wav2vec2": "wav2vec2.modeling.Wav2Vec2ForCTC",
 })
@@ -315,6 +317,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
     "data2vec-audio": "data2vec_audio.processing.Data2VecAudioProcessor",
+    "unispeech-sat": "unispeech_sat.processing.UniSpeechSatProcessor",
     "hubert": "hubert.processing.HubertProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
@@ -378,6 +381,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
     "data2vec-audio": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "unispeech-sat": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
