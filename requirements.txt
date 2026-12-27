@@ -11,5 +11,5 @@ tqdm>=4.60
 tokenizers>=0.23.1,<0.24
 ninja>=1.13.2
 # Pin DataShoal because its ABI can change between releases.
-datashoal==0.1.5
+datashoal==0.1.7
 torchao>=0.18.0

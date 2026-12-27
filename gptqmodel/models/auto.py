@@ -1318,6 +1318,7 @@ class GPTQModel:
             state_quant: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
             *,
+            auto_bin_to_safetensor: bool = False,
             engram: Optional[EngramConfig] = None,
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
@@ -1335,6 +1336,10 @@ class GPTQModel:
             )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
+        if type(auto_bin_to_safetensor) is not bool:
+            raise TypeError("auto_bin_to_safetensor must be bool")
+        if auto_bin_to_safetensor:
+            kwargs["auto_bin_to_safetensor"] = True
         from .loader import _reject_accelerate_placement_kwargs
 
         _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
