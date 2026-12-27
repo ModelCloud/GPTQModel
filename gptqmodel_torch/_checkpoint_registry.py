@@ -753,6 +753,9 @@ CONFIG_FAMILIES = {
         "unlimited-ocr",
         "unlimited_ocr"
     ],
+    "gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig": [
+        "video_llava"
+    ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
     ],
