@@ -59,7 +59,7 @@ class FuyuProcessor(ProcessorMixin):
             tokenizer = FuyuTokenizer.load(src, **kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         processor_dict.update(
-            image_processor=FuyuImageProcessor.load(src, **kwargs),
+            image_processor=FuyuImageProcessor.load(src, **cls._component_options(kwargs)),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

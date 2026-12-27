@@ -71,9 +71,7 @@ class DotsVLProcessor(ProcessorMixin):
         supplied_tokenizer = kwargs.pop("tokenizer", None)
         if supplied_image is None:
             try:
-                supplied_image = DotsImageProcessor.load(
-                    src, **kwargs
-                )
+                supplied_image = DotsImageProcessor.load(src, **cls._component_options(kwargs))
             except OSError:
                 supplied_image = DotsImageProcessor()
         if supplied_tokenizer is None:

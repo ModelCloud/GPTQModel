@@ -112,11 +112,11 @@ class HYV4VLProcessor(ProcessorMixin):
         for key, loader in (
             ("image_processor", HYV4VLImageProcessor.load),
             ("video_processor", HYV4VLVideoProcessor.load),
-            ("tokenizer", NativeTokenizer._load_for_processor),
+            ("tokenizer", NativeTokenizer.load),
         ):
             supplied = kwargs.pop(key, None)
             processor_dict[key] = (
-                supplied if supplied is not None else loader(src, **kwargs)
+                supplied if supplied is not None else loader(src, **cls._component_options(kwargs))
             )
         return processor_dict, kwargs
 

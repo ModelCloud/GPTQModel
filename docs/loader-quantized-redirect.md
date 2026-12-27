@@ -72,7 +72,7 @@ Downstream Transformers callers continue to own their own integration APIs.
 
 Load individual assets from a local directory without constructing the network.
 Use a checkpoint with processor metadata for the processor example.
-For private repositories, pass a non-empty credential string with `Processor.load(src=repo_id, auth=credential)`. The processor forwards it to nested tokenizer and media downloads.
+For private repositories, pass a non-empty credential string with `Processor.load(src=repo_id, auth=credential)`. The processor forwards it to nested tokenizer and media downloads. Native image processors, video processors, and audio feature extractors also accept `load(src=repo_id, auth=credential)` directly.
 
 ```python
 from gptqmodel import ModelConfig, Processor, Tokenizer

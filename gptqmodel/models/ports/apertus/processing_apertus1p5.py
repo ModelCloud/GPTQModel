@@ -54,8 +54,8 @@ class Apertus1p5Processor(ProcessorMixin):
                 str(src), model_config=config, trust_remote_code=False, **kwargs
             )
         processor_dict.update(
-            image_processor=Apertus1p5ImageProcessor.load(src, **kwargs),
-            feature_extractor=WavTokenizerFeatureExtractor.load(src, **kwargs),
+            image_processor=Apertus1p5ImageProcessor.load(src, **cls._component_options(kwargs)),
+            feature_extractor=WavTokenizerFeatureExtractor.load(src, **cls._component_options(kwargs)),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

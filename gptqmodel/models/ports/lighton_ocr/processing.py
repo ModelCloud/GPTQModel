@@ -28,12 +28,9 @@ class LightOnOcrProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, auth: str | None = None, **kwargs):
-        from ..native.auto import _hub_options
-
         image_processor = kwargs.pop("image_processor", None)
-        hub_options = _hub_options(auth, kwargs)
         if image_processor is None:
-            image_processor = PixtralImageProcessor.load(src, **hub_options)
+            image_processor = PixtralImageProcessor.load(src, auth=auth, **kwargs)
         return super().load(src, auth=auth, image_processor=image_processor, **kwargs)
 
     @property

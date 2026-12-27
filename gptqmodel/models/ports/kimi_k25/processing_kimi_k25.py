@@ -71,8 +71,8 @@ class Kimi_K25Processor(NativeKimiProcessor):
                     video_processor = Kimi_K25VideoProcessor(**video_options)
             else:
                 if image_processor is None:
-                    image_processor = Kimi_K25ImageProcessor.load(src, **kwargs)
+                    image_processor = Kimi_K25ImageProcessor.load(src, **cls._component_options(kwargs))
                 if video_processor is None:
-                    video_processor = Kimi_K25VideoProcessor.load(src, **kwargs)
+                    video_processor = Kimi_K25VideoProcessor.load(src, **cls._component_options(kwargs))
         processor_dict.update(image_processor=image_processor, tokenizer=tokenizer, video_processor=video_processor)
         return processor_dict, kwargs

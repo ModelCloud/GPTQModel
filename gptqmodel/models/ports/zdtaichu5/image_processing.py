@@ -33,7 +33,10 @@ class ZDTaichu5_0_ImageProcessor(BaseImageProcessor):
     model_input_names = ["pixel_values", "image_grid_thw"]
 
     @classmethod
-    def load(cls, src, **kwargs):
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         selected = {key: kwargs[key] for key in (
             "cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download",
         ) if key in kwargs}

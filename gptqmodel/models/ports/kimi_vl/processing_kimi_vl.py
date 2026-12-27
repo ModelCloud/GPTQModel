@@ -52,25 +52,29 @@ class KimiVLProcessor:
         config=None,
         tokenizer=None,
         image_processor=None,
+        auth: str | None = None,
         **kwargs,
     ):
+        from ..native.auto import _hub_options
+
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
+        hub_options = _hub_options(auth, kwargs)
         if config is None:
             from .configuration_kimi_vl import KimiVLConfig
 
             config = KimiVLConfig.load(
-                src, **kwargs
+                src, **hub_options
             )
         if image_processor is None:
             image_processor = KimiVLImageProcessor.load(
-                src, **kwargs
+                src, auth=auth, **kwargs
             )
         if tokenizer is None:
             from .tokenization_kimi_vl import KimiVLTokenizer
 
             tokenizer = KimiVLTokenizer.load(
-                src, **kwargs
+                src, **hub_options
             )
         elif not hasattr(tokenizer, "encode") and hasattr(tokenizer, "tokenizer"):
             tokenizer = tokenizer.tokenizer

@@ -523,7 +523,7 @@ def test_processor_asset_failure_repair_and_pixel_oracle(tmp_path):
         ZDTaichu5_0_Processor.load(tmp_path)
     payload["image_processor"]["norm_std"] = [0.229, 0.224, 0.225]
     config_path.write_text(json.dumps(payload))
-    proc = ZDTaichu5_0_Processor.load(tmp_path)
+    proc = ZDTaichu5_0_Processor.load(src=tmp_path, auth="fixture-credential")
     image = Image.new("RGB", (16, 16), (70, 110, 190))
     actual = proc(text="<|image_pad|>", images=[image], return_tensors="pt")
     channels = (torch.tensor([70, 110, 190]) / 255 - torch.tensor([0.485, 0.456, 0.406])) / torch.tensor([0.229, 0.224, 0.225])

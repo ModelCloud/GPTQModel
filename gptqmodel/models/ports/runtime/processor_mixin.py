@@ -1031,7 +1031,7 @@ class ProcessorMixin(PushToHubMixin):
             audio_tokenizer_class = cls.get_possibly_dynamic_module(audio_tokenizer_dict["audio_tokenizer_class"])
             audio_tokenizer_path = audio_tokenizer_dict["audio_tokenizer_name_or_path"]
             processor_dict["audio_tokenizer"] = audio_tokenizer_class.load(
-                audio_tokenizer_path, auth=audio_tokenizer_kwargs.pop("token", None), **audio_tokenizer_kwargs
+                audio_tokenizer_path, **cls._component_options(audio_tokenizer_kwargs)
             )
 
         return processor_dict, kwargs
@@ -1327,6 +1327,11 @@ class ProcessorMixin(PushToHubMixin):
 
         return attributes
 
+    @staticmethod
+    def _component_options(options):
+        """Translate Hub selection options for a native component without changing sibling loads."""
+        return {("auth" if key == "token" else key): value for key, value in options.items()}
+
     @classmethod
     def _load_tokenizer(
         cls, sub_processor_type, src, subfolder="", **kwargs
@@ -1339,15 +1344,15 @@ class ProcessorMixin(PushToHubMixin):
 
         if sub_processor_type == "tokenizer":
             # Primary tokenizer: load from root
-            tokenizer = NativeTokenizer._load_for_processor(
-                src, subfolder=subfolder, **kwargs
+            tokenizer = NativeTokenizer.load(
+                src, subfolder=subfolder, **cls._component_options(kwargs)
             )
         else:
             # Additional tokenizer: load from subfolder (e.g., "decoder_tokenizer")
             tokenizer_subfolder = os.path.join(subfolder, sub_processor_type) if subfolder else sub_processor_type
             try:
-                tokenizer = NativeTokenizer._load_for_processor(
-                    src, subfolder=tokenizer_subfolder, **kwargs
+                tokenizer = NativeTokenizer.load(
+                    src, subfolder=tokenizer_subfolder, **cls._component_options(kwargs)
                 )
             except (OSError, ValueError):
                 fallback_folder = "the root directory" if not subfolder else f"subfolder `{subfolder}`"
@@ -1356,8 +1361,8 @@ class ProcessorMixin(PushToHubMixin):
                     f"Falling back to loading from {fallback_folder}. "
                     f"This behavior is deprecated and will be removed in a future version."
                 )
-                tokenizer = NativeTokenizer._load_for_processor(
-                    src, subfolder=subfolder, **kwargs
+                tokenizer = NativeTokenizer.load(
+                    src, subfolder=subfolder, **cls._component_options(kwargs)
                 )
         return tokenizer
 
@@ -1414,7 +1419,7 @@ class ProcessorMixin(PushToHubMixin):
 
                 sub_processor = sub_processor_class.load(
                     src,
-                    **{**kwargs, "return_unused_kwargs": True},
+                    **{**cls._component_options(kwargs), "return_unused_kwargs": True},
                 )
                 # Sub-processors may not support `return_unused_kwargs` and return the bare object:
                 # then none of the kwargs counts as used.
