@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -14,7 +14,7 @@
  
  @auto_docstring(checkpoint="inclusionAI/Ling-3.0-Flash")
  @strict
--class BailingHybridConfig(PreTrainedConfig):
+-class BailingHybridConfig(ConfigBase):
 +class BailingHybridConfig(ModelingConfig):
      r"""
      q_lora_rank (`int`, *optional*, defaults to `None`):

@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 +from ...runtime import SubConfigSpec
 +from ...runtime import auto_docstring
@@ -22,7 +22,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
--class Gemma4UnifiedAudioConfig(PreTrainedConfig):
+-class Gemma4UnifiedAudioConfig(ConfigBase):
 +class Gemma4UnifiedAudioConfig(ModelingConfig):
      r"""
      audio_embed_dim (`int`, defaults to 640):
@@ -31,7 +31,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
--class Gemma4UnifiedTextConfig(PreTrainedConfig):
+-class Gemma4UnifiedTextConfig(ConfigBase):
 +class Gemma4UnifiedTextConfig(ModelingConfig):
      r"""
      use_bidirectional_attention (`str`, *optional*):
@@ -76,7 +76,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
--class Gemma4UnifiedVisionConfig(PreTrainedConfig):
+-class Gemma4UnifiedVisionConfig(ConfigBase):
 +class Gemma4UnifiedVisionConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      patch_size (`int`, defaults to 16):
@@ -94,7 +94,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
--class Gemma4UnifiedConfig(PreTrainedConfig):
+-class Gemma4UnifiedConfig(ConfigBase):
 +class Gemma4UnifiedConfig(ModelingConfig):
      r"""
      boi_token_id (`int`, *optional*, defaults to 255999):

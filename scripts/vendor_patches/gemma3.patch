@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="google/gemma-3-4b-it")
  @strict
--class Gemma3TextConfig(PreTrainedConfig):
+-class Gemma3TextConfig(ConfigBase):
 +class Gemma3TextConfig(ModelingConfig):
      r"""
      query_pre_attn_scalar (`float`, *optional*, defaults to 256):
@@ -50,7 +50,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3-4b-it")
  @strict
--class Gemma3Config(PreTrainedConfig):
+-class Gemma3Config(ConfigBase):
 +class Gemma3Config(ModelingConfig):
      r"""
      mm_tokens_per_image (`int`, *optional*, defaults to 256):
@@ -63,7 +63,7 @@
 +        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
      }
  
-     text_config: PreTrainedConfig | dict[str, Any] | None = None
+     text_config: ConfigBase | dict[str, Any] | None = None
 --- a/gemma3/image_processing_gemma3.py
 +++ b/gemma3/image_processing_gemma3.py
 @@ -24,9 +24,13 @@

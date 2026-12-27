@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
@@ -18,7 +18,7 @@
  
  @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V4-Flash-Base")
  @strict
--class DeepseekV4Config(PreTrainedConfig):
+-class DeepseekV4Config(ConfigBase):
 +class DeepseekV4Config(ModelingConfig):
      r"""
      scoring_func (`str`):

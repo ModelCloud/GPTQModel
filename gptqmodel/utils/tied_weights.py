@@ -4,7 +4,7 @@
 
 Transformers ties ``lm_head.weight`` to the input embedding from the *model
 config*. A composite wrapper can leave its top-level ``tie_word_embeddings`` at
-the ``PretrainedConfig`` default ``True`` while the decoder's own config says
+the ``ConfigBase`` default ``True`` while the decoder's own config says
 ``False`` and the checkpoint stores a distinct head (InternVL3-hf, #4799).
 GPT-QModel's lazy loader materializes a meta shell in pieces and used to call
 ``model.tie_weights()`` after every step; that recomputes the mapping from the

@@ -22,7 +22,7 @@ from huggingface_hub.dataclasses import strict
 from huggingface_hub.errors import StrictDataclassError
 
 from .chat_templates import _get_template_variables, compile_jinja_template
-from .configuration import PreTrainedConfig
+from .configuration import ConfigBase
 from .image_utils import load_image
 from .tokenization import AddedToken
 
@@ -352,7 +352,7 @@ class DecisionMixin:
     @classmethod
     def checkpoint_config(
         cls, pretrained_model_name_or_path, **kwargs
-    ) -> tuple[PreTrainedConfig, DecisionConfig] | tuple[None, None]:
+    ) -> tuple[ConfigBase, DecisionConfig] | tuple[None, None]:
         from gptqmodel.utils.hub import cached_file
 
         hub_kwargs = _hub_kwargs(kwargs)
@@ -365,7 +365,7 @@ class DecisionMixin:
                 head_configs[Path(filename).stem] = json.loads(Path(path).read_text(encoding="utf-8"))
         if not head_configs:
             return None, None
-        text_config, _ = PreTrainedConfig.get_config_dict(pretrained_model_name_or_path, **hub_kwargs)
+        text_config, _ = ConfigBase.get_config_dict(pretrained_model_name_or_path, **hub_kwargs)
         decision_config = cls.config_class.decision_config(head_configs, text_config)
         if decision_config is None or text_config.get("model_type") == cls.config_class.model_type:
             return None, None

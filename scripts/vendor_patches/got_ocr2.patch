@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="facebook/sam-vit-huge")
  @strict
--class GotOcr2VisionConfig(PreTrainedConfig):
+-class GotOcr2VisionConfig(ConfigBase):
 +class GotOcr2VisionConfig(ModelingConfig):
      r"""
      output_channels (`int`, *optional*, defaults to 256):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="facebook/sam-vit-huge")
  @strict
--class GotOcr2Config(PreTrainedConfig):
+-class GotOcr2Config(ConfigBase):
 +class GotOcr2Config(ModelingConfig):
      r"""
      Example:

@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
  @strict
--class Ovis2VisionConfig(PreTrainedConfig):
+-class Ovis2VisionConfig(ConfigBase):
 +class Ovis2VisionConfig(ModelingConfig):
      r"""
      hidden_stride (`int`, *optional*, defaults to 1):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
  @strict
--class Ovis2Config(PreTrainedConfig):
+-class Ovis2Config(ConfigBase):
 +class Ovis2Config(ModelingConfig):
      r"""
      visual_indicator_token_ids (`List[int]`, *optional*, defaults to `[151666, 151667, 151668, 151669, 151670]`):

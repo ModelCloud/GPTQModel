@@ -5,7 +5,7 @@ from typing import Optional
 from gptqmodel_torch.kda_config import KimiDeltaConfigMixin
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class KimiLinearConfig(KimiDeltaConfigMixin, ModelingConfig):
@@ -288,7 +288,7 @@ class KimiK3Config(ModelingConfig):
 class KimiConfigFactory:
     @classmethod
     def load(cls, model_id_or_path, **kwargs):
-        values, kwargs = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+        values, kwargs = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
         return cls.from_dict(values, **kwargs)
 
     @classmethod

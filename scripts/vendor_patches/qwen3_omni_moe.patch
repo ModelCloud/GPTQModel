@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.qwen_omni_audio_window import SpatialAudioWindowConfig
@@ -18,7 +18,7 @@
 -
 -@auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 -@strict
--class Qwen3OmniMoeAudioEncoderConfig(PreTrainedConfig):
+-class Qwen3OmniMoeAudioEncoderConfig(ConfigBase):
 +from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 +from ..configuration_vision_geometry import AxialVisionConfig
 +from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
@@ -45,7 +45,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeVisionEncoderConfig(PreTrainedConfig):
+-class Qwen3OmniMoeVisionEncoderConfig(ConfigBase):
 +class Qwen3OmniMoeVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
      r"""
      out_hidden_size (`int`, *optional*, defaults to 3584):
@@ -54,7 +54,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeTextConfig(PreTrainedConfig):
+-class Qwen3OmniMoeTextConfig(ConfigBase):
 +class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, ModelingConfig):
      r"""
      decoder_sparse_step (`int`, *optional*, defaults to 1):
@@ -106,7 +106,7 @@
 -
 -@auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 -@strict
--class Qwen3OmniMoeThinkerConfig(PreTrainedConfig):
+-class Qwen3OmniMoeThinkerConfig(ConfigBase):
 +        self.attention_head_dim = self.hidden_size // self.num_attention_heads if self.head_dim is None else self.head_dim
 +
 +
@@ -120,7 +120,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeTalkerCodePredictorConfig(PreTrainedConfig):
+-class Qwen3OmniMoeTalkerCodePredictorConfig(ConfigBase):
 +class Qwen3OmniMoeTalkerCodePredictorConfig(ModelingConfig):
      r"""
      num_code_groups (`int`, *optional*, defaults to 32):
@@ -164,7 +164,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeTalkerTextConfig(PreTrainedConfig):
+-class Qwen3OmniMoeTalkerTextConfig(ConfigBase):
 +class Qwen3OmniMoeTalkerTextConfig(InferredHeadDim, ModelingConfig):
      r"""
      decoder_sparse_step (`int`, *optional*, defaults to 1):
@@ -227,7 +227,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeTalkerConfig(PreTrainedConfig):
+-class Qwen3OmniMoeTalkerConfig(ConfigBase):
 +class Qwen3OmniMoeTalkerConfig(ModelingConfig):
      r"""
      code_predictor_config (`dict`, *optional*):
@@ -236,7 +236,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeCode2WavConfig(PreTrainedConfig):
+-class Qwen3OmniMoeCode2WavConfig(ConfigBase):
 +class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, ModelingConfig):
      r"""
      num_quantizers (`int`, *optional*, defaults to 16):
@@ -253,7 +253,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
  @strict
--class Qwen3OmniMoeConfig(PreTrainedConfig):
+-class Qwen3OmniMoeConfig(ConfigBase):
 +class Qwen3OmniMoeConfig(OmniSpatialConfig, ModelingConfig):
      r"""
      thinker_config (`dict`, *optional*):

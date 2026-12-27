@@ -14,7 +14,7 @@ from ..native.gemma2.configuration_gemma2 import Gemma2Config
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
-from ..runtime import PretrainedConfig
+from ..runtime import ConfigBase
 
 
 IGNORE_ID = -100
@@ -25,7 +25,7 @@ TEXT_CONFIGS = {"llama": LlamaConfig, "gemma2": Gemma2Config, "qwen2": Qwen2Conf
 def native_config(value, classes, default):
     if value is None:
         return default()
-    payload = copy.deepcopy(value.to_dict() if isinstance(value, PretrainedConfig) else value)
+    payload = copy.deepcopy(value.to_dict() if isinstance(value, ConfigBase) else value)
     model_type = payload.pop("model_type", None)
     if model_type not in classes:
         raise ValueError(f"Unqualified Ovis nested model_type: {model_type!r}")
@@ -82,12 +82,12 @@ VISUAL_CONFIGS = {"siglip_visual_tokenizer": SiglipVisualTokenizerConfig,
 
 class OvisConfig(ModelingConfig):
     model_type = "ovis"
-    sub_configs = {"llm_config": PretrainedConfig, "visual_tokenizer_config": BaseVisualTokenizerConfig}
+    sub_configs = {"llm_config": ConfigBase, "visual_tokenizer_config": BaseVisualTokenizerConfig}
 
     def __init__(self, llm_config=None, visual_tokenizer_config=None, multimodal_max_length=8192,
                  hidden_size=None, conversation_formatter_class=None, llm_attn_implementation=None,
                  disable_tie_weight=False, ovis_version=None, **kwargs):
-        raw_visual = visual_tokenizer_config.to_dict() if isinstance(visual_tokenizer_config, PretrainedConfig) else visual_tokenizer_config
+        raw_visual = visual_tokenizer_config.to_dict() if isinstance(visual_tokenizer_config, ConfigBase) else visual_tokenizer_config
         if ovis_version is None:
             if raw_visual and "hd_booster" in raw_visual:
                 ovis_version = "1.5"

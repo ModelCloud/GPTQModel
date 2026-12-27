@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import field
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class DotsVisionConfig(ModelingConfig):
@@ -66,7 +66,7 @@ class DotsOCRConfig(ModelingConfig):
     default_theta = 1_000_000.0
     sub_configs_defaults = {"vision_config": DotsVisionConfig}
 
-    vision_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
 
     vocab_size: int = 151936
     hidden_size: int = 1536
@@ -102,7 +102,7 @@ class DotsOCRConfig(ModelingConfig):
             declared_vision_attn = vision_config.get(
                 "attn_implementation", vision_config.get("_attn_implementation")
             )
-        elif isinstance(vision_config, PreTrainedConfig):
+        elif isinstance(vision_config, ConfigBase):
             declared_vision_attn = vision_config._attn_implementation
 
         rope_scaling = kwargs.get("rope_scaling")

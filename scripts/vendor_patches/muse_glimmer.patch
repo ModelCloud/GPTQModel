@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
  @strict
--class MuseGlimmerVisionConfig(PreTrainedConfig):
+-class MuseGlimmerVisionConfig(ConfigBase):
 +class MuseGlimmerVisionConfig(ModelingConfig):
      r"""
      pos_emb_height (`int`, *optional*):
@@ -37,7 +37,7 @@
  
  @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
  @strict
--class MuseGlimmerTextConfig(PreTrainedConfig):
+-class MuseGlimmerTextConfig(ConfigBase):
 +class MuseGlimmerTextConfig(ModelingConfig):
      r"""
      final_logit_softcapping (`float`, *optional*, defaults to 20.0):
@@ -73,7 +73,7 @@
  
  @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
  @strict
--class MuseGlimmerConfig(PreTrainedConfig):
+-class MuseGlimmerConfig(ConfigBase):
 +class MuseGlimmerConfig(ModelingConfig):
      r"""
      out_hidden_size (`int`, *optional*, defaults to 6144):

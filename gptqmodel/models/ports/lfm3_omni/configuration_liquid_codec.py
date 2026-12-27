@@ -19,7 +19,7 @@ import math
 from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig, auto_docstring
+from ..runtime import ConfigBase, auto_docstring
 from .configuration_lfm3 import Lfm3Config
 
 
@@ -95,7 +95,7 @@ class LiquidCodecConfig(ModelingConfig):
     def frame_size(self) -> int:
         return self.stft_hop_length * self.stft_frame_stack
 
-    def lfm_config(self, sliding_window: int | None = None) -> PreTrainedConfig:
+    def lfm_config(self, sliding_window: int | None = None) -> ConfigBase:
         attention_type = "full_attention" if sliding_window is None else "sliding_attention"
         return Lfm3Config(
             # the backbones are not sub-configs, so the requested attention implementation is handed over here

@@ -4,7 +4,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
  from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
@@ -12,7 +12,7 @@
  
  @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
  @strict
--class Dots3NoteVisionConfig(PreTrainedConfig):
+-class Dots3NoteVisionConfig(ConfigBase):
 +class Dots3NoteVisionConfig(ModelingConfig):
      r"""
      mlp_layer_types (`list[str]`, *optional*):
@@ -30,7 +30,7 @@
  
  @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
  @strict
--class Dots3NoteAudioConfig(PreTrainedConfig):
+-class Dots3NoteAudioConfig(ConfigBase):
 +class Dots3NoteAudioConfig(ModelingConfig):
      r"""
      feature_size (`int`, *optional*, defaults to 128):
@@ -39,7 +39,7 @@
  
  @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
  @strict
--class Dots3NoteTextConfig(PreTrainedConfig):
+-class Dots3NoteTextConfig(ConfigBase):
 +class Dots3NoteTextConfig(ModelingConfig):
      r"""
      n_group (`int`, *optional*, defaults to 1):
@@ -86,7 +86,7 @@
  
  @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
  @strict
--class Dots3NoteConfig(PreTrainedConfig):
+-class Dots3NoteConfig(ConfigBase):
 +class Dots3NoteConfig(ModelingConfig):
      model_type = "dots3_note"
      sub_configs_defaults = {

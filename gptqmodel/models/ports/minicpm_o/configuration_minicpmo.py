@@ -48,8 +48,8 @@ class MiniCPMVSliceConfig(ModelingConfig):
         self.scale_resolution = scale_resolution
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path: Union[str, os.PathLike], **kwargs) -> "ModelingConfig":
-        config_dict, kwargs = cls.get_config_dict(pretrained_model_name_or_path, **kwargs)
+    def load(cls, model_id_or_path: Union[str, os.PathLike], **kwargs) -> "ModelingConfig":
+        config_dict, kwargs = cls.get_config_dict(model_id_or_path, **kwargs)
 
         if config_dict.get("model_type") == "minicpmv":
             config_dict = config_dict["slice_config"]

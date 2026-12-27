@@ -4,18 +4,18 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
 +from ..liquid_config import LiquidFeedForwardConfig
  
  
  @auto_docstring(checkpoint="LiquidAI/LFM3-VL-2B")
  @strict
--class Lfm3VlVisionConfig(PreTrainedConfig):
+-class Lfm3VlVisionConfig(ConfigBase):
 +class Lfm3VlVisionConfig(LiquidFeedForwardConfig, ModelingConfig):
      r"""
      conv_kernel_size (`int`, *optional*, defaults to 3):
@@ -32,7 +32,7 @@
  
  @auto_docstring(checkpoint="LiquidAI/LFM3-VL-2B")
  @strict
--class Lfm3VlConfig(PreTrainedConfig):
+-class Lfm3VlConfig(ConfigBase):
 +class Lfm3VlConfig(ModelingConfig):
      model_type = "lfm3_vl"
      sub_configs_defaults = {
@@ -41,7 +41,7 @@
 +        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="lfm3"),
      }
  
-     vision_config: dict | PreTrainedConfig | None = None
+     vision_config: dict | ConfigBase | None = None
 --- a/lfm3_vl/processing_lfm3_vl.py
 +++ b/lfm3_vl/processing_lfm3_vl.py
 @@ -15,8 +15,10 @@

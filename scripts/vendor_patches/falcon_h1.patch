@@ -12,7 +12,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -21,7 +21,7 @@
  
  @auto_docstring(checkpoint="tiiuae/Falcon-H1-1.5B-Deep-Instruct")
  @strict
--class FalconH1Config(PreTrainedConfig):
+-class FalconH1Config(ConfigBase):
 +class FalconH1Config(InferredHeadDim, ModelingConfig):
      r"""
 -    num_logits_to_keep (`int` or `None`, *optional*, defaults to 1):

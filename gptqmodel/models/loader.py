@@ -143,7 +143,7 @@ from ..utils.model import (
 )
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
-from .ports.runtime import PretrainedConfig, is_flash_attn_2_available
+from .ports.runtime import ConfigBase, is_flash_attn_2_available
 
 
 if TYPE_CHECKING:
@@ -652,7 +652,7 @@ def _auto_select_mlx_backend(
 
 
 def native_floatx_source_format(
-    config: PretrainedConfig,
+    config: ConfigBase,
     *,
     model_local_path: Optional[str] = None,
 ) -> Optional[str]:
@@ -724,7 +724,7 @@ def native_floatx_source_format(
 
 
 def configure_native_floatx_source_quantization(
-    config: PretrainedConfig,
+    config: ConfigBase,
     quantize_config: BaseQuantizeConfig,
     *,
     device: Union[DEVICE, torch.device, str],
@@ -2203,7 +2203,7 @@ def _select_export_shell_modules(
     return modules
 
 
-def _definition_model_class(definition, config: PretrainedConfig):
+def _definition_model_class(definition, config: ConfigBase):
     """Return the model class ``definition`` builds for ``config``, or None.
 
     Resolved from the definition's own loader, never from a checkpoint-supplied
@@ -2270,21 +2270,21 @@ def _model_class_supports_flash_attn(model_class) -> bool | None:
     return None
 
 
-def _supports_flash_attn_2(definition, config: PretrainedConfig) -> bool:
+def _supports_flash_attn_2(definition, config: ConfigBase) -> bool:
     """Detect whether the class ``definition`` builds exposes FA2 kernels."""
 
     return bool(_model_class_supports_flash_attn(_definition_model_class(definition, config)))
 
 
-def _iter_nested_pretrained_configs(config: PretrainedConfig):
-    """Yield config and all nested PretrainedConfig nodes once."""
+def _iter_nested_configs(config: ConfigBase):
+    """Yield config and all nested ConfigBase nodes once."""
 
     stack = [config]
     visited = set()
 
     while stack:
         cur = stack.pop()
-        if not isinstance(cur, PretrainedConfig):
+        if not isinstance(cur, ConfigBase):
             continue
 
         node_id = id(cur)
@@ -2294,22 +2294,22 @@ def _iter_nested_pretrained_configs(config: PretrainedConfig):
         yield cur
 
         for value in vars(cur).values():
-            if isinstance(value, PretrainedConfig):
+            if isinstance(value, ConfigBase):
                 stack.append(value)
             elif isinstance(value, dict):
                 for sub in value.values():
-                    if isinstance(sub, PretrainedConfig):
+                    if isinstance(sub, ConfigBase):
                         stack.append(sub)
             elif isinstance(value, (list, tuple, set)):
                 for sub in value:
-                    if isinstance(sub, PretrainedConfig):
+                    if isinstance(sub, ConfigBase):
                         stack.append(sub)
 
 
-def _override_attn_implementation(config: PretrainedConfig, attn_implementation: str) -> None:
+def _override_attn_implementation(config: ConfigBase, attn_implementation: str) -> None:
     """Apply attention implementation override to root and nested configs."""
 
-    for sub_config in _iter_nested_pretrained_configs(config):
+    for sub_config in _iter_nested_configs(config):
         try:
             sub_config._attn_implementation = attn_implementation
         except Exception:
@@ -2326,7 +2326,7 @@ def _set_paged_attention_safe_cuda_graphs(model) -> None:
     direct ``generate_batch`` / ``init_continuous_batching`` callers without requiring a monkey
     patch.
     """
-    if not hasattr(model, "config") or not isinstance(model.config, PretrainedConfig):
+    if not hasattr(model, "config") or not isinstance(model.config, ConfigBase):
         return
 
     attn = getattr(model.config, "_attn_implementation", None) or getattr(
@@ -3136,7 +3136,7 @@ def _assign_model_slot_tensor(model: torch.nn.Module, name: str, tensor: torch.T
     raise KeyError(f"Loader: model slot `{name}` does not exist.")
 
 
-def _build_gguf_tensor_key_mapping(model: torch.nn.Module, config: PretrainedConfig) -> dict[str, str]:
+def _build_gguf_tensor_key_mapping(model: torch.nn.Module, config: ConfigBase) -> dict[str, str]:
     """Map GGUF tensor names to the model's runtime parameter names.
 
     GGUF publishes ``blk.N.<component>.<weight|bias>``; the package-owned
@@ -4051,7 +4051,7 @@ def ModelLoader(cls):
         processor_load_kwargs = get_config_selection_kwargs({**kwargs_without_internal, **cached_file_kwargs})
 
         # == step1: prepare configs and file names == #
-        config: PretrainedConfig = load_model_config(
+        config: ConfigBase = load_model_config(
             model_local_path,
             trust_remote_code=trust_remote_code,
             **cached_file_kwargs,

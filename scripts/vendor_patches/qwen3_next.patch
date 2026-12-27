@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.deltanet_config import DeltaNetConfig
 +
 +from ...configuration_group import GroupedConfigMixin
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-Next-80B-A3B-Instruct")
  @strict
--class Qwen3NextConfig(PreTrainedConfig):
+-class Qwen3NextConfig(ConfigBase):
 +class Qwen3NextConfig(GroupedConfigMixin, DefaultClassifierDropoutConfig):
      r"""
      linear_conv_kernel_dim (`int`, *optional*, defaults to 4):

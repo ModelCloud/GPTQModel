@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="microsoft/Phi-3-mini-4k-instruct")
  @strict
--class Phi3Config(PreTrainedConfig):
+-class Phi3Config(ConfigBase):
 +class Phi3Config(InferredHeadDim, TokenClassificationConfig):
      r"""
      original_max_position_embeddings (`int`, *optional*, defaults to 4096):

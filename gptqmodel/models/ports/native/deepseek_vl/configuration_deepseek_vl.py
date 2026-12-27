@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -47,8 +47,8 @@ class DeepseekVLConfig(ModelingConfig):
         "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     image_token_id: int = 100015
     tie_word_embeddings: bool = True
 

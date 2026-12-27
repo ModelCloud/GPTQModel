@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.ssd_config import BambaMixerConfig
 +
 +from ...configuration import ModelingConfig
@@ -18,7 +18,7 @@
  
  @auto_docstring(checkpoint="ibm-granite/granite-speech-3.2-8b")
  @strict
--class GraniteMoeHybridConfig(PreTrainedConfig):
+-class GraniteMoeHybridConfig(ConfigBase):
 +class GraniteMoeHybridConfig(GroupedConfigMixin, InferredHeadDim, ModelingConfig):
      r"""
      embedding_multiplier (`float`, *optional*, defaults to 1.0):

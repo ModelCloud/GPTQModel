@@ -17,7 +17,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -53,8 +53,8 @@ class Glm46VConfig(ModelingConfig):
         "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="glm4v_vision"),
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     image_token_id: int = 151343
     video_token_id: int = 151344
     image_start_token_id: int = 151339

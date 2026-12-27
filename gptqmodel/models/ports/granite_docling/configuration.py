@@ -3,7 +3,7 @@
 from ..configuration import ModelingConfig
 from ..native.granite.configuration_granite import GraniteConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class GraniteDoclingTextConfig(GraniteConfig):
@@ -46,8 +46,8 @@ class GraniteDoclingVisionConfig(SiglipVisionConfig):
 class GraniteDoclingConfig(ModelingConfig):
     model_type = "granite_docling"
     sub_configs_defaults = {"vision_config": GraniteDoclingVisionConfig, "text_config": GraniteDoclingTextConfig}
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     density_router_hidden_size: int | None = None
     density_router_loss_weight: float = 0.1
     density_router_threshold: float = 0.4

@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
 +from ..liquid_config import LiquidDecoderConfig
@@ -14,7 +14,7 @@
  
  @auto_docstring(checkpoint="LiquidAI/LFM2-8B-A1B")
  @strict
--class Lfm2MoeConfig(PreTrainedConfig):
+-class Lfm2MoeConfig(ConfigBase):
 +class Lfm2MoeConfig(LiquidDecoderConfig, ModelingConfig):
      r"""
      conv_bias (`bool`, *optional*, defaults to `False`):

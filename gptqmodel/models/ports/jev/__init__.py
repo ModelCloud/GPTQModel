@@ -12,10 +12,10 @@ from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
 from ..native.auto import NativeConfig, NativeModel, NativeModelBase, NativeProcessor
 from ..runtime import (
+    ConfigBase,
     DecisionConfig,
     DecisionMixin,
     ModelOutput,
-    PreTrainedConfig,
     Question,
     SubConfigSpec,
     can_return_tuple,
@@ -153,7 +153,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
         from ....utils.hf import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
-        payload, _ = PreTrainedConfig.get_config_dict(path, **selection)
+        payload, _ = ConfigBase.get_config_dict(path, **selection)
         settings = _legacy_settings(path, selection) if payload.get("model_type") != "jev" else None
         if settings is None:
             return None, None
@@ -164,7 +164,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
         from ....utils.hf import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
-        payload, _ = PreTrainedConfig.get_config_dict(path, **selection)
+        payload, _ = ConfigBase.get_config_dict(path, **selection)
         sidecar = None
         if payload.get("model_type") != "jev":
             settings = _legacy_settings(path, selection)

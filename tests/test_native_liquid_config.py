@@ -28,30 +28,22 @@ def test_legacy_liquid_width_and_gate_respect_loader_overrides():
     assert unused == {}
 
 
-def test_stock_transformers_liquid_config_builds_decoder_layers():
-    from transformers import Lfm2Config as StockLfm2Config
-    from transformers import Lfm3Config as StockLfm3Config
-
+def test_liquid_checkpoint_metadata_builds_decoder_layers():
     from gptqmodel.models.ports.native.lfm2.modeling_lfm2 import Lfm2ForCausalLM
     from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
 
-    lfm3 = StockLfm3Config(
-        vocab_size=32, hidden_size=32, intermediate_size=48, num_hidden_layers=2,
-        num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
-        pad_token_id=0, bos_token_id=1, eos_token_id=2,
-    )
-    model = Lfm3ForCausalLM(lfm3)
-    # The port normalizes its own copy of the config; the caller's object is untouched.
+    metadata = {
+        "vocab_size": 32, "hidden_size": 32, "intermediate_size": 48, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "layer_types": ["conv", "full_attention"],
+        "pad_token_id": 0, "bos_token_id": 1, "eos_token_id": 2,
+    }
+    model = Lfm3ForCausalLM(Lfm3Config.from_dict(metadata))
+    assert metadata["vocab_size"] == model.config.vocab == 32
     assert model.config.ffn_width == 48
     assert model.config.attention_gate_mode == "per-head"
     assert model.config.num_attention_heads_per_layer == [4, 4]
 
-    lfm2 = StockLfm2Config(
-        vocab_size=32, hidden_size=32, intermediate_size=48, num_hidden_layers=2,
-        num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
-        pad_token_id=0, bos_token_id=1, eos_token_id=2,
-    )
-    model = Lfm2ForCausalLM(lfm2)
+    model = Lfm2ForCausalLM(Lfm2Config.from_dict(metadata))
     assert model.config.attention_gate_mode is None
     assert model.config.num_attention_heads_per_layer == [4, 4]
 

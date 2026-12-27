@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="mosaicml/mpt-7b")
  @strict
--class MptAttentionConfig(PreTrainedConfig):
+-class MptAttentionConfig(ConfigBase):
 +class MptAttentionConfig(ModelingConfig):
      r"""
      attn_type (`str`, *optional*, defaults to `"multihead_attention"`):
@@ -40,7 +40,7 @@
  
  @auto_docstring(checkpoint="mosaicml/mpt-7b")
  @strict
--class MptConfig(PreTrainedConfig):
+-class MptConfig(ConfigBase):
 +class MptConfig(TokenClassificationConfig):
      r"""
      expansion_ratio (`int`, *optional*, defaults to 4):

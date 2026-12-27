@@ -3,11 +3,12 @@
 """Canonical geometry shared by typed model ports and their checkpoint adapters."""
 
 import logging
+from copy import deepcopy
 from functools import wraps
 from inspect import getattr_static, signature
 from typing import ClassVar
 
-from .runtime import PreTrainedConfig
+from .runtime import ConfigBase
 
 
 log = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ _CONFIG_CONSTRUCTOR_FIELDS = frozenset({
 })
 
 
-def read_pretrained_config_dict(model_id_or_path, **kwargs):
+def read_config_dict(model_id_or_path, **kwargs):
     """Read config data without invoking the framework's file resolver when possible."""
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
@@ -49,7 +50,7 @@ def read_pretrained_config_dict(model_id_or_path, **kwargs):
         **kwargs,
     )
     if config_dict is None:
-        return PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+        return ConfigBase.get_config_dict(model_id_or_path, **kwargs)
     return config_dict, {key: value for key, value in kwargs.items() if key not in _CONFIG_READER_KWARGS}
 
 
@@ -78,7 +79,7 @@ def checkpoint_fields(options, **names):
     return values
 
 
-class ModelingConfig(PreTrainedConfig):
+class ModelingConfig(ConfigBase):
     """Keep one runtime value per dimension and serialize the family's checkpoint schema."""
 
     _count_names: ClassVar[dict[str, str]] = _COUNT_NAMES
@@ -172,7 +173,7 @@ class ModelingConfig(PreTrainedConfig):
     def _normalize_subconfigs(cls, options):
         for field, spec in (cls.sub_configs_defaults or {}).items():
             part = options.get(field)
-            if isinstance(part, PreTrainedConfig) and not isinstance(part, ModelingConfig):
+            if isinstance(part, ConfigBase) and not isinstance(part, ModelingConfig):
                 part = options[field] = part.to_dict()
             if isinstance(part, dict):
                 model_type = part.get("model_type")
@@ -180,7 +181,7 @@ class ModelingConfig(PreTrainedConfig):
                 if model_type in aliases:
                     part = options[field] = {**part, "model_type": aliases[model_type]}
                 child = spec.config_class
-                if not issubclass(child, PreTrainedConfig):
+                if not issubclass(child, ConfigBase):
                     child = spec.get_config_class(part.get("model_type", spec.model_type))
                 if issubclass(child, ModelingConfig) and part.keys() & child._checkpoint_fields.keys():
                     # Merge family defaults and loader overrides in the checkpoint's vocabulary.
@@ -201,13 +202,13 @@ class ModelingConfig(PreTrainedConfig):
         super().__delattr__(target if target in self._checkpoint_fields else key)
 
     @classmethod
-    def _read_pretrained_config_dict(cls, model_id_or_path, **kwargs):
-        return read_pretrained_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, model_id_or_path, **kwargs):
+        return read_config_dict(model_id_or_path, **kwargs)
 
     @classmethod
     def load(cls, model_id_or_path, **kwargs):
         """Construct from GPT-QModel's validated checkpoint metadata reader."""
-        config_dict, remaining = cls._read_pretrained_config_dict(model_id_or_path, **kwargs)
+        config_dict, remaining = cls._read_config_dict(model_id_or_path, **kwargs)
         if cls.base_config_key and cls.base_config_key in config_dict:
             config_dict = config_dict[cls.base_config_key]
         if "model_type" in config_dict and config_dict["model_type"] != cls.model_type:
@@ -224,24 +225,16 @@ class ModelingConfig(PreTrainedConfig):
         return cls.from_dict(config_dict, **remaining)
 
     @classmethod
-    def from_framework_config(cls, config):
-        return cls.from_dict(
-            config.to_dict(),
-            attn_implementation=config._attn_implementation,
-            experts_implementation=config._experts_implementation,
-        )
-
-    @classmethod
     def from_dict(cls, config_dict, **kwargs):
         return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
         # Geometry overrides participate in family validation and schedule construction.
-        config_dict = config_dict.copy()
+        config_dict = deepcopy(config_dict)
         cls._normalize_subconfigs(kwargs)
         for key in (cls.sub_configs_defaults or {}).keys() & kwargs.keys():
             if not isinstance(kwargs[key], dict):
                 continue
             saved = config_dict.get(key)
-            if isinstance(saved, PreTrainedConfig):
+            if isinstance(saved, ConfigBase):
                 saved = saved.to_dict()
             if saved is None or isinstance(saved, dict):
                 original_child = {key: saved or {}}
@@ -275,7 +268,7 @@ class ModelingConfig(PreTrainedConfig):
             if not hasattr(config, key):
                 continue
             current = getattr(config, key)
-            if isinstance(current, PreTrainedConfig) and isinstance(value, dict):
+            if isinstance(current, ConfigBase) and isinstance(value, dict):
                 nested = current.to_dict()
                 nested.update(value)
                 value = current.__class__(**nested)
@@ -286,7 +279,7 @@ class ModelingConfig(PreTrainedConfig):
             return config, kwargs
         return config
 
-    @PreTrainedConfig.per_layer_config.setter
+    @ConfigBase.per_layer_config.setter
     def per_layer_config(self, overrides):
         if overrides is not None:
             key_map = {key: value for key, value in self.attribute_map.items() if value in self._checkpoint_fields}
@@ -294,7 +287,7 @@ class ModelingConfig(PreTrainedConfig):
                 layer: {key_map.get(key, key): value for key, value in values.items()}
                 for layer, values in overrides.items()
             }
-        PreTrainedConfig.per_layer_config.fset(self, overrides)
+        ConfigBase.per_layer_config.fset(self, overrides)
 
     def _update_heterogeneous_to_dict_output(self, data):
         super()._update_heterogeneous_to_dict_output(data)

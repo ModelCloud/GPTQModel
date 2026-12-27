@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
 from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
-from .ports.runtime import PreTrainedConfig, PreTrainedTokenizerBase  # noqa: E402
+from .ports.runtime import ConfigBase, PreTrainedTokenizerBase  # noqa: E402
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
 from ..quantization import (  # noqa: E402
@@ -844,7 +844,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
 })
 
 
-def _is_supported_quantization_config(config: PreTrainedConfig) -> bool:
+def _is_supported_quantization_config(config: ConfigBase) -> bool:
     quantization_config = getattr(config, "quantization_config", None)
     if not isinstance(quantization_config, dict):
         return False

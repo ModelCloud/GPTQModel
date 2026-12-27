@@ -888,7 +888,7 @@ class GenerationConfig(PushToHubMixin):
     ):
         r"""
         Save a generation configuration object to the directory `save_directory`, so that it can be re-loaded using the
-        [`~GenerationConfig.from_pretrained`] class method.
+        [`~GenerationConfig.load`] class method.
 
         Args:
             save_directory (`str` or `os.PathLike`):
@@ -943,7 +943,7 @@ class GenerationConfig(PushToHubMixin):
     @classmethod
     def load(
         cls,
-        pretrained_model_name: str | os.PathLike,
+        model_id_or_path: str | os.PathLike,
         config_file_name: str | os.PathLike | None = None,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
@@ -956,15 +956,15 @@ class GenerationConfig(PushToHubMixin):
         Instantiate a [`GenerationConfig`] from a generation configuration file.
 
         Args:
-            pretrained_model_name (`str` or `os.PathLike`):
+            model_id_or_path (`str` or `os.PathLike`):
                 This can be either:
 
                 - a string, the *model id* of a pretrained model configuration hosted inside a model repo on
                   huggingface.co.
                 - a path to a *directory* containing a configuration file saved using the
-                  [`~GenerationConfig.save_pretrained`] method, e.g., `./my_model_directory/`.
+                  [`~GenerationConfig.save`] method, e.g., `./my_model_directory/`.
             config_file_name (`str` or `os.PathLike`, *optional*, defaults to `"generation_config.json"`):
-                Name of the generation configuration JSON file to be loaded from `pretrained_model_name`.
+                Name of the generation configuration JSON file to be loaded from `model_id_or_path`.
             cache_dir (`str` or `os.PathLike`, *optional*):
                 Path to a directory in which a downloaded pretrained model configuration should be cached if the
                 standard cache should not be used.
@@ -1008,22 +1008,22 @@ class GenerationConfig(PushToHubMixin):
         Examples:
 
         ```python
-        >>> from transformers import GenerationConfig
+        >>> from gptqmodel.models.ports.runtime import GenerationConfig
 
         >>> # Download configuration from huggingface.co and cache.
-        >>> generation_config = GenerationConfig.from_pretrained("openai-community/gpt2")
+        >>> generation_config = GenerationConfig.load("openai-community/gpt2")
 
-        >>> # E.g. config was saved using *save_pretrained('./test/saved_model/')*
-        >>> generation_config.save_pretrained("./test/saved_model/")
-        >>> generation_config = GenerationConfig.from_pretrained("./test/saved_model/")
+        >>> # E.g. config was saved using *save('./test/saved_model/')*
+        >>> generation_config.save("./test/saved_model/")
+        >>> generation_config = GenerationConfig.load("./test/saved_model/")
 
         >>> # You can also specify configuration names to your generation configuration file
-        >>> generation_config.save_pretrained("./test/saved_model/", config_file_name="my_configuration.json")
-        >>> generation_config = GenerationConfig.from_pretrained("./test/saved_model/", "my_configuration.json")
+        >>> generation_config.save("./test/saved_model/", config_file_name="my_configuration.json")
+        >>> generation_config = GenerationConfig.load("./test/saved_model/", "my_configuration.json")
 
         >>> # If you'd like to try a minor variation to an existing configuration, you can also pass generation
-        >>> # arguments to `.from_pretrained()`. Be mindful that typos and unused arguments will be ignored
-        >>> generation_config, unused_kwargs = GenerationConfig.from_pretrained(
+        >>> # arguments to `.load()`. Be mindful that typos and unused arguments will be ignored
+        >>> generation_config, unused_kwargs = GenerationConfig.load(
         ...     "openai-community/gpt2", top_k=1, foo=False, do_sample=True, return_unused_kwargs=True
         ... )
         >>> generation_config.top_k
@@ -1039,7 +1039,7 @@ class GenerationConfig(PushToHubMixin):
 
         # Resolve the revision once, so that all the files of this load come from the same repository state.
         revision = resolve_revision(
-            pretrained_model_name,
+            model_id_or_path,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -1048,7 +1048,7 @@ class GenerationConfig(PushToHubMixin):
 
         user_agent = {"file_type": "config"}
 
-        config_path = os.path.join(pretrained_model_name, config_file_name)
+        config_path = os.path.join(model_id_or_path, config_file_name)
         config_path = str(config_path)
 
         is_local = os.path.exists(config_path)
@@ -1061,7 +1061,7 @@ class GenerationConfig(PushToHubMixin):
             try:
                 # Load from local folder or from cache or download from model Hub and cache
                 resolved_config_file = cached_file(
-                    pretrained_model_name,
+                    model_id_or_path,
                     configuration_file,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -1079,9 +1079,9 @@ class GenerationConfig(PushToHubMixin):
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load the configuration of '{pretrained_model_name}'. If you were trying to load it"
+                    f"Can't load the configuration of '{model_id_or_path}'. If you were trying to load it"
                     " from 'https://huggingface.co/models', make sure you don't have a local directory with the same"
-                    f" name. Otherwise, make sure '{pretrained_model_name}' is the correct path to a directory"
+                    f" name. Otherwise, make sure '{model_id_or_path}' is the correct path to a directory"
                     f" containing a {configuration_file} file"
                 )
 
@@ -1273,11 +1273,11 @@ class GenerationConfig(PushToHubMixin):
     @classmethod
     def from_model_config(cls, model_config: Union[Any, dict]) -> "GenerationConfig":
         """
-        Instantiates a [`GenerationConfig`] from a [`PreTrainedConfig`]. This function is useful to convert legacy
-        [`PreTrainedConfig`] objects, which may contain generation parameters, into a stand-alone [`GenerationConfig`].
+        Instantiates a [`GenerationConfig`] from a [`ConfigBase`]. This function is useful to convert legacy
+        [`ConfigBase`] objects, which may contain generation parameters, into a stand-alone [`GenerationConfig`].
 
         Args:
-            model_config (`PreTrainedConfig | dict`):
+            model_config (`ConfigBase | dict`):
                 The model config that will be used to instantiate the generation config.
 
         Returns:

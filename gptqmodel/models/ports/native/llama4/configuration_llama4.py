@@ -17,7 +17,7 @@
 
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 from ...runtime import logging
 
@@ -235,8 +235,8 @@ class Llama4Config(ModelingConfig):
         "multi_modal_projector.linear_1": "colwise_gather_output",
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     boi_token_index: int = 200080
     eoi_token_index: int = 200081
     image_token_index: int = 200092

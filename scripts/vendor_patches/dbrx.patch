@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -17,7 +17,7 @@
      custom_intro="This config is used to instantiate attention layers.",
      checkpoint="transformers-community/dbrx-instruct",
  )
--class DbrxAttentionConfig(PreTrainedConfig):
+-class DbrxAttentionConfig(ConfigBase):
 +class DbrxAttentionConfig(ModelingConfig):
      r"""
      attn_pdrop (`float`, *optional*, defaults to 0.0):
@@ -26,7 +26,7 @@
      custom_intro="This config is used to instantiate feedforward layers.",
      checkpoint="transformers-community/dbrx-instruct",
  )
--class DbrxFFNConfig(PreTrainedConfig):
+-class DbrxFFNConfig(ConfigBase):
 +class DbrxFFNConfig(ModelingConfig):
      r"""
      ffn_act_fn (`dict`, *optional*, defaults to `None`):
@@ -35,7 +35,7 @@
  
  @auto_docstring(checkpoint="transformers-community/dbrx-instruct")
  @strict
--class DbrxConfig(PreTrainedConfig):
+-class DbrxConfig(ConfigBase):
 +class DbrxConfig(ModelingConfig):
      r"""
      max_seq_len (`int`, *optional*, defaults to 2048):

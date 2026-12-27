@@ -47,8 +47,8 @@ logger = get_logger(__name__)
 CONFIG_NAME = "config.json"
 
 
-# type hinting: specifying the type of config class that inherits from PreTrainedConfig
-SpecificPreTrainedConfigType = TypeVar("SpecificPreTrainedConfigType", bound="PreTrainedConfig")
+# type hinting: specifying the type of config class that inherits from ConfigBase
+ConfigT = TypeVar("ConfigT", bound="ConfigBase")
 
 _FLOAT_TAG_KEY = "__float__"
 _FLOAT_TAG_VALUES = {"Infinity": float("inf"), "-Infinity": float("-inf"), "NaN": float("nan")}
@@ -77,7 +77,6 @@ ALLOWED_MLP_LAYER_TYPES = (
 )
 
 # Keep a complete list of layer types as well for BC
-ALLOWED_LAYER_TYPES = ALLOWED_ATTN_LAYER_TYPES + ALLOWED_MLP_LAYER_TYPES
 
 
 # Mapping from old names to new names
@@ -91,7 +90,7 @@ _LEGACY_LAYER_TYPE_REMAP = {
 
 
 def remap_legacy_layer_types(
-    layer_types: list[str] | None = None, config: PreTrainedConfig | None = None
+    layer_types: list[str] | None = None, config: ConfigBase | None = None
 ) -> list[str] | None:
     """
     Remap legacy layer types to newer convention names. Any name that does not fit one of the `_LEGACY_LAYER_TYPE_REMAP`
@@ -102,7 +101,7 @@ def remap_legacy_layer_types(
     Args:
         layer_types (`list[str]`, optional):
             Layer type names that may include legacy values.
-        config (`PreTrainedConfig`, optional):
+        config (`ConfigBase`, optional):
             Config on which `layer_types` and `mtp_layer_types` will be remapped in-plce if they exist.
 
 
@@ -205,7 +204,7 @@ def consolidate_backbone_kwargs_to_config(
         backbone_config = CONFIG_MAPPING["timm_backbone"](backbone=backbone, **timm_default_kwargs)
     elif backbone is not None and backbone_config is None:
         if hf_api().repo_exists(backbone):
-            config_dict, _ = PreTrainedConfig.get_config_dict(backbone)
+            config_dict, _ = ConfigBase.get_config_dict(backbone)
             config_class = CONFIG_MAPPING[config_dict["model_type"]]
             config_dict.update(backbone_kwargs)
             backbone_config = config_class(**config_dict)
@@ -237,7 +236,7 @@ class SubConfigSpec:
         Specification for initializing sub-configs within a composite configuration class.
 
         Args:
-            config_class (`PretrainedConfig` or `type`):
+            config_class (`ConfigBase` or `type`):
                 The config class used to instantiate the subconfig (e.g. `Qwen2VLVisionConfig`)
                 or `AutoConfig` if subconfig should be resolved dynamically from input kwargs.`
             model_type (`str`, *optional*):
@@ -277,10 +276,10 @@ class SubConfigSpec:
         Construct a subconfig class either from provided input or from spec defaults.
         In case the provided input is a `dict` without `model_type`, we fallback
         to spec's default model-type.
-        Provided input can only be one of - [`PreTrainedConfig`, `dict`, `None`]
+        Provided input can only be one of - [`ConfigBase`, `dict`, `None`]
         """
         # early exit if sub-config is already a config instance
-        if isinstance(subconfig, PreTrainedConfig):
+        if isinstance(subconfig, ConfigBase):
             return subconfig, kwargs
 
         if isinstance(subconfig, dict):
@@ -299,7 +298,7 @@ class SubConfigSpec:
         # For BC with released models where `config.json` might contain non-existant model types, we don't try to map
         # config by `model_type` if the spec points to a particular class (e.g. `MyModeltextConfig`). Model-type
         # resolution takes action only when the spec holds `config_class=AutoConfig`
-        if not issubclass(self.config_class, PreTrainedConfig):
+        if not issubclass(self.config_class, ConfigBase):
             model_type = subconfig.get("model_type", self.model_type) if subconfig is not None else self.model_type
             if not model_type:
                 raise ValueError(f"Cannot resolve `{key}`: no `model_type` found inputs or in `sub_configs_defaults`.")
@@ -311,7 +310,7 @@ class SubConfigSpec:
             subconfig = copy.deepcopy(self.init_kwargs)
             logger.info(f"`{key}` is None, initializing {subconfig_cls.__name__} with default values.")
         elif not isinstance(subconfig, dict):
-            raise TypeError(f"`{key}` must be a `dict`, `PreTrainedConfig`, or `None`, got `{type(subconfig)}`")
+            raise TypeError(f"`{key}` must be a `dict`, `ConfigBase`, or `None`, got `{type(subconfig)}`")
 
         return subconfig_cls(**subconfig), kwargs
 
@@ -327,7 +326,7 @@ class SubConfigSpec:
 
         default_subconfig_class = (
             self.get_config_class(self.model_type)
-            if not issubclass(self.config_class, PreTrainedConfig)
+            if not issubclass(self.config_class, ConfigBase)
             else self.config_class
         )
         subconfig_default_fields = default_subconfig_class.default_config_fields()
@@ -344,7 +343,7 @@ class classproperty(property):
 @dataclass_transform(kw_only_default=True)
 @strict(accept_kwargs=True)
 @dataclass(repr=False)
-class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfigMixin):
+class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfigMixin):
     # no-format
     r"""
     Base class for all configuration classes. Handles a few parameters common to all models' configurations as well as
@@ -391,7 +390,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
     Arg:
         name_or_path (`str`, *optional*, defaults to `""`):
-            Store the string that was passed to [`ModelBase.load`] as `pretrained_model_name_or_path`
+            Store the string that was passed to [`ModelBase.load`] as `model_id_or_path`
             if the configuration was created with such a method.
         output_hidden_states (`bool`, *optional*, defaults to `False`):
             Whether or not the model should return all hidden-states.
@@ -487,7 +486,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
             self.dtype = self.dtype if self.dtype is not None else torch_dtype
         if self.dtype is not None and isinstance(self.dtype, str) and is_torch_available():
             # we will start using self.dtype in v5, but to be consistent with
-            # from_pretrained's dtype arg convert it to an actual torch.dtype object
+            # load's dtype arg convert it to an actual torch.dtype object
             import torch
 
             self.dtype = getattr(torch, self.dtype)
@@ -786,7 +785,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
     def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         """
         Save a configuration object to the directory `save_directory`, so that it can be re-loaded using the
-        [`~PreTrainedConfig.from_pretrained`] class method.
+        [`~ConfigBase.load`] class method.
 
         Args:
             save_directory (`str` or `os.PathLike`):
@@ -841,26 +840,26 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
     @classmethod
     def load(
-        cls: type[SpecificPreTrainedConfigType],
-        pretrained_model_name_or_path: str | os.PathLike,
+        cls: type[ConfigT],
+        model_id_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
         token: str | bool | None = None,
         revision: str = "main",
         **kwargs,
-    ) -> SpecificPreTrainedConfigType:
+    ) -> ConfigT:
         r"""
-        Instantiate a [`PreTrainedConfig`] (or a derived class) from a pretrained model configuration.
+        Instantiate a [`ConfigBase`] (or a derived class) from a pretrained model configuration.
 
         Args:
-            pretrained_model_name_or_path (`str` or `os.PathLike`):
+            model_id_or_path (`str` or `os.PathLike`):
                 This can be either:
 
                 - a string, the *model id* of a pretrained model configuration hosted inside a model repo on
                   huggingface.co.
                 - a path to a *directory* containing a configuration file saved using the
-                  [`~PreTrainedConfig.save_pretrained`] method, e.g., `./my_model_directory/`.
+                  [`~ConfigBase.save`] method, e.g., `./my_model_directory/`.
                 - a path to a saved configuration JSON *file*, e.g., `./my_model_directory/configuration.json`.
             cache_dir (`str` or `os.PathLike`, *optional*):
                 Path to a directory in which a downloaded pretrained model configuration should be cached if the
@@ -900,27 +899,15 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
                 by the `return_unused_kwargs` keyword parameter.
 
         Returns:
-            [`PreTrainedConfig`]: The configuration object instantiated from this pretrained model.
+            [`ConfigBase`]: The configuration object instantiated from this pretrained model.
 
         Examples:
 
         ```python
-        # We can't instantiate directly the base class *PreTrainedConfig* so let's show the examples on a
-        # derived class: BertConfig
-        config = BertConfig.from_pretrained(
-            "google-bert/bert-base-uncased"
-        )  # Download configuration from huggingface.co and cache.
-        config = BertConfig.from_pretrained(
-            "./test/saved_model/"
-        )  # E.g. config (or model) was saved using *save_pretrained('./test/saved_model/')*
-        config = BertConfig.from_pretrained("./test/saved_model/my_configuration.json")
-        config = BertConfig.from_pretrained("google-bert/bert-base-uncased", output_attentions=True, foo=False)
-        assert config.output_attentions == True
-        config, unused_kwargs = BertConfig.from_pretrained(
-            "google-bert/bert-base-uncased", output_attentions=True, foo=False, return_unused_kwargs=True
-        )
-        assert config.output_attentions == True
-        assert unused_kwargs == {"foo": False}
+        from gptqmodel import ModelConfig
+
+        config = ModelConfig.load("./checkpoint")
+        config.save("./export")
         ```"""
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
@@ -928,7 +915,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         kwargs["token"] = token
         kwargs["revision"] = revision
 
-        config_dict, kwargs = cls.get_config_dict(pretrained_model_name_or_path, **kwargs)
+        config_dict, kwargs = cls.get_config_dict(model_id_or_path, **kwargs)
         if cls.base_config_key and cls.base_config_key in config_dict:
             config_dict = config_dict[cls.base_config_key]
 
@@ -953,14 +940,14 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
     @classmethod
     def get_config_dict(
-        cls, pretrained_model_name_or_path: str | os.PathLike, **kwargs
+        cls, model_id_or_path: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
-        From a `pretrained_model_name_or_path`, resolve to a dictionary of parameters, to be used for instantiating a
-        [`PreTrainedConfig`] using `from_dict`.
+        From a `model_id_or_path`, resolve to a dictionary of parameters, to be used for instantiating a
+        [`ConfigBase`] using `from_dict`.
 
         Parameters:
-            pretrained_model_name_or_path (`str` or `os.PathLike`):
+            model_id_or_path (`str` or `os.PathLike`):
                 The identifier of the pre-trained checkpoint from which we want the dictionary of parameters.
 
         Returns:
@@ -969,7 +956,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         """
         # Resolve the revision once, so that both config files below are read from the exact same repository state.
         kwargs["revision"] = resolve_revision(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             kwargs.get("revision"),
             token=kwargs.get("token"),
             local_files_only=kwargs.get("local_files_only", False),
@@ -978,7 +965,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
         original_kwargs = copy.deepcopy(kwargs)
         # Get config dict associated with the base config file
-        config_dict, kwargs = cls._get_config_dict(pretrained_model_name_or_path, **kwargs)
+        config_dict, kwargs = cls._get_config_dict(model_id_or_path, **kwargs)
         if config_dict is None:
             return {}, kwargs
 
@@ -986,14 +973,14 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         if "configuration_files" in config_dict:
             configuration_file = get_configuration_file(config_dict["configuration_files"])
             config_dict, kwargs = cls._get_config_dict(
-                pretrained_model_name_or_path, _configuration_file=configuration_file, **original_kwargs
+                model_id_or_path, _configuration_file=configuration_file, **original_kwargs
             )
 
         return config_dict, kwargs
 
     @classmethod
     def _get_config_dict(
-        cls, pretrained_model_name_or_path: str | os.PathLike, **kwargs
+        cls, model_id_or_path: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         cache_dir = kwargs.pop("cache_dir", None)
         force_download = kwargs.pop("force_download", False)
@@ -1014,12 +1001,12 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
         user_agent = {"file_type": "config"}
 
-        pretrained_model_name_or_path = str(pretrained_model_name_or_path)
+        model_id_or_path = str(model_id_or_path)
 
-        is_local = os.path.isdir(pretrained_model_name_or_path)
-        if os.path.isfile(os.path.join(subfolder, pretrained_model_name_or_path)):
-            # Special case when pretrained_model_name_or_path is a local file
-            resolved_config_file = pretrained_model_name_or_path
+        is_local = os.path.isdir(model_id_or_path)
+        if os.path.isfile(os.path.join(subfolder, model_id_or_path)):
+            # Special case when model_id_or_path is a local file
+            resolved_config_file = model_id_or_path
             is_local = True
         else:
             configuration_file = kwargs.pop("_configuration_file", CONFIG_NAME) if gguf_file is None else gguf_file
@@ -1027,7 +1014,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
             try:
                 # Load from local folder or from cache or download from model Hub and cache
                 resolved_config_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     configuration_file,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -1047,9 +1034,9 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load the configuration of '{pretrained_model_name_or_path}'. If you were trying to load it"
+                    f"Can't load the configuration of '{model_id_or_path}'. If you were trying to load it"
                     " from 'https://huggingface.co/models', make sure you don't have a local directory with the same"
-                    f" name. Otherwise, make sure '{pretrained_model_name_or_path}' is the correct path to a directory"
+                    f" name. Otherwise, make sure '{model_id_or_path}' is the correct path to a directory"
                     f" containing a {configuration_file} file"
                 )
 
@@ -1087,23 +1074,25 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
     @classmethod
     def from_dict(
-        cls: type[SpecificPreTrainedConfigType], config_dict: dict[str, Any], **kwargs
-    ) -> SpecificPreTrainedConfigType:
+        cls: type[ConfigT], config_dict: dict[str, Any], **kwargs
+    ) -> ConfigT:
         """
-        Instantiates a [`PreTrainedConfig`] from a Python dictionary of parameters.
+        Instantiates a [`ConfigBase`] from a Python dictionary of parameters.
 
         Args:
             config_dict (`dict[str, Any]`):
                 Dictionary that will be used to instantiate the configuration object. Such a dictionary can be
-                retrieved from a pretrained checkpoint by leveraging the [`~PreTrainedConfig.get_config_dict`] method.
+                retrieved from a pretrained checkpoint by leveraging the [`~ConfigBase.get_config_dict`] method.
             kwargs (`dict[str, Any]`):
                 Additional parameters from which to initialize the configuration object.
 
         Returns:
-            [`PreTrainedConfig`]: The configuration object instantiated from those parameters.
+            [`ConfigBase`]: The configuration object instantiated from those parameters.
         """
         return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
 
+        # Nested configs and loader overrides must not mutate checkpoint metadata.
+        config_dict = copy.deepcopy(config_dict)
         to_remove = []
         valid_fields = [
             "num_labels",
@@ -1129,7 +1118,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
                 current_attr = getattr(config, key)
                 # To authorize passing a custom subconfig as kwarg in models that have nested configs.
                 # We need to update only custom kwarg values instead and keep other attr in subconfig.
-                if isinstance(current_attr, PreTrainedConfig) and isinstance(value, dict):
+                if isinstance(current_attr, ConfigBase) and isinstance(value, dict):
                     current_attr_updated = current_attr.to_dict()
                     current_attr_updated.update(value)
                     value = current_attr.__class__(**current_attr_updated)
@@ -1147,17 +1136,17 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
     @classmethod
     def from_json_file(
-        cls: type[SpecificPreTrainedConfigType], json_file: str | os.PathLike
-    ) -> SpecificPreTrainedConfigType:
+        cls: type[ConfigT], json_file: str | os.PathLike
+    ) -> ConfigT:
         """
-        Instantiates a [`PreTrainedConfig`] from the path to a JSON file of parameters.
+        Instantiates a [`ConfigBase`] from the path to a JSON file of parameters.
 
         Args:
             json_file (`str` or `os.PathLike`):
                 Path to the JSON file containing the parameters.
 
         Returns:
-            [`PreTrainedConfig`]: The configuration object instantiated from that JSON file.
+            [`ConfigBase`]: The configuration object instantiated from that JSON file.
 
         """
         config_dict = cls._dict_from_json_file(json_file)
@@ -1219,7 +1208,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         return obj
 
     def __eq__(self, other):
-        return isinstance(other, PreTrainedConfig) and (self.__dict__ == other.__dict__)
+        return isinstance(other, ConfigBase) and (self.__dict__ == other.__dict__)
 
     def __repr__(self):
         return f"{self.__class__.__name__} {self.to_json_string()}"
@@ -1240,8 +1229,8 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         """
         config_dict = self.to_dict()
 
-        # Get the default config dict (from a fresh PreTrainedConfig instance)
-        default_config_dict = PreTrainedConfig().to_dict()
+        # Get the default config dict (from a fresh ConfigBase instance)
+        default_config_dict = ConfigBase().to_dict()
         class_config_dict = self.default_config_fields()
         serializable_config_dict = {}
 
@@ -1252,7 +1241,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
             attr = self._getattr_without_heterogeneous_validation(key, None)
 
             if (
-                isinstance(attr, PreTrainedConfig)
+                isinstance(attr, ConfigBase)
                 and key in class_config_dict
                 and isinstance(class_config_dict[key], dict)
             ):
@@ -1300,7 +1289,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         """
         output = copy.deepcopy(self.__dict__)
         if hasattr(self.__class__, "model_type"):
-            output["model_type"] = self.__class__.model_type
+            output["model_type"] = self.__class__.model_type or self.model_type
 
         # Transformers version when serializing the model
         output["transformers_version"] = config_format_version()
@@ -1315,7 +1304,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
         for key, value in output.items():
             # Deal with nested configs like CLIP
-            if isinstance(value, PreTrainedConfig):
+            if isinstance(value, ConfigBase):
                 value = value.to_dict()
                 del value["transformers_version"]
 
@@ -1347,7 +1336,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
         Args:
             use_diff (`bool`, *optional*, defaults to `True`):
-                If set to `True`, only the difference between the config instance and the default `PreTrainedConfig()`
+                If set to `True`, only the difference between the config instance and the default `ConfigBase()`
                 is serialized to JSON string.
 
         Returns:
@@ -1371,7 +1360,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
             json_file_path (`str` or `os.PathLike`):
                 Path to the JSON file in which this configuration instance's parameters will be saved.
             use_diff (`bool`, *optional*, defaults to `True`):
-                If set to `True`, only the difference between the config instance and the default `PreTrainedConfig()`
+                If set to `True`, only the difference between the config instance and the default `ConfigBase()`
                 is serialized to JSON file.
         """
         with open(json_file_path, "w", encoding="utf-8") as writer:
@@ -1500,8 +1489,8 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
     def _get_generation_parameters(self) -> dict[str, Any]:
         """
-        Checks if there are generation parameters in `PreTrainedConfig` instance. Note that
-        we should not save generation params in PreTrainedConfig, and we will raise error
+        Checks if there are generation parameters in `ConfigBase` instance. Note that
+        we should not save generation params in ConfigBase, and we will raise error
         if there are any.
         """
         generation_params = {}
@@ -1515,7 +1504,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
         return generation_params
 
-    def get_text_config(self, decoder=None, encoder=None) -> PreTrainedConfig:
+    def get_text_config(self, decoder=None, encoder=None) -> ConfigBase:
         """
         Returns the text config related to the text input (encoder) or text output (decoder) of the model. The
         `decoder` and `encoder` input arguments can be used to specify which end of the model we are interested in,
@@ -1592,7 +1581,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
         return config_to_return
 
-    def get_mtp_config(self) -> PreTrainedConfig:
+    def get_mtp_config(self) -> ConfigBase:
         """
         Returns the mtp text config to be used to create the MTP model. Since the MTP layers are created by instantiating
         the same classes as the main model, we need to overwrite index-specific properties of the config such as `layer_types`
@@ -1683,7 +1672,7 @@ def recursive_diff_dict(dict_a, dict_b, config_obj=None):
         obj_value = (
             config_obj._getattr_without_heterogeneous_validation(str(key), None) if config_obj is not None else None
         )
-        if isinstance(obj_value, PreTrainedConfig) and key in dict_b and isinstance(dict_b[key], dict):
+        if isinstance(obj_value, ConfigBase) and key in dict_b and isinstance(dict_b[key], dict):
             diff_value = recursive_diff_dict(value, dict_b[key], config_obj=obj_value)
             diff[key] = diff_value
         elif key not in dict_b or (value != default[key]):
@@ -1711,27 +1700,8 @@ def get_head_shapes(config) -> tuple[int | list[int], int | list[int]]:
     return num_kv_heads, head_dim
 
 
-PreTrainedConfig.push_to_hub = copy_func(PreTrainedConfig.push_to_hub)
-if PreTrainedConfig.push_to_hub.__doc__ is not None:
-    PreTrainedConfig.push_to_hub.__doc__ = PreTrainedConfig.push_to_hub.__doc__.format(
-        object="config", object_class="AutoConfig", object_files="configuration file"
+ConfigBase.push_to_hub = copy_func(ConfigBase.push_to_hub)
+if ConfigBase.push_to_hub.__doc__ is not None:
+    ConfigBase.push_to_hub.__doc__ = ConfigBase.push_to_hub.__doc__.format(
+        object="config", object_class="ModelConfig", object_files="configuration file"
     )
-
-
-# The alias is only here for BC - we did not have the correct CamelCasing before
-PretrainedConfig = PreTrainedConfig
-
-
-def layer_type_validation(layer_types: list[str], num_hidden_layers: int | None = None, attention: bool = True):
-    logger.warning(
-        "`layer_type_validation` is deprecated and will be removed in v5.20. "
-        "Use `PreTrainedConfig.validate_layer_type` instead"
-    )
-
-    if not all(layer_type in ALLOWED_LAYER_TYPES for layer_type in layer_types):
-        raise ValueError(f"The `layer_types` entries must be in {ALLOWED_LAYER_TYPES}")
-    if num_hidden_layers is not None and num_hidden_layers != len(layer_types):
-        raise ValueError(
-            f"`num_hidden_layers` ({num_hidden_layers}) must be equal to the number of layer types "
-            f"({len(layer_types)})"
-        )

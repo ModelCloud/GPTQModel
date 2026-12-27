@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig, SubConfigSpec
+from ..runtime import ConfigBase, SubConfigSpec
 
 
 _ROPE_TYPES = ("default",)
@@ -17,7 +17,7 @@ _ROPE_TYPES = ("default",)
 def _as_dict(value):
     if value is None:
         return {}
-    if isinstance(value, PreTrainedConfig):
+    if isinstance(value, ConfigBase):
         return value.to_dict()
     if isinstance(value, dict):
         return dict(value)

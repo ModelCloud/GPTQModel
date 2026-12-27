@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class Molmo3TextConfig(ModelingConfig):
@@ -88,7 +88,7 @@ class Molmo3Config(ModelingConfig):
         presence_threshold=0.5, rope_parameters=None, initializer_range=0.02, **kwargs,
     ):
         for name, value in (("text_config", text_config), ("vision_config", vision_config), ("adapter_config", adapter_config)):
-            setattr(self, name, value if isinstance(value, PreTrainedConfig) else self.sub_configs[name](**(value or {})))
+            setattr(self, name, value if isinstance(value, ConfigBase) else self.sub_configs[name](**(value or {})))
         self.image_start_token_id, self.image_end_token_id = image_start_token_id, image_end_token_id
         self.image_patch_id, self.image_col_id = image_patch_id, image_col_id
         self.low_res_image_start_token_id, self.image_low_res_id = low_res_image_start_token_id, image_low_res_id

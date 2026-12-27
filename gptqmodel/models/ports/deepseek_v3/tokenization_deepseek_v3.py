@@ -12,7 +12,7 @@ from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
 
 from ....utils.hub import cached_file
 from ..native.auto import _local_registry
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 from .configuration_deepseek_v3 import DeepseekV3Config
 
 
@@ -54,7 +54,7 @@ class DeepseekV3Tokenizer:
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         kwargs.pop("config", None)
-        payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
         if "kimi_k2" in (payload.get("model_type"), payload.get("source_model_type")):
             from .tokenization_kimi import TikTokenTokenizer
 

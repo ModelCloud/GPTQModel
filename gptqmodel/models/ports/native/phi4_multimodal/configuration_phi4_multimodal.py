@@ -17,7 +17,7 @@
 import math
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
@@ -217,8 +217,8 @@ class Phi4MultimodalConfig(InferredHeadDim, ModelingConfig):
         "audio_config": Phi4MultimodalAudioConfig,
         "vision_config": Phi4MultimodalVisionConfig,
     }
-    vision_config: dict | PreTrainedConfig | None = None
-    audio_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    audio_config: dict | ConfigBase | None = None
 
     def __post_init__(self, **kwargs):
         if self.num_key_value_heads is None:

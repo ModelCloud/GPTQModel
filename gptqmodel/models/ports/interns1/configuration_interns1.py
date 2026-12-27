@@ -147,8 +147,8 @@ class InternS1Config(ModelingConfig):
     This is the configuration class to store the configuration of a [`InternS1ForConditionalGeneration`]. It is used to instantiate a
     InternS1 model according to the specified arguments, defining the model architecture.
 
-    Configuration objects inherit from [`PretrainedConfig`] and can be used to control the model outputs. Read the
-    documentation from [`PretrainedConfig`] for more information.
+    Configuration objects inherit from [`ConfigBase`] and can be used to control the model outputs. Read the
+    documentation from [`ConfigBase`] for more information.
 
 
     Args:

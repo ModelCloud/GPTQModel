@@ -33,9 +33,9 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
+    ConfigBase,
     DynamicCache,
     GradientCheckpointingLayer,
-    PreTrainedConfig,
     TransformersKwargs,
     Unpack,
     auto_docstring,
@@ -433,7 +433,7 @@ class Lfm3DecoderLayer(GradientCheckpointingLayer):
 
 
 def create_masks_by_layer_type(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     past_key_values: Cache | None,
@@ -491,7 +491,7 @@ class Lfm3ModelBase(TypedModelBase):
 
     @staticmethod
     def create_masks_for_generate(
-        config: PreTrainedConfig,
+        config: ConfigBase,
         inputs_embeds: torch.Tensor,
         attention_mask: torch.Tensor | None,
         past_key_values: Cache | None,

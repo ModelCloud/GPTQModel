@@ -15,7 +15,7 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
@@ -163,8 +163,8 @@ class DeepseekOcr2VisionConfig(ModelingConfig):
         "sam_config": DeepseekOcr2SamVisionConfig,
         "encoder_config": DeepseekOcr2VisionEncoderConfig,
     }
-    sam_config: dict | PreTrainedConfig | None = None
-    encoder_config: dict | PreTrainedConfig | None = None
+    sam_config: dict | ConfigBase | None = None
+    encoder_config: dict | ConfigBase | None = None
 
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
@@ -273,8 +273,8 @@ class DeepseekOcr2Config(ModelingConfig):
         "text_config": DeepseekOcr2TextConfig,
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_id: int = 128815
     tie_word_embeddings: bool = False
 

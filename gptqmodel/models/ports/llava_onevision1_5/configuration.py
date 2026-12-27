@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from ..configuration import ModelingConfig
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class LlavaOnevision15VisionConfig(ModelingConfig):
@@ -31,8 +31,8 @@ class LlavaOnevision15VisionConfig(ModelingConfig):
 class LlavaOnevision15Config(ModelingConfig):
     model_type = "llava_onevision1_5"
     sub_configs_defaults = {"vision_config": LlavaOnevision15VisionConfig, "text_config": Qwen3Config}
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_id: int = 151655
     video_token_id: int = 151656
     vision_start_token_id: int = 151652

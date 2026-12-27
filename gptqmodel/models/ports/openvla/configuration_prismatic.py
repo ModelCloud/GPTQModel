@@ -9,7 +9,7 @@ from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.mistral.configuration_mistral import MistralConfig
 from ..native.phi.configuration_phi import PhiConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 # === Utilities for Mapping Prismatic names to HF names ===
@@ -77,7 +77,7 @@ _TEXT_CONFIGS = {"llama": LlamaConfig, "mistral": MistralConfig, "phi": PhiConfi
 
 class PrismaticConfig(ModelingConfig):
     model_type = "prismatic"
-    sub_configs = {"text_config": PreTrainedConfig}
+    sub_configs = {"text_config": ConfigBase}
 
     def __init__(
         self,
@@ -127,7 +127,7 @@ class PrismaticConfig(ModelingConfig):
         self.llm_max_length = llm_max_length
         self.pad_to_multiple_of = pad_to_multiple_of
         expected_type = LLM_BACKBONE_TO_HF_METACLASS[llm_backbone_id]
-        if isinstance(text_config, PreTrainedConfig):
+        if isinstance(text_config, ConfigBase):
             text_config = text_config.to_dict()
         values = dict(text_config or {})
         if values.pop("model_type", expected_type) != expected_type:

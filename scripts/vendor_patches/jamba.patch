@@ -9,7 +9,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring
 +from gptqmodel_torch.hybrid_mamba_config import JambaMixerConfig
 +
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="ai21labs/Jamba-v0.1")
  @strict
--class JambaConfig(PreTrainedConfig):
+-class JambaConfig(ConfigBase):
 +class JambaConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      expert_layer_period (`int`, *optional*, defaults to 2):

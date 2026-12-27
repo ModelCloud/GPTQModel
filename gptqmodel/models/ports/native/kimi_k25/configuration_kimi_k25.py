@@ -16,7 +16,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -67,8 +67,8 @@ class Kimi_K25Config(ModelingConfig):
         "vision_config": Kimi_K25VisionConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     projection_hidden_size: int | None = 1152
     projection_layer_norm_eps: float = 1e-5
     image_token_id: int = 163605

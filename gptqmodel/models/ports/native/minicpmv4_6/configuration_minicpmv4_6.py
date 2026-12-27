@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -85,8 +85,8 @@ class MiniCPMV4_6Config(ModelingConfig):
         "vision_config": MiniCPMV4_6VisionConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     insert_layer_id: int = 6
     image_size: int = 448
     drop_vision_last_layer: bool = False

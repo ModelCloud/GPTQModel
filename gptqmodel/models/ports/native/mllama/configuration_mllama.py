@@ -16,7 +16,7 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 from ...runtime import logging
 
@@ -185,8 +185,8 @@ class MllamaConfig(ModelingConfig):
         "vision_config": MllamaVisionConfig,
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_index: int = 128256
 
 

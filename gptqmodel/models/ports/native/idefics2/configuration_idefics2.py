@@ -17,7 +17,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 from ..auto import NativeConfig
 
 
@@ -133,9 +133,9 @@ class Idefics2Config(ModelingConfig):
     use_cache: bool = True
     image_token_id: int = 32_001
     tie_word_embeddings: bool = False
-    vision_config: dict | PreTrainedConfig | None = None
-    perceiver_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    perceiver_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
 
     def __post_init__(self, **kwargs):
         # Force default model-type - hub has a remote-code format config

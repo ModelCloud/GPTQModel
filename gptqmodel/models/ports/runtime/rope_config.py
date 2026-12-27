@@ -3,7 +3,7 @@
 """Package-owned RoPE configuration mixin.
 
 Adapted from ``transformers.modeling_rope_utils`` (Apache-2.0, Copyright 2024
-The HuggingFace Team) so the configuration layer can own ``PreTrainedConfig``
+The HuggingFace Team) so the configuration layer can own ``ConfigBase``
 without importing the framework.
 """
 
@@ -17,7 +17,7 @@ from .logging import get_logger
 
 
 if TYPE_CHECKING:
-    from .configuration import PreTrainedConfig
+    from .configuration import ConfigBase
 
 
 logger = get_logger(__name__)
@@ -33,7 +33,7 @@ class RotaryEmbeddingConfigMixin:
     ignore_keys_at_rope_validation = set()
 
     def nested_rope_parameter_keys(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any]
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any]
     ) -> list[str]:
         """
         Return the keys `rope_parameters` is nested under, or an empty list if it is a flat dict. Only the layer
@@ -43,7 +43,7 @@ class RotaryEmbeddingConfigMixin:
         labels = getattr(self, "_rope_type_labels", None) or getattr(self, "layer_types", None) or ()
         return [key for key in rope_parameters if key in labels]
 
-    def convert_rope_params_to_dict(self: "PreTrainedConfig", **kwargs) -> dict[str, Any]:
+    def convert_rope_params_to_dict(self: "ConfigBase", **kwargs) -> dict[str, Any]:
         # Released legacy scaling keys are normalized at the config boundary
         # before reaching the runtime config; only ``rope_parameters`` is live
         # here (the package does not carry the pre-5.23 spelling).
@@ -75,7 +75,7 @@ class RotaryEmbeddingConfigMixin:
         self.standardize_rope_params()
         return kwargs
 
-    def standardize_rope_params(self: "PreTrainedConfig") -> None:
+    def standardize_rope_params(self: "ConfigBase") -> None:
         """
         Helper to standardize the config's rope params field by ensuring the params are defined for each
         later type. For old model the fn will duplicate a single rope param in each layer type (backward compatibility)
@@ -137,9 +137,9 @@ class RotaryEmbeddingConfigMixin:
 
         self.rope_parameters = rope_parameters
 
-    def validate_rope(self: "PreTrainedConfig") -> None:
+    def validate_rope(self: "ConfigBase") -> None:
         """
-        Validate the RoPE config arguments, given a `"PreTrainedConfig"` object
+        Validate the RoPE config arguments, given a `"ConfigBase"` object
         """
         # Don't validate if no rope_parameters found (`None`) or if it's an empty dict
         # Note that validation runs every time a new config is created, even if config is non-RoPE
@@ -186,12 +186,12 @@ class RotaryEmbeddingConfigMixin:
                 )
 
     def _validate_axial_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         self._validate_default_rope_parameters(rope_parameters, ignore_keys=ignore_keys)
 
     def _validate_default_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {"rope_type"}
         optional_keys = {"rope_theta"}
@@ -202,7 +202,7 @@ class RotaryEmbeddingConfigMixin:
         )
 
     def _validate_linear_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {"rope_type", "factor"}
         optional_keys = {"rope_theta"}
@@ -217,7 +217,7 @@ class RotaryEmbeddingConfigMixin:
             logger.warning(f"`rope_parameters`'s factor field must be a float or int >= 1, got {factor}")
 
     def _validate_dynamic_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {"rope_type", "factor"}
         optional_keys = {"rope_theta"}
@@ -232,7 +232,7 @@ class RotaryEmbeddingConfigMixin:
             logger.warning(f"`rope_parameters`'s factor field must be a float or int >= 1, got {factor}")
 
     def _validate_yarn_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {"rope_type", "factor", "original_max_position_embeddings"}
         optional_keys = {
@@ -286,7 +286,7 @@ class RotaryEmbeddingConfigMixin:
             )
 
     def _validate_longrope_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {"rope_type", "short_factor", "long_factor", "original_max_position_embeddings"}
         optional_keys = {"rope_theta", "attention_factor", "factor"}
@@ -338,7 +338,7 @@ class RotaryEmbeddingConfigMixin:
             )
 
     def _validate_llama3_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {
             "rope_type",
@@ -383,7 +383,7 @@ class RotaryEmbeddingConfigMixin:
             )
 
     def _validate_proportional_rope_parameters(
-        self: "PreTrainedConfig", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
+        self: "ConfigBase", rope_parameters: RopeParameters | dict[str, Any], ignore_keys: set[str] | None = None
     ) -> None:
         required_keys = {"rope_type", "rope_theta"}
         rope_type = rope_parameters["rope_type"]
@@ -429,7 +429,7 @@ class RotaryEmbeddingConfigMixin:
             logger.warning(f"Unrecognized keys in `rope_parameters` for 'rope_type'='{rope_type}': {unused_keys}")
 
 
-def rope_config_validation(config: "PreTrainedConfig", ignore_keys: set[str] | None = None) -> None:
+def rope_config_validation(config: "ConfigBase", ignore_keys: set[str] | None = None) -> None:
     """
     This is a deprecated function.
     It has been kept for backward compatibility with custom code models.
@@ -437,7 +437,7 @@ def rope_config_validation(config: "PreTrainedConfig", ignore_keys: set[str] | N
     warnings.warn(
         "`rope_config_validation` is deprecated and has been removed. "
         "Its functionality has been moved to RotaryEmbeddingConfigMixin.validate_rope method. "
-        "PreTrainedConfig inherits this class, so please call self.validate_rope() instead. "
+        "ConfigBase inherits this class, so please call self.validate_rope() instead. "
         "Also, make sure to use the new rope_parameters syntax. "
         "You can call self.standardize_rope_params() in the meantime.",
         FutureWarning,

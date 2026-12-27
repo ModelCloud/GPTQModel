@@ -9,7 +9,7 @@ entries are untrusted data and cannot override a local port.
 ## Selection policy
 
 `load_model_config` reads configuration data with
-`PreTrainedConfig.get_config_dict`, preserving revision, authentication and
+`ConfigBase.get_config_dict`, preserving revision, authentication and
 subfolder options. A definition with a `LocalModelLoader` owns both its config
 and model class. It imports those classes lazily, calls the config class
 directly and constructs the model with `_from_config` or `from_pretrained`.
@@ -85,7 +85,7 @@ GGUF-only subfolder to load without a JSON config.
 
 ```mermaid
 flowchart TD
-    A["load_model_config: gguf_file and subfolder"] --> B["PreTrainedConfig.get_config_dict: selected GGUF metadata"]
+    A["load_model_config: gguf_file and subfolder"] --> B["ConfigBase.get_config_dict: selected GGUF metadata"]
     B --> C["local_model_loader: metadata model_type"]
     C --> D{"Definition owns local classes?"}
     D -- yes --> E["LocalModelLoader.load_config: same GGUF selection"]

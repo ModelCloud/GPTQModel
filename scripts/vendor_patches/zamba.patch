@@ -19,7 +19,7 @@
 -from huggingface_hub.dataclasses import strict
 +from gptqmodel_torch.hybrid_mamba_config import ZambaMixerConfig
  
--from ...runtime import PreTrainedConfig, remap_legacy_layer_types
+-from ...runtime import ConfigBase, remap_legacy_layer_types
 -from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
@@ -27,7 +27,7 @@
  
  @auto_docstring(checkpoint="Zyphra/Zamba-7B-v1")
  @strict
--class ZambaConfig(PreTrainedConfig):
+-class ZambaConfig(ConfigBase):
 +class ZambaConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      attention_hidden_size (`int`, *optional*):

@@ -4,7 +4,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from ...runtime import auto_docstring
 +
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="nvidia/C-RADIOv4-H")
  @strict
--class RadioConfig(PreTrainedConfig):
+-class RadioConfig(ConfigBase):
 +class RadioConfig(ModelingConfig):
      r"""
      mlp_ratio (`float`, *optional*, defaults to 4.0):

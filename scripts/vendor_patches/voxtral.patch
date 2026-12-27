@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
  @strict
--class VoxtralEncoderConfig(PreTrainedConfig):
+-class VoxtralEncoderConfig(ConfigBase):
 +class VoxtralEncoderConfig(ModelingConfig):
      r"""
      max_source_positions (`int`, *optional*, defaults to 1500):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
  @strict
--class VoxtralConfig(PreTrainedConfig):
+-class VoxtralConfig(ConfigBase):
 +class VoxtralConfig(ModelingConfig):
      r"""
      Example:
@@ -45,7 +45,7 @@
 +        "audio_config": SubConfigSpec(config_class=NativeConfig, model_type="voxtral_encoder"),
      }
  
-     audio_config: dict | PreTrainedConfig | None = None
+     audio_config: dict | ConfigBase | None = None
 --- a/voxtral/processing_voxtral.py
 +++ b/voxtral/processing_voxtral.py
 @@ -17,13 +17,13 @@

@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +
@@ -20,7 +20,7 @@
  
  @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
  @strict
--class Ernie4_5_VLMoeVisionConfig(PreTrainedConfig):
+-class Ernie4_5_VLMoeVisionConfig(ConfigBase):
 +class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
      r"""
      temporal_merge_size (`int`, *optional*, defaults to 2):
@@ -40,7 +40,7 @@
  
  @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
  @strict
--class Ernie4_5_VLMoeTextConfig(PreTrainedConfig):
+-class Ernie4_5_VLMoeTextConfig(ConfigBase):
 +class Ernie4_5_VLMoeTextConfig(ModelingConfig):
      r"""
      use_bias (`bool`, *optional*, defaults to `False`):
@@ -91,7 +91,7 @@
  
  @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
  @strict
--class Ernie4_5_VLMoeConfig(PreTrainedConfig):
+-class Ernie4_5_VLMoeConfig(ConfigBase):
 +class Ernie4_5_VLMoeConfig(ModelingConfig):
      r"""
      image_start_token_id (`int`, *optional*, defaults to 101304):

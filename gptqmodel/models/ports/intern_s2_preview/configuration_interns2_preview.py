@@ -110,14 +110,14 @@ class InternS2PreviewConfig(ModelingConfig):
     with the defaults will yield a similar configuration to that of
     Qwen3.5-35B-A3B-Instruct [Qwen/Qwen3.5-35B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3.5-35B-A3B-Instruct).
 
-    Configuration objects inherit from [`PreTrainedConfig`] and can be used to control the model outputs. Read the
-    documentation from [`PreTrainedConfig`] for more information.
+    Configuration objects inherit from [`ConfigBase`] and can be used to control the model outputs. Read the
+    documentation from [`ConfigBase`] for more information.
 
 
     Args:
-        text_config (`Union[PreTrainedConfig, dict]`, *optional*, defaults to `Qwen3_5TextConfig`):
+        text_config (`Union[ConfigBase, dict]`, *optional*, defaults to `Qwen3_5TextConfig`):
             The config object or dictionary of the text backbone.
-        vision_config (`Union[PreTrainedConfig, dict]`,  *optional*, defaults to `Qwen3_5VisionConfig`):
+        vision_config (`Union[ConfigBase, dict]`,  *optional*, defaults to `Qwen3_5VisionConfig`):
             The config object or dictionary of the vision backbone.
         image_token_id (`int`, *optional*, defaults to 248056):
             The image token index to encode the image prompt.

@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="rednote-hilab/dots.llm1.base")
  @strict
--class Dots1Config(PreTrainedConfig):
+-class Dots1Config(ConfigBase):
 +class Dots1Config(DensePrefixMLPConfig, InferredHeadDim, ModelingConfig):
      r"""
      n_group (`int`, *optional*, defaults to 1):

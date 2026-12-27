@@ -26,7 +26,7 @@ from gptqmodel_torch.tokenization._tokenizer_classes import (
 
 from ...model_entry import TypedModelBase
 from ...owned_serialized_providers import OWNED_PROVIDERS as _OWNED_PROVIDERS
-from ...runtime import PreTrainedConfig, config_format_version
+from ...runtime import ConfigBase, config_format_version
 from ...runtime.framework import known_tokenizer_class_names, resolve_framework_class
 from . import _local_registry as _local
 from . import _registry
@@ -325,7 +325,7 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
     payload = read_model_config_metadata(model_id_or_path, config_format_version=config_format_version(), **kwargs)
     if payload is None:
-        payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
+        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
     from ....local import is_legacy_lighton_ocr, is_legacy_ministral
 
