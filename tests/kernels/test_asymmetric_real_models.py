@@ -152,7 +152,7 @@ def _load_model(model_id: str, backend: BACKEND):
 def _target_module(model, expected_cls: type[torch.nn.Module]) -> torch.nn.Module:
     module_map = dict(model.model.named_modules())
     if _TARGET_MODULE not in module_map:
-        raise KeyError(f"Target module `{_TARGET_MODULE}` not found in model `{model.model_id_or_path}`.")
+        raise KeyError(f"Target module `{_TARGET_MODULE}` not found in model `{model.model_local_path}`.")
     module = module_map[_TARGET_MODULE]
     assert isinstance(module, expected_cls), (
         f"Expected `{_TARGET_MODULE}` to use `{expected_cls.__name__}`, got `{module.__class__.__name__}`."
