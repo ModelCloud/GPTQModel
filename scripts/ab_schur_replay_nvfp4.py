@@ -245,7 +245,7 @@ def main() -> int:
             raise ValueError(f"Unknown selector {selector!r}.")
 
     print(f"Loading tokenizer/model from {args.model}", flush=True)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
     model = GPTQModel.load(args.model, device=device).model
     model.eval()
     model.config.use_cache = False

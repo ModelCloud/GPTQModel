@@ -278,7 +278,7 @@ def main() -> None:
     args = parser.parse_args()
 
     torch.manual_seed(0)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
     train_text = _load_wikitext_split("train")
     test_text = _load_wikitext_split("test")
     calib_ids = _token_ids(tokenizer, train_text, args.calibration_tokens)

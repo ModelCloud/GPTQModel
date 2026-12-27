@@ -22,7 +22,7 @@ __all__ = [
 
 class Qwen2VLConfigLoader:
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
@@ -30,21 +30,21 @@ class Qwen2VLConfigLoader:
         config_class = {"qwen2_vl": Qwen2VLConfig, "qwen2_vl_text": Qwen2VLTextConfig}.get(model_type)
         if config_class is None:
             raise ValueError(f"Unsupported Qwen2-VL model_type: {model_type!r}")
-        return config_class.from_pretrained(model_id_or_path, **kwargs)
+        return config_class.load(model_id_or_path, **kwargs)
 
 
 class Qwen2VLProcessorLoader:
     """Assemble the vendored processor from vendored image/video processors."""
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("code_revision", None)
-        return NativeProcessor.from_pretrained(model_id_or_path, **kwargs)
+        return NativeProcessor.load(model_id_or_path, **kwargs)
 
 
 class Qwen2VLTokenizer:
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         return load_owned_qwen2_provider(Qwen2Tokenizer, model_id_or_path, **kwargs)
 
 
@@ -58,12 +58,12 @@ class Qwen2VLModelLoader:
         raise ValueError("Qwen2-VL requires an exact native (vendored) composite or standalone text configuration")
 
     @classmethod
-    def _from_config(cls, config, **kwargs):
-        return cls._model_class(config)._from_config(config, **kwargs)
+    def build(cls, config, **kwargs):
+        return cls._model_class(config).build(config, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         config = kwargs.pop("config", None)
         if config is None:
-            config = Qwen2VLConfigLoader.from_pretrained(model_id_or_path, **kwargs)
-        return cls._model_class(config).from_pretrained(model_id_or_path, config=config, **kwargs)
+            config = Qwen2VLConfigLoader.load(model_id_or_path, **kwargs)
+        return cls._model_class(config).load(model_id_or_path, config=config, **kwargs)

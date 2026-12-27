@@ -35,7 +35,7 @@ def packed(tmp_path_factory, request):
     root = tmp_path_factory.mktemp("longcat")
     source = root / "source"
     torch.manual_seed(5912)
-    LongcatFlashForCausalLM(LongcatFlashConfig(**_TINY)).save_pretrained(source, max_shard_size="64KB")
+    LongcatFlashForCausalLM(LongcatFlashConfig(**_TINY)).save(source, max_shard_size="64KB")
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

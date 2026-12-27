@@ -23,7 +23,7 @@ def test_native_mpt_expansion_ratio_loads_and_calibrates_checkpoint(tmp_path, ra
     mlp = reference.transformer.blocks[0].mlp
     mlp.up = nn.Linear(32, 32 * ratio, bias=False)
     mlp.down = nn.Linear(32 * ratio, 32, bias=False)
-    reference.save_pretrained(source)
+    reference.save(source)
     save_tokenizer(source)
     wrapper = GPTQModel.load(str(source), quantize_config=GPTQConfig(bits=4, group_size=32, device="cpu"),
                              backend=BACKEND.TORCH, dtype=torch.float32)

@@ -115,7 +115,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     )
     dense = Qwen2ForCausalLM(config)
     dense.model.layers[0].self_attn.q.bias.data.copy_(torch.linspace(-0.25, 0.25, 32))
-    dense.save_pretrained(source)
+    dense.save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
     if method == "llvq":
         # This fixture's Qwen config shares BOS and EOS id 2.

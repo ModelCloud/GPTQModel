@@ -141,7 +141,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
     source = split_expert_checkpoint(reference)
     reference.config.save_pretrained(tmp_path)
     save_file(source, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    loaded, info = AfMoeQModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    loaded, info = AfMoeQModel.loader.load(tmp_path, output_loading_info=True)
     loaded.eval()
     assert not info["missing_keys"] and not info["unexpected_keys"]
     from gptqmodel.models.loader import _checkpoint_key_converter
@@ -171,15 +171,15 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
     for key, value in source.items():
         torch.testing.assert_close(loaded.state_dict()[defused(key)], value, rtol=0, atol=0)
     output = tmp_path / "resaved"
-    loaded.save_pretrained(output, safe_serialization=True)
+    loaded.save(output, safe_serialization=True)
     assert (output / "model.safetensors").is_file()
     assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
-    reloaded = AfMoeQModel.loader.from_pretrained(output).eval()
+    reloaded = AfMoeQModel.loader.load(output).eval()
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids).logits, expected, rtol=1e-5, atol=1e-6)
     second_output = tmp_path / "resaved_again"
-    reloaded.save_pretrained(second_output, safe_serialization=True)
-    final = AfMoeQModel.loader.from_pretrained(second_output).eval()
+    reloaded.save(second_output, safe_serialization=True)
+    final = AfMoeQModel.loader.load(second_output).eval()
     final_convert = _checkpoint_key_converter(AfMoeQModel, final, to_runtime=True)
     for key, value in reference.state_dict().items():
         torch.testing.assert_close(final.state_dict()[final_convert(key)], value, rtol=0, atol=0)
@@ -229,9 +229,9 @@ def test_failed_native_load_can_retry_without_remote_dispatch(checkpoint):
     bad[key] = bad[key][:1]
     save_file(bad, path / "model.safetensors", metadata={"format": "pt"})
     with pytest.raises((RuntimeError, ValueError)):
-        AfMoeQModel.loader.from_pretrained(path, trust_remote_code=False)
+        AfMoeQModel.loader.load(path, trust_remote_code=False)
     save_file(tensors, path / "model.safetensors", metadata={"format": "pt"})
-    loaded = AfMoeQModel.loader.from_pretrained(path, trust_remote_code=False).eval()
+    loaded = AfMoeQModel.loader.load(path, trust_remote_code=False).eval()
     ids = torch.tensor([[2, 5, 9]])
     with torch.inference_mode():
         torch.testing.assert_close(loaded(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)

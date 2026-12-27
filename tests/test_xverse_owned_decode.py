@@ -14,7 +14,7 @@ from gptqmodel_torch.tokenization.owned_byte_fallback import _UNSET, _byte_fallb
 
 def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeypatch):
     config = XverseConfig()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     pieces = ["<unk>", "▁a", "▁", "<0xC3>", "<0xA9>", "<0xFF>", "a"]
     vocab = {piece: token_id for token_id, piece in enumerate(pieces)}
     backend = Tokenizer(models.BPE(vocab, [("▁", "a")], unk_token="<unk>", byte_fallback=True))
@@ -23,7 +23,7 @@ def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeyp
     token = AddedToken("<skip>", special=True, normalized=False)
     backend.add_special_tokens([token])
     reference = RustTokenizersBackend(tokenizer_object=backend, unk_token="<unk>", pad_token="<unk>")
-    reference.save_pretrained(tmp_path)
+    reference.save(tmp_path)
 
     # The XVERSE release spells Metaspace with the legacy boolean field.
     graph_file = tmp_path / "tokenizer.json"

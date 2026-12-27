@@ -288,7 +288,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
                 raise RuntimeError(
                     "ExLlamaV2 shuffles `qweight` in place into its native runtime layout; "
                     "the original checkpoint words cannot be reconstructed. Use "
-                    "`GPTQModel.save()`/`save_quantized()` for a loadable checkpoint, or "
+                    "`model.save()` for a loadable checkpoint, or "
                     "reload the original checkpoint."
                 )
         super()._save_to_state_dict(destination, prefix, keep_vars)

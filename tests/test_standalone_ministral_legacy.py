@@ -22,7 +22,7 @@ def legacy_checkpoint(tmp_path_factory):
                               num_attention_heads=4, num_key_value_heads=2, sliding_window=3,
                               layer_types=["sliding_attention", "full_attention"])
     torch.manual_seed(267)
-    MinistralForCausalLM(config).half().save_pretrained(source, max_shard_size="32KB")
+    MinistralForCausalLM(config).half().save(source, max_shard_size="32KB")
     path = source / "config.json"
     metadata = json.loads(path.read_text())
     metadata.update(model_type="mistral", architectures=["MistralForCausalLM"])

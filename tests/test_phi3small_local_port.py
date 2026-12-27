@@ -308,7 +308,7 @@ def test_released_checkpoint_roundtrip(work_dir):
     save_file(released, source / "model.safetensors")
     (source / "config.json").write_text(json.dumps(config.to_dict()))
 
-    loaded, info = Phi3SmallQModel.loader.from_pretrained(
+    loaded, info = Phi3SmallQModel.loader.load(
         source, attn_implementation="eager", output_loading_info=True
     )
     assert not info["missing_keys"], info["missing_keys"]
@@ -318,18 +318,18 @@ def test_released_checkpoint_roundtrip(work_dir):
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
 
     saved = work_dir / "saved"
-    loaded.save_pretrained(saved)
+    loaded.save(saved)
     saved_keys = set()
     for shard in saved.glob("*.safetensors"):
         saved_keys.update(load_file(str(shard)))
     assert saved_keys == reference.keys() - {"lm_head.weight"}
     original_format = work_dir / "original-format"
-    loaded.save_pretrained(original_format, save_original_format=True)
+    loaded.save(original_format, save_original_format=True)
     original_keys = set(load_file(str(original_format / "model.safetensors")))
     assert original_keys == {
         key for key in released if "rotary_emb.inv_freq" not in key
     }
-    reloaded, info = Phi3SmallQModel.loader.from_pretrained(
+    reloaded, info = Phi3SmallQModel.loader.load(
         saved, attn_implementation="eager", output_loading_info=True
     )
     assert not info["missing_keys"], info["missing_keys"]
@@ -517,7 +517,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=47)
     source = work_dir / "source"
-    model.save_pretrained(source)
+    model.save(source)
 
     vocab = work_dir / "cl100k_base.tiktoken"
     with vocab.open("wb") as stream:
@@ -534,7 +534,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
         eos_token="<|endoftext|>",
         pad_token="<|endoftext|>",
     )
-    tokenizer.save_pretrained(source)
+    tokenizer.save(source)
 
     qcfg = AWQConfig(
         device="cpu",
@@ -855,13 +855,13 @@ def test_mlp_down_initialization_respects_depth_and_loaded_weights(work_dir):
     model = Phi3SmallForCausalLM(config)
     with torch.no_grad():
         model.model.layers[0].mlp.down.weight.fill_(0.125)
-    model.save_pretrained(work_dir)
+    model.save(work_dir)
     path = work_dir / "model.safetensors"
     tensors = load_file(str(path))
     missing = "model.layers.1.mlp.down.weight"
     del tensors[missing]
     save_file(tensors, path, metadata={"format": "pt"})
-    loaded, info = Phi3SmallQModel.loader.from_pretrained(work_dir, output_loading_info=True)
+    loaded, info = Phi3SmallQModel.loader.load(work_dir, output_loading_info=True)
     assert set(info["missing_keys"]) == {missing}
     torch.testing.assert_close(loaded.model.layers[0].mlp.down.weight, model.model.layers[0].mlp.down.weight)
     expected_std = config.initializer_range / math.sqrt(2 * config.layers_hidden)

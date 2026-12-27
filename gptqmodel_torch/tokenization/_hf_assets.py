@@ -125,7 +125,7 @@ def load_provider(provider, path, *inputs, **kwargs):
     vocab = kwargs.get("vocab_file", getattr(provider, "vocab_files_names", {}).get("vocab_file"))
     if isinstance(provider, type) and isinstance(vocab, (str, Path)) and str(vocab).endswith(".model"):
         provider = _native_provider(provider)
-    return _adopt_owned_provider(provider.from_pretrained(path, *inputs, **kwargs))
+    return _adopt_owned_provider(provider.load(path, *inputs, **kwargs))
 
 
 _OWNED_PROVIDERS = {}

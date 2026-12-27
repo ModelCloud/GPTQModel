@@ -19,7 +19,7 @@ def write_tokenizer(source):
         bos_token="<s>",
         eos_token="</s>",
         unk_token="<unk>",
-    ).save_pretrained(source)
+    ).save(source)
 
 
 @pytest.fixture(scope="module")
@@ -31,7 +31,7 @@ def rwkv_source(tmp_path_factory):
     source = tmp_path_factory.mktemp("rwkv-source")
     config = RwkvConfig(vocab_size=96, hidden_size=32, intermediate_size=64, num_hidden_layers=3, rescale_every=2)
     torch.manual_seed(5321)
-    RwkvForCausalLM(config).half().eval().save_pretrained(source, max_shard_size="20KB")
+    RwkvForCausalLM(config).half().eval().save(source, max_shard_size="20KB")
     write_tokenizer(source)
     return source
 

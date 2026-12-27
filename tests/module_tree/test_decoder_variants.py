@@ -25,7 +25,7 @@ def test_all_decoder_tensor_owners_have_a_plan(model_type, prefix, specific):
     config = getattr(configuration, prefix + "Config")(**(cfg | specific))
     definition = MODEL_MAP[model_type]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     if model_type in ("axk1", "kolibri1"):
         assert _convert_model_with_defuser(definition, model, cleanup_original=True)
     wrapper = definition(model=model, quantized=False, quantize_config=None)

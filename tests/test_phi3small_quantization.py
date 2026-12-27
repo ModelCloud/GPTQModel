@@ -94,7 +94,7 @@ def _source(tmp_path):
     model = Phi3SmallForCausalLM(config).eval()
     _randomize(model)
     source = tmp_path / "source"
-    model.save_pretrained(source)
+    model.save(source)
     vocab = tmp_path / "cl100k_base.tiktoken"
     with vocab.open("wb") as stream:
         for byte in range(256):
@@ -105,7 +105,7 @@ def _source(tmp_path):
         eos_token="<|endoftext|>",
         pad_token="<|endoftext|>",
     )
-    tokenizer.save_pretrained(source)
+    tokenizer.save(source)
     return source, model, config
 
 

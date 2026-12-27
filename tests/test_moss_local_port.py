@@ -223,9 +223,9 @@ def test_moss_generation_and_two_safetensors_roundtrips(tmp_path, dtype, beams):
     logits = model(ids, use_cache=False).logits
     for index in range(2):
         saved = tmp_path / str(index)
-        model.save_pretrained(saved)
+        model.save(saved)
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-        model = MossQModel.loader.from_pretrained(saved, dtype=dtype)
+        model = MossQModel.loader.load(saved, dtype=dtype)
         assert set(model.state_dict()) == set(original)
         for key, tensor in model.state_dict().items():
             assert torch.equal(tensor, original[key]), key
@@ -297,7 +297,7 @@ def _write_tokenizer(path):
     vocab.update({"<|endoftext|>": 256, "<eom>": 257, "<pad>": 258})
     tokenizer = MossTokenizer(vocab=vocab, merges=[], bos_token="<|endoftext|>",
                               eos_token="<eom>", pad_token="<pad>")
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     return tokenizer
 
 
@@ -308,7 +308,7 @@ def test_moss_public_model_and_tokenizer_ignore_hostile_maps(tmp_path, monkeypat
     from gptqmodel import GPTQModel
     model = _model()
     path = tmp_path / "nested"
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = _write_tokenizer(path)
     marker = path / "EXECUTED"
     (path / "evil.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('executed')\n")
@@ -338,7 +338,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     model = _model(rotary_dim=rotary)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
@@ -404,7 +404,7 @@ def test_moss_public_safetensors_failure_repair_retry(tmp_path, dtype):
     from gptqmodel import GPTQModel
 
     source = _model()
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
     _write_tokenizer(tmp_path)
     weights = tmp_path / "model.safetensors"
     saved = weights.read_bytes()
@@ -521,7 +521,7 @@ def test_moss_tokenizer_bpe_bos_pair_padding_truncation_and_save(tmp_path, bos, 
     # Roundtrip a serializer and a legacy vocab/merges representation.
     for legacy in (False, True):
         saved = tmp_path / str(legacy)
-        tok.save_pretrained(saved)
+        tok.save(saved)
         if legacy:
             (saved / "vocab.json").write_text(json.dumps(vocab))
             (saved / "merges.txt").write_text("#version: 0.2\n" + "\n".join(" ".join(p) for p in merges) + "\n")
@@ -531,7 +531,7 @@ def test_moss_tokenizer_bpe_bos_pair_padding_truncation_and_save(tmp_path, bos, 
             payload = json.loads((saved / "tokenizer_config.json").read_text())
             payload["add_bos_token"] = bos
             (saved / "tokenizer_config.json").write_text(json.dumps(payload))
-        loaded = MossTokenizer.from_pretrained(saved)
+        loaded = MossTokenizer.load(saved)
         for text in texts:
             assert loaded.encode(text) == tok.encode(text)
             assert loaded.decode(loaded.encode(text)) == tok.decode(tok.encode(text))
@@ -567,7 +567,7 @@ def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, mo
     from gptqmodel.utils.hf import load_hf_tokenizer
 
     model = _model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     vocab, added = _write_original_tokenizer_metadata(tmp_path, eos_token=eos_token)
     original = {file.name: file.read_bytes() for file in tmp_path.glob("*.json")}
     marker = tmp_path / "EXECUTED"
@@ -589,7 +589,7 @@ def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, mo
     for name, data in original.items():
         assert (tmp_path / name).read_bytes() == data, name
     native = loaded.tokenizer
-    native.save_pretrained(tmp_path / "saved-tokenizer")
+    native.save(tmp_path / "saved-tokenizer")
     normalized = load_hf_tokenizer(tmp_path / "saved-tokenizer", model_config=model.config,
                                     trust_remote_code=trust)
     for text in texts:

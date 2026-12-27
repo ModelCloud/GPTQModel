@@ -23,7 +23,7 @@ def test_owned_serialized_bytelevel_sequence(tmp_path, monkeypatch, model_type, 
         stages.append(decoders.Replace("a", "z"))
     backend.decoder = decoders.Sequence(stages)
     backend.save(graph_path)
-    reference = TokenizersBackend.from_pretrained(path)
+    reference = TokenizersBackend.load(path)
     calls = []
 
     class Decoder:

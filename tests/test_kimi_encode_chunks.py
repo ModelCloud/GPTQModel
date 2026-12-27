@@ -46,7 +46,7 @@ def _reference_chunks(text, limit):
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_kimi_providers_keep_exact_boundary_tokens(provider):
-    tokenizer = provider.from_pretrained(ASSETS, local_files_only=True)
+    tokenizer = provider.load(ASSETS, local_files_only=True)
     for text in (
         "", "世界" * 12_499 + "🌍", "x" * LIMIT, "界" * (LIMIT + 1),
         " " * (LIMIT + 1) + "[BOS]世界\n" + "x" * (LIMIT + 1),

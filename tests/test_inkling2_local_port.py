@@ -52,7 +52,7 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
         torch.manual_seed(14)
         reference = ReferenceModel(ReferenceConfig(**tiny_config(), attn_implementation="eager")).eval()
         config = Inkling2Config(**tiny_config())
-        model = Inkling2QModel.loader.from_config(config, attn_implementation="eager").eval()
+        model = Inkling2QModel.loader.build(config, attn_implementation="eager").eval()
         load_oracle_state(model, reference.state_dict())
         assert isinstance(config.text_config, Inkling2TextConfig)
         assert isinstance(config.vision_config, Inkling2VisionConfig)
@@ -71,8 +71,8 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
             next_logits = model(next_id, cache=actual.cache, use_cache=True).logits
             expected_logits = reference(next_id, cache=expected.cache, use_cache=True).logits
             torch.testing.assert_close(next_logits, expected_logits, atol=3e-6, rtol=2e-5)
-            model.save_pretrained(tmp_path)
-            restored = Inkling2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+            model.save(tmp_path)
+            restored = Inkling2QModel.loader.load(tmp_path, attn_implementation="eager")
             # The reload must preserve every tensor bit for bit. The forward is
             # a fresh CPU matmul graph, so compare its logits with the same
             # rounding tolerance used for the oracle above.
@@ -100,7 +100,7 @@ def test_loop_reloads_both_public_weight_layouts(tmp_path, original):
         # Nonzero queries make the four independent residual controllers observable.
         reference.model.language_model.message_input.query.normal_(std=0.08)
         reference.save_pretrained(tmp_path, save_original_format=original)
-        model = Inkling2LoopQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        model = Inkling2LoopQModel.loader.load(tmp_path, attn_implementation="eager").eval()
         assert model.config.text_config.fused_message_queries == (not original)
         ids = torch.tensor([[1, 4, 6, 7, 3]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=3e-6, rtol=2e-5)
@@ -116,8 +116,8 @@ def test_loop_interval_preserves_physical_depth_and_checkpoint_fields(tmp_path):
     assert cfg.to_dict() == Inkling2LoopTextConfig(**options, **loop.to_checkpoint()).to_dict()
     assert cfg.layers_hidden == 4 and cfg.total_num_hidden_layers == 8
     assert [cfg.is_loop_layer(i) for i in range(5)] == [False, False, True, True, False]
-    cfg.save_pretrained(tmp_path)
-    restored = Inkling2LoopTextConfig.from_pretrained(tmp_path, loop={"passes": 1})
+    cfg.save(tmp_path)
+    restored = Inkling2LoopTextConfig.load(tmp_path, loop={"passes": 1})
     assert restored.total_num_hidden_layers == 4
     assert restored.to_dict()["loop_num_passes"] == 1 and "loop" not in restored.to_dict()
     source = {"model_type": "inkling2_loop_text", **loop.to_checkpoint()}

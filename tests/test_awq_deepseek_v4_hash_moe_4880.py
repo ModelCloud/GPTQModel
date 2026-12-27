@@ -127,8 +127,8 @@ def _build_tiny_model(model_dir) -> None:
         pytest.skip("transformers does not provide DeepseekV4ForCausalLM")
 
     torch.manual_seed(0)
-    model_cls(_tiny_config()).save_pretrained(model_dir)
-    build_wordlevel_tokenizer().save_pretrained(model_dir)
+    model_cls(_tiny_config()).save(model_dir)
+    build_wordlevel_tokenizer().save(model_dir)
 
 
 def _calibration():

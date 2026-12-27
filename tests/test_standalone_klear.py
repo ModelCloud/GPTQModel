@@ -67,7 +67,7 @@ def packed_klear(request, tmp_path_factory):
     with torch.no_grad():
         model.model.layers[1].mlp.expert_bias.copy_(torch.tensor([0.17, -0.32, 0.14]))
         model.model.layers[1].mlp.coefficient.bias.copy_(torch.tensor([0.51, -0.92]))
-    model.save_pretrained(source, save_original_format=False)
+    model.save(source, save_original_format=False)
     save_tokenizer(source)
     _worker("convert", source, "cpu", packed)
     return packed

@@ -49,7 +49,7 @@ def test_complete_real_header_native_meta_inventory():
 def test_live_module_plan_all_layout_owners(layout, kv_heads, bias, device):
     config = tiny_config(kv_heads, bias, layout=layout)
     with torch.device(device):
-        model = UnlimitedOCRQModel.loader.from_config(config, attn_implementation="sdpa")
+        model = UnlimitedOCRQModel.loader.build(config, attn_implementation="sdpa")
     update_module(model, cleanup_original=False)
     plan = ModulePlan.from_tree(UnlimitedOCRQModel.module_tree)
     for layer in model.model.language_model.layers:
@@ -74,7 +74,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_text_layers(layout, kv_heads, bi
     torch.manual_seed(7)
     # Native eager attention only supports MHA/MQA; GQA runs through SDPA.
     implementation = "sdpa" if kv_heads == 2 else "eager"
-    model = UnlimitedOCRQModel.loader.from_config(tiny_config(kv_heads, bias, layout=layout),
+    model = UnlimitedOCRQModel.loader.build(tiny_config(kv_heads, bias, layout=layout),
                                                   attn_implementation=implementation).eval()
     update_module(model, cleanup_original=False)
     text = model.model.language_model

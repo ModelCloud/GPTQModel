@@ -14,7 +14,7 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
   not convert such sources. A pickle file next to safetensors weights is ignored and
   never unpickled. The legacy Tenstorrent `blockfloat.pt` payload is refused too.
 - **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
-  `GPTQModel.load` / `from_pretrained` / `from_quantized` raise `TypeError` for
+  `GPTQModel.load` raises `TypeError` for
   `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
   `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
   `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
@@ -144,8 +144,7 @@ flowchart TD
 
 ## Public API: `placement=`
 
-GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load`,
-`GPTQModel.from_pretrained` and `GPTQModel.from_quantized` take `placement=`
+GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load` takes `placement=`
 and `device=`:
 
 | Argument | Meaning |

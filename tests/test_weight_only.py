@@ -303,7 +303,7 @@ def test_rtn_batched_fit_preserves_saved_checkpoint(tmp_path, monkeypatch):
         num_key_value_heads=8,
         max_position_embeddings=64,
     )).save_pretrained(source)
-    build_wordlevel_tokenizer().save_pretrained(source)
+    build_wordlevel_tokenizer().save(source)
 
     saved = []
     fit_batches = rtn.RTN._quantize_plain_group_batches

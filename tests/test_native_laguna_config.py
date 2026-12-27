@@ -12,7 +12,7 @@ from gptqmodel.models.ports.native.laguna.configuration_laguna import LagunaConf
 ])
 def test_final_norm_epsilon_round_trip(overrides, final_eps, tmp_path):
     config = LagunaConfig.from_dict({}, **overrides)
-    config.save_pretrained(tmp_path)
-    restored = LagunaConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = LagunaConfig.load(tmp_path)
     assert restored.rms_norm_eps == 0.02
     assert restored.norm_eps == final_eps

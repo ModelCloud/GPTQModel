@@ -222,7 +222,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
 
     loaded_config = loader.load_config(str(tmp_path))
     assert type(loaded_config) is vendored_config_class
-    model = loader.from_pretrained(str(tmp_path), config=loaded_config).eval()
+    model = loader.load(str(tmp_path), config=loaded_config).eval()
     _assert_vendored(model)
 
     oracle = getattr(transformers, ORACLE[head]).from_pretrained(str(tmp_path)).eval()

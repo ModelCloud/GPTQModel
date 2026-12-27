@@ -96,17 +96,12 @@ def test_device_and_placement_agreement_is_accepted(device, placement):
 
 
 @pytest.mark.parametrize("name", ("device_map", "max_memory", "offload_folder", "offload_state_dict", "offload_buffers"))
-@pytest.mark.parametrize("api", ("load", "from_quantized", "from_pretrained"))
-def test_accelerate_placement_kwargs_are_rejected(api, name, tmp_path):
-    from gptqmodel import GPTQModel, QuantizeConfig
+def test_accelerate_placement_kwargs_are_rejected(name, tmp_path):
+    from gptqmodel import GPTQModel
 
     kwargs = {name: "auto" if name == "device_map" else {"cpu": "1GiB"}}
-    call = getattr(GPTQModel, api)
-    with pytest.raises(TypeError, match=f"`{name}`"):
-        if api == "from_pretrained":
-            call(str(tmp_path), quantize_config=QuantizeConfig(), **kwargs)
-        else:
-            call(str(tmp_path), **kwargs)
+    with pytest.raises(TypeError, match=name):
+        GPTQModel.load(str(tmp_path), **kwargs)
 
 
 def test_device_accepts_backend_neutral_accelerator_ordinals(monkeypatch):

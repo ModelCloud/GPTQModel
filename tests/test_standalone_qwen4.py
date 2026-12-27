@@ -33,7 +33,7 @@ def packed(tmp_path_factory, request):
     )
     torch.manual_seed(932)
     model = Qwen4ForCausalLM(config).half().eval()
-    model.save_pretrained(root / "source", max_shard_size="48KB")
+    model.save(root / "source", max_shard_size="48KB")
     save_tokenizer(root / "source")
     publish_checkpoint(root, request.param)
     return root / "packed"
@@ -159,7 +159,7 @@ def experimental_packed(tmp_path_factory, request):
     ple = model.model.layers[0].ple
     with torch.no_grad():
         ple.conv1d.weight.uniform_(-0.09, 0.09)
-    model.save_pretrained(root / "source")
+    model.save(root / "source")
     save_tokenizer(root / "source")
     with safe_open(root / "source" / "model.safetensors", framework="pt") as reader:
         assert sum(".ngram_embedding.shard_" in name for name in reader.keys()) == 4
@@ -287,7 +287,7 @@ def released_moe_packed(tmp_path_factory, request):
         model.model.layers[0].mlp.router.weight.zero_()
         model.model.layers[0].ple.conv1d.weight.uniform_(-0.09, 0.09)
     root = tmp_path_factory.mktemp("qwen4_moe")
-    model.save_pretrained(root / "source")
+    model.save(root / "source")
     save_tokenizer(root / "source")
     publish_checkpoint(root, request.param)
     keys = set()

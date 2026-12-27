@@ -25,7 +25,7 @@ def nanbeige_checkpoint(request, tmp_path_factory):
     root = tmp_path_factory.mktemp("Nanbeige")
     source, packed = root / "source", root / "packed"
     torch.manual_seed(74)
-    NanbeigeForCausalLM(config).eval().save_pretrained(source)
+    NanbeigeForCausalLM(config).eval().save(source)
     save_tokenizer(source)
     _worker(f"sharded_{request.param}", source, "cpu", packed)
     weights = json.loads((packed / "model.safetensors.index.json").read_text())["weight_map"]

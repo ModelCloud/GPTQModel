@@ -45,9 +45,9 @@ def public_fixture(path, layers=2):
     model = GPTPanguForCausalLM(
         tiny_config(vocab_size=40000, num_layers=layers, eos_token_id=9, pad_token_id=9)
     ).eval()
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     tokenizer = GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>")
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     sentinel = "raise RuntimeError('CHECKPOINT PYTHON EXECUTED')\n"
     (path / "hostile.py").write_text(sentinel)
     for name in ("config.json", "tokenizer_config.json"):
@@ -90,7 +90,7 @@ def single_thread():
 
 def test_definition_owns_config_and_model():
     config = tiny_config()
-    model = PanguAlphaQModel.loader.from_config(config)
+    model = PanguAlphaQModel.loader.build(config)
     assert type(model) is GPTPanguForCausalLM
     assert not PanguAlphaQModel.require_trust_remote_code
     assert model.transformer.wqe.weight.shape == (32, 32)
@@ -231,9 +231,9 @@ def test_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, tied):
             torch.testing.assert_close(cached, uncached, rtol=0, atol=0)
         for cycle in range(2):
             target = tmp_path / str(cycle)
-            model.save_pretrained(target, safe_serialization=True)
+            model.save(target, safe_serialization=True)
             assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
-            restored = GPTPanguForCausalLM.from_pretrained(target, dtype=dtype).eval()
+            restored = GPTPanguForCausalLM.load(target, dtype=dtype).eval()
             assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
             assert restored.state_dict().keys() == model.state_dict().keys()
             for key, tensor in model.state_dict().items():
@@ -325,7 +325,7 @@ def test_live_replay_reuses_real_block_positions_and_normalizes_once(layers, sha
 
 def test_explicit_unsupported_sdpa_and_legacy_cache():
     with pytest.raises(ValueError, match="scaled_dot_product_attention"):
-        GPTPanguForCausalLM._from_config(tiny_config(), attn_implementation="sdpa")
+        GPTPanguForCausalLM.build(tiny_config(), attn_implementation="sdpa")
     model = GPTPanguForCausalLM(tiny_config())
     with pytest.raises(TypeError, match="DynamicCache"):
         model(torch.tensor([[4, 5]]), past_key_values=((torch.zeros(1, 4, 1, 8),) * 2,))
@@ -341,9 +341,9 @@ def test_real_tokenizer_source_ids_decode_and_two_reload_cycles(tmp_path):
             assert tokenizer.encode(case["text"], add_special_tokens=False) == case["ids"]
             assert tokenizer.decode(case["ids"]) == case["decoded"]
         target = tmp_path / str(cycle)
-        tokenizer.save_pretrained(target)
+        tokenizer.save(target)
         assert (target / "vocab.model").read_bytes() == read_port_asset(FIXTURES / "vocab.model")
-        tokenizer = GPTPanguTokenizer.from_pretrained(target)
+        tokenizer = GPTPanguTokenizer.load(target)
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt"])
@@ -387,8 +387,8 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
         torch.testing.assert_close(wrapper.model(ids).logits, oracle, rtol=0, atol=0)
     for cycle in range(2):
         target = tmp_path / str(cycle)
-        wrapper.model.save_pretrained(str(target), safe_serialization=True)
-        wrapper.tokenizer.save_pretrained(str(target))
+        wrapper.model.save(str(target), safe_serialization=True)
+        wrapper.tokenizer.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         wrapper = GPTQModel.load(
             str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
@@ -477,7 +477,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
 def _pangu_awq_model():
     """Real port model plus the effective tree production plans against."""
 
-    model = PanguAlphaQModel.loader.from_config(tiny_config()).eval()
+    model = PanguAlphaQModel.loader.build(tiny_config()).eval()
     _convert_model_with_defuser(PanguAlphaQModel, model, cleanup_original=False)
     tree = PanguAlphaQModel._resolve_effective_module_tree(model, None)
     ids = torch.tensor([[1, 3, 8, 5, 2, 7]])

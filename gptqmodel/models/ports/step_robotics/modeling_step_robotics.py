@@ -361,9 +361,9 @@ class Step3VL10BForCausalLM(
     def set_output_embeddings(self, value):
         self.lm_head = inherit_module_node(self.lm_head, value)
 
-    def save_pretrained(self, *args, **kwargs):
+    def save(self, *args, **kwargs):
         kwargs["save_original_format"] = False
-        return super().save_pretrained(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
     def _visual_features(
         self,

@@ -70,7 +70,7 @@ chosen for a whole placement map (#4875).
 
 ```mermaid
 flowchart TD
-    A["ModelLoader.from_quantized device argument"] --> B{"Explicit device_map?"}
+    A["ModelLoader._load_quantized device argument"] --> B{"Explicit device_map?"}
     B -- Yes --> M["normalize_device_device_map from map"]
     B -- No --> C["_resolve_default_layerwise_device"]
     C --> D["_explicit_requested_devices"]
@@ -93,14 +93,14 @@ flowchart TD
 The prior helper at `gptqmodel/models/loader.py:388-403` converted list items
 with `torch.device(str(item))` and returned `None` for a single entry or any
 bare selector. The `None` fallback at `gptqmodel/models/loader.py:412-424`
-counted every visible GPU. Normalization in `ModelLoader.from_quantized` also
+counted every visible GPU. Normalization in `ModelLoader._load_quantized` also
 collapsed one-device and duplicate lists to a scalar before this helper saw
 them (`gptqmodel/models/loader.py:1515-1526` in the prior version). The current
 helper normalizes and validates the original sequence at
 `gptqmodel/models/loader.py:393-406`. The default loader path preserves that
 sequence before normalization can collapse it at
 `gptqmodel/models/loader.py:453-460` and
-`gptqmodel/models/loader.py:1529-1536`. `ModelLoader.from_pretrained` uses the
+`gptqmodel/models/loader.py:1529-1536`. `ModelLoader._load_source` uses the
 same helper to build its quantization `compute_device_filter`.
 See [PR #3577](https://github.com/ModelCloud/GPTQModel/pull/3577) for the
 regression report and rationale.
@@ -955,8 +955,7 @@ config = GPTQConfig(
 model = GPTQModel.load("/path/to/quantized", p2p=P2PConfig(probe=True))
 ```
 
-`p2p=` is also accepted by `GPTQModel.from_pretrained(...)` and
-`GPTQModel.from_quantized(...)`; a plain dict with the same keys works anywhere
+A plain dict with the same keys works anywhere
 a `P2PConfig` is accepted. `None` uses the defaults.
 
 | Field | Default | Meaning |

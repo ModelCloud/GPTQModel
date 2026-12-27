@@ -47,7 +47,7 @@ def test_local_decode(tmp_path):
     state["encoder.unused"] = torch.zeros(1)
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     safetensors_save_file(state, str(tmp_path / "model.safetensors"))
-    loaded = ZacDecoder.from_pretrained(tmp_path)
+    loaded = ZacDecoder.load(tmp_path)
     codes = torch.randint(32, (2, 10, 3))
     values = loaded(codes)
     assert values.shape == (2, 8820)

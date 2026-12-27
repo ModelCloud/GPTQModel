@@ -32,7 +32,7 @@ def tiny_config(architecture="Qwen2ForCausalLM", kv_heads=2, **text_overrides):
 
 
 def load(variant, implementation):
-    model = LocateAnythingQModel.loader.from_pretrained(
+    model = LocateAnythingQModel.loader.load(
         FIXTURES / variant, dtype=torch.float32, attn_implementation=implementation
     )
     return model.eval()

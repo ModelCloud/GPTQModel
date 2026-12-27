@@ -77,7 +77,7 @@ def quantized(tmp_path_factory):
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(5836)
         LlamaForCausalLM(config).eval().half().save_pretrained(source)
-    build_wordlevel_tokenizer(128).save_pretrained(source)
+    build_wordlevel_tokenizer(128).save(source)
 
     tokens = torch.randint(
         4, 128, (2, 64), generator=torch.Generator().manual_seed(5836)

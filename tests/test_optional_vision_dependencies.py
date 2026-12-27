@@ -69,7 +69,7 @@ def test_core_import_and_real_cpu_text_forward_without_vision_backends():
         config = InternLMConfig(vocab_size=32, hidden_size=16, intermediate_size=32,
                                 num_hidden_layers=1, num_attention_heads=2,
                                 max_position_embeddings=32, attn_implementation='eager')
-        model = InternLMQModel.loader.from_config(config).eval()
+        model = InternLMQModel.loader.build(config).eval()
         with torch.inference_mode():
             logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
         assert logits.shape == (1, 3, 32)

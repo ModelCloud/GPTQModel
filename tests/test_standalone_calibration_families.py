@@ -54,7 +54,7 @@ def test_dense_family_calibration_matches_production(family, config_name, model_
         from gptqmodel.models.local import _local_class, local_model_loader
 
         loader = local_model_loader(family)
-        model = loader.from_config(_local_class(loader.config_class)(**settings))
+        model = loader.build(_local_class(loader.config_class)(**settings))
     else:
         model = getattr(transformers, model_name)(getattr(transformers, config_name)(**settings))
     if family == "qwen2":

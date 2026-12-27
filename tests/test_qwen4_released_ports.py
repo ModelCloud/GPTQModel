@@ -106,7 +106,7 @@ def multimodal_config(moe, **overrides):
 @torch.inference_mode()
 def test_upstream_text_inventory_and_logits_with_cached_decode(moe):
     model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
-    model = model_cls._from_config(text_config(moe), attn_implementation="eager").eval()
+    model = model_cls.build(text_config(moe), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(91)
     for _, param in sorted(model.named_parameters(), key=lambda item: upstream_name(item[0])):
         param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
@@ -130,7 +130,7 @@ def test_upstream_text_inventory_and_logits_with_cached_decode(moe):
 def test_qwen4_cache_batch_operations_match_fresh_decode(operation, moe):
     torch.manual_seed(9352)
     model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
-    model = model_cls._from_config(text_config(moe, indexer_budget=2), attn_implementation="eager").eval()
+    model = model_cls.build(text_config(moe, indexer_budget=2), attn_implementation="eager").eval()
     prompt = torch.tensor([[0, 4, 5, 6], [7, 8, 9, 10]])
     cache = model(input_ids=prompt, attention_mask=prompt.ne(0), use_cache=True).cache
     tails = cache.get_compression_tail(2)
@@ -167,7 +167,7 @@ def test_qwen4_cache_rejects_crop_before_mutation_and_continues(prefix_length):
     # Put indexed attention first so a failed rollback of the following
     # recurrent layer cannot leave the preceding KV tensors shorter.
     config = text_config(False, layer_types=["indexed_attention", "linear_attention", "linear_attention"])
-    model = Qwen4ForCausalLM._from_config(config, attn_implementation="eager").eval()
+    model = Qwen4ForCausalLM.build(config, attn_implementation="eager").eval()
     tokens = torch.tensor([[4, 5, 6, 7, 8, 9], [10, 11, 12, 13, 14, 15]])
     prefix, suffix = tokens[:, :prefix_length], tokens[:, prefix_length:]
     cache = model(input_ids=prefix, use_cache=True).cache
@@ -195,7 +195,7 @@ def test_qwen4_cache_rejects_crop_before_mutation_and_continues(prefix_length):
 def test_qwen4_indexed_cache_restores_group_after_row_selection_and_crop(retained):
     torch.manual_seed(9352)
     config = text_config(False, num_hidden_layers=2, layer_types=["indexed_attention"] * 2, indexer_budget=2)
-    model = Qwen4ForCausalLM._from_config(config, attn_implementation="eager").eval()
+    model = Qwen4ForCausalLM.build(config, attn_implementation="eager").eval()
     tokens = torch.tensor([[0, 4, 5, 6, 7, 8, 9], [10, 11, 12, 13, 14, 15, 16]])
     prompt = tokens[:, :3]
     cache = model(input_ids=prompt, attention_mask=prompt.ne(0), use_cache=True).cache
@@ -223,7 +223,7 @@ def test_qwen4_indexed_cache_restores_group_after_row_selection_and_crop(retaine
 @torch.inference_mode()
 def test_qwen4_cache_reset_releases_compression_state():
     torch.manual_seed(9352)
-    model = Qwen4ForCausalLM._from_config(text_config(False), attn_implementation="eager").eval()
+    model = Qwen4ForCausalLM.build(text_config(False), attn_implementation="eager").eval()
     cache = model(input_ids=torch.tensor([[4, 5, 6, 7, 8]]), use_cache=True).cache
     cache.reset()
     assert not cache.layers[2].compressed_states
@@ -239,7 +239,7 @@ def test_qwen4_indexed_cache_can_prefill_a_new_batch_after_full_crop():
     from gptqmodel.models.ports.qwen4.modeling_qwen4 import Qwen4Cache
 
     config = text_config(False, num_hidden_layers=1, layer_types=["indexed_attention"])
-    model = Qwen4ForCausalLM._from_config(config, attn_implementation="eager").eval()
+    model = Qwen4ForCausalLM.build(config, attn_implementation="eager").eval()
     cache = Qwen4Cache(config=config)
     cache.activate_past_recording()
     model(input_ids=torch.tensor([[4, 5, 6]]), cache=cache, use_cache=True)
@@ -255,7 +255,7 @@ def test_qwen4_indexed_cache_can_prefill_a_new_batch_after_full_crop():
 
 @torch.inference_mode()
 def test_qwen4_assisted_generation_rejects_cache_rollback_before_forward():
-    model = Qwen4ForCausalLM._from_config(text_config(False), attn_implementation="eager").eval()
+    model = Qwen4ForCausalLM.build(text_config(False), attn_implementation="eager").eval()
     prompt = torch.tensor([[4, 5, 6, 7]])
 
     def forbid_forward(*_):
@@ -273,7 +273,7 @@ def test_qwen4_assisted_generation_rejects_cache_rollback_before_forward():
 @torch.inference_mode()
 def test_upstream_vision_logits_and_generation(moe):
     cls = Qwen4MoeForConditionalGeneration if moe else Qwen4ForConditionalGeneration
-    model = cls._from_config(multimodal_config(moe), attn_implementation="eager").eval()
+    model = cls.build(multimodal_config(moe), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(91)
     for _, param in sorted(model.named_parameters(), key=lambda item: upstream_name(item[0])):
         param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
@@ -299,7 +299,7 @@ def test_released_composite_dispatch_ignores_checkpoint_python(moe, definition, 
     (tmp_path / "config.json").write_text(json.dumps(payload))
     assert check_and_get_model_definition(str(tmp_path)) is definition
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     keys = model.state_dict()
     assert "model.visual.patch_embed.proj.weight" in keys
     assert "model.language_model.layers.2.self_attn.indexer.index_qk_proj.weight" in keys
@@ -313,7 +313,7 @@ def test_public_35b_checkpoint_manifest(tmp_path):
     assert definition is Qwen4MoeQModel
     config = definition.loader.load_config(tmp_path)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     shapes = {upstream_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(shapes) == 1308
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == release["runtime_shapes_sha256"]
@@ -323,14 +323,14 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
     from gptqmodel.models.ports.qwen4 import tokenization_qwen4
 
     config = multimodal_config(True)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     serialized = tmp_path / "tokenizer-compat"
     model = BPE({"[UNK]": 0, "a": 1, "b": 2, "Ġ": 3, "e": 4, "h": 5, "l": 6, "o": 7}, [], unk_token="[UNK]")
     backend = Tokenizer(model)
     backend.pre_tokenizer = ByteLevel(add_prefix_space=False)
     backend.decoder = decoders.ByteLevel()
     backend.add_special_tokens([AddedToken("<extra>", special=True, normalized=False)])
-    TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]").save_pretrained(serialized)
+    TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]").save(serialized)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Qwen4Tokenizer"}))
 
     calls = []
@@ -346,7 +346,7 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
             return None
 
     monkeypatch.setattr(tokenization_qwen4, "_native_decoder_builder", lambda: NativeDecoder, raising=False)
-    baseline = TokenizersBackend.from_pretrained(serialized)
+    baseline = TokenizersBackend.load(serialized)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, return_tokenicer=True)
     owned = tokenizer.tokenizer
     encode_options = {"return_offsets_mapping": True, "return_special_tokens_mask": True, "return_token_type_ids": True}
@@ -367,8 +367,8 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
 
     restored = pickle.loads(pickle.dumps(owned))
     assert restored.decode(ids) == baseline.decode(ids)
-    tokenizer.save_pretrained(tmp_path / "saved")
-    saved = TokenizersBackend.from_pretrained(tmp_path / "saved")
+    tokenizer.save(tmp_path / "saved")
+    saved = TokenizersBackend.load(tmp_path / "saved")
     assert saved("a b<extra>", **encode_options).data == reference.data
     assert saved.decode(ids) == baseline.decode(ids)
     assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
@@ -418,7 +418,7 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
 
     config = multimodal_config(True, split_ngram_parts=2, ple_embed_dim=128)
     model = Qwen4MoeForConditionalGeneration(config).eval()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     serialized = tmp_path / "tokenizer-compat"
     serialized.mkdir()
     backend = Tokenizer(WordLevel({"[UNK]": 0, "hello": 5}, unk_token="[UNK]"))
@@ -426,15 +426,15 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
     template = "{{ messages[0]['content'][0]['text'] }}"
     TokenizersBackend(
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]", chat_template=template,
-    ).save_pretrained(serialized)
+    ).save(serialized)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({
         "tokenizer_class": "Qwen4Tokenizer",
         "auto_map": {"AutoTokenizer": ["must_not_import.Qwen4Tokenizer", None]},
     }))
     tokenizer = load_hf_tokenizer(str(tmp_path), model_config=config)
     assert tokenizer("hello").input_ids == [5]
-    Qwen2VLImageProcessor().save_pretrained(tmp_path)
-    Qwen3VLVideoProcessor().save_pretrained(tmp_path)
+    Qwen2VLImageProcessor().save(tmp_path)
+    Qwen3VLVideoProcessor().save(tmp_path)
 
     key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
     state = dict(model.state_dict())
@@ -490,9 +490,9 @@ def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp
 
     config = text_config(moe)
     model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
-    model_cls(config).half().save_pretrained(tmp_path)
+    model_cls(config).half().save(tmp_path)
     backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
-    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save_pretrained(tmp_path)
+    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save(tmp_path)
     quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
         str(tmp_path), quantize_config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH, attn_implementation="eager",
@@ -537,8 +537,8 @@ def test_engram_row_lookup_and_checkpoint_roundtrip(bits, tmp_path):
     assert actual.dtype == torch.bfloat16
     assert torch.equal(actual[0, 0], expected[0, 0])
     assert (actual.float() - expected).norm() / expected.norm() < 0.5
-    model.save_pretrained(tmp_path)
-    restored = Qwen4MoeForCausalLM.from_pretrained(tmp_path, dtype=torch.bfloat16)
+    model.save(tmp_path)
+    restored = Qwen4MoeForCausalLM.load(tmp_path, dtype=torch.bfloat16)
     torch.testing.assert_close(restored.get_submodule(name)(ids), actual, atol=0, rtol=0)
 
 
@@ -549,9 +549,9 @@ def test_public_engram_cached_generation(bits, tmp_path):
 
     torch.manual_seed(941)
     model = Qwen4MoeForCausalLM(text_config(True, ple_embed_dim=128)).bfloat16().eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
-    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save_pretrained(tmp_path)
+    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save(tmp_path)
     prompt = torch.tensor([[5, 11, 19, 22, 7, 8]])
     attention = torch.ones_like(prompt)
     dense_logits = model(input_ids=prompt, attention_mask=attention).logits.float()

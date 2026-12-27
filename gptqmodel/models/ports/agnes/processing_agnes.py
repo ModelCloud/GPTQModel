@@ -41,7 +41,7 @@ class AgnesProcessor(ProcessorMixin):
     valid_processor_kwargs = AgnesProcessorKwargs
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
         """Load data with package-owned component classes, ignoring remote maps.
 
         Do not delegate to ProcessorMixin's component auto-discovery: processor
@@ -72,10 +72,10 @@ class AgnesProcessor(ProcessorMixin):
             elif isinstance(data.get(name), dict):
                 components[name] = component_class.from_dict(data[name], **kwargs)
             else:
-                components[name] = component_class.from_pretrained(pretrained_model_name_or_path, **kwargs)
+                components[name] = component_class.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             if model_config is None:
-                model_config = AgnesConfig.from_pretrained(pretrained_model_name_or_path, **transport)
+                model_config = AgnesConfig.load(pretrained_model_name_or_path, **transport)
             tokenizer = load_hf_tokenizer(
                 str(pretrained_model_name_or_path), model_config=model_config, config=model_config,
                 trust_remote_code=False, **kwargs,

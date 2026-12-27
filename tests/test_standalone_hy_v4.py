@@ -48,7 +48,7 @@ def source(tmp_path_factory):
         for name, weight in model.named_parameters():
             if any(part in name.split(".") for part in ("sinks", "attn_hc", "ffn_hc", "hc_head")):
                 weight.copy_(torch.randn(weight.shape, generator=generator) * 0.15)
-        model.config.save_pretrained(root)
+        model.config.save(root)
     checkpoint = root / "model.safetensors"
     weights = {}
     for key, tensor in model.state_dict().items():

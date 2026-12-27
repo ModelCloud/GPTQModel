@@ -122,7 +122,7 @@ def _save_tokenizer(path):
 
 def _prepare_source(definition, config, path):
     config.text_config.tie_word_embeddings = False
-    definition.loader.from_config(config, attn_implementation="eager").save_pretrained(str(path))
+    definition.loader.build(config, attn_implementation="eager").save(str(path))
     _save_tokenizer(path)
 
 

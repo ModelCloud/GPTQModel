@@ -518,8 +518,8 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
     def get_decoder(self):
         return self.model
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        return super().save_pretrained(
+    def save(self, *args, save_original_format=False, **kwargs):
+        return super().save(
             *args, save_original_format=save_original_format, **kwargs
         )
 

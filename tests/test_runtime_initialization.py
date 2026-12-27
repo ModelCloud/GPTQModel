@@ -219,12 +219,12 @@ def test_minimax_partial_load_rebuilds_decay_from_checkpoint_slope(missing_buffe
     relative_offsets = offsets[:, None] - offsets
     state_dict[prefix + "diagonal_decay"] = (-slope * relative_offsets).exp().tril().unsqueeze(0)
 
-    full = MiniMaxForCausalLM.from_pretrained(
+    full = MiniMaxForCausalLM.load(
         None, config=config, state_dict={key: value.clone() for key, value in state_dict.items()}
     )
     key = prefix + missing_buffer
     expected_decay = state_dict.pop(key)
-    partial = MiniMaxForCausalLM.from_pretrained(None, config=config, state_dict=state_dict)
+    partial = MiniMaxForCausalLM.load(None, config=config, state_dict=state_dict)
 
     torch.testing.assert_close(partial.get_buffer(prefix + "slope_rate"), slope, rtol=0, atol=0)
     torch.testing.assert_close(partial.get_buffer(key), expected_decay, rtol=0, atol=0)
@@ -258,8 +258,8 @@ def test_radio_partial_load_preserves_supplied_patch_embeddings(missing_key):
         state_dict.pop(missing_key)
 
     with tempfile.TemporaryDirectory() as checkpoint_dir:
-        model.save_pretrained(checkpoint_dir, state_dict=state_dict, save_original_format=False)
-        reloaded = RadioModel.from_pretrained(checkpoint_dir).state_dict()
+        model.save(checkpoint_dir, state_dict=state_dict, save_original_format=False)
+        reloaded = RadioModel.load(checkpoint_dir).state_dict()
 
     for key, tensor in state_dict.items():
         assert torch.equal(reloaded[key], tensor), key
@@ -428,7 +428,7 @@ def test_mamba_ssm_partial_load_missing_dt_proj_bias_only():
         mixer.dt_proj.weight.fill_(0.25)
 
     state = {k: v.clone() for k, v in model.state_dict().items() if k != "backbone.layers.0.mixer.dt_proj.bias"}
-    loaded = MambaForCausalLM.from_pretrained(None, config=config, state_dict=state).eval()
+    loaded = MambaForCausalLM.load(None, config=config, state_dict=state).eval()
     loaded_state = loaded.state_dict()
 
     for key, value in state.items():

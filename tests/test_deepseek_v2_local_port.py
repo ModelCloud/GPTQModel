@@ -340,7 +340,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     ).to(dtype)
     # Independent native layout: for three layers, first dense 3/1/2 gives
     # respectively all-dense / dense+MoE+MoE / dense+dense+MoE.
-    native = NativeModel._from_config(tiny_config(
+    native = NativeModel.build(tiny_config(
         q_lora_rank=q_rank, num_hidden_layers=3, first_k_dense_replace=native_dense,
         norm_topk_prob=False, initializer_range=0.2,
     ), experts_implementation="eager").eval().to(dtype)
@@ -372,7 +372,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     rtol, atol = {torch.float32: (2e-5, 2e-6), torch.float16: (2e-3, 2e-3), torch.bfloat16: (2e-2, 2e-2)}[dtype]
     torch.testing.assert_close(actual, native(ids, use_cache=False).logits, rtol=rtol, atol=atol)
     hf_model.save_pretrained(tmp_path, safe_serialization=True)
-    restored = DeepseekV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype, experts_implementation="eager").eval()
+    restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype, experts_implementation="eager").eval()
     assert set(restored.state_dict()) == set(hf_model.state_dict())
     for name, tensor in hf_model.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[name], tensor, rtol=0, atol=0)
@@ -676,7 +676,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
         hf_model = DeepseekV2ForCausalLM(cfg).eval()
         hf_model.half() if dtype == torch.float16 else hf_model.bfloat16()
     else:
-        hf_model = DeepseekV2ForCausalLM._from_config(cfg, dtype=dtype).eval()
+        hf_model = DeepseekV2ForCausalLM.build(cfg, dtype=dtype).eval()
     ids = torch.tensor([[1, 4, 7, 9, 12, 13]])
     positions = torch.tensor([[0, 11, 127, 1024, 10000, 30000]])
     expected = hf_model(ids, position_ids=positions, use_cache=False).logits
@@ -690,7 +690,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
     reference.model.rotary_emb = NativeRotaryEmbedding(config=native_cfg)
     torch.testing.assert_close(expected, reference(ids, position_ids=positions, use_cache=False).logits, rtol=0, atol=0)
     hf_model.save_pretrained(tmp_path, safe_serialization=True)
-    restored = DeepseekV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype).eval()
+    restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype).eval()
     actual = restored(ids, position_ids=positions, use_cache=False).logits
     assert torch.isfinite(expected).all()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -774,7 +774,7 @@ def test_safetensors_save_reload_and_expert_conversion(tmp_path, q_rank, defused
     path = tmp_path / "first"
     save_checkpoint(path, original, malicious=True)
     assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-    loaded, info = DeepSeekV2QModel.loader.from_pretrained(path, output_loading_info=True)
+    loaded, info = DeepSeekV2QModel.loader.load(path, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     loaded.eval()
     _convert_model_with_defuser(DeepSeekV2QModel, loaded, cleanup_original=True)
@@ -784,7 +784,7 @@ def test_safetensors_save_reload_and_expert_conversion(tmp_path, q_rank, defused
         torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
     torch.testing.assert_close(loaded(ids).logits, expected, rtol=2e-5, atol=2e-6)
     save_checkpoint(tmp_path / "second", loaded)
-    again = DeepSeekV2QModel.loader.from_pretrained(tmp_path / "second").eval()
+    again = DeepSeekV2QModel.loader.load(tmp_path / "second").eval()
     torch.testing.assert_close(again(ids).logits, expected, rtol=2e-5, atol=2e-6)
 
 
@@ -819,10 +819,10 @@ def test_failed_checkpoint_load_then_corrected_retry(tmp_path):
     weights["model.layers.0.self_attn.q_b_proj.weight"] = good[:1]
     save_file(weights, path / "model.safetensors")
     with pytest.raises((ValueError, RuntimeError), match="(?i)(size|shape|mismatch)"):
-        DeepSeekV2QModel.loader.from_pretrained(path)
+        DeepSeekV2QModel.loader.load(path)
     weights["model.layers.0.self_attn.q_b_proj.weight"] = good
     save_file(weights, path / "model.safetensors")
-    retry = DeepSeekV2QModel.loader.from_pretrained(path).eval()
+    retry = DeepSeekV2QModel.loader.load(path).eval()
     ids = torch.tensor([[1, 3, 9]])
     torch.testing.assert_close(retry(ids).logits, original(ids).logits, rtol=0, atol=0)
 
@@ -875,7 +875,7 @@ def test_legacy_yarn_metadata_and_native_cache_roundtrip(tmp_path, q_rank):
     assert selected.rope_parameters["rope_type"] == "yarn"
     assert selected.rope_parameters["factor"] == 40.0
     assert selected.rope_parameters["mscale_all_dim"] == 0.707
-    loaded = DeepSeekV2QModel.loader.from_pretrained(tmp_path).eval()
+    loaded = DeepSeekV2QModel.loader.load(tmp_path).eval()
     ids = torch.tensor([[1, 9, 5, 6, 7, 8]])
     expected = hf_model(ids, use_cache=False).logits
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)

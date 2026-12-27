@@ -71,7 +71,7 @@ class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
         super().__init__(config)
         self.audio_tower = Qwen2AudioEncoder(config.audio_config)
         self.multi_modal_projector = Qwen2AudioMultiModalProjector(config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.padding_side = "left"
         self.post_init()
 

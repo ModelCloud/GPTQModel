@@ -96,7 +96,7 @@ def case(request):
 
             vendored = CONFIG_MAPPING[family].from_dict(config.to_dict())
         vendored._attn_implementation = config._attn_implementation
-        model = definition.loader.from_config(vendored)
+        model = definition.loader.build(vendored)
         model = model.eval()
         _convert_model_with_defuser(definition, model, cleanup_original=False)
         wrapper = definition.__new__(definition)

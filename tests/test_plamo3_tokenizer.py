@@ -47,7 +47,7 @@ def _minimal_rows(extra=None):
 
 def _load_fixture():
     payload = json.loads((FIXTURE / "tokenizer.json").read_text(encoding="utf-8"))
-    return payload, Plamo3Tokenizer.from_pretrained(FIXTURE)
+    return payload, Plamo3Tokenizer.load(FIXTURE)
 
 
 def test_fixture_tokenizer_cases_direct_and_roundtrip(work_dir):
@@ -79,7 +79,7 @@ def test_fixture_tokenizer_cases_direct_and_roundtrip(work_dir):
 
     check(tokenizer)
     saved = work_dir / "saved"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     assert (saved / "tokenizer.jsonl").is_file()
     assert (saved / "tokenizer_config.json").is_file()
     assert (saved / "special_tokens_map.json").is_file()
@@ -94,7 +94,7 @@ def test_fixture_tokenizer_cases_direct_and_roundtrip(work_dir):
     assert special["bos_token"] == "<|plamo:bos|>"
     assert special["eos_token"] == "<|plamo:bos|>"
     assert special["additional_special_tokens"] == ["<|plamo:tag|>"]
-    reloaded = Plamo3Tokenizer.from_pretrained(saved)
+    reloaded = Plamo3Tokenizer.load(saved)
     check(reloaded)
     assert reloaded.extra_special_tokens == ["<|plamo:tag|>"]
     rows = [json.loads(line) for line in (saved / "tokenizer.jsonl").read_text().splitlines()]
@@ -218,8 +218,8 @@ def test_added_special_tokens_chat_template_and_subfolder(work_dir):
 
     tokenizer.chat_template = "{{ messages }}"
     root = work_dir / "root"
-    tokenizer.save_pretrained(root / "nested")
-    reloaded = Plamo3Tokenizer.from_pretrained(root, subfolder="nested")
+    tokenizer.save(root / "nested")
+    reloaded = Plamo3Tokenizer.load(root, subfolder="nested")
     assert reloaded.chat_template == "{{ messages }}"
     assert reloaded.decode(
         reloaded(text, add_special_tokens=False)["input_ids"],
@@ -233,7 +233,7 @@ def test_added_special_tokens_chat_template_and_subfolder(work_dir):
     config["chat_template"] = "{{ legacy }}"
     config_path.write_text(json.dumps(config))
     (root / "nested" / "chat_template.jinja").unlink()
-    assert Plamo3Tokenizer.from_pretrained(root, subfolder="nested").chat_template == "{{ legacy }}"
+    assert Plamo3Tokenizer.load(root, subfolder="nested").chat_template == "{{ legacy }}"
 
 
 def test_special_tokens_mask_tracks_inserted_tokens():
@@ -257,8 +257,8 @@ def test_special_tokens_mask_tracks_inserted_tokens():
 def test_named_chat_templates_round_trip(work_dir):
     _, tokenizer = _load_fixture()
     tokenizer.chat_template = {"default": "{{ messages }}", "translation": "{{ messages[0].content }}"}
-    tokenizer.save_pretrained(work_dir)
-    restored = Plamo3Tokenizer.from_pretrained(work_dir)
+    tokenizer.save(work_dir)
+    restored = Plamo3Tokenizer.load(work_dir)
     assert restored.chat_template == tokenizer.chat_template
 
 
@@ -266,7 +266,7 @@ def test_hub_tokenizer_uses_the_requested_snapshot(work_dir, monkeypatch):
     from gptqmodel_torch.tokenization import plamo3
 
     _, tokenizer = _load_fixture()
-    tokenizer.save_pretrained(work_dir / "assets")
+    tokenizer.save(work_dir / "assets")
     requested = {}
 
     def resolve(repo_id, **kwargs):
@@ -274,7 +274,7 @@ def test_hub_tokenizer_uses_the_requested_snapshot(work_dir, monkeypatch):
         return str(work_dir)
 
     monkeypatch.setattr(plamo3, "snapshot_download", resolve)
-    loaded = Plamo3Tokenizer.from_pretrained(
+    loaded = Plamo3Tokenizer.load(
         "example/translate", subfolder="assets", revision="test-rev", local_files_only=True,
         add_bos_token=False,
     )
@@ -294,12 +294,12 @@ def test_bundle_added_token_survives_public_loading_and_reload(work_dir):
     bundle.write_text(json.dumps(payload), encoding="utf-8")
     for tokenizer in (
         Plamo3Tokenizer(vocab_file=bundle),
-        Plamo3Tokenizer.from_pretrained(work_dir),
-        Plamo3Tokenizer.from_pretrained(bundle),
-        Plamo3Tokenizer.from_pretrained(work_dir, vocab_file=bundle),
+        Plamo3Tokenizer.load(work_dir),
+        Plamo3Tokenizer.load(bundle),
+        Plamo3Tokenizer.load(work_dir, vocab_file=bundle),
     ):
         assert tokenizer.encode("<custom>", add_special_tokens=False) == [index]
         assert tokenizer.decode([index]) == "<custom>"
-    tokenizer.save_pretrained(work_dir / "saved")
-    restored = Plamo3Tokenizer.from_pretrained(work_dir / "saved")
+    tokenizer.save(work_dir / "saved")
+    restored = Plamo3Tokenizer.load(work_dir / "saved")
     assert restored.encode("<custom>", add_special_tokens=False) == [index]

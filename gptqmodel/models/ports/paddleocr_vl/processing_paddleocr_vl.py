@@ -122,7 +122,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
         return ["input_ids", "attention_mask", "pixel_values", "image_grid_thw"]
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         model_config = config
@@ -149,7 +149,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
             image_processor = image_processor_override
         else:
             try:
-                image_processor = PaddleOCRVLImageProcessor.from_pretrained(
+                image_processor = PaddleOCRVLImageProcessor.load(
                     pretrained_model_name_or_path, **transport
                 )
             except OSError:
@@ -160,7 +160,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
 
         if tokenizer is None:
             if model_config is None:
-                model_config = PaddleOCRVLConfig.from_pretrained(pretrained_model_name_or_path, **transport)
+                model_config = PaddleOCRVLConfig.load(pretrained_model_name_or_path, **transport)
             tokenizer = load_hf_tokenizer(
                 str(pretrained_model_name_or_path),
                 model_config=model_config,
@@ -186,11 +186,11 @@ class PaddleOCRVLProcessor(ProcessorMixin):
             return processor, {}
         return processor
 
-    def save_pretrained(self, save_directory, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory, push_to_hub: bool = False, **kwargs):
         if push_to_hub:
             raise NotImplementedError("GPT-QModel does not upload processors from save_pretrained")
-        files = super().save_pretrained(save_directory, push_to_hub=push_to_hub, **kwargs)
-        image_files = self.image_processor.save_pretrained(save_directory)
+        files = super().save(save_directory, push_to_hub=push_to_hub, **kwargs)
+        image_files = self.image_processor.save(save_directory)
         return list(files) + list(image_files or [])
 
     @staticmethod

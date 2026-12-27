@@ -263,7 +263,7 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
         image_processor=Qwen2VLImageProcessor(**kwargs),
         video_processor=(Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)(**kwargs),
     )
-    processor.save_pretrained(path / "source")
+    processor.save(path / "source")
     if fourth and family != "qwen4_exp":
         source = path / "source"
         compat = source / "tokenizer-compat"
@@ -416,7 +416,7 @@ def _glm_vision_source(path, family):
         image_processor=Glm46VImageProcessor(),
         video_processor=Glm46VVideoProcessor(),
     )
-    processor.save_pretrained(path / "source")
+    processor.save(path / "source")
 
     def prompt(image_grid, video_grid=None):
         tokens, types, inputs = [1, 5], [0, 0], {}

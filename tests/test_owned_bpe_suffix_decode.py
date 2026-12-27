@@ -78,9 +78,9 @@ def test_owned_bpe_suffix_preserves_word_ends_and_skips(tmp_path, native_rows, e
     assert explicit.decode([1, 3, 4], skip_special_tokens=True) == "a "
 
     saved = tmp_path / "saved"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == "TokenizersBackend"
-    assert TokenizersBackend.from_pretrained(saved).decode([1, 3, 4], skip_special_tokens=True) == "a "
+    assert TokenizersBackend.load(saved).decode([1, 3, 4], skip_special_tokens=True) == "a "
 
     fresh = load_hf_tokenizer(path, model_config=config)
     assert fresh.decode([1] * 128) == original.decode([1] * 128, skip_special_tokens=False)

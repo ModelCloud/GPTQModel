@@ -94,7 +94,7 @@ def test_interns1_packed_prepared_media(tmp_path, moe, fmt, calibrated):
     if moe:
         config.text_config.mlp_only_layers = [0]
     torch.manual_seed(6370)
-    oracle = InternS1ForConditionalGeneration._from_config(config, attn_implementation="sdpa").eval()
+    oracle = InternS1ForConditionalGeneration.build(config, attn_implementation="sdpa").eval()
     source = tmp_path / "source"
     source.mkdir()
     mapping = {"AutoModelForCausalLM": "fail.Model"}

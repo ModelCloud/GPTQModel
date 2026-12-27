@@ -90,7 +90,7 @@ def source_fixture(path, *, legacy=False, layout="mixed", kv_heads=4, bias=False
         payload["model_type"] = "unlimited-ocr"
         (path / "config.json").write_text(json.dumps(payload))
     else:
-        model.save_pretrained(path)
+        model.save(path)
     if released_vocab:
         (path / "generation_config.json").write_bytes(asset("generation_config.json"))
     for name in ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"]:
@@ -99,7 +99,7 @@ def source_fixture(path, *, legacy=False, layout="mixed", kv_heads=4, bias=False
 
     UnlimitedOcrImageProcessor(
         size={"height": 32, "width": 32}, tile_size=32, min_patches=2, max_patches=4,
-    ).save_pretrained(path)
+    ).save(path)
     return model
 
 
@@ -168,7 +168,7 @@ def test_definition_pins_native_generative_task(tmp_path, monkeypatch, model_typ
     assert type(selected) is UnlimitedOcrConfig
     assert selected.text_config.hidden_size == 32
     with torch.device("meta"):
-        model = UnlimitedOCRQModel.loader.from_config(selected, trust_remote_code=trust)
+        model = UnlimitedOCRQModel.loader.build(selected, trust_remote_code=trust)
     assert type(model) is UnlimitedOcrForConditionalGeneration
     assert model.can_generate()
     assert UnlimitedOCRQModel.extract_layers_node() == ["model.language_model.layers"]
@@ -330,9 +330,9 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
         assert tokens.shape[1] == 11
     for cycle in range(2):
         target = tmp_path / f"save{cycle}"
-        loaded.model.save_pretrained(target)
-        loaded.tokenizer.save_pretrained(target)
-        loaded.processor.save_pretrained(target)
+        loaded.model.save(target)
+        loaded.tokenizer.save(target)
+        loaded.processor.save(target)
         loaded = GPTQModel.load(str(target), device="cpu", backend=BACKEND.TORCH,
                                 dtype=torch.float32, attn_implementation="eager")
         update_module(loaded.model, cleanup_original=False)
@@ -351,7 +351,7 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
 ])
 def test_native_layout_cache_and_safetensors(tmp_path, implementation, kv_heads, dtype):
     config = tiny_config(kv_heads=kv_heads, bias=True, dtype=dtype)
-    model = UnlimitedOCRQModel.loader.from_config(config, attn_implementation=implementation, dtype=dtype).eval()
+    model = UnlimitedOCRQModel.loader.build(config, attn_implementation=implementation, dtype=dtype).eval()
     ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
     with torch.inference_mode():
         first = model(ids, use_cache=True)
@@ -360,8 +360,8 @@ def test_native_layout_cache_and_safetensors(tmp_path, implementation, kv_heads,
         full = model(torch.cat([ids, torch.tensor([[10, 11]])], dim=1), use_cache=False)
         torch.testing.assert_close(continuation.logits, full.logits[:, -2:], atol=0.004, rtol=0.04)
         expected = model.generate(ids, max_new_tokens=4, num_beams=3, do_sample=False)
-    model.save_pretrained(tmp_path)
-    restored = UnlimitedOCRQModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=implementation)
+    model.save(tmp_path)
+    restored = UnlimitedOCRQModel.loader.load(tmp_path, dtype=dtype, attn_implementation=implementation)
     for name, value in model.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[name], value, rtol=0, atol=0)
     with torch.inference_mode():
@@ -370,10 +370,10 @@ def test_native_layout_cache_and_safetensors(tmp_path, implementation, kv_heads,
 
 def test_gqa_eager_explicit_rejection_and_sdpa_retry(tmp_path):
     model = UnlimitedOcrForConditionalGeneration(tiny_config(kv_heads=2)).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     with pytest.raises(ValueError, match="repeat grouped KV heads.*sdpa"):
-        UnlimitedOCRQModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
-    loaded = UnlimitedOCRQModel.loader.from_pretrained(tmp_path, attn_implementation="sdpa")
+        UnlimitedOCRQModel.loader.load(tmp_path, attn_implementation="eager")
+    loaded = UnlimitedOCRQModel.loader.load(tmp_path, attn_implementation="sdpa")
     with torch.inference_mode():
         assert torch.isfinite(loaded(torch.tensor([[4, 5, 6]])).logits).all()
 
@@ -447,7 +447,7 @@ def test_independent_source_decoder_oracle(kv_heads, implementation, bias, layou
     config.text_config.n_group = 2
     config.text_config.topk_group = 1
     config.text_config.routed_scaling_factor = 1.7
-    model = UnlimitedOCRQModel.loader.from_config(config, attn_implementation=implementation).eval()
+    model = UnlimitedOCRQModel.loader.build(config, attn_implementation=implementation).eval()
     ids = torch.tensor([[4, 9, 7, 11, 6, 8], [12, 14, 18, 10, 4, 5]])
     positions = torch.arange(32762, 32768).expand(2, -1)
     expected = independent_decoder(model, ids, positions)
@@ -529,7 +529,7 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
         assert torch.isfinite(expected).all()
     for cycle in range(2):
         target = tmp_path / f"packed{cycle}"
-        loaded.save_quantized(str(target))
+        loaded.save(str(target))
         from safetensors import safe_open
         extra = {}
         for shard in target.glob("*.safetensors"):
@@ -610,9 +610,9 @@ def test_released_tokenizer_and_processor_ids_pixels_two_reload_cycles(tmp_path)
             assert generated.shape[-1] == row["input_ids"].shape[-1] + 2
         if cycle < 2:
             target = tmp_path / f"save{cycle}"
-            loaded.model.save_pretrained(target)
-            loaded.tokenizer.save_pretrained(target)
-            loaded.processor.save_pretrained(target)
+            loaded.model.save(target)
+            loaded.tokenizer.save(target)
+            loaded.processor.save(target)
             loaded = GPTQModel.load(str(target), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32)
 
 
@@ -641,7 +641,7 @@ def test_native_eager_gqa_defect_and_owned_rejection():
     with pytest.raises(RuntimeError, match="size of tensor"):
         model(torch.tensor([[4, 5, 6]]), use_cache=False)
     with pytest.raises(ValueError, match="sdpa"):
-        UnlimitedOCRQModel.loader.from_config(config, attn_implementation="eager")
+        UnlimitedOCRQModel.loader.build(config, attn_implementation="eager")
 
 
 @pytest.mark.parametrize("size,expected_images,dtype", [

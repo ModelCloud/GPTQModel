@@ -238,12 +238,12 @@ class LiquidCodecDecoder(nn.Module):
 )
 class LiquidCodecModel(PreTrainedAudioTokenizerBase):
     @classmethod
-    def from_pretrained(cls, *args, **kwargs):
+    def load(cls, *args, **kwargs):
         # Bundled legacy codec keys are renamed only for this load, without a global registry mutation.
         kwargs.setdefault('key_mapping', {r'^_frontend\.': 'frontend.', r'^quantizer\.fsq\.': 'quantizer.'})
         kwargs.pop('trust_remote_code', None)
         kwargs.pop('code_revision', None)
-        return super().from_pretrained(*args, **kwargs)
+        return super().load(*args, **kwargs)
 
     config: LiquidCodecConfig
     config_class = LiquidCodecConfig

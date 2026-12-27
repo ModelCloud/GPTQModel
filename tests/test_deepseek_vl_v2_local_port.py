@@ -74,7 +74,7 @@ def test_public_deepseek_load_preserves_native_llama_attention(tmp_path):
         num_attention_heads=4,
         num_key_value_heads=2,
     )).eval()
-    DeepseekVLV2ForCausalLM(tiny_config()).save_pretrained(tmp_path)
+    DeepseekVLV2ForCausalLM(tiny_config()).save(tmp_path)
     tokenizer_fixture(tmp_path)
     (tmp_path / "processor_config.json").write_text("{}", encoding="utf-8")
 
@@ -154,8 +154,8 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, mla, q_lora, metho
         )
         beam = model.generate(ids[:1], attention_mask=mask[:1], max_new_tokens=2, num_beams=2)
         assert beam.shape[0] == 1
-        model.save_pretrained(tmp_path)
-        restored = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+        model.save(tmp_path)
+        restored = DeepSeekVLV2QModel.loader.load(tmp_path, dtype=dtype).eval()
         assert set(restored.state_dict()) == set(model.state_dict())
         for key, value in restored.state_dict().items():
             torch.testing.assert_close(value, model.state_dict()[key], atol=0, rtol=0)
@@ -174,7 +174,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
     from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
     model = DeepseekVLV2ForCausalLM(tiny_config()).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     tokenizer = tokenizer_fixture(tmp_path)
     poison = {
         "AutoConfig": "poison.EvilConfig",
@@ -196,7 +196,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is DeepseekVLV2Config
-    loaded = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, trust_remote_code=trust).eval()
+    loaded = DeepSeekVLV2QModel.loader.load(tmp_path, trust_remote_code=trust).eval()
     assert type(loaded) is DeepseekVLV2ForCausalLM
     processor = DeepSeekVLV2QModel.loader.load_processor(
         tmp_path, config=config, tokenizer=tokenizer, trust_remote_code=trust
@@ -294,9 +294,9 @@ def test_text_only_processor_roundtrip_and_bad_image_retry(tmp_path):
 
     model = DeepseekVLV2ForCausalLM(tiny_config()).eval()
     tokenizer = tokenizer_fixture(tmp_path)
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     (tmp_path / "processor_config.json").write_text(json.dumps({"mask_prompt": False}))
-    processor = DeepseekVLV2Processor.from_pretrained(tmp_path, tokenizer=tokenizer)
+    processor = DeepseekVLV2Processor.load(tmp_path, tokenizer=tokenizer)
     with pytest.raises(ValueError, match="image"):
         processor(prompt="<image> describe this image")
     batch = processor(prompt="hello world")
@@ -311,8 +311,8 @@ def test_text_only_processor_roundtrip_and_bad_image_retry(tmp_path):
             images_spatial_crop=batch.images_spatial_crop,
         ).logits
         torch.testing.assert_close(direct, from_images)
-    processor.save_pretrained(tmp_path)
-    reloaded = DeepseekVLV2Processor.from_pretrained(tmp_path)
+    processor.save(tmp_path)
+    reloaded = DeepseekVLV2Processor.load(tmp_path)
     assert torch.equal(reloaded(prompt="hello world").input_ids, batch.input_ids)
 
 
@@ -549,8 +549,8 @@ def test_dense_only_tied_biased_config_outputs_and_save(tmp_path, mla):
     assert len(output.attentions) == 2
     assert len(output.hidden_states) == 3
     assert model.language.lm_head.weight is model.language.model.token_embedding.weight
-    model.save_pretrained(tmp_path)
-    restored = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model.save(tmp_path)
+    restored = DeepSeekVLV2QModel.loader.load(tmp_path, attn_implementation="eager").eval()
     assert restored.language.lm_head.weight is restored.language.model.token_embedding.weight
     with torch.no_grad():
         torch.testing.assert_close(restored(ids, use_cache=False).logits, output.logits, atol=0, rtol=0)
@@ -669,12 +669,12 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
     source.mkdir()
     torch.manual_seed(0)
     model = DeepseekVLV2ForCausalLM(config).eval()
-    model.save_pretrained(source)
+    model.save(source)
     tokenizer = tokenizer_fixture(source)
     (source / "processor_config.json").write_text(json.dumps({"mask_prompt": False}))
     DeepSeekVLV2QModel.loader.load_processor(
         source, config=model.config, tokenizer=tokenizer
-    ).save_pretrained(source)
+    ).save(source)
 
     quantized = GPTQModel.load(
         str(source),

@@ -391,7 +391,7 @@ class Gemma3nCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.from_config(config.vision_config)
+        self.vision_tower = AutoModel.build(config.vision_config)
         self.language_model = Gemma3nTextModel(config.text_config)
         self.audio_tower = Gemma3nAudioEncoder(config.audio_config)
         self.embed_vision = Gemma3nMultimodalEmbedder(config.vision_config, config.text_config)

@@ -879,7 +879,7 @@ class GenerationConfig(PushToHubMixin):
                 logger.warning_once(warning_message)
                 logger.info_once(info_message)
 
-    def save_pretrained(
+    def save(
         self,
         save_directory: str | os.PathLike,
         config_file_name: str | os.PathLike | None = None,
@@ -941,7 +941,7 @@ class GenerationConfig(PushToHubMixin):
             )
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name: str | os.PathLike,
         config_file_name: str | os.PathLike | None = None,

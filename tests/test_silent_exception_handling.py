@@ -354,7 +354,7 @@ def test_unreadable_generation_config_is_reported(tmp_path, monkeypatch):
         raise ValueError("corrupt generation config")
 
     monkeypatch.setattr(hf_utils, "log", FakeLogger())
-    monkeypatch.setattr(GenerationConfig, "from_pretrained", staticmethod(broken_from_pretrained))
+    monkeypatch.setattr(GenerationConfig, "load", staticmethod(broken_from_pretrained))
 
     assert hf_utils._load_sanitized_generation_config(str(tmp_path)) is None
     assert calls, "an unreadable generation config was silently ignored"

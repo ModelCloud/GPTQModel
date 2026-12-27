@@ -76,15 +76,15 @@ def test_real_loader_ignores_auto_map_and_roundtrips_safetensors(tmp_path, monke
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
     model = make_model()
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     payload = json.loads((tmp_path / "config.json").read_text())
     marker = poison_checkpoint(tmp_path, payload)
     loader = DbrxConvertedQModel.loader
     config = load_model_config(tmp_path, trust_remote_code=trust)
     with torch.device("meta"):
-        shell = loader.from_config(config, trust_remote_code=trust, code_revision="evil")
+        shell = loader.build(config, trust_remote_code=trust, code_revision="evil")
     assert all(t.device.type == "meta" for t in shell.state_dict().values())
-    restored, info = loader.from_pretrained(
+    restored, info = loader.load(
         tmp_path, trust_remote_code=trust, code_revision="evil", output_loading_info=True,
     )
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
@@ -117,7 +117,7 @@ def test_public_gptqmodel_load_uses_local_architecture(tmp_path, monkeypatch, tr
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
     model = make_model(max_seq_len=8192)
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(41)}, unk_token="0")),
         pad_token="0", bos_token="1",
@@ -441,8 +441,8 @@ def test_low_precision_forward_and_safetensors_reload(tmp_path, dtype):
         assert torch.isfinite(result.logits).all()
         reference = reference_logits(model, ids)
         torch.testing.assert_close(result.logits, reference, rtol=0.02, atol=0.02)
-        model.save_pretrained(tmp_path, safe_serialization=True)
-        loaded = DbrxConvertedQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+        model.save(tmp_path, safe_serialization=True)
+        loaded = DbrxConvertedQModel.loader.load(tmp_path, dtype=dtype)
         torch.testing.assert_close(loaded(ids).logits, result.logits, rtol=0, atol=0)
 
 
@@ -456,7 +456,7 @@ def test_awq_public_quantization_and_packed_reload(tmp_path):
     from gptqmodel.quantization.config import AWQConfig
 
     model = make_model(ffn_config={"ffn_hidden_size": 48, "moe_num_experts": 3, "moe_top_k": 3})
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(41)}, unk_token="0")),
         pad_token="0", bos_token="1",
@@ -486,7 +486,7 @@ def test_awq_public_quantization_and_packed_reload(tmp_path):
         expected = wrapped.model(**calibration[0], use_cache=False).logits
         generated = wrapped.generate(**calibration[0], max_new_tokens=3, do_sample=False)
     saved = tmp_path / "quantized"
-    wrapped.save_quantized(str(saved))
+    wrapped._save_quantized(str(saved))
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

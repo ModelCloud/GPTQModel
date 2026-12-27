@@ -38,7 +38,7 @@ def make_model(dtype=torch.float32, implementation="eager", **overrides):
 
     config = MiMoV2Config(**tiny_config(**overrides))
     torch.manual_seed(73)
-    model = MiMoV2ForCausalLM._from_config(config, dtype=dtype, attn_implementation=implementation).eval()
+    model = MiMoV2ForCausalLM.build(config, dtype=dtype, attn_implementation=implementation).eval()
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if name.endswith("e_score_correction_bias"):
@@ -102,7 +102,7 @@ def media_config():
 def write_media_checkpoint(path, model):
     from transformers import Qwen2VLImageProcessor
 
-    model.save_pretrained(path)
+    model.save(path)
     specials = {"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3, "<|audio|>": 56,
                 "<|vision_start|>": 57, "<|vision_end|>": 58, "<|image_pad|>": 59, "<|video_pad|>": 60}
     tokenizer = Tokenizer(models.WordLevel({**specials, **{str(i): i for i in range(4, 64)
@@ -126,7 +126,7 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
 
     model = make_model(dtype=dtype, **media_config())
     write_media_checkpoint(tmp_path, model)
-    processor = MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
+    processor = MiMoV2Processor.load(tmp_path, config=model.config)
     image = Image.fromarray(np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3))
     video = [image, Image.fromarray(255 - np.asarray(image))]
     batch = processor(text=["1 <|image_pad|> <|video_pad|> <|audio|> <|audio|> 5"], images=[image],
@@ -172,13 +172,13 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
         assert torch.equal(generated[:, batch["input_ids"].shape[1]:][:, :1], next_id)
         assert generated.shape[1] == batch["input_ids"].shape[1] + 2
     from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoV2ForCausalLM
-    loaded = MiMoV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+    loaded = MiMoV2ForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
     for key, tensor in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], tensor, atol=0, rtol=0)
     with torch.inference_mode():
         torch.testing.assert_close(loaded(**batch, use_cache=False).logits, expected, atol=0, rtol=0)
-    processor.save_pretrained(tmp_path / "processor")
-    p2 = MiMoV2Processor.from_pretrained(tmp_path / "processor", config=model.config)
+    processor.save(tmp_path / "processor")
+    p2 = MiMoV2Processor.load(tmp_path / "processor", config=model.config)
     again = p2(text=["1 <|image_pad|> 5"], images=[image], return_tensors="pt")
     first = processor(text=["1 <|image_pad|> 5"], images=[image], return_tensors="pt")
     for key in first:
@@ -259,9 +259,9 @@ def test_media_count_and_processor_failure_repair_retry(tmp_path):
     filename.write_text("{invalid-json")
     # #6475: the artifact screen rejects malformed metadata before parsing it.
     with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
-        MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
+        MiMoV2Processor.load(tmp_path, config=model.config)
     filename.write_bytes(original)
-    processor = MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
+    processor = MiMoV2Processor.load(tmp_path, config=model.config)
     assert torch.equal(processor(text=["<bos> 4"], return_tensors="pt")["input_ids"], torch.tensor([[1, 4]]))
 
 
@@ -440,9 +440,9 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, implementat
         assert torch.equal(generated, expected)
         beam = model.generate(ids[:, :3], max_new_tokens=2, num_beams=2, eos_token_id=None)
         assert beam.shape == (1, 5)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    reloaded = MiMoV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype, attn_implementation=implementation).eval()
+    reloaded = MiMoV2ForCausalLM.load(tmp_path, dtype=dtype, attn_implementation=implementation).eval()
     assert set(reloaded.state_dict()) == set(model.state_dict())
     for key, tensor in model.state_dict().items():
         torch.testing.assert_close(tensor, reloaded.state_dict()[key], atol=0, rtol=0)
@@ -499,7 +499,7 @@ def test_public_requested_dtype_subfolder_and_exact_assignment(tmp_path, dtype):
 
 def test_corrupt_safetensors_public_failure_repair_retry(tmp_path):
     model = make_model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tokenizer(tmp_path)
     marker = hostile_maps(tmp_path)
     weights = tmp_path / "model.safetensors"
@@ -530,7 +530,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
     if media:
         write_media_checkpoint(tmp_path, source)
     else:
-        source.save_pretrained(tmp_path)
+        source.save(tmp_path)
         write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float16, backend=BACKEND.TORCH,
                             quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None))
@@ -569,7 +569,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
     assert torch.isfinite(expected).all()
     for index in range(2):
         saved = tmp_path / ("quantized" + str(index))
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
         reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH)
         assert {name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == packed

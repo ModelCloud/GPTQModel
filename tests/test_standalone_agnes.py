@@ -21,7 +21,7 @@ def _source(directory, dtype, *, parallel=16):
     config.text_config.linear_value_head_dim = 8
     config.architectures = ["AgnesForConditionalGeneration"]
     config.auto_map = {"AutoModelForImageTextToText": "must_not_import.Model"}
-    model = AgnesForConditionalGeneration._from_config(config, attn_implementation="eager").eval()
+    model = AgnesForConditionalGeneration.build(config, attn_implementation="eager").eval()
     rope = model.model.visual.rotary_pos_emb
     frequency = rope.inv_freq.clone()
     rng = torch.Generator().manual_seed(316)

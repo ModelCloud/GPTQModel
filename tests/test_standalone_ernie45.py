@@ -40,7 +40,7 @@ def ernie_source(request, tmp_path_factory):
                 router = model.model.layers[index].mlp.router.float()
                 router.moe_statics.e_score_correction_bias.copy_(torch.tensor([[0.03, 0.01, -0.02, -0.01]]))
     source = tmp_path_factory.mktemp(family) / "source"
-    model.save_pretrained(source, max_shard_size="40KB", save_original_format=False)
+    model.save(source, max_shard_size="40KB", save_original_format=False)
     save_tokenizer(source)
     return family, source
 

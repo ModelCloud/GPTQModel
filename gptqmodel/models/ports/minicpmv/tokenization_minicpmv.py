@@ -21,10 +21,10 @@ from .configuration_minicpm import MiniCPMVConfig
 
 class MiniCPMVTokenizer:
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, pretrained_model_name_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = MiniCPMVConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        config = MiniCPMVConfig.load(pretrained_model_name_or_path, **kwargs)
         path = cached_file(pretrained_model_name_or_path, "tokenizer_config.json", **kwargs)
         declared = json.loads(Path(path).read_text()).get("tokenizer_class")
         allowed = {"MiniCPMVTokenizerFast", "LlamaTokenizerWrapper", "PreTrainedTokenizerFast",

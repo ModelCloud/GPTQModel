@@ -119,13 +119,13 @@ def save_processor(path):
         Apertus1p5ImageProcessor(spatial_factor=2, size={"min_pixels": 64, "max_pixels": 64}),
         WavTokenizerFeatureExtractor(hop_length=4), tokenizer(),
     )
-    processor.save_pretrained(path)
+    processor.save(path)
     return processor
 
 
 def poisoned_checkpoint(path, kind):
     model = tiny_model(kind)
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     marker = path / "EXECUTED"
     (path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('remote')\n")
     payload = json.loads((path / "config.json").read_text())
@@ -156,8 +156,8 @@ def test_checkpoint_code_never_replaces_definition(tmp_path, monkeypatch, kind, 
     selected_trust = resolve_trust_remote_code(tmp_path, trust_remote_code=trust)
     assert selected_trust is False
     loader = MODEL_MAP[kind].loader
-    instantiated = loader.from_config(config, trust_remote_code=selected_trust)
-    restored = loader.from_pretrained(tmp_path, trust_remote_code=selected_trust)
+    instantiated = loader.build(config, trust_remote_code=selected_trust)
+    restored = loader.load(tmp_path, trust_remote_code=selected_trust)
     assert type(instantiated) is type(restored) is type(original)
     assert restored.state_dict().keys() == original.state_dict().keys()
     assert not marker.exists()
@@ -173,7 +173,7 @@ def test_public_load_uses_native_or_package_owned_class(tmp_path, monkeypatch, k
     if kind.removesuffix("_pruned") == "apertus1p5":
         save_processor(tmp_path)
     else:
-        tokenizer().save_pretrained(tmp_path)
+        tokenizer().save(tmp_path)
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")  # Both opt-ins still cannot supersede the owned definition.
     else:
@@ -208,11 +208,11 @@ def test_forward_cache_generation_and_safetensors(tmp_path, kind, implementation
         assert torch.equal(cached, uncached)
         assert full.shape == (2, 5, 48 if kind.endswith("_pruned") else 96)
         assert torch.isfinite(model(ids, attention_mask=mask, labels=ids, use_cache=False).loss)
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     assert not list(tmp_path.glob("*.bin"))
     with safe_open(tmp_path / "model.safetensors", framework="pt") as saved:
         assert set(saved.keys()) == set(model.state_dict())
-    restored = type(model).from_pretrained(tmp_path).eval()
+    restored = type(model).load(tmp_path).eval()
     set_attention(restored, implementation)
     for name, value in model.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[name], value, rtol=0, atol=0)
@@ -283,8 +283,8 @@ def test_multimodal_image_audio_splice_cache_and_failure_retry(tmp_path, kind):
             generated = model.generate(ids, **media, num_beams=beams, max_new_tokens=2, do_sample=False)
             expected = model.generate(discrete, num_beams=beams, max_new_tokens=2, do_sample=False)
             assert torch.equal(generated[:, ids.shape[1]:], expected[:, ids.shape[1]:])
-        model.save_pretrained(tmp_path, safe_serialization=True)
-        restored = Apertus1p5ForConditionalGeneration.from_pretrained(tmp_path).eval()
+        model.save(tmp_path, safe_serialization=True)
+        restored = Apertus1p5ForConditionalGeneration.load(tmp_path).eval()
         torch.testing.assert_close(restored(ids, **media, use_cache=False).logits, reference, rtol=0, atol=0)
 
 
@@ -295,8 +295,8 @@ def test_vocab_validation_and_checkpoint_failure_retry(tmp_path):
     config = copy.deepcopy(model.config)
     config.hidden_size = 32
     with pytest.raises(RuntimeError, match="ignore_mismatched_sizes"):
-        MODEL_MAP["apertus1p5_text"].loader.from_pretrained(tmp_path, config=config)
-    restored = MODEL_MAP["apertus1p5_text"].loader.from_pretrained(tmp_path)
+        MODEL_MAP["apertus1p5_text"].loader.load(tmp_path, config=config)
+    restored = MODEL_MAP["apertus1p5_text"].loader.load(tmp_path)
     assert restored.lm_head.weight.shape == model.lm_head.weight.shape
     assert not marker.exists()
 
@@ -310,7 +310,7 @@ def test_local_processor_roundtrip_ignores_checkpoint_auto_map(tmp_path):
     payload = json.loads(path.read_text())
     payload["auto_map"] = {"AutoProcessor": "hostile.Model"}
     path.write_text(json.dumps(payload))
-    restored = Apertus1p5Processor.from_pretrained(tmp_path, trust_remote_code=True)
+    restored = Apertus1p5Processor.load(tmp_path, trust_remote_code=True)
     assert type(restored) is type(processor)
     assert type(restored.image_processor) is type(processor.image_processor)
     assert type(restored.feature_extractor) is type(processor.feature_extractor)
@@ -372,7 +372,7 @@ def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch,
     if kind == "apertus1p5":
         save_processor(tmp_path)
     else:
-        tokenizer().save_pretrained(tmp_path)
+        tokenizer().save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["tie_word_embeddings"] = outer_tied
     if kind == "apertus1p5":
@@ -400,7 +400,7 @@ def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch,
 def test_supported_head_tying_width_loss_and_safetensors_roundtrip(tmp_path, kind, outer_tied, inner_tied, width):
     config = head_config(kind, outer_tied, inner_tied, width)
     config = type(config).from_dict(config.to_dict())
-    model = MODEL_MAP[kind].loader.from_config(config).eval()
+    model = MODEL_MAP[kind].loader.build(config).eval()
     expected_width = width or 96
     ids = torch.tensor([[1, 12, 13, 14], [1, 21, 22, 23]])
 
@@ -427,10 +427,10 @@ def test_supported_head_tying_width_loss_and_safetensors_roundtrip(tmp_path, kin
 
     reference = check(model)
     for path in (tmp_path, tmp_path / "resaved"):
-        model.save_pretrained(path, safe_serialization=True)
+        model.save(path, safe_serialization=True)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin"))
-        restored, info = type(model).from_pretrained(path, output_loading_info=True)
+        restored, info = type(model).load(path, output_loading_info=True)
         restored.eval()
         assert not any(info[key] for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs"))
         actual = check(restored)
@@ -457,7 +457,7 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
     prefix = "model.language_model.layers" if kind.removesuffix("_pruned") == "apertus1p5" else "model.layers"
     layer = model.get_submodule(prefix)[0]
     if kind.removesuffix("_pruned") == "apertus1p5":
-        model.config.save_pretrained(tmp_path)
+        model.config.save(tmp_path)
         save_processor(tmp_path)
     wrapper = definition(model=model, quantized=False, quantize_config=AWQConfig(device="cpu", group_size=8),
                          model_local_path=str(tmp_path))

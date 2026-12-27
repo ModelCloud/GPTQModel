@@ -268,7 +268,7 @@ class _UndeclaredOwnedModel(PreTrainedModel):
 
 def _write_checkpoint(directory: Path, config: _ContractConfig, tensors: dict[str, torch.Tensor]) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    config.save_pretrained(directory)
+    config.save(directory)
     save_file(tensors, directory / "model.safetensors")
     weight_map = dict.fromkeys(tensors, "model.safetensors")
     (directory / "model.safetensors.index.json").write_text(
@@ -325,7 +325,7 @@ def _prepare_shell(path: str, directory: Path, model_cls, config, tensors, *, se
 def _load_holder(path: str, directory: Path, model_cls, config, tensors, *, sentinel=None):
     _write_checkpoint(directory, config, tensors)
     if path == "eager":
-        model = model_cls.from_pretrained(directory)
+        model = model_cls.load(directory)
         return model.holder, model
     source = _open_source(directory)
     shell = _meta_shell(model_cls, config, sentinel=sentinel)

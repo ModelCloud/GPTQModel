@@ -255,8 +255,8 @@ def test_automatic_opt_out_and_definition_overrides(monkeypatch):
 def test_fusion_is_opt_in_at_every_entry_point():
     from gptqmodel import GPTQModel
 
-    for entry, option in ((GPTQModel.load, "fuse"), (LlamaQModel.from_pretrained, "fuse"),
-                          (LlamaQModel.from_quantized, "fuse"), (LlamaQModel.__init__, "fusion_enabled")):
+    for entry, option in ((GPTQModel.load, "fuse"), (LlamaQModel._load_source, "fuse"),
+                          (LlamaQModel._load_quantized, "fuse"), (LlamaQModel.__init__, "fusion_enabled")):
         assert inspect.signature(entry).parameters[option].default is False
     model, _ = _wrapper()
     assert not model._auto_fusion

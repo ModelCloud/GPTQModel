@@ -167,7 +167,7 @@ def test_awq_quantize_on_laguna_with_varying_lengths_completes(tmp_path):
     with torch.no_grad():
         source.model.norm.weight.copy_(gain)
     source.save_pretrained(model_dir)
-    build_wordlevel_tokenizer().save_pretrained(model_dir)
+    build_wordlevel_tokenizer().save(model_dir)
 
     model = GPTQModel.load(
         str(model_dir),

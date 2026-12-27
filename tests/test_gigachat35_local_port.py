@@ -148,7 +148,7 @@ def test_package_selection_ignores_checkpoint_python(tmp_path, monkeypatch, trus
     shell = build_shell_model(
         GigaChat35QModel.loader, config=config, trust_remote_code=trust, _fast_init=True
     )
-    model = GigaChat35QModel.loader.from_config(config, trust_remote_code=trust)
+    model = GigaChat35QModel.loader.build(config, trust_remote_code=trust)
     assert type(config).__module__.startswith("gptqmodel.models.ports.gigachat35.")
     assert type(model).__module__.startswith("gptqmodel.models.ports.gigachat35.")
     assert type(shell) is type(model)
@@ -296,7 +296,7 @@ def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path
         for parameter in source.parameters():
             if parameter.ndim > 1:
                 parameter.copy_(torch.randn_like(parameter) * 0.15)
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     loaded = GPTQModel.load(
         str(path),
@@ -340,7 +340,7 @@ def test_tied_embedding_checkpoint_reloads_with_one_weight(tmp_path):
     assert {"lm_head.weight", "model.token_embedding.weight"} <= set(model.state_dict())
 
     path = tmp_path / "tied"
-    model.save_pretrained(path)
+    model.save(path)
     write_tokenizer(path)
     with safe_open(path / "model.safetensors", framework="pt") as tensors:
         assert "model.token_embedding.weight" in tensors.keys()
@@ -429,7 +429,7 @@ def test_half_precision_load_keeps_router_fp32(tmp_path, dtype):
         router.weight.fill_(1 + 2**-12)
         router.e_score_correction_bias.fill_(1 - 2**-14)
     path = tmp_path / "source"
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
     for index in range(1, source.config.layers_hidden):
@@ -458,7 +458,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             layer.mlp.router.e_score_correction_bias.copy_(
                 torch.tensor([0.000300013, -0.000500017, 0.000700019, -0.000900023])
             )
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     original = {k: v.clone() for k, v in source.state_dict().items()}
     generator = torch.Generator().manual_seed(27)
@@ -587,7 +587,7 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     assert hasattr(attention, "q")
     assert not hasattr(attention, "q_a_proj")
     path = tmp_path / "source"
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     ids = torch.tensor([[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]])
     samples = [{"input_ids": ids, "attention_mask": torch.ones_like(ids)}]

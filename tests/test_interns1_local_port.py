@@ -47,7 +47,7 @@ def tiny_config(moe=False, **kwargs):
 
 
 def hostile_metadata(path, config):
-    config.save_pretrained(path)
+    config.save(path)
     payload = json.loads((path / "config.json").read_text())
     mapping = {"AutoConfig": "evil.Config", "AutoModelForCausalLM": "evil.Model"}
     payload["auto_map"] = mapping
@@ -60,7 +60,7 @@ def hostile_metadata(path, config):
 @pytest.mark.parametrize("trust,bypass,moe", [(False, False, False), (True, True, True), (True, False, True)])
 def test_selected_configuration_never_executes_checkpoint_code(tmp_path, monkeypatch, trust, bypass, moe):
     original = InternS1ForConditionalGeneration(tiny_config(moe)).eval()
-    original.save_pretrained(tmp_path, safe_serialization=True)
+    original.save(tmp_path, safe_serialization=True)
     hostile_metadata(tmp_path, tiny_config(moe))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")  # Existing security bypass, not a new behavior switch.
@@ -70,10 +70,10 @@ def test_selected_configuration_never_executes_checkpoint_code(tmp_path, monkeyp
     assert type(selected) is InternS1Config
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     with torch.device("meta"):
-        model = InternS1QModel.loader.from_config(selected, trust_remote_code=trust)
+        model = InternS1QModel.loader.build(selected, trust_remote_code=trust)
     assert type(model) is InternS1ForConditionalGeneration
     assert model.model.language_model.layers[0].self_attn.q.weight.device.type == "meta"
-    loaded = InternS1QModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="never").eval()
+    loaded = InternS1QModel.loader.load(tmp_path, trust_remote_code=trust, code_revision="never").eval()
     assert type(loaded) is InternS1ForConditionalGeneration
     ids = torch.tensor([[1, 17, 18, 19]])
     with torch.inference_mode():
@@ -84,11 +84,11 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
     from safetensors.torch import load_file, save_file
 
     original = InternS1ForConditionalGeneration(tiny_config()).eval()
-    original.save_pretrained(tmp_path, safe_serialization=True)
+    original.save(tmp_path, safe_serialization=True)
     missing = ["model.multi_modal_projector.linear_1.bias", "model.vision_tower.encoder.layer.0.mlp.up.bias"]
     state = load_file(tmp_path / "model.safetensors")
     save_file({k: v for k, v in state.items() if k not in missing}, tmp_path / "model.safetensors", {"format": "pt"})
-    loaded, info = InternS1QModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    loaded, info = InternS1QModel.loader.load(tmp_path, output_loading_info=True)
     assert sorted(info["missing_keys"]) == sorted(missing)
     # TF5 only initializes what was not loaded; sibling tensors of a partially loaded module are kept.
     for key in missing:
@@ -171,7 +171,7 @@ def test_native_text_logits_cache_generation_and_safetensors(tmp_path, moe, dtyp
         config.text_config.decoder_sparse_step = 2
     elif moe == "all_dense":
         config.text_config.mlp_only_layers = [0, 1]
-    model = InternS1ForConditionalGeneration._from_config(config, dtype=dtype).eval()
+    model = InternS1ForConditionalGeneration.build(config, dtype=dtype).eval()
     reference = native_text_reference(model)
     ids = torch.tensor([[0, 11, 12, 13, 14], [21, 22, 23, 24, 25]])
     mask = torch.tensor([[0, 1, 1, 1, 1], [1, 1, 1, 1, 1]])
@@ -196,15 +196,15 @@ def test_native_text_logits_cache_generation_and_safetensors(tmp_path, moe, dtyp
         static = model.generate(ids[1:], max_new_tokens=3, do_sample=False,
                                 cache_implementation="static", disable_compile=True)
         torch.testing.assert_close(generated, static)
-        model.save_pretrained(tmp_path, safe_serialization=True)
+        model.save(tmp_path, safe_serialization=True)
         assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-        restored = InternS1QModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+        restored = InternS1QModel.loader.load(tmp_path, dtype=dtype).eval()
         assert restored.state_dict().keys() == model.state_dict().keys()
         for key, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(restored(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
-        restored.save_pretrained(tmp_path / "again", safe_serialization=True)
-        again = InternS1QModel.loader.from_pretrained(tmp_path / "again", dtype=dtype).eval()
+        restored.save(tmp_path / "again", safe_serialization=True)
+        again = InternS1QModel.loader.load(tmp_path / "again", dtype=dtype).eval()
         torch.testing.assert_close(again(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
 
 
@@ -248,7 +248,7 @@ def vision_reference(vision, pixels):
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 def test_image_features_match_manual_patch_shuffle_and_native_text(moe, attention):
     torch.manual_seed(41)
-    model = InternS1ForConditionalGeneration._from_config(tiny_config(moe), attn_implementation=attention).eval()
+    model = InternS1ForConditionalGeneration.build(tiny_config(moe), attn_implementation=attention).eval()
     ids = torch.tensor([[1, 4, 4, 4, 4, 17], [1, 4, 4, 4, 4, 18]])
     pixels = torch.randn(2, 3, 8, 8)
     with torch.inference_mode():
@@ -300,13 +300,13 @@ def tokenizer_assets(tmp_path):
                                   extra_special_tokens={"context_image_token": "<IMG_CONTEXT>",
                                                         "start_image_token": "<img>", "end_image_token": "</img>",
                                                         "video_token": "<video>"})
-    tokenizer.save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
     GotOcr2ImageProcessor(size={"height": 8, "width": 8}, crop_to_patches=True, min_patches=1,
                          max_patches=2, image_mean=[.485, .456, .406], image_std=[.229, .224, .225]).save_pretrained(tmp_path)
-    InternS1VideoProcessor(size={"height": 8, "width": 8}, do_sample_frames=False).save_pretrained(tmp_path)
+    InternS1VideoProcessor(size={"height": 8, "width": 8}, do_sample_frames=False).save(tmp_path)
     config = tiny_config()
     config.image_token_id = tokenizer.context_image_token_id
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     (tmp_path / "chat_template.jinja").write_text("{% for message in messages %}{% for c in message['content'] %}"
                                                   "{% if c['type'] == 'image' %}<IMG_CONTEXT>"
                                                   "{% elif c['type'] == 'video' %}<video>"
@@ -315,7 +315,7 @@ def tokenizer_assets(tmp_path):
 
 
 def test_real_processor_media_failure_retry_and_domain_tokenizer(tokenizer_assets):
-    processor = InternS1Processor.from_pretrained(tokenizer_assets, local_files_only=True)
+    processor = InternS1Processor.load(tokenizer_assets, local_files_only=True)
     tokenizer = processor.tokenizer
     ids = tokenizer("<SMILES>CCO</SMILES>")["input_ids"]
     assert tokenizer.decode(ids) == "<SMILES>CCO</SMILES>"
@@ -332,16 +332,16 @@ def test_real_processor_media_failure_retry_and_domain_tokenizer(tokenizer_asset
     video_batch = processor(text="<video> explain", videos=[video], return_tensors="pt")
     assert video_batch["pixel_values"].shape == (3, 3, 8, 8)
     assert (video_batch["input_ids"] == tokenizer.context_image_token_id).sum() == 12
-    processor.save_pretrained(tokenizer_assets / "processor")
-    tiny_config().save_pretrained(tokenizer_assets / "processor")
-    again = InternS1Processor.from_pretrained(tokenizer_assets / "processor", local_files_only=True)
+    processor.save(tokenizer_assets / "processor")
+    tiny_config().save(tokenizer_assets / "processor")
+    again = InternS1Processor.load(tokenizer_assets / "processor", local_files_only=True)
     actual = again(text="<IMG_CONTEXT> describe", images=image, return_tensors="pt")
     for key in batch:
         torch.testing.assert_close(actual[key], batch[key], rtol=0, atol=0)
 
 
 def test_processor_multiple_variable_videos_keep_every_frame_and_interleaving(tokenizer_assets):
-    processor = InternS1Processor.from_pretrained(tokenizer_assets)
+    processor = InternS1Processor.load(tokenizer_assets)
     first = torch.full((3, 3, 8, 8), 40, dtype=torch.uint8)
     second = torch.full((2, 3, 8, 8), 170, dtype=torch.uint8)
     image = Image.new("RGB", (8, 8), color=(90, 90, 90))
@@ -360,11 +360,11 @@ def reject_checkpoint_discovery(*args, **kwargs):
 
 @pytest.mark.parametrize("trust,bypass,moe", [(False, False, False), (True, True, True)])
 def test_public_load_owned_scientific_tokenizer_processor_and_media(tokenizer_assets, monkeypatch, trust, bypass, moe):
-    original_tokenizer = InternS1Tokenizer.from_pretrained(tokenizer_assets)
+    original_tokenizer = InternS1Tokenizer.load(tokenizer_assets)
     config = tiny_config(moe)
     config.image_token_id = original_tokenizer.context_image_token_id
-    original = InternS1ForConditionalGeneration._from_config(config).eval()
-    original.save_pretrained(tokenizer_assets, safe_serialization=True)
+    original = InternS1ForConditionalGeneration.build(config).eval()
+    original.save(tokenizer_assets, safe_serialization=True)
     hostile_metadata(tokenizer_assets, config)
     for filename in ("tokenizer_config.json", "processor_config.json", "preprocessor_config.json", "video_preprocessor_config.json"):
         path = tokenizer_assets / filename
@@ -435,10 +435,10 @@ def test_per_expert_moe_checkpoint_reloads_with_no_missing_or_unexpected_keys(tm
     original = InternS1ForConditionalGeneration(tiny_config(moe=True)).eval()
     state = {key: value.contiguous() for key, value in original.state_dict().items()}
     assert any(".mlp.experts.0.gate.weight" in key for key in state)
-    original.config.save_pretrained(tmp_path)
+    original.config.save(tmp_path)
     save_file(state, tmp_path / "model.safetensors", {"format": "pt"})
 
-    loaded, info = InternS1QModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    loaded, info = InternS1QModel.loader.load(tmp_path, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
     assert loaded.state_dict().keys() == state.keys()
     for key, value in state.items():

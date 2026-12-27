@@ -70,7 +70,7 @@ def test_hybrid_plan_honors_concrete_dynamic_exclusions(tmp_path, monkeypatch):
     )
     config._attn_implementation = "eager"
     torch.manual_seed(0)
-    NativeForImageTextToText._from_config(config).eval().save_pretrained(tmp_path)
+    NativeForImageTextToText.build(config).eval().save(tmp_path)
 
     # The loader requires a usable tokenizer even though this test's processor
     # is a stub.

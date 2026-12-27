@@ -43,7 +43,7 @@ _DENSE_PER_LAYER = (
 
 
 def test_ricursive_registry_selects_definition(tmp_path):
-    make_model().config.save_pretrained(tmp_path)
+    make_model().config.save(tmp_path)
     assert auto.MODEL_MAP["ricursive"] is RicursiveQModel
     for trust in (False, True):
         assert auto.check_and_get_model_definition(tmp_path, trust_remote_code=trust) is RicursiveQModel
@@ -225,13 +225,13 @@ def _build_tiny_fixture(model_dir: Path) -> None:
         ffn_clamp_threshold=20.0, tie_word_embeddings=False,
         layer_types=["sliding_attention"] * 4 + ["full_attention"],
     )
-    model.save_pretrained(model_dir)
+    model.save(model_dir)
     _build_tokenizer(model_dir)
 
 
 def _load_tiny_model(model_dir, **kwargs):
     # The isolated class executes the package files; no checkpoint Python.
-    return type(make_model()).from_pretrained(model_dir, **kwargs)
+    return type(make_model()).load(model_dir, **kwargs)
 
 
 def test_tiny_ricursive_gptq_quantization_smoke(tmp_path: Path):

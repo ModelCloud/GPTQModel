@@ -1472,7 +1472,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         raise NotImplementedError()
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path: str | os.PathLike,
         *init_inputs,
@@ -1600,7 +1600,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
             if vocab_files_count > 1 and not gguf_file and not has_optional_tokenizer_file:
                 raise ValueError(
-                    f"Calling {cls.__name__}.from_pretrained() with the path to a single file or url is not "
+                    f"Calling {cls.__name__}.load() with the path to a single file or url is not "
                     "supported for this tokenizer. Use a model identifier or the path to a directory instead."
                 )
             file_id = "vocab_file"
@@ -1724,7 +1724,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
             if file_id not in resolved_vocab_files:
                 continue
 
-        return cls._from_pretrained(
+        return cls._load_assets(
             resolved_vocab_files,
             pretrained_model_name_or_path,
             init_configuration,
@@ -1738,7 +1738,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         )
 
     @classmethod
-    def _from_pretrained(
+    def _load_assets(
         cls,
         resolved_vocab_files,
         pretrained_model_name_or_path,
@@ -1962,7 +1962,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
             return {k: cls.convert_added_tokens(v, save=save, add_type_field=add_type_field) for k, v in obj.items()}
         return obj
 
-    def save_pretrained(
+    def save(
         self,
         save_directory: str | os.PathLike,
         legacy_format: bool | None = None,
@@ -2109,7 +2109,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
         file_names = (tokenizer_config_file, *saved_raw_chat_template_files)
 
-        save_files = self._save_pretrained(
+        save_files = self._save_assets(
             save_directory=save_directory,
             file_names=file_names,
             legacy_format=legacy_format,
@@ -2127,7 +2127,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
         return save_files
 
-    def _save_pretrained(
+    def _save_assets(
         self,
         save_directory: str | os.PathLike,
         file_names: tuple[str, ...],

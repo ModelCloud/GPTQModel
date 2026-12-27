@@ -186,7 +186,7 @@ def test_m2m100_matches_framework_and_round_trips(tmp_path):
     assert package_inputs == framework_inputs
 
     saved = tmp_path / "m2m_saved"
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded.encode("hello world") == framework.encode("hello world")

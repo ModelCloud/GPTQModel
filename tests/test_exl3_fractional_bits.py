@@ -228,7 +228,7 @@ def test_exl3_save_load_save_drops_injected_lm_head_group_size(tmp_path):
         json.dumps({"quantization_config": first_save}),
         encoding="utf-8",
     )
-    restored = QuantizeConfig.from_pretrained(str(checkpoint))
+    restored = QuantizeConfig.load(str(checkpoint))
     second_save = restored.to_dict()
 
     assert second_save["dynamic"] == {"lm_head": {"bits": 8}}
@@ -241,7 +241,7 @@ def test_exl3_save_load_save_drops_injected_lm_head_group_size(tmp_path):
 
     second_dir = tmp_path / "second"
     second_dir.mkdir()
-    restored.save_pretrained(str(second_dir))
+    restored.save(str(second_dir))
     saved_payload = json.loads(
         (second_dir / "quantize_config.json").read_text(encoding="utf-8")
     )

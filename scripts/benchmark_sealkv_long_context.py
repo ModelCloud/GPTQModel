@@ -40,8 +40,8 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
     from gptqmodel_torch.nn import apply_rotary_pos_emb
     from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=revision, local_files_only=local_only)
-    config = AutoConfig.from_pretrained(MODEL, revision=revision, local_files_only=local_only)
+    tokenizer = AutoTokenizer.load(MODEL, revision=revision, local_files_only=local_only)
+    config = AutoConfig.load(MODEL, revision=revision, local_files_only=local_only)
     config.max_position_embeddings = 131072
     config.rope_parameters = {
         **config.rope_parameters,
@@ -49,7 +49,7 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
         "factor": 4.0,
         "original_max_position_embeddings": 32768,
     }
-    model = NativeForCausalLM.from_pretrained(
+    model = NativeForCausalLM.load(
         MODEL, config=config, revision=revision, local_files_only=local_only, dtype=torch.bfloat16,
     ).eval().model
     first = model.layers[0]

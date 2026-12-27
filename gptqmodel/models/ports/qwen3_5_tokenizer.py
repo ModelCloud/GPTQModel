@@ -37,7 +37,7 @@ def select_owned_provider(provider, options):
 
 class Qwen3_5TokenizerLoader:
     @classmethod
-    def from_pretrained(cls, path, *, model_type=None, config=None, **kwargs):
+    def load(cls, path, *, model_type=None, config=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         provider = NativeTokenizer.tokenizer_class(
             path, model_type=model_type, config=config, **kwargs

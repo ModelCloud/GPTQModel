@@ -55,7 +55,7 @@ def _writer(tmp_path: Path, model_cls=_TinyModel) -> LlamaQModel:
     source = tmp_path / "source"
     source.mkdir()
     model = model_cls()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"proj.weight": torch.ones(32, 32)}, source / "model.safetensors")
     writer = LlamaQModel(
         model=model,
@@ -77,7 +77,7 @@ def test_module_replacement_save_writes_the_live_generation_config(tmp_path):
     writer.model.generation_config = GenerationConfig(max_new_tokens=23)
     output = tmp_path / "saved"
 
-    writer.save_quantized_embeddings(str(output))
+    writer._save_module_replacements(str(output))
 
     saved = json.loads((output / "generation_config.json").read_text(encoding="utf-8"))
     assert saved["max_new_tokens"] == 23
@@ -87,7 +87,7 @@ def test_module_replacement_save_does_not_invent_a_generation_config(tmp_path):
     writer = _writer(tmp_path, model_cls=_DenseModel)
     output = tmp_path / "saved"
 
-    writer.save_quantized_embeddings(str(output))
+    writer._save_module_replacements(str(output))
 
     assert not (output / "generation_config.json").exists()
 
@@ -106,7 +106,7 @@ def test_module_replacement_index_counts_exact_payload_bytes(tmp_path):
     writer._module_replacement_source.weight_map = weight_map
     output = tmp_path / "saved"
 
-    writer.save_quantized_embeddings(str(output))
+    writer._save_module_replacements(str(output))
 
     index = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))
     assert "proj.weight" not in index["weight_map"]
@@ -151,7 +151,7 @@ def test_endpoint_export_refreshes_source_shards_without_precopy(tmp_path, monke
         writer._module_replacement_source.weight_map = weight_map
         writer.model.proj.scales.fill_(value)
 
-        writer.save_quantized_embeddings(str(output))
+        writer._save_module_replacements(str(output))
 
         rewritten = load_file(output / "model.safetensors")
         untouched = load_file(output / "untouched.safetensors")
@@ -171,7 +171,7 @@ def test_endpoint_export_rejects_shadowing_checkpoint_layout_before_writing(tmp_
     save_file({"previous.weight": torch.ones(4)}, previous)
     before = previous.read_bytes()
     with pytest.raises(ValueError, match="another checkpoint layout"):
-        writer.save_quantized_embeddings(str(output))
+        writer._save_module_replacements(str(output))
 
     assert list(output.iterdir()) == [previous]
     assert previous.read_bytes() == before

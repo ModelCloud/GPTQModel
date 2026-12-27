@@ -189,7 +189,7 @@ def test_qwen3_vl_base_candidates_cover_wrapped_and_direct_layouts():
 def _meta_model(loader, model_id):
     config = AutoConfig.from_pretrained(model_id, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):
-        model = loader.from_config(config, trust_remote_code=False)
+        model = loader.build(config, trust_remote_code=False)
     return config, model
 
 

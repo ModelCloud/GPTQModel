@@ -62,7 +62,7 @@ def test_full_native_meta_inventory_matches_pinned_flash_checkpoint():
 @pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     with torch.device(device):
-        model = DeepSeekV4QModel.loader.from_config(tiny_config(attention, mlp))
+        model = DeepSeekV4QModel.loader.build(tiny_config(attention, mlp))
     expected = COMMON_KEYS | {"mlp.router." + ("tid2eid" if mlp == "hash_moe" else "e_score_correction_bias")}
     if attention != "sliding_attention":
         expected |= {"self_attn.compressor." + name for name in COMPRESSOR_KEYS}

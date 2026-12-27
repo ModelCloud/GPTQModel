@@ -52,7 +52,7 @@ def _build_tiny_fixture(model_dir: Path) -> TokenizersBackend:
         bos_token_id=1,
         eos_token_id=2,
     )
-    Qwen3MoeForCausalLM(config).save_pretrained(model_dir)
+    Qwen3MoeForCausalLM(config).save(model_dir)
 
     tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
     tokenizer.pre_tokenizer = Whitespace()
@@ -67,7 +67,7 @@ def _build_tiny_fixture(model_dir: Path) -> TokenizersBackend:
         unk_token="[UNK]",
         pad_token="[PAD]",
     )
-    fast_tokenizer.save_pretrained(model_dir)
+    fast_tokenizer.save(model_dir)
     return fast_tokenizer
 
 

@@ -104,7 +104,7 @@ def test_cpmant_released_checkpoint_round_trip(tmp_path):
     released_dir = tmp_path / "released"
     _write_released_checkpoint(released_dir, reference)
 
-    local, info = CpmAntForCausalLM.from_pretrained(released_dir, output_loading_info=True)
+    local, info = CpmAntForCausalLM.load(released_dir, output_loading_info=True)
     local.eval()
     assert not info["missing_keys"], info["missing_keys"]
     assert not info["unexpected_keys"], info["unexpected_keys"]
@@ -122,12 +122,12 @@ def test_cpmant_released_checkpoint_round_trip(tmp_path):
     torch.testing.assert_close(actual, expected, atol=2e-6, rtol=1e-5)
 
     round_trip_dir = tmp_path / "round_trip"
-    local.save_pretrained(round_trip_dir)
+    local.save(round_trip_dir)
     saved = load_file(str(round_trip_dir / "model.safetensors"))
     for layer in range(2):
         for released in ("project_q", "project_k", "project_v", "attention_out"):
             assert f"cpmant.encoder.layers.{layer}.self_att.self_attention.{released}.weight" in saved
 
-    restored = CpmAntForCausalLM.from_pretrained(round_trip_dir).eval()
+    restored = CpmAntForCausalLM.load(round_trip_dir).eval()
     with torch.inference_mode():
         torch.testing.assert_close(restored(ids).logits, expected, atol=2e-6, rtol=1e-5)

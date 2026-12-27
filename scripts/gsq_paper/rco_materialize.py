@@ -130,7 +130,7 @@ def main():
     model.gsq_training_runs = [run]
     finalize_llama_gsq_wrapper(wrapper, run)
     out.mkdir(parents=True, exist_ok=True)
-    wrapper.save_quantized(str(out))
+    wrapper.save(str(out))
     print(f'saved {out}', flush=True)
 
     # Pin placement explicitly while verifying that dynamic widths reload.

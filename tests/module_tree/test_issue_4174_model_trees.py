@@ -57,7 +57,7 @@ def _build_meta(model_type, config=None):
     if config is None:
         config = _auto_config(model_type)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
     return definition, config, model, layers or []
@@ -264,7 +264,7 @@ def test_gemma4_moe_splits_and_declares_3d_expert_parameters():
 
     config = _gemma4_moe_config()
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
     experts = layers[0].experts
     assert experts.__class__.__name__ == "Gemma4TextExperts"
@@ -364,7 +364,7 @@ def test_pre_lm_head_norm_resolves_on_the_real_meta_model(model_type, expected):
 
     config = _auto_config(model_type)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     instance = definition.__new__(definition)
     nn.Module.__init__(instance)
@@ -409,7 +409,7 @@ def test_kimi_linear_native_has_no_phantom_rotary_path():
 
     config = _auto_config("kimi_linear", definition=definition)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     assert not hasattr(model.model, "rotary_emb")
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)

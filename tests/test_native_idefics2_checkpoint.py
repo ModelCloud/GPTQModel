@@ -24,7 +24,7 @@ def test_idefics2_loads_stock_modality_projection(tmp_path):
         config_class="gptqmodel.models.ports.native.idefics2.configuration_idefics2.Idefics2Config",
         model_class="gptqmodel.models.ports.native.idefics2.modeling_idefics2.Idefics2ForConditionalGeneration",
     )
-    loaded = loader.from_pretrained(tmp_path)
+    loaded = loader.load(tmp_path)
     for role in ("gate", "up", "down"):
         prefix = f"model.connector.modality_projection.{role}"
         torch.testing.assert_close(loaded.get_parameter(prefix + ".weight"),

@@ -125,8 +125,7 @@ flowchart LR
 | `APHRODITE_SWORDFISH_DENSE_M`, `APHRODITE_SWORDFISH_DETERMINISTIC` | `gptqmodel_ext/swordfish/.../swordfish_mm.cu:84,106` | `dense_m_override`, `deterministic` arguments on `swordfish_mm` |
 
 The retired variables are never read. GPT-QModel warns once for each one that
-is set: at import, and again at `GPTQModel.load` / `from_pretrained` /
-`from_quantized` for a variable exported after the import.
+is set: at import, and again at `GPTQModel.load` for a variable exported after the import.
 
 The three names in the last rows are why this change is not purely Python: a
 native kernel cannot read a Python object, so the choice is passed as an op

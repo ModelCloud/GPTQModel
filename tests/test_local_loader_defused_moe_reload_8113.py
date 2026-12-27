@@ -73,11 +73,11 @@ def _assert_defused_roundtrip(tmp_path, model_key, config):
     raw_dir = tmp_path / f"{model_key}_raw"
     defused_dir = tmp_path / f"{model_key}_defused"
 
-    reference = qmodel.loader.from_config(config).eval()
-    reference.save_pretrained(raw_dir, safe_serialization=True)
+    reference = qmodel.loader.build(config).eval()
+    reference.save(raw_dir, safe_serialization=True)
 
     # Control: raw fused checkpoint loads cleanly.
-    model, raw_info = qmodel.loader.from_pretrained(
+    model, raw_info = qmodel.loader.load(
         str(raw_dir), output_loading_info=True, attn_implementation="eager"
     )
     assert not raw_info["missing_keys"]
@@ -86,10 +86,10 @@ def _assert_defused_roundtrip(tmp_path, model_key, config):
     # Defuse to per-expert canonical gate/up/down linears and save.
     assert _convert_model_with_defuser(qmodel, model, cleanup_original=True)
     model.eval()
-    model.save_pretrained(defused_dir, safe_serialization=True)
+    model.save(defused_dir, safe_serialization=True)
 
     # Reload defused checkpoint through LocalModelLoader.from_pretrained.
-    reloaded, defused_info = qmodel.loader.from_pretrained(
+    reloaded, defused_info = qmodel.loader.load(
         str(defused_dir), output_loading_info=True, attn_implementation="eager"
     )
     reloaded.eval()
@@ -136,7 +136,7 @@ def test_kimi_k25_defused_checkpoint_reloads_via_local_loader(tmp_path):
         else:
             (incomplete_dir / path.name).write_bytes(path.read_bytes())
 
-    _, incomplete_info = MODEL_MAP["kimi_k25"].loader.from_pretrained(
+    _, incomplete_info = MODEL_MAP["kimi_k25"].loader.load(
         str(incomplete_dir), output_loading_info=True, attn_implementation="eager"
     )
     assert "model.language_model.layers.1.mlp.experts.gate_up_proj" in incomplete_info["missing_keys"]
@@ -255,7 +255,7 @@ def test_hy_v4_defused_checkpoint_reloads_via_local_loader(tmp_path):
     nested_dir.mkdir(parents=True)
     for path in defused_dir.iterdir():
         (nested_dir / path.name).write_bytes(path.read_bytes())
-    nested, nested_info = MODEL_MAP["hy_v4"].loader.from_pretrained(
+    nested, nested_info = MODEL_MAP["hy_v4"].loader.load(
         str(nested_root),
         subfolder="checkpoint",
         output_loading_info=True,
@@ -277,7 +277,7 @@ def test_hy_v4_defused_checkpoint_reloads_via_local_loader(tmp_path):
         else:
             (incomplete_dir / path.name).write_bytes(path.read_bytes())
 
-    _, incomplete_info = MODEL_MAP["hy_v4"].loader.from_pretrained(
+    _, incomplete_info = MODEL_MAP["hy_v4"].loader.load(
         str(incomplete_dir), output_loading_info=True, attn_implementation="eager"
     )
     assert "model.layers.1.mlp.experts.gate_up_proj" in incomplete_info["missing_keys"]

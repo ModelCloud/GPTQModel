@@ -210,7 +210,7 @@ def load_tt_llama_weights(checkpoint_dir: str):
     from ..models.ports.native.auto import NativeConfig
     from .tt_blockfloat_quant import load_hf_state_dict
 
-    config = NativeConfig.from_pretrained(checkpoint_dir)
+    config = NativeConfig.load(checkpoint_dir)
     qcfg = getattr(config, "quantization_config", None) or {}
     if not isinstance(qcfg, dict):
         qcfg = dict(qcfg)

@@ -119,7 +119,7 @@ def test_macaq_dense_export_matches_the_effective_weight(tmp_path, sharded):
 
     checkpoint = tmp_path / "checkpoint"
     save_kwargs = {"max_shard_size": "2KB"} if sharded else {}
-    model.save_quantized(str(checkpoint), **save_kwargs)
+    model.save(str(checkpoint), **save_kwargs)
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "macaq"
 
     dense = tmp_path / "dense"
@@ -143,7 +143,7 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save_quantized(str(checkpoint), max_shard_size="2KB")
+    model.save(str(checkpoint), max_shard_size="2KB")
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
 
@@ -167,7 +167,7 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
 def test_macaq_dense_export_resume_keeps_the_same_tensors(tmp_path):
     model = _quantize(_source(tmp_path))
     checkpoint = tmp_path / "checkpoint"
-    model.save_quantized(str(checkpoint))
+    model.save(str(checkpoint))
     dense = tmp_path / "dense"
 
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
@@ -187,7 +187,7 @@ def test_macaq_plain_mxfp4_exports_without_activation_transforms(tmp_path):
     expected, _ = _kernel_state(model)
 
     checkpoint = tmp_path / "checkpoint"
-    model.save_quantized(str(checkpoint))
+    model.save(str(checkpoint))
     config = json.loads((checkpoint / "config.json").read_text())
     assert config["quantization_config"]["format"] == "mxfp4"
     assert detect_format(checkpoint, config) == "macaq"

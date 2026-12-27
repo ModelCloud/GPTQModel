@@ -146,7 +146,7 @@ def test_native_ovis2_released_checkpoint_round_trip(tmp_path):
     released = {Ovis2QModel.checkpoint_key_for_save(name): value for name, value in model.state_dict().items()}
     source = tmp_path / "source"
     _write_source(source, config, released)
-    loaded, info = Ovis2QModel.loader.from_pretrained(
+    loaded, info = Ovis2QModel.loader.load(
         source, output_loading_info=True, attn_implementation="eager",
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]

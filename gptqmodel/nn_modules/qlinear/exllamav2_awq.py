@@ -185,7 +185,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 raise RuntimeError(
                     "ExLlamaV2 AWQ repacks and shuffles `qweight` into its native runtime "
                     "layout; the original checkpoint tensors cannot be reconstructed. Use "
-                    "`GPTQModel.save()`/`save_quantized()` for a loadable checkpoint, or "
+                    "`model.save()` for a loadable checkpoint, or "
                     "reload the original checkpoint."
                 )
         super()._save_to_state_dict(destination, prefix, keep_vars)

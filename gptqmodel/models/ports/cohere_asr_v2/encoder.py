@@ -125,7 +125,7 @@ class CohereAsrV2Encoder(nn.Module):
         return x, valid
 
     @classmethod
-    def from_pretrained(cls, directory, *, device="cpu", dtype=torch.float32):
+    def load(cls, directory, *, device="cpu", dtype=torch.float32):
         """Read only speech encoder tensors from a local Transcribe 2 release."""
         from gptqmodel.weight_loader import safe_open
 

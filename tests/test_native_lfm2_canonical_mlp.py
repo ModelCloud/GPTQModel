@@ -48,7 +48,7 @@ def _tiny_config() -> Lfm2Config:
 
 
 def _write_checkpoint(path: Path, model: Lfm2ForCausalLM, layout: str) -> None:
-    model.config.save_pretrained(path)
+    model.config.save(path)
     key_for_disk = _to_canonical if layout == "canonical" else _to_released
     state = {key_for_disk(name): tensor.contiguous().clone() for name, tensor in model.state_dict().items()}
     save_file(state, str(path / "model.safetensors"), metadata={"format": "pt"})
@@ -85,7 +85,7 @@ def test_native_lfm2_loads_mlp_layouts_into_canonical_runtime_leaves(tmp_path, l
     checkpoint_path.mkdir()
     _write_checkpoint(checkpoint_path, source, layout)
 
-    loaded, info = MODEL_MAP["lfm2"].loader.from_pretrained(
+    loaded, info = MODEL_MAP["lfm2"].loader.load(
         checkpoint_path,
         dtype=torch.float32,
         output_loading_info=True,

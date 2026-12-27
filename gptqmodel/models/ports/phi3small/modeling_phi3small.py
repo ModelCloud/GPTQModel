@@ -551,8 +551,8 @@ class Phi3SmallPreTrainedModel(TypedPreTrainedModel):
         "attentions": Phi3SmallAttention,
     }
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        return super().save_pretrained(
+    def save(self, *args, save_original_format=False, **kwargs):
+        return super().save(
             *args, save_original_format=save_original_format, **kwargs
         )
 

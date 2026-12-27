@@ -66,7 +66,7 @@ def checkpoint(request, tmp_path_factory):
                 value.fill_(0.8)
             if name.startswith("model.multi_modal_projector"):
                 value.normal_(std=0.2)
-    model.half().eval().save_pretrained(source, max_shard_size="24KB")
+    model.half().eval().save(source, max_shard_size="24KB")
     write_tokenizer(source)
     if family == "image":
         serialized = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]

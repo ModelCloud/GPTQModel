@@ -557,7 +557,7 @@ class Lora(Adapter):
         lora_cache = AdapterCache.get(cache_key)
         if lora_cache is None:
             # get lora config
-            lora_cfg = LoraConfig.from_pretrained(
+            lora_cfg = LoraConfig.load(
                 path=path,
                 filename=HF_ADAPTER_CONFIG_FILE_NAME,
                 allow_remote=remote_revision is not None,

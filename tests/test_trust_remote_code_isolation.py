@@ -106,7 +106,7 @@ def test_load_does_not_import_auto_map_without_trust(tmp_path, monkeypatch):
     monkeypatch.setattr(loader_module, "auto_dtype", stop)
 
     with pytest.raises(_Stop):
-        BaseQModel.from_quantized(str(checkpoint), trust_remote_code=False, device="cpu")
+        BaseQModel._load_quantized(str(checkpoint), trust_remote_code=False, device="cpu")
 
     assert not marker.exists(), "load imported checkpoint code with trust_remote_code=False"
 
@@ -115,7 +115,7 @@ def test_save_does_not_import_auto_map_config_without_trust(tmp_path):
     checkpoint, marker = _write_checkpoint(tmp_path)
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             raise _Stop
 
     # get_model_with_quantize() only needs the trust flag before from_config().

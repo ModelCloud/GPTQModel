@@ -64,7 +64,7 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
             (root / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         tokenizer = getattr(wrapper, "tokenizer", None)
         if tokenizer is not None:
-            tokenizer.save_pretrained(staging)
+            tokenizer.save(staging)
             tokenizer_config = root / "tokenizer_config.json"
             if tokenizer_config.is_file():
                 tokenizer_data = json.loads(tokenizer_config.read_text(encoding="utf-8"))
@@ -74,7 +74,7 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
                 )
         generation = getattr(model, "generation_config", None)
         if generation is not None:
-            generation.save_pretrained(staging)
+            generation.save(staging)
         if destination.exists():
             destination.rmdir()
         os.replace(root, destination)

@@ -47,7 +47,7 @@ def packed_checkpoint(request, tmp_path_factory):
             if name.endswith(".bias") or "layernorm" in name:
                 value.add_(torch.randn_like(value) * 0.05)
     source = tmp_path_factory.mktemp("llama4text")
-    model.save_pretrained(source, max_shard_size="64KB")
+    model.save(source, max_shard_size="64KB")
     write_tokenizer(source)
     target = source / "packed"
     _worker(request.param, source, "cpu", target)
@@ -119,7 +119,7 @@ def test_llama4_image_checkpoint(tmp_path, device):
         for fc in (model.vision_model.vision_adapter.mlp.fc1, model.vision_model.vision_adapter.mlp.fc2):
             fc.weight.normal_(std=0.12)
     source = tmp_path / "source"
-    model.save_pretrained(source, max_shard_size="64KB")
+    model.save(source, max_shard_size="64KB")
     specials = [
         "<pad>",
         "<s>",

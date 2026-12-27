@@ -35,4 +35,4 @@ def test_composite_emu3_checkpoint_never_selects_standalone_decoder(tmp_path, pa
 
     (tmp_path / "config.json").write_text(json.dumps(payload))
     with pytest.raises(ValueError, match="standalone"):
-        Emu3TextConfig.from_pretrained(tmp_path)
+        Emu3TextConfig.load(tmp_path)

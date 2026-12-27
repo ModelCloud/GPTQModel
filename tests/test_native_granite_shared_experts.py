@@ -125,7 +125,7 @@ def test_standalone_granite_exports_shared_mlp():
 @pytest.mark.parametrize("layout", ["released", "canonical"])
 def test_native_granite_loads_shared_experts_layouts(tmp_path, family, layout):
     torch.manual_seed(7411)
-    source = MODEL_MAP[family].loader.from_config(_config(family)).eval()
+    source = MODEL_MAP[family].loader.build(_config(family)).eval()
     prefix = "model.layers.0.shared_experts."
     state = source.state_dict()
     sentinel_values = {"input_linear": 0.125, "output_linear": -0.375}
@@ -134,7 +134,7 @@ def test_native_granite_loads_shared_experts_layouts(tmp_path, family, layout):
 
     checkpoint_path = tmp_path / f"{family}-{layout}"
     checkpoint_path.mkdir()
-    source.config.save_pretrained(checkpoint_path)
+    source.config.save(checkpoint_path)
     if layout == "released":
         disk_state = {
             name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp."): tensor.contiguous().clone()
@@ -144,7 +144,7 @@ def test_native_granite_loads_shared_experts_layouts(tmp_path, family, layout):
         disk_state = {name: tensor.contiguous().clone() for name, tensor in state.items()}
     save_file(disk_state, str(checkpoint_path / "model.safetensors"), metadata={"format": "pt"})
 
-    loaded, info = MODEL_MAP[family].loader.from_pretrained(
+    loaded, info = MODEL_MAP[family].loader.load(
         checkpoint_path,
         dtype=torch.float32,
         output_loading_info=True,
@@ -178,8 +178,8 @@ def test_lazy_granite_materializes_released_experts_down_proj(tmp_path, family):
     definition = MODEL_MAP[family]
     config = _config(family)
     with torch.device("meta"):
-        shell = definition.loader.from_config(config)
-    source = definition.loader.from_config(config)
+        shell = definition.loader.build(config)
+    source = definition.loader.build(config)
     released = {}
     for name, tensor in source.state_dict().items():
         key = name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp.")

@@ -58,7 +58,7 @@ def main(argv: list) -> int:
     from gptqmodel import GPTQModel
     from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
     model = GPTQModel.load(args.model, device="cpu", dtype=torch.float32).model
     restored = 0
     if args.native:

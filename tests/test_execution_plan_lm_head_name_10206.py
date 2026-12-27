@@ -35,8 +35,8 @@ class _StopBeforeLayerStage(Exception):
 
 def _save_tiny_model(path, model) -> str:
     torch.manual_seed(10206)
-    model.eval().save_pretrained(path)
-    build_wordlevel_tokenizer().save_pretrained(path)
+    model.eval().save(path)
+    build_wordlevel_tokenizer().save(path)
     return str(path)
 
 

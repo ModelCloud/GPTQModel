@@ -105,7 +105,7 @@ def oracle_config(**overrides):
 def test_definition_constructs_exact_native_multimodal_task():
     config = tiny_config()
     with torch.device("meta"):
-        model = KimiK25QModel.loader.from_config(config)
+        model = KimiK25QModel.loader.build(config)
     assert type(model) is PackagedKimi
     assert PackagedKimi.forward is Kimi_K25ForConditionalGeneration.forward
     assert config.text_config.model_type == "deepseek_v3"
@@ -134,7 +134,7 @@ def save_processor(path):
                                              do_sample_frames=False),
         tokenizer=tokenizer,
     )
-    processor.save_pretrained(path)
+    processor.save(path)
     return processor
 
 
@@ -252,7 +252,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, trust, byp
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is KimiK25QModel
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Kimi_K25Config
-    shell = KimiK25QModel.loader.from_config(load_model_config(tmp_path), trust_remote_code=trust)
+    shell = KimiK25QModel.loader.build(load_model_config(tmp_path), trust_remote_code=trust)
     assert type(shell) is PackagedKimi
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert type(loaded) is KimiK25QModel
@@ -260,7 +260,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, trust, byp
     assert type(loaded.processor) is PackagedProcessor
     assert type(loaded.tokenizer.tokenizer) is TikTokenTokenizer
     assert loaded.processor.tokenizer is loaded.tokenizer.tokenizer
-    assert_shared_tokenizer_contract(loaded.tokenizer.tokenizer, TikTokenTokenizer.from_pretrained(
+    assert_shared_tokenizer_contract(loaded.tokenizer.tokenizer, TikTokenTokenizer.load(
         TOKENIZER_FIXTURES,
     ))
     assert loaded.tokenizer.encode("Hello, 世界!") == [19180, 11, 220, 2243, 0]
@@ -280,7 +280,7 @@ def test_shared_tokenizer_survives_failed_processor_and_two_live_consumers(tmp_p
     save_real_tokenizer(tmp_path)
     config = load_model_config(tmp_path)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
-    reference = TikTokenTokenizer.from_pretrained(TOKENIZER_FIXTURES)
+    reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     assert tokenizer.all_special_ids == reference.all_special_ids
     initialize = NativeProcessor.__init__
     failed = []
@@ -320,7 +320,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
         image_token_id=163605, video_token_id=163840, pad_token_id=163839, bos_token_id=163584, eos_token_id=163585,
     )
     save_real_tokenizer(tmp_path)
-    reference = TikTokenTokenizer.from_pretrained(TOKENIZER_FIXTURES)
+    reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH,
                             dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
@@ -351,9 +351,9 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
         assert torch.isfinite(expected).all()
     for attempt in range(2):
         saved = tmp_path / f"quantized-{attempt}"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
-        saved_tokenizer = TikTokenTokenizer.from_pretrained(saved)
+        saved_tokenizer = TikTokenTokenizer.load(saved)
         assert_shared_tokenizer_contract(saved_tokenizer, reference)
         serialized = json.loads((saved / "tokenizer_config.json").read_text())
         assert len(serialized["extra_special_tokens"]) == 13
@@ -373,7 +373,7 @@ def test_pinned_tokenizer_ids_chat_tools_and_roundtrip(tmp_path):
     assert hashlib.sha256((assets / "tiktoken.model").read_bytes()).hexdigest() == (
         "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103"
     )
-    tokenizer = TikTokenTokenizer.from_pretrained(assets)
+    tokenizer = TikTokenTokenizer.load(assets)
     assert (tokenizer.vocab_size, tokenizer.bos_token_id, tokenizer.eos_token_id,
             tokenizer.pad_token_id, tokenizer.unk_token_id) == (163840, 163584, 163585, 163839, 163838)
     examples = {
@@ -403,8 +403,8 @@ def test_pinned_tokenizer_ids_chat_tools_and_roundtrip(tmp_path):
     assert tokenizer.apply_chat_template(conversation, tools=reordered) == rendered
     long_text = "量化😀" * 10000 + " " * 30000 + "a" * 30000
     assert tokenizer.decode(tokenizer.encode(long_text)) == long_text
-    tokenizer.save_pretrained(tmp_path)
-    restored = TikTokenTokenizer.from_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
+    restored = TikTokenTokenizer.load(tmp_path)
     assert restored.apply_chat_template(conversation, tools=tools, thinking=False) == rendered + "</think>"
     assert restored.encode("Hello, 世界!") == examples["Hello, 世界!"]
 
@@ -427,7 +427,7 @@ def test_owned_tokenizer_malformed_asset_fails_without_remote_fallback_and_retri
 def test_legacy_media_metadata_owns_native_components_and_overrides(tmp_path, patch_size):
     save_real_tokenizer(tmp_path)
     config = tiny_config(vocab_size=163840, pad_token_id=163839, bos_token_id=163584, eos_token_id=163585)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     legacy = json.loads((TOKENIZER_FIXTURES / "upstream_preprocessor.json").read_text())
     legacy["media_proc_cfg"]["patch_size"] = patch_size
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(legacy))
@@ -452,7 +452,7 @@ def test_legacy_media_metadata_owns_native_components_and_overrides(tmp_path, pa
     assert before["input_ids"].tolist() == [[163605]]
     assert before["image_grid_thw"].tolist() == [[1, 2, 2]]
     saved = tmp_path / "saved"
-    processor.save_pretrained(saved)
+    processor.save(saved)
     reloaded = KimiK25QModel.loader.load_processor(saved, config=config)
     after = reloaded(images=torch.zeros(3, patch_size * 2, patch_size * 2, dtype=torch.uint8),
                      text="<|media_pad|>", return_tensors="pt")
@@ -554,12 +554,12 @@ def test_native_ragged_video_pooling_matches_independent_clip_forwards(tail_fram
 def test_unsupported_legacy_media_policy_fails_closed_then_retries(tmp_path, field, value):
     save_real_tokenizer(tmp_path)
     config = tiny_config(vocab_size=163840, pad_token_id=163839, bos_token_id=163584, eos_token_id=163585)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     original = (TOKENIZER_FIXTURES / "upstream_preprocessor.json").read_bytes()
     payload = json.loads(original)
     payload["media_proc_cfg"][field] = value
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(payload))
-    tokenizer = TikTokenTokenizer.from_pretrained(tmp_path)
+    tokenizer = TikTokenTokenizer.load(tmp_path)
     with pytest.raises(ValueError, match=field):
         KimiK25QModel.loader.load_processor(tmp_path, config=config, tokenizer=tokenizer)
     (tmp_path / "preprocessor_config.json").write_bytes(original)
@@ -570,7 +570,7 @@ def test_unsupported_legacy_media_policy_fails_closed_then_retries(tmp_path, fie
 @pytest.mark.parametrize("media", ["image", "video"])
 def test_real_processor_media_forward_cache_and_failed_placeholder_retry(tmp_path, media):
     reference, marker = write_checkpoint(tmp_path, released=True)
-    model = KimiK25QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model = KimiK25QModel.loader.load(tmp_path, attn_implementation="eager").eval()
     processor = KimiK25QModel.loader.load_processor(
         tmp_path, config=model.config, tokenizer=save_processor(tmp_path).tokenizer, trust_remote_code=True,
     )
@@ -628,10 +628,10 @@ def test_bad_expert_payload_fails_then_same_path_retry_is_clean(tmp_path):
     broken["language_model.model.layers.1.mlp.experts.2.gate_proj.weight"] = torch.ones(3, 3)
     save_file(broken, tmp_path / "model.safetensors", metadata={"format": "pt"})
     with pytest.raises((RuntimeError, ValueError), match="automatic conversion of the weights"):
-        KimiK25QModel.loader.from_pretrained(tmp_path, trust_remote_code=True)
+        KimiK25QModel.loader.load(tmp_path, trust_remote_code=True)
     assert not marker.exists()
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    loaded = KimiK25QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    loaded = KimiK25QModel.loader.load(tmp_path, attn_implementation="eager").eval()
     with torch.inference_mode():
         ids = torch.tensor([[1, 4, 9]])
         torch.testing.assert_close(loaded(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)
@@ -642,7 +642,7 @@ def test_bad_expert_payload_fails_then_same_path_retry_is_clean(tmp_path):
 @pytest.mark.parametrize("q_lora_rank", [None, 8], ids=["dense_q", "split_q"])
 def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, q_lora_rank):
     reference, marker = write_checkpoint(tmp_path, released=released, q_lora_rank=q_lora_rank)
-    model, info = KimiK25QModel.loader.from_pretrained(
+    model, info = KimiK25QModel.loader.load(
         tmp_path, output_loading_info=True, attn_implementation="eager", trust_remote_code=True,
     )
     model.eval()
@@ -669,10 +669,10 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
     assert model.state_dict().keys() == runtime_state(model, split_expert_state(reference)).keys()
     for step in range(2):
         output = tmp_path / f"saved{step}"
-        model.save_pretrained(output, safe_serialization=True)
+        model.save(output, safe_serialization=True)
         assert (output / "model.safetensors").exists()
         assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
-        model = KimiK25QModel.loader.from_pretrained(output, attn_implementation="eager").eval()
+        model = KimiK25QModel.loader.load(output, attn_implementation="eager").eval()
         with torch.inference_mode():
             torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
     assert not marker.exists()

@@ -27,18 +27,18 @@ def checkpoint(tmp_path):
     model = LlavaNextForConditionalGeneration(config).eval()
     with torch.no_grad():
         model.model.image_newline.copy_(torch.arange(32).float() / 32)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=61, texts=["describe picture"])
-    tokenizer = TokenizersBackend.from_pretrained(tmp_path)
+    tokenizer = TokenizersBackend.load(tmp_path)
     tokenizer.add_special_tokens({"additional_special_tokens": ["<image>"]})
     config.image_token_index = tokenizer.convert_tokens_to_ids("<image>")
-    config.save_pretrained(tmp_path)
-    tokenizer.save_pretrained(tmp_path)
+    config.save(tmp_path)
+    tokenizer.save(tmp_path)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({
         "image_processor_type": "CLIPImageProcessor",
         "size": {"shortest_edge": 16}, "crop_size": {"height": 16, "width": 16},
     }))
-    processor = LlavaNextProcessor.from_pretrained(tmp_path, config=config, tokenizer=tokenizer)
+    processor = LlavaNextProcessor.load(tmp_path, config=config, tokenizer=tokenizer)
     return model, processor
 
 

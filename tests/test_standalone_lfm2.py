@@ -44,7 +44,7 @@ def packed(request, tmp_path_factory):
                 bias.copy_(torch.linspace(-0.2, 0.15, bias.numel()))
             elif hasattr(layer, "self_attn"):
                 layer.self_attn.k_norm.weight.copy_(torch.linspace(0.5, 1.5, 16))
-    model.save_pretrained(root / "dense", max_shard_size="32KB")
+    model.save(root / "dense", max_shard_size="32KB")
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",

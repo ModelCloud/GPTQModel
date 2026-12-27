@@ -32,7 +32,7 @@ def test_gemma4_local_variants_select_multimodal_definition(model_path):
 
 
 def test_gemma4_text_model_type_selects_text_definition(tmp_path):
-    _tiny_gemma4_causal_lm(num_kv_shared_layers=0).config.save_pretrained(tmp_path)
+    _tiny_gemma4_causal_lm(num_kv_shared_layers=0).config.save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Gemma4TextQModel
 
@@ -327,7 +327,7 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
     """
 
     source = tmp_path / "source"
-    _tiny_gemma4_conditional_generation().save_pretrained(source)
+    _tiny_gemma4_conditional_generation().save(source)
     _write_tiny_gemma4_tokenizer(source)
 
     qmodel = GPTQModel.load(
@@ -494,7 +494,7 @@ def _write_tiny_gemma4_multimodal_checkpoint(root, *, unified):
         processor_class = "Gemma4Processor"
 
     torch.manual_seed(0)
-    model_class(config).save_pretrained(root, safe_serialization=True)
+    model_class(config).save(root, safe_serialization=True)
     with open(os.path.join(root, "processor_config.json"), "w", encoding="utf-8") as handle:
         json.dump(
             {

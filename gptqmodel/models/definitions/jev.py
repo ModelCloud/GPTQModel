@@ -51,7 +51,7 @@ class JevQModel(BaseQModel):
         folder = Path(self.model_local_path)
         settings = _legacy_settings(folder, {})
         if not settings:
-            model.decision_config = DecisionConfig.from_pretrained(folder)
+            model.decision_config = DecisionConfig.load(folder)
             return model
         model.decision_config = JevConfig.decision_config(settings, model.config.text_config.to_dict())
         if model.proj.weight.is_meta:

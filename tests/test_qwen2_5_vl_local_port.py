@@ -68,7 +68,7 @@ def composite_config():
 
 def test_text_alias_is_exact_native_headless_backbone_and_root_tree():
     config = text_config()
-    model = Qwen2_5_VLQModel.loader.from_config(config, attn_implementation="eager").eval()
+    model = Qwen2_5_VLQModel.loader.build(config, attn_implementation="eager").eval()
     ids = torch.tensor([[1, 4, 9, 3]])
     with torch.no_grad():
         output = model(ids, use_cache=True)
@@ -83,7 +83,7 @@ def test_text_alias_is_exact_native_headless_backbone_and_root_tree():
 
 
 def test_composite_remains_exact_native_class():
-    model = Qwen2_5_VLQModel.loader.from_config(composite_config(), attn_implementation="eager")
+    model = Qwen2_5_VLQModel.loader.build(composite_config(), attn_implementation="eager")
     assert type(model) is Qwen2_5_VLForConditionalGeneration
 
 
@@ -91,7 +91,7 @@ def test_composite_remains_exact_native_class():
 def test_text_exact_native_state_schema_and_hidden_output(kv_heads):
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
-    model = Qwen2_5_VLQModel.loader.from_config(text_config(kv_heads), attn_implementation="eager").eval()
+    model = Qwen2_5_VLQModel.loader.build(text_config(kv_heads), attn_implementation="eager").eval()
     ids = torch.tensor([[1, 4, 9, 3], [1, 8, 5, 7]])
     with torch.no_grad():
         native = OracleTextModel._from_config(oracle(model.config), attn_implementation="eager").eval()
@@ -105,7 +105,7 @@ def test_text_exact_native_state_schema_and_hidden_output(kv_heads):
 
 
 def make_text_model(kv_heads=2, dtype=torch.float32, implementation="eager", **kwargs):
-    return Qwen2_5_VLQModel.loader.from_config(
+    return Qwen2_5_VLQModel.loader.build(
         text_config(kv_heads, **kwargs),
         attn_implementation=implementation,
         dtype=dtype,
@@ -149,7 +149,7 @@ def test_text_matches_native_composite_decoder_hidden_states_and_cache(dtype, im
     config.text_config.use_sliding_window = sliding
     config.text_config.sliding_window = 3 if sliding else None
     config.text_config.layer_types = ["full_attention", "sliding_attention"] if sliding else ["full_attention"] * 2
-    text = Qwen2_5_VLQModel.loader.from_config(
+    text = Qwen2_5_VLQModel.loader.build(
         copy.deepcopy(config.text_config),
         dtype=dtype,
         attn_implementation=implementation,
@@ -206,12 +206,12 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
             torch.testing.assert_close(target(ids).last_hidden_state, expected, rtol=0, atol=0)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save_pretrained(path, safe_serialization=True)
+        model.save(path, safe_serialization=True)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         from gptqmodel.utils.hf import load_model_config
 
         config = load_model_config(path, trust_remote_code=True)
-        model = Qwen2_5_VLQModel.loader.from_pretrained(
+        model = Qwen2_5_VLQModel.loader.load(
             path, config=config, dtype=dtype, attn_implementation="eager"
         ).eval()
         assert type(model) is Qwen2_5_VLTextModel
@@ -228,7 +228,7 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
     with pytest.raises(ValueError, match="Unsupported Qwen2.5-VL"):
         Qwen2_5_VLQModel.loader.load_config(tmp_path / "1")
     broken_path.write_bytes(original)
-    repaired = Qwen2_5_VLQModel.loader.from_pretrained(tmp_path / "1", dtype=dtype, attn_implementation="eager").eval()
+    repaired = Qwen2_5_VLQModel.loader.load(tmp_path / "1", dtype=dtype, attn_implementation="eager").eval()
     with torch.inference_mode():
         torch.testing.assert_close(repaired(ids).last_hidden_state, expected, atol=0, rtol=0)
 
@@ -252,7 +252,7 @@ def test_public_hostile_auto_map_ignores_remote_code(tmp_path, monkeypatch, bypa
             attn_implementation="eager",
         ).eval()
     )
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     save_tokenizer(tmp_path)
     if not text_only:
         from transformers import Qwen2_5_VLProcessor, Qwen2VLImageProcessor, Qwen2VLVideoProcessor
@@ -335,7 +335,7 @@ def test_native_composite_media_forward_and_generation_unchanged(beams):
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
     config = composite_config()
-    model = Qwen2_5_VLQModel.loader.from_config(config, attn_implementation="eager").eval()
+    model = Qwen2_5_VLQModel.loader.build(config, attn_implementation="eager").eval()
     native = OracleComposite._from_config(oracle(config), attn_implementation="eager").eval()
     model.load_state_dict(
         {canonicalize_checkpoint_key(key): value for key, value in native.state_dict().items()},
@@ -386,7 +386,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     config = composite_config()
     config.text_config.tie_word_embeddings = False
     source = tmp_path / "source"
-    Qwen2_5_VLQModel.loader.from_config(config, attn_implementation="eager").save_pretrained(source)
+    Qwen2_5_VLQModel.loader.build(config, attn_implementation="eager").save(source)
     save_tokenizer(source)
 
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, device="cpu")
@@ -445,7 +445,7 @@ def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path
 
     model = make_text_model()
     source = tmp_path / "source"
-    model.save_pretrained(source)
+    model.save(source)
     save_tokenizer(source)
     ids = torch.tensor([[1, 4, 6, 5]])
     with torch.inference_mode():
@@ -458,8 +458,8 @@ def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path
         destination = tmp_path / str(index)
         with pytest.raises(NotImplementedError, match="headless backbone"):
             loaded.generate(input_ids=ids, max_new_tokens=1)
-        loaded.model.save_pretrained(destination, safe_serialization=True)
-        loaded.tokenizer.save_pretrained(str(destination))
+        loaded.model.save(destination, safe_serialization=True)
+        loaded.tokenizer.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         loaded = GPTQModel.load(
             str(destination),
@@ -483,7 +483,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
     from gptqmodel.quantization import AWQConfig
 
     source = tmp_path / "source"
-    make_text_model(kv_heads).save_pretrained(source)
+    make_text_model(kv_heads).save(source)
     save_tokenizer(source)
     qcfg = AWQConfig(
         device="cpu",
@@ -501,7 +501,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
     ]
     # Source tensors, independently loaded before quantization, are the dense
     # exclusion oracle even when the public model is initially a meta shell.
-    dense = Qwen2_5_VLQModel.loader.from_pretrained(source, dtype=torch.float16, attn_implementation="eager")
+    dense = Qwen2_5_VLQModel.loader.load(source, dtype=torch.float16, attn_implementation="eager")
     excluded = {
         key: value.detach().clone()
         for key, value in dense.state_dict().items()
@@ -576,7 +576,7 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     from gptqmodel.quantization import AWQConfig
 
     source = tmp_path / "source"
-    Qwen2_5_VLQModel.loader.from_config(composite_config(), attn_implementation="eager").eval().save_pretrained(source)
+    Qwen2_5_VLQModel.loader.build(composite_config(), attn_implementation="eager").eval().save(source)
     save_tokenizer(source)
     save_processor(source)
     wrapped = GPTQModel.load(
@@ -650,8 +650,8 @@ def test_axial_rotary_width_preserves_legacy_override_and_config_edits(tmp_path)
     config = Qwen2_5_VLVisionConfig(hidden_size=96, num_heads=4)
     assert config.axial_rotary_dim == 12
     config.embed_dim = 64
-    config.save_pretrained(tmp_path)
-    restored = Qwen2_5_VLVisionConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = Qwen2_5_VLVisionConfig.load(tmp_path)
     assert restored.axial_rotary_dim == 8
     assert AxialRotaryEmbedding(restored).inv_freq.numel() == 4
     restored.num_heads = 2

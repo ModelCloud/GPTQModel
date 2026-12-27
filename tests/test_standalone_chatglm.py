@@ -27,7 +27,7 @@ def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_form
 
     source = tmp_path / "source"
     original = _model(rope_ratio=ratio, fp32_residual_connection=wide, attn_implementation="sdpa").half().eval()
-    original.save_pretrained(source, max_shard_size="16KB")
+    original.save(source, max_shard_size="16KB")
     marker = _poison(source)
     for mode in ("standalone", "reference"):
         subprocess.run([sys.executable, "-m", __name__, mode, str(tmp_path), checkpoint_format, device], check=True, timeout=180)
@@ -99,7 +99,7 @@ def _worker(mode, root, checkpoint_format, device):
         from tests.test_standalone_qwen2_vl import _glm_unpacked_state
 
         config = ChatGLMConfig.from_dict(json.loads((source / "config.json").read_text()))
-        model = ChatGLMForConditionalGeneration._from_config(config, attn_implementation="sdpa").to(device, torch.float16).eval()
+        model = ChatGLMForConditionalGeneration.build(config, attn_implementation="sdpa").to(device, torch.float16).eval()
         from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 
         state = {

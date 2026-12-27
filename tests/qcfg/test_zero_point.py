@@ -132,21 +132,21 @@ def test_awq_checkpoint_config_json_round_trips_through_the_loader(tmp_path):
         encoding="utf-8",
     )
 
-    restored = QuantizeConfig.from_pretrained(str(tmp_path))
+    restored = QuantizeConfig.load(str(tmp_path))
 
     assert restored.sym is True
     assert restored.to_dict()["zero_point"] is True
 
 
-def test_awq_save_pretrained_writes_stored_zero_points(tmp_path):
+def test_awq_save_writes_stored_zero_points(tmp_path):
     """`quantize_config.json` is the second copy vLLM/AutoAWQ readers use."""
 
-    QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM).save_pretrained(str(tmp_path))
+    QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM).save(str(tmp_path))
 
     on_disk = json.loads((tmp_path / "quantize_config.json").read_text(encoding="utf-8"))
     assert on_disk["zero_point"] is True
     assert on_disk["sym"] is True
-    assert QuantizeConfig.from_pretrained(str(tmp_path)).sym is True
+    assert QuantizeConfig.load(str(tmp_path)).sym is True
 
 
 def test_awq_default_config_is_zero_point_for_transformers():

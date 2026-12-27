@@ -226,7 +226,7 @@ def _build_meta_case(case: FamilyCase) -> SimpleNamespace:
     config = _auto_config(case.model_type)
     definition = MODEL_MAP[case.model_type]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())

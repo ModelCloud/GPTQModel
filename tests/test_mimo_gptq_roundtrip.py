@@ -134,9 +134,9 @@ def make_source(
         bos_token="<bos>",
         eos_token="<eos>",
         unk_token="<unk>",
-    ).save_pretrained(path)
-    hf_config = MiMoV2Config.from_pretrained(path)
-    model = MiMoV2ForCausalLM._from_config(
+    ).save(path)
+    hf_config = MiMoV2Config.load(path)
+    model = MiMoV2ForCausalLM.build(
         hf_config,
         dtype=dtype,
         attn_implementation="eager",

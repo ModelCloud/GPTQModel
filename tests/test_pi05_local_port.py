@@ -110,17 +110,17 @@ def release_key(key):
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_lerobot_checkpoint_and_native_resave(tmp_path, wrapped):
     model = PI05ForConditionalGeneration(PI05Config(**tiny_config())).eval()
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     config_file = tmp_path / "config.json"
     cfg = json.loads(config_file.read_text())
     cfg["auto_map"] = {"AutoModel": "malicious.Model"}
     config_file.write_text(json.dumps(cfg))
     weights = {("model." if wrapped else "") + release_key(key): value for key, value in model.state_dict().items()}
     save_file(weights, tmp_path / "model.safetensors")
-    loaded = PI05ForConditionalGeneration.from_pretrained(tmp_path)
+    loaded = PI05ForConditionalGeneration.load(tmp_path)
     folder = tmp_path / "native"
-    loaded.save_pretrained(folder)
-    native = PI05ForConditionalGeneration.from_pretrained(folder)
+    loaded.save(folder)
+    native = PI05ForConditionalGeneration.load(folder)
     for key, tensor in native.state_dict().items():
         torch.testing.assert_close(tensor, model.state_dict()[key], atol=0, rtol=0)
 
@@ -195,8 +195,8 @@ def test_processor_camera_padding_state_bins_action_scaling_and_reload(tmp_path)
         "return_tensors": "pt",
     }
     expected = reference(**inputs)
-    local.save_pretrained(tmp_path)
-    for processor in [local, PI05Processor.from_pretrained(tmp_path)]:
+    local.save(tmp_path)
+    for processor in [local, PI05Processor.load(tmp_path)]:
         actual = processor(**inputs)
         for key, value in expected.items():
             torch.testing.assert_close(actual[key], value, rtol=0, atol=0)
@@ -216,7 +216,7 @@ def test_base_and_action_factories_accept_instantiated_subconfigs(tmp_path):
     assert type(config.vlm_config.text_config).__module__.startswith("gptqmodel.")
     assert type(config.dit_config).__module__.startswith("gptqmodel.")
     assert config.dit_config.vocab_size == reference_config.dit_config.vocab_size
-    base = NativeModel._from_config(config).eval()
+    base = NativeModel.build(config).eval()
     assert type(base) is PI05Model
     oracle = ReferenceBase(reference_config).eval()
     base.load_state_dict(
@@ -232,11 +232,11 @@ def test_base_and_action_factories_accept_instantiated_subconfigs(tmp_path):
             "timestep_embeds": torch.randn(1, 12),
         }
         torch.testing.assert_close(base(**kwargs).last_hidden_state, oracle(**kwargs).last_hidden_state)
-    base.save_pretrained(tmp_path / "base")
-    assert isinstance(NativeModel.from_pretrained(tmp_path / "base"), PI05Model)
-    action = NativeForImageTextToText._from_config(config)
-    action.save_pretrained(tmp_path / "policy")
-    assert isinstance(NativeForImageTextToText.from_pretrained(tmp_path / "policy"), PI05ForConditionalGeneration)
+    base.save(tmp_path / "base")
+    assert isinstance(NativeModel.load(tmp_path / "base"), PI05Model)
+    action = NativeForImageTextToText.build(config)
+    action.save(tmp_path / "policy")
+    assert isinstance(NativeForImageTextToText.load(tmp_path / "policy"), PI05ForConditionalGeneration)
 
 
 def test_sparse_and_default_subconfigs_reproduce_published_dimensions():
@@ -296,23 +296,23 @@ def test_lerobot_processor_external_tokenizer_and_explicit_override(tmp_path):
     cache = tmp_path / "cache"
     selector = {"subfolder": "robot", "cache_dir": cache, "local_files_only": True}
     with pytest.raises(OSError, match="google/paligemma-3b-pt-224.*tokenizer="):
-        PI05Processor.from_pretrained(policy, **selector)
+        PI05Processor.load(policy, **selector)
     source = Tokenizer(models.WordLevel({"<bos>": 0, "<unk>": 1}, unk_token="<unk>"))
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=source, bos_token="<bos>", unk_token="<unk>")
     # Simulate an authorized snapshot available in an isolated Hub cache. No network or auth needed.
     snapshot = cache / "models--google--paligemma-3b-pt-224" / "snapshots" / repo_revision
     tokenizer.save_pretrained(snapshot)
-    loaded = PI05Processor.from_pretrained(policy, **selector)
+    loaded = PI05Processor.load(policy, **selector)
     assert (loaded.max_state_dim, loaded.chunk_size, loaded.image_seq_length) == (12, 20, 256)
-    for processor in (loaded, PI05Processor.from_pretrained(policy, tokenizer=tokenizer, **selector)):
+    for processor in (loaded, PI05Processor.load(policy, tokenizer=tokenizer, **selector)):
         assert processor.image_token_id != processor.tokenizer.unk_token_id
         assert processor.tokenizer.convert_tokens_to_ids("<seg127>") != processor.tokenizer.unk_token_id
     write_recipe("example/untrusted")
     with pytest.raises(ValueError, match="Pass tokenizer="):
-        PI05Processor.from_pretrained(policy, **selector)
-    assert PI05Processor.from_pretrained(policy, tokenizer=tokenizer, **selector).tokenizer is tokenizer
+        PI05Processor.load(policy, **selector)
+    assert PI05Processor.load(policy, tokenizer=tokenizer, **selector).tokenizer is tokenizer
     tokenizer.save_pretrained(folder)
-    assert PI05Processor.from_pretrained(policy, **selector).image_token_id == tokenizer.convert_tokens_to_ids(
+    assert PI05Processor.load(policy, **selector).image_token_id == tokenizer.convert_tokens_to_ids(
         "<image>"
     )
 
@@ -327,8 +327,8 @@ def test_loaded_adaptive_norm_weights_survive_post_init(tmp_path):
                 norm.dense.weight.fill_(weight_sentinel)
                 norm.dense.bias.fill_(bias_sentinel)
 
-    model.save_pretrained(tmp_path)
-    loaded = PI05ForConditionalGeneration.from_pretrained(tmp_path)
+    model.save(tmp_path)
+    loaded = PI05ForConditionalGeneration.load(tmp_path)
 
     for layer in loaded.model.dit.layers:
         for norm in (layer.input_layernorm, layer.post_attention_layernorm):

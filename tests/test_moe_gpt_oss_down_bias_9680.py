@@ -63,7 +63,7 @@ def _tiny_gpt_oss() -> GptOssForCausalLM:
 
 def _quantize(model, path):
     native = path / "native"
-    model.save_pretrained(native)
+    model.save(native)
     _build_local_tokenizer(native)
     config = RTNConfig(
         bits=4,

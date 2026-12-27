@@ -12,7 +12,6 @@ import difflib
 import inspect
 import json
 import os
-import shutil
 import threading
 import time
 import weakref
@@ -142,7 +141,6 @@ from ..utils.model import (
     simple_dispatch_model,
     validate_checkpoint_qweights,
 )
-from ..utils.remote_code import get_class_from_dynamic_module
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
 from .ports.runtime import PretrainedConfig, is_flash_attn_2_available
@@ -1778,7 +1776,7 @@ def _build_sglang_runtime_kwargs(
 ) -> Dict[str, object]:
     """Build SGLang kwargs from the already-resolved quantized-load options.
 
-    ``dtype`` is a from_quantized argument rather than a runtime passthrough
+    ``dtype`` is a _load_quantized argument rather than a runtime passthrough
     option. Put the final value into the kwargs mapping exactly once so the
     adapter cannot retain its historical hard-coded float16 default or receive
     duplicate dtype keywords.
@@ -2103,7 +2101,7 @@ def _select_export_shell_modules(
 ):
     """Return the modules ``make_quant`` turns into quantized slots for a checkpoint.
 
-    Shared by ``from_quantized`` and ``get_model_with_quantize`` so the load
+    Shared by ``_load_quantized`` and ``get_model_with_quantize`` so the load
     and the re-save shells cannot drift. ``owner`` is the definition class
     (loader) or instance (writer). The tree planners run inside
     ``module_tree_context``; an instance already binds its effective tree to
@@ -2514,7 +2512,7 @@ def model_load_lock():
     """Return the process-wide, re-entrant lock guarding model construction.
 
     Every site that builds a model through transformers -- ``from_pretrained``,
-    ``from_quantized``, the save-side shell rebuild, the dequant path and the
+    ``_load_quantized``, the save-side shell rebuild, the dequant path and the
     TT block-float path -- must enter this same lock. Look the lock up through
     this accessor (not a module-level import of ``_MODEL_LOAD_LOCK``) so the
     single lock object is shared and can be spied on in tests.
@@ -2566,7 +2564,7 @@ def _serialized_model_load(method):
 class _TrackedKwargs(dict):
     """Keyword dict that records every key consumed by ``pop``.
 
-    ``from_quantized`` accepts a long list of keyword options and consumes
+    ``_load_quantized`` accepts a long list of keyword options and consumes
     them with ``pop`` (HF cache selection, placement, GGUF internals, ...).
     Recording the pops keeps the strict unknown-keyword check derived from the
     code instead of a hand-maintained allow-list that drifts when an option is
@@ -2606,12 +2604,12 @@ def _accepted_quantized_load_kwargs(cls, consumed):
     """Keyword names a quantized load accepts, derived from its own code.
 
     The explicit parameters are bound by Python. The keyword-only options are
-    exactly the keys ``from_quantized`` pops, plus the Hub snapshot-download
+    exactly the keys ``_load_quantized`` pops, plus the Hub snapshot-download
     options it forwards while resolving a remote checkpoint.
     """
 
     try:
-        parameters = inspect.signature(cls.from_quantized).parameters
+        parameters = inspect.signature(cls._load_quantized).parameters
     except (TypeError, ValueError):
         # A callable without an inspectable signature (some C builtins) cannot
         # contribute parameters; the recorded pops still describe the set.
@@ -2637,7 +2635,7 @@ def _raise_unexpected_quantized_load_kwargs(cls, leftover, accepted):
             f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else "")
         )
     raise TypeError(
-        f"{cls.__name__}.from_quantized: unexpected keyword argument(s) for a "
+        f"{cls.__name__}._load_quantized: unexpected keyword argument(s) for a "
         "quantized checkpoint: "
         + ", ".join(details)
         + ". A quantized load accepts "
@@ -2651,13 +2649,6 @@ def _is_meta_shell_build_error(exc: Exception) -> bool:
     # during __init__, which breaks when the shell is built on the meta device.
     message = str(exc)
     return "cannot be called on meta tensors" in message and ".item()" in message
-
-
-def _is_broken_transformers_dynamic_module_error(exc: Exception) -> bool:
-    if not isinstance(exc, FileNotFoundError):
-        return False
-    missing_path = str(getattr(exc, "filename", "") or exc)
-    return "transformers_modules" in missing_path and missing_path.endswith(".py")
 
 
 def _resolve_dense_placement(model, placement, *, devices=None):
@@ -2696,8 +2687,8 @@ def _placement_pool(resolved_device):
     return pool
 
 
-def _place_hf_loaded_model(model, placement, *, devices=None, offload_dir=None):
-    """Apply the placement Transformers is never handed (it would need Accelerate)."""
+def _place_dense_model(model, placement, *, devices=None, offload_dir=None):
+    """Bind the requested placement after loading the dense network."""
 
     from ..weight_loader import WeightLoader
 
@@ -2707,81 +2698,30 @@ def _place_hf_loaded_model(model, placement, *, devices=None, offload_dir=None):
     return WeightLoader(bound, offload_dir=offload_dir).place(model)
 
 
-def _hf_loader_from_pretrained_with_dynamic_module_retry(
+def _load_dense_model(
     loader,
     model_local_path: str,
     *,
-    source_dir: Optional[str] = None,
     placement=None,
     placement_devices=None,
     offload_dir=None,
     **kwargs,
 ):
-    """Build a model through ``loader.from_pretrained``.
-
-    transformers runs model construction inside ``local_torch_dtype``, a
-    process-global default-dtype window, and dynamo's ``preserve_global_state``
-    restores that dtype around every trace. A compiled call re-tracing inside
-    the window can therefore restore bf16 after the load restored fp32, or trip
-    ``assert_loaded_model_state`` (#5127/#5209), so that window must exclude
-    compiled forwards.
-
-    The writer is taken by ``local_torch_dtype`` itself (#5304), not here: the
-    window is milliseconds of a load, while the surrounding call is the whole
-    dense load (weight I/O, dtype casts, device placement, packing and kernel
-    post-init). Taking it here stalled every optimized forward for the full
-    load duration. The window-level guard also covers each call site and the
-    quantize path automatically, so a new site cannot be added unguarded.
-
-    Placement never goes through Transformers: the model loads on CPU (no
-    ``device_map``, which would need Accelerate) and
-    :class:`~gptqmodel.weight_loader.WeightLoader` applies ``placement`` /
-    ``placement_devices`` explicitly.
-    """
-
-    _reject_accelerate_placement_kwargs("from_pretrained", kwargs)
-    try:
-        model = loader.from_pretrained(model_local_path, **kwargs)
-        return _place_hf_loaded_model(model, placement, devices=placement_devices, offload_dir=offload_dir)
-    except Exception as exc:
-        if not _is_broken_transformers_dynamic_module_error(exc):
-            raise
-
-        missing_path = str(getattr(exc, "filename", "") or "")
-        missing_name = os.path.basename(missing_path)
-        # The selected checkpoint directory owns the checkpoint's Python
-        # files. A nested load must not repair from the repository root.
-        source_path = os.path.join(source_dir or model_local_path, missing_name)
-        if missing_path and os.path.isfile(source_path):
-            os.makedirs(os.path.dirname(missing_path), exist_ok=True)
-            shutil.copy2(source_path, missing_path)
-            log.warn(
-                "Loader: repaired missing dynamic-module file by copying `%s` -> `%s`.",
-                source_path,
-                missing_path,
-            )
-
-        retry_kwargs = dict(kwargs)
-        retry_kwargs["force_download"] = True
-        log.warn(
-            "Loader: detected broken transformers dynamic-module cache while loading `%s`; "
-            "retrying once with force_download=True: %s",
-            model_local_path,
-            exc,
-        )
-        model = loader.from_pretrained(model_local_path, **retry_kwargs)
-        return _place_hf_loaded_model(model, placement, devices=placement_devices, offload_dir=offload_dir)
+    """Load on CPU, then apply placement outside the construction dtype window."""
+    _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
+    model = loader.load(model_local_path, **kwargs)
+    return _place_dense_model(model, placement, devices=placement_devices, offload_dir=offload_dir)
 
 
-def _direct_cpu_build(cls, model_local_path, checkpoint_dir, config, init_kwargs, gguf_kwargs, *, stored_kwargs):
+def _direct_cpu_build(cls, model_local_path, config, init_kwargs, gguf_kwargs, *, stored_kwargs):
     """Load the quantization source straight to CPU (no-offload path and meta-shell fallback).
 
     The model gets its own copy of ``config``, is defused like a shell model, and
     records ``stored_kwargs`` as its ``_model_init_kwargs``.
     """
 
-    model = _hf_loader_from_pretrained_with_dynamic_module_retry(
-        cls.loader, model_local_path, source_dir=checkpoint_dir, config=config, **init_kwargs, **gguf_kwargs
+    model = _load_dense_model(
+        cls.loader, model_local_path, config=config, **init_kwargs, **gguf_kwargs
     )
     if getattr(model, "config", None) is config:
         model.config = copy.deepcopy(config)
@@ -3362,7 +3302,7 @@ def _apply_requested_module_tree(
         if not allow_auto:
             raise ValueError(
                 "module_tree='auto' requires an unquantized source model loaded through "
-                "from_pretrained(); quantized checkpoints need an explicit module tree."
+                "GPTQModel.load(); quantized checkpoints need an explicit module tree."
             )
         detected = definition_cls._auto_detect_module_tree(
             model, getattr(quantize_config, "method", None)
@@ -3402,9 +3342,9 @@ def _align_override_generation_pad_token(instance, tokenizer, tokenizer_override
 
 def ModelLoader(cls):
     @classmethod
-    def from_pretrained(
+    def _load_source(
             cls,
-            pretrained_model_id_or_path: str,
+            model_id_or_path: str,
             quantize_config: BaseQuantizeConfig,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
@@ -3422,7 +3362,7 @@ def ModelLoader(cls):
         checkpoint_selection = model_init_kwargs.pop(
             INTERNAL_CHECKPOINT_SELECTION_KWARG, None
         )
-        _reject_accelerate_placement_kwargs(f"{cls.__name__}.from_pretrained", model_init_kwargs)
+        _reject_accelerate_placement_kwargs(f"{cls.__name__}._load_source", model_init_kwargs)
         device = resolve_accel_device(device)
         placement = coerce_placement(placement)
         # A caller-supplied tokenizer replaces the checkpoint's own. It is not a
@@ -3435,15 +3375,15 @@ def ModelLoader(cls):
 
         default_dtype_before = _default_dtype_outside_construction()
 
-        pretrained_model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-            pretrained_model_id_or_path,
+        model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
+            model_id_or_path,
             model_init_kwargs,
-            api_name=f"{cls.__name__}.from_pretrained",
+            api_name=f"{cls.__name__}._load_source",
         )
 
         dtype = normalize_torch_dtype_kwarg(
             model_init_kwargs,
-            api_name=f"{cls.__name__}.from_pretrained",
+            api_name=f"{cls.__name__}._load_source",
             explicit_dtype=dtype,
         )
         requested_dtype = dtype if isinstance(dtype, torch.dtype) else None
@@ -3460,10 +3400,10 @@ def ModelLoader(cls):
         # materialized selected directory without a second `subfolder`.
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
-                pretrained_model_id_or_path, config_load_kwargs
+                model_id_or_path, config_load_kwargs
             )
         model_local_path = get_model_local_path(
-            pretrained_model_id_or_path, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
+            model_id_or_path, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
         )
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
@@ -3583,13 +3523,13 @@ def ModelLoader(cls):
                     if tokenizer_override is not None:
                         redirect_kwargs["tokenizer"] = tokenizer_override
                     log.info(
-                        "Loader: detected native quantized GGUF checkpoint `%s`; redirecting `%s` to from_quantized() with PROFILE.%s.",
+                        "Loader: detected native quantized GGUF checkpoint `%s`; redirecting `%s` to _load_quantized() with PROFILE.%s.",
                         gguf_checkpoint_path,
                         cls.__name__,
                         effective_profile.name,
                     )
-                    return cls.from_quantized(
-                        model_id_or_path=pretrained_model_id_or_path,
+                    return cls._load_quantized(
+                        model_id_or_path=model_id_or_path,
                         placement=placement,
                         device=device,
                         backend=backend,
@@ -3628,13 +3568,12 @@ def ModelLoader(cls):
                 model_local_path=checkpoint_dir,
                 load_quantized_model=False,
             )
-            # transformers' ``from_pretrained`` wraps model construction in
+            # transformers' ``_load_source`` wraps model construction in
             # ``local_torch_dtype`` (a process-global default-dtype window).
             # The helper takes the global-state writer for that call.
-            model = _hf_loader_from_pretrained_with_dynamic_module_retry(
+            model = _load_dense_model(
                 cls.loader,
                 model_local_path,
-                source_dir=checkpoint_dir,
                 placement=dense_placement,
                 placement_devices=None if dense_placement is not None else _placement_pool(resolved_device),
                 config=config,
@@ -3669,7 +3608,7 @@ def ModelLoader(cls):
             # hook's weights map with meta placeholders by design.
             assert_loaded_model_state(
                 model,
-                api_name=f"{cls.__name__}.from_pretrained",
+                api_name=f"{cls.__name__}._load_source",
                 default_dtype_before=default_dtype_before,
                 expected_dtype=requested_dtype,
                 require_uniform_dtype=True,
@@ -3697,7 +3636,7 @@ def ModelLoader(cls):
         )
         if cls.require_trust_remote_code and not trust_remote_code and not native_support:
             raise ValueError(
-                f"{pretrained_model_id_or_path} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
+                f"{model_id_or_path} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
             )
 
         check_versions(cls, cls.require_pkgs)
@@ -3766,7 +3705,7 @@ def ModelLoader(cls):
                 # Records the kwargs without the GGUF selection, unlike the
                 # no-offload load below.
                 model = _direct_cpu_build(
-                    cls, model_local_path, checkpoint_dir, config, fallback_init_kwargs,
+                    cls, model_local_path, config, fallback_init_kwargs,
                     hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
                 )
                 checkpoint_source = None
@@ -3802,7 +3741,7 @@ def ModelLoader(cls):
         else:
             log.info("Loader: loading model directly to CPU (not using meta device or checkpoint_source)")
             model = _direct_cpu_build(
-                cls, model_local_path, checkpoint_dir, config, model_init_kwargs_without_internal,
+                cls, model_local_path, config, model_init_kwargs_without_internal,
                 hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
             )
             checkpoint_source = None
@@ -3837,18 +3776,18 @@ def ModelLoader(cls):
 
         timer = getattr(instance, "quant_region_timer", None)
         if timer is not None:
-            source_label = getattr(instance, "model_local_path", None) or str(pretrained_model_id_or_path)
+            source_label = getattr(instance, "model_local_path", None) or str(model_id_or_path)
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
         # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
         # later, so only the default-dtype invariant applies to it. A ``cpu>`` /
         # ``disk>`` placement keeps offloaded weights in its hook's weights map
-        # with meta placeholders by design, like ``from_quantized`` below.
+        # with meta placeholders by design, like ``_load_quantized`` below.
         materialized = checkpoint_source is None
         _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         assert_loaded_model_state(
             model,
-            api_name=f"{cls.__name__}.from_pretrained",
+            api_name=f"{cls.__name__}._load_source",
             default_dtype_before=default_dtype_before,
             expected_dtype=requested_dtype if materialized else None,
             require_uniform_dtype=materialized,
@@ -3858,12 +3797,12 @@ def ModelLoader(cls):
 
     # Model construction is unsafe with GIL=0 and torch.compile/graphs: run the
     # whole load eagerly when an outer torch.compile would otherwise trace it.
-    cls.from_pretrained = classmethod(
-        torch.compiler.disable(_serialized_model_load(from_pretrained.__func__))
+    cls._load_source = classmethod(
+        torch.compiler.disable(_serialized_model_load(_load_source.__func__))
     )
 
     @classmethod
-    def from_quantized(
+    def _load_quantized(
             cls,
             model_id_or_path: Optional[str],
             placement=None,
@@ -3897,7 +3836,7 @@ def ModelLoader(cls):
         if normalize_backend(backend) in NATIVE_TTNN_BACKENDS | {BACKEND.GPTQ_TT_XLA}:
             from ..utils.tt_thermal import before_device_open
 
-            before_device_open(owner=f"{cls.__name__}.from_quantized[{normalize_backend(backend).value}]")
+            before_device_open(owner=f"{cls.__name__}._load_quantized[{normalize_backend(backend).value}]")
 
         # Install the peer-to-peer policy before any multi-device load so the
         # pre-enablement below and the inference-time copies use it.
@@ -3920,11 +3859,11 @@ def ModelLoader(cls):
         model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
             model_id_or_path,
             kwargs,
-            api_name=f"{cls.__name__}.from_quantized",
+            api_name=f"{cls.__name__}._load_quantized",
         )
         dtype = normalize_torch_dtype_kwarg(
             kwargs,
-            api_name=f"{cls.__name__}.from_quantized",
+            api_name=f"{cls.__name__}._load_quantized",
             explicit_dtype=dtype,
         )
         requested_dtype = dtype if isinstance(dtype, torch.dtype) else None
@@ -3940,7 +3879,7 @@ def ModelLoader(cls):
             for name in getattr(cls, "quantized_load_config_kwargs", ())
             if name in kwargs_without_internal
         }
-        _reject_accelerate_placement_kwargs(f"{cls.__name__}.from_quantized", kwargs_without_internal)
+        _reject_accelerate_placement_kwargs(f"{cls.__name__}._load_quantized", kwargs_without_internal)
         # Directory for ``disk>`` targets of an explicit placement.
         offload_dir = kwargs_without_internal.pop("offload_dir", None)
         device = resolve_accel_device(device)
@@ -4034,12 +3973,12 @@ def ModelLoader(cls):
         checkpoint_dir = checkpoint_selection.require_local_path()
         commit_hash = kwargs_without_internal.pop("_commit_hash", None)
         attn_implementation = kwargs_without_internal.pop("attn_implementation", None)
-        # ``QuantizeConfig.from_pretrained`` consumes ``format`` below. Pop it
+        # ``QuantizeConfig.load`` consumes ``format`` below. Pop it
         # here so the strict keyword check sees it as accepted.
         format_override = kwargs_without_internal.pop("format", None)
 
         # A quantized load has no ``from_pretrained`` passthrough, so a
-        # leftover keyword used to reach ``QuantizeConfig.from_pretrained`` and
+        # leftover keyword used to reach ``QuantizeConfig.load`` and
         # vanish. A typo of a real option therefore "succeeded" and changed
         # nothing (#4945), unlike the unquantized path where the HF
         # constructor raises. VLLM/SGLang are explicit passthrough engines and
@@ -4368,53 +4307,8 @@ def ModelLoader(cls):
                 log.info("Loader: Auto enabling flash attention2")
         args["dtype"] = dtype
 
-        try:
-            # ``from_config`` opens transformers' ``local_torch_dtype``
-            # window, and that window holds the model-global-state writer
-            # (#5304). Nothing else in this call is exclusive, so weight
-            # I/O, packing and kernel post-init stay concurrent with
-            # optimized forwards (#5209, #5268).
-            model = cls.loader.from_config(
-                config, trust_remote_code=trust_remote_code, **args
-            )
-        except FileNotFoundError as exc:
-            # trust_remote_code dynamic-module caches can be incomplete for
-            # legacy Deci files; rebuild missing shim + refresh once.
-            missing_path = str(exc)
-            if (
-                trust_remote_code
-                and "transformers_modules" in missing_path
-                and "No such file or directory" in missing_path
-            ):
-                missing_file = None
-                if "'" in missing_path:
-                    parts = missing_path.split("'")
-                    if len(parts) >= 2:
-                        missing_file = parts[1]
-
-                if (
-                    missing_file
-                    and missing_file.endswith("__configuration_llama.py")
-                    and not os.path.exists(missing_file)
-                ):
-                    os.makedirs(os.path.dirname(missing_file), exist_ok=True)
-                    with open(missing_file, "w", encoding="utf-8") as fp:
-                        fp.write("from gptqmodel.models.ports.native.llama.configuration_llama import *\n")
-
-                auto_map = getattr(config, "auto_map", None) or {}
-                class_ref = auto_map.get("AutoModelForCausalLM")
-                if isinstance(class_ref, str):
-                    get_class_from_dynamic_module(
-                        class_ref,
-                        str(getattr(config, "_name_or_path", "")),
-                        force_download=True,
-                    )
-
-                model = cls.loader.from_config(
-                    config, trust_remote_code=trust_remote_code, **args
-                )
-            else:
-                raise
+        # Only the constructor's dtype window needs the global-state writer.
+        model = cls.loader.build(config, trust_remote_code=trust_remote_code, **args)
         # ``from_pretrained`` records the caller's id/path on the config
         # (and the model); ``from_config`` does not, so a quantized load
         # otherwise reports "" or the quantizer's stale ``_name_or_path``
@@ -4803,7 +4697,7 @@ def ModelLoader(cls):
                 else:
                     save_model(temp_dir, mlx_weights, donate_model=True)
                     save_config(mlx_config, config_path=temp_dir + "/config.json")
-                    tokenizer.save_pretrained(temp_dir)
+                    tokenizer.save(temp_dir)
 
                     model, _ = load(temp_dir)
 
@@ -4851,12 +4745,12 @@ def ModelLoader(cls):
         # asserted there.
         assert_loaded_model_state(
             model,
-            api_name=f"{cls.__name__}.from_quantized",
+            api_name=f"{cls.__name__}._load_quantized",
             default_dtype_before=default_dtype_before,
             require_materialized=not cpu_offload,
         )
         return instance
 
-    cls.from_quantized = classmethod(_serialized_model_load(from_quantized.__func__))
+    cls._load_quantized = classmethod(_serialized_model_load(_load_quantized.__func__))
 
     return cls

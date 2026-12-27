@@ -4465,7 +4465,7 @@ def _serialize_dynamic_override_value(value: Any) -> Any:
     ``dynamic`` accepts typed objects per module -- ``Fallback``, ``MSEConfig``,
     ``SmootherConfig``/``SmoothMethod``, ``torch.dtype`` and enums -- because the
     processors normalize them before use. Serialization used to copy them
-    through untouched, so ``to_dict()``/``save_pretrained()`` failed with a
+    through untouched, so ``to_dict()``/``save()`` failed with a
     ``TypeError`` from ``json.dumps`` after quantization had already finished.
     """
 
@@ -4861,7 +4861,7 @@ def _reconcile_checkpoint_dynamic_exclusions(
     """Honor `-:` exclusions declared by either checkpoint metadata file.
 
     GPT-QModel writes the same quantization payload to `quantize_config.json`
-    and to `config.json`'s `quantization_config`, and `from_pretrained` reads
+    and to `config.json`'s `quantization_config`, and `load` reads
     only the first file that exists (`quantize_config.json` wins). Older
     writers and hand-edited checkpoints can disagree: the published
     Qwen1.5 dynamic checkpoint declares `-:model\\.layers\\.2\\..*` only in
@@ -8269,7 +8269,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         return adapter_rank_patterns
 
-    def save_pretrained(self, save_dir: str, **kwargs):
+    def save(self, save_dir: str, **kwargs):
         with open(join(save_dir, QUANT_CONFIG_FILENAME), "w", encoding="utf-8") as f:
             payload = self.to_dict()
             json_str = json.dumps(payload, indent=2)
@@ -8521,7 +8521,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return config
 
     @classmethod
-    def from_pretrained(cls, save_dir: str, *, _checkpoint_quantization_metadata=None, **kwargs):
+    def load(cls, save_dir: str, *, _checkpoint_quantization_metadata=None, **kwargs):
         format = kwargs.pop("format", None)
         subfolder = kwargs.pop("subfolder", None)
         # The quantize config may live in a repo subfolder while the caller

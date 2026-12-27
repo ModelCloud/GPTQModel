@@ -672,9 +672,9 @@ def mixed_exl3_checkpoint(tmp_path, request):
         qcfg.tensor_storage[name] = layer.tensor_storage_entry()
 
     config.architectures = ["LlamaForCausalLM"]
-    config.save_pretrained(tmp_path)
-    qcfg.save_pretrained(str(tmp_path))
-    build_wordlevel_tokenizer().save_pretrained(tmp_path)
+    config.save(tmp_path)
+    qcfg.save(str(tmp_path))
+    build_wordlevel_tokenizer().save(tmp_path)
 
     state = model.state_dict()
     marker = f"{q4nx_name}.q4nx"

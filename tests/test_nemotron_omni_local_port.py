@@ -91,7 +91,7 @@ def tiny_model(**kwargs):
 def checkpoint(path, **kwargs):
     path.mkdir(parents=True, exist_ok=True)
     model = tiny_model(**kwargs)
-    model.save_pretrained(path)
+    model.save(path)
     vocab = {f"t{i}": i for i in range(64)}
     for index, name in ((18, "<image>"), (19, "<video>"), (20, "<so_embedding>"),
                         (21, "<img>"), (22, "</img>"), (23, "<so_start>"), (24, "<so_end>")):
@@ -177,8 +177,8 @@ def test_pixel_shuffle_matches_source_equations_and_independent_projector(ps_ver
                                                   (torch.bfloat16, "sdpa")])
 def test_image_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, implementation):
     source = tmp_path / "source"
-    tiny_model().save_pretrained(source)
-    model = NemotronH_Omni_Reasoning_V3.from_pretrained(source, dtype=dtype,
+    tiny_model().save(source)
+    model = NemotronH_Omni_Reasoning_V3.load(source, dtype=dtype,
                                                      attn_implementation=implementation).eval()
     inputs = image_inputs()
     with torch.inference_mode():
@@ -191,9 +191,9 @@ def test_image_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, imple
         torch.testing.assert_close(continuation.logits[:, -1], direct.logits[:, -1], atol=0.015, rtol=0.015)
         greedy = model.generate(**inputs, max_new_tokens=3, do_sample=False)
         beam = model.generate(**inputs, max_new_tokens=3, do_sample=False, num_beams=2)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    reloaded = NemotronH_Omni_Reasoning_V3.from_pretrained(tmp_path, dtype=dtype, attn_implementation=implementation).eval()
+    reloaded = NemotronH_Omni_Reasoning_V3.load(tmp_path, dtype=dtype, attn_implementation=implementation).eval()
     assert set(reloaded.state_dict()) == set(model.state_dict())
     for key, value in model.state_dict().items():
         torch.testing.assert_close(reloaded.state_dict()[key], value, atol=0, rtol=0)
@@ -287,8 +287,8 @@ def test_video_temporal_padding_pruning_source_oracle_and_generation(pruning, fr
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_audio_ragged_clips_and_mixed_image_forward_cache_generation(tmp_path, dtype):
     source = tmp_path / "source"
-    tiny_model().save_pretrained(source)
-    model = NemotronH_Omni_Reasoning_V3.from_pretrained(source, dtype=dtype).eval()
+    tiny_model().save(source)
+    model = NemotronH_Omni_Reasoning_V3.load(source, dtype=dtype).eval()
     features = torch.linspace(-0.9, 1.1, 2 * 33 * 16).reshape(2, 33, 16).to(dtype)
     mask = torch.ones(2, 33, dtype=torch.long)
     mask[1, 18:] = 0

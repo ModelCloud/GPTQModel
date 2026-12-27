@@ -77,12 +77,12 @@ def test_loader_does_not_pass_offload_state_dict_by_default(tmp_path, monkeypatc
     monkeypatch.setattr(loader_module, "get_checkpoints", lambda *args, **kw: (False, str(ckpt_dir / "model.safetensors"), "model"))
     monkeypatch.setattr(loader_module, "make_quant", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "validate_checkpoint_qweights", lambda *args, **kw: None)
-    monkeypatch.setattr(LlamaQModel.loader, "from_config", lambda cfg, **kw: _MockModel())
+    monkeypatch.setattr(LlamaQModel.loader, "build", lambda cfg, **kw: _MockModel())
 
     loader_cls = loader_module.ModelLoader(LlamaQModel)
 
     with pytest.raises(_StopLoad):
-        loader_cls.from_quantized(
+        loader_cls._load_quantized(
             str(ckpt_dir),
             device="cpu",
         )
@@ -129,13 +129,13 @@ def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
     monkeypatch.setattr(loader_module, "get_checkpoints", lambda *args, **kw: (False, str(ckpt_dir / "model.safetensors"), "model"))
     monkeypatch.setattr(loader_module, "make_quant", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "validate_checkpoint_qweights", lambda *args, **kw: None)
-    monkeypatch.setattr(LlamaQModel.loader, "from_config", lambda cfg, **kw: _MockModel())
+    monkeypatch.setattr(LlamaQModel.loader, "build", lambda cfg, **kw: _MockModel())
 
     loader_cls = loader_module.ModelLoader(LlamaQModel)
 
     custom_offload_dir = str(tmp_path / "custom_offload")
     with pytest.raises(_StopLoad):
-        loader_cls.from_quantized(
+        loader_cls._load_quantized(
             str(ckpt_dir),
             placement={"": "cpu", "model.layers": "disk>cpu"},
             offload_dir=custom_offload_dir,
@@ -145,4 +145,4 @@ def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
 
     for removed in ("offload_folder", "offload_state_dict", "offload_buffers"):
         with pytest.raises(TypeError, match=removed):
-            loader_cls.from_quantized(str(ckpt_dir), device="cpu", **{removed: custom_offload_dir})
+            loader_cls._load_quantized(str(ckpt_dir), device="cpu", **{removed: custom_offload_dir})

@@ -119,7 +119,7 @@ def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> Checkpoin
 @pytest.mark.parametrize("variant", ["glm-5", "glm-5.1"])
 def test_glm_moe_dsa_model_type_selects_definition_for_glm5_variants(variant, tmp_path):
     model_path = tmp_path / variant
-    CONFIG_MAPPING["glm_moe_dsa"]().save_pretrained(model_path)
+    CONFIG_MAPPING["glm_moe_dsa"]().save(model_path)
 
     assert auto.check_and_get_model_definition(str(model_path)) is GlmMoeDsaQModel
 

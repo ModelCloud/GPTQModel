@@ -39,7 +39,7 @@ def test_deepseek_release_bytelevel_uses_the_saved_graph(tmp_path):
     graph.post_processor = processors.ByteLevel(trim_offsets=False)
     graph.save(str(tmp_path / "tokenizer.json"))
     config = DeepseekV2Config(vocab_size=len(vocab), bos_token_id=4, eos_token_id=5, pad_token_id=5)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({
         "tokenizer_class": "LlamaTokenizerFast",
         "add_bos_token": True,

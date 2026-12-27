@@ -18,5 +18,5 @@ def test_token_classifier_dropout_checkpoint_and_overrides(config_cls, tmp_path)
         config, unused = config_cls.from_dict({"classifier_dropout": 0.75}, classifier_dropout=value,
                                               unrelated=True, return_unused_kwargs=True)
         assert unused == {"unrelated": True}
-        config.save_pretrained(tmp_path)
-        assert config_cls.from_pretrained(tmp_path).classifier_dropout == expected
+        config.save(tmp_path)
+        assert config_cls.load(tmp_path).classifier_dropout == expected

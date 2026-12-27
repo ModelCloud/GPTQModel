@@ -263,7 +263,7 @@ def _build_gptq_v1_checkpoint(path, tiny_model=None):
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = [type(model).__name__]
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     _save_tokenizer(path)
     return state
 
@@ -418,7 +418,7 @@ def test_save_pretrained_emits_checkpoint_qzeros(tmp_path):
     reference = _logits(model.model)
 
     target = tmp_path / "hf"
-    model.model.save_pretrained(str(target))
+    model.model.save(str(target))
     shutil.copy(source / "quantize_config.json", target / "quantize_config.json")
     _save_tokenizer(str(target))
 
@@ -906,7 +906,7 @@ def test_partial_load_state_dict_keeps_runtime_qzeros_layout(tmp_path):
     )
 
     target = tmp_path / "hf"
-    model.model.save_pretrained(str(target))
+    model.model.save(str(target))
     saved_qzeros = load_file(str(target / "model.safetensors"))[runtime_qzeros_key]
     assert torch.equal(saved_qzeros, state[source_qzeros_key])
 
@@ -1122,7 +1122,7 @@ def _build_gptq_v2_checkpoint(path):
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     _save_tokenizer(path)
     return state
 

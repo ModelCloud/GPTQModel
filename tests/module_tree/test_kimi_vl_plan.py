@@ -40,8 +40,8 @@ EXPECTED_BLOCKS = [
 
 
 def _tiny_model():
-    config = KimiVLConfig.from_pretrained(str(FIXTURE_DIR))
-    return config, KimiVLQModel.loader.from_config(config)
+    config = KimiVLConfig.load(str(FIXTURE_DIR))
+    return config, KimiVLQModel.loader.build(config)
 
 
 def test_kimi_vl_plan_expert_expansion_and_fusion_rejection():

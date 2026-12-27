@@ -69,7 +69,7 @@ def test_full_checkpoint_metadata_matches_every_meta_tensor(checkpoint):
     record = records[checkpoint]
     config = dispatch._config_class(record["config"]["model_type"]).from_dict(record["config"])
     with torch.device("meta"):
-        model = LlamaQModel.loader.from_config(config)
+        model = LlamaQModel.loader.build(config)
     shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
 
     def digest(value):

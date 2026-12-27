@@ -79,7 +79,7 @@ def capture(model_dir: str, jobs_file: str) -> list:
 
     yaqa.quantize_calibrated_weight = capture_hook
     try:
-        tok = AutoTokenizer.from_pretrained(model_dir)
+        tok = AutoTokenizer.load(model_dir)
         calib = [
             {
                 "input_ids": tok(text, return_tensors="pt")["input_ids"],

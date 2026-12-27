@@ -44,7 +44,7 @@ def _build_untied_llama(destination: Path) -> None:
     config._attn_implementation = "eager"
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(destination)
-    build_wordlevel_tokenizer().save_pretrained(destination)
+    build_wordlevel_tokenizer().save(destination)
 
 
 def _load(path: str | Path, *, dtype: torch.dtype = torch.float32) -> GPTQModel:

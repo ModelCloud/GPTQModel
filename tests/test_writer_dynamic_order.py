@@ -42,7 +42,7 @@ def writer(tmp_path: Path) -> LlamaQModel:
     source = tmp_path / "source"
     source.mkdir()
     model = _TinyModel()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"norm.weight": model.norm.weight.detach()}, source / "model.safetensors")
     return LlamaQModel(
         model=model,
@@ -87,9 +87,9 @@ def test_dynamic_rule_order_survives_save(
         save_file({"proj.weight": torch.ones(32, 32)}, source / "model.safetensors")
         writer._module_replacement_prefixes = {"proj"}
         writer._module_replacement_source = CheckpointSession(str(source))
-        writer.save_quantized_embeddings(str(output))
+        writer._save_module_replacements(str(output))
     else:
-        writer.save_quantized(str(output))
+        writer._save_quantized(str(output))
     saved = json.loads((output / "config.json").read_text())
     quant = json.loads((output / "quantize_config.json").read_text())
     expected = writer.quantize_config.dynamic
@@ -131,7 +131,7 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     first.register_buffer("old_scale", torch.tensor([1.0]))
     writer.model.proj = first
     output = tmp_path / "saved"
-    writer.save_quantized_embeddings(str(output))
+    writer._save_module_replacements(str(output))
 
     # Prove the first save actually wrote the stale layout that the second
     # save must drop from both the shard and the index.
@@ -148,7 +148,7 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     second = torch.nn.Module()
     second.register_buffer("qweight", torch.tensor([3, 4], dtype=torch.int32))
     writer.model.proj = second
-    writer.save_quantized_embeddings(str(output))
+    writer._save_module_replacements(str(output))
 
     with safe_open(output / shard_name, framework="pt", device="cpu") as handler:
         assert set(handler.keys()) == {"proj.qweight", "norm.weight"}

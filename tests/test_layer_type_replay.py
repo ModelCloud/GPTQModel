@@ -495,7 +495,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
     )
     config._attn_implementation = "eager"
     torch.manual_seed(0)
-    NativeForImageTextToText._from_config(config).eval().save_pretrained(tmp_path)
+    NativeForImageTextToText.build(config).eval().save(tmp_path)
 
     # The loader requires a usable tokenizer even though this test's processor
     # is a stub.

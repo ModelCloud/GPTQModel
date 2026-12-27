@@ -138,5 +138,5 @@ def test_native_kimi_linear_definition_builds_the_vendored_model(tmp_path):
     definition = check_and_get_model_definition(str(tmp_path))
     assert definition is KimiLinearNativeQModel
     assert isinstance(definition.loader, LocalModelLoader)
-    model = definition.loader.from_config(load_model_config(str(tmp_path)))
+    model = definition.loader.build(load_model_config(str(tmp_path)))
     assert type(model).__module__ == "gptqmodel.models.ports.native.kimi_linear.modeling_kimi_linear"

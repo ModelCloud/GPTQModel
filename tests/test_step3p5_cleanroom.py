@@ -109,7 +109,7 @@ def _write_checkpoint(
 
 def _load(directory: Path, *, dtype=torch.float32, attn_implementation="eager"):
     loader = MODEL_MAP["step3p5"].loader
-    return loader.from_pretrained(
+    return loader.load(
         directory, dtype=dtype, attn_implementation=attn_implementation
     ).eval()
 
@@ -354,7 +354,7 @@ def test_config_roundtrip_preserves_schedules_and_rope(tmp_path):
         assert getattr(restored, name) == getattr(config, name), name
     assert restored.moe_layers == [1, 2, 3]
     directory = tmp_path / "config"
-    config.save_pretrained(directory)
+    config.save(directory)
     loaded = MODEL_MAP["step3p5"].loader.load_config(directory)
     assert loaded.rope_parameters == config.rope_parameters
     assert loaded.layer_types == config.layer_types
@@ -750,7 +750,7 @@ def test_strict_loading_reports_missing_and_rejects_duplicate_targets(tmp_path, 
 def test_save_pretrained_roundtrip(tmp_path):
     model = _load(_write_checkpoint(tmp_path / "source", "hybrid"))
     destination = tmp_path / "saved"
-    model.save_pretrained(destination)
+    model.save(destination)
     files = list(destination.iterdir())
     assert (destination / "config.json").is_file()
     assert any(path.suffix == ".safetensors" for path in files)

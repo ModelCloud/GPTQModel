@@ -23,7 +23,7 @@ MODEL_PATH = Path("/monster/data/model/Mage-VL")
 def test_mage_vl_model_type_selects_definition(tmp_path):
     from tests.test_mage_vl_local_port import _config
 
-    _config().save_pretrained(tmp_path)
+    _config().save(tmp_path)
     assert (
         auto.check_and_get_model_definition(tmp_path, trust_remote_code=False)
         is MageVLQModel
@@ -133,7 +133,7 @@ def test_mage_vl_native_shell_matches_definition_tree():
 
     config = MageVLQModel.loader.load_config(MODEL_PATH)
     with init_empty_weights(include_buffers=True):
-        shell = MageVLQModel.loader.from_config(config)
+        shell = MageVLQModel.loader.build(config)
 
     layer = shell.model.language_model.layers[0]
 

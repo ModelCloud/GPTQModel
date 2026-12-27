@@ -28,9 +28,9 @@ def test_released_qwen_media_aliases_use_owned_decode(tmp_path, monkeypatch, mod
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
     tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
-    reference = VendoredQwen2Tokenizer.from_pretrained(path)
+    reference = VendoredQwen2Tokenizer.load(path)
     assert type(tokenizer) is tokenization_qwen2.Qwen2Tokenizer
-    assert type(NativeTokenizer.from_pretrained(path)) is tokenization_qwen2.Qwen2Tokenizer
+    assert type(NativeTokenizer.load(path)) is tokenization_qwen2.Qwen2Tokenizer
     encode_kwargs = {"return_offsets_mapping": True}
     assert tokenizer("ab a", "b", **encode_kwargs).data == reference("ab a", "b", **encode_kwargs).data
 
@@ -67,7 +67,7 @@ def test_qwen2_5_vl_retains_authoritative_serialized_graph(tmp_path, monkeypatch
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: reject_vendored_decoder)
     tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
-    reference = TokenizersBackend.from_pretrained(path)
+    reference = TokenizersBackend.load(path)
     assert type(tokenizer) is TokenizersBackend
     assert tokenizer("a", return_offsets_mapping=True).data == reference("a", return_offsets_mapping=True).data
     assert tokenizer.decode([1, 5] * 64) == reference.decode([1, 5] * 64)

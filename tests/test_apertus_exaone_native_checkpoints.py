@@ -28,7 +28,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
     reference = factory.from_config(config, attn_implementation="eager").eval()
     reference.save_pretrained(tmp_path, save_original_format=not native_format)
     definition = MODEL_MAP[family]
-    local, report = definition.loader.from_pretrained(tmp_path, output_loading_info=True, attn_implementation="eager")
+    local, report = definition.loader.load(tmp_path, output_loading_info=True, attn_implementation="eager")
     assert not any(report.values()), report
     pixels = torch.randn(1, 3, 8, 8)
     audio = torch.randn(1, 1, 17)
@@ -57,7 +57,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
     if family == "exaone":
         # The lazy quantization shell must resolve every key just as the eager loader does.
         with torch.device("meta"):
-            shell = definition.loader.from_config(local.config)
+            shell = definition.loader.build(local.config)
         source = CheckpointSource.from_checkpoint(
             model_local_path=str(tmp_path),
             config=local.config,
@@ -78,7 +78,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
         for key, value in local.state_dict().items():
             torch.testing.assert_close(shell.state_dict()[key], value, atol=0, rtol=0)
         # Saving preserves the layout the caller supplied.
-        local.save_pretrained(tmp_path / "roundtrip")
+        local.save(tmp_path / "roundtrip")
         with safe_open(tmp_path / "model.safetensors", framework="pt") as before:
             with safe_open(tmp_path / "roundtrip/model.safetensors", framework="pt") as after:
                 assert before.keys() == after.keys()
@@ -103,7 +103,7 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
     loader = MODEL_MAP[family].loader
     path = Path(__file__).parent / "fixtures" / "ports" / "apertus_exaone_schema" / f"{family}.json"
     with torch.device("meta"):
-        model = loader.from_config(loader.load_config(path))
+        model = loader.build(loader.load_config(path))
     physical = {key: list(tensor.shape) for key, tensor in model.state_dict().items()}
     if family == "exaone":
         assert model.lm_head.weight is model.transformer.token_embedding.weight
@@ -141,7 +141,7 @@ def test_exaone_native_base_model_safetensors(tmp_path):
     cfg.pop("model_type")
     ref = AutoModel.from_config(AutoConfig.for_model("exaone", **cfg)).eval()
     ref.save_pretrained(tmp_path, save_original_format=False)
-    local, report = ExaoneModel.from_pretrained(tmp_path, output_loading_info=True)
+    local, report = ExaoneModel.load(tmp_path, output_loading_info=True)
     assert not any(report.values()), report
     ids = torch.tensor([[3, 5, 7]])
     with torch.inference_mode():

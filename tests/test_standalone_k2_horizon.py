@@ -31,7 +31,7 @@ def horizon_checkpoint(request, tmp_path_factory):
         for name, param in model.named_parameters():
             if name.endswith(("mlp.router.bias", "self_attn.v_router.bias")):
                 param.copy_(torch.linspace(-0.1, 0.1, param.numel()))
-        model.to(torch.bfloat16).save_pretrained(source)
+        model.to(torch.bfloat16).save(source)
     save_tokenizer(source)
     packed = source.with_name("packed")
     _worker(mode, source, "cpu", packed)

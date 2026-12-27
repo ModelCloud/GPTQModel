@@ -299,7 +299,7 @@ def test_wav2vec2_ctc_save_vocabulary_and_round_trip(tmp_path):
 
     saved = tmp_path / "saved"
     saved.mkdir()
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded.encode("ab a") == package.encode("ab a")

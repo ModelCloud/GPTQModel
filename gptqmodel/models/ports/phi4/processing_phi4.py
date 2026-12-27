@@ -375,7 +375,7 @@ class Phi4MMProcessor(ProcessorMixin):
         self.tokenizer = tokenizer
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
+    def load(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
         from ....utils.hub import cached_file
 
         kwargs.pop("trust_remote_code", None)
@@ -391,7 +391,7 @@ class Phi4MMProcessor(ProcessorMixin):
         if tokenizer is None:
             from gptqmodel_torch.tokenization import Tokenicer
 
-            tokenizer = Phi4MMTokenizer.from_pretrained(model_id_or_path, **asset_kwargs)
+            tokenizer = Phi4MMTokenizer.load(model_id_or_path, **asset_kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
             tokenizer = enable_owned_phi4mm_decode(tokenizer, kwargs)
         return cls(
@@ -404,7 +404,7 @@ class Phi4MMProcessor(ProcessorMixin):
             tokenizer,
         )
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         path = Path(save_directory)
         path.mkdir(parents=True, exist_ok=True)
         settings = {
@@ -415,7 +415,7 @@ class Phi4MMProcessor(ProcessorMixin):
             "audio_feat_stride": self.audio_processor.feat_stride,
         }
         (path / "preprocessor_config.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-        self.tokenizer.save_pretrained(path, **kwargs)
+        self.tokenizer.save(path, **kwargs)
         return [str(path / "preprocessor_config.json")]
 
     def __call__(

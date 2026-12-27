@@ -117,7 +117,7 @@ def audit(model_type: str):
 
     try:
         with torch.device("meta"):
-            model = definition.loader.from_config(config)
+            model = definition.loader.build(config)
     except Exception as exc:  # noqa: BLE001
         return {"model": model_type, "status": "construction_error", "error": f"{type(exc).__name__}: {exc}"}
 

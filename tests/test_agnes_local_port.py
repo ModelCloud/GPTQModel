@@ -145,9 +145,9 @@ def test_processor_counts_and_metadata_do_not_leak_between_requests():
 @torch.no_grad()
 def test_local_processor_real_pixels_and_save_reload(tmp_path, kind):
     processor = tiny_processor()
-    processor.save_pretrained(tmp_path)
-    tiny_config().save_pretrained(tmp_path)
-    restored = AgnesProcessor.from_pretrained(tmp_path, local_files_only=True)
+    processor.save(tmp_path)
+    tiny_config().save(tmp_path)
+    restored = AgnesProcessor.load(tmp_path, local_files_only=True)
     assert type(restored.image_processor) is AgnesImageProcessor
     assert type(restored.video_processor) is AgnesVideoProcessor
     assert restored.tokenizer.get_vocab() == processor.tokenizer.get_vocab()
@@ -178,8 +178,8 @@ def test_local_processor_real_pixels_and_save_reload(tmp_path, kind):
 @pytest.mark.parametrize("trust,bypass", [(False, False), (True, True)])
 def test_processor_selection_ignores_malicious_json_and_preserves_overrides(tmp_path, monkeypatch, trust, bypass):
     processor = tiny_processor()
-    processor.save_pretrained(tmp_path)
-    tiny_config().save_pretrained(tmp_path)
+    processor.save(tmp_path)
+    tiny_config().save(tmp_path)
     for name in ("config.json", "processor_config.json", "tokenizer_config.json"):
         path = tmp_path / name
         data = json.loads(path.read_text())
@@ -189,9 +189,9 @@ def test_processor_selection_ignores_malicious_json_and_preserves_overrides(tmp_
         path.write_text(json.dumps(data))
     (tmp_path / "poison.py").write_text("raise AssertionError('processor checkpoint Python executed')\n")
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
-    restored = AgnesProcessor.from_pretrained(tmp_path, trust_remote_code=trust)
+    restored = AgnesProcessor.load(tmp_path, trust_remote_code=trust)
     assert type(restored) is AgnesProcessor
-    explicit = AgnesProcessor.from_pretrained(
+    explicit = AgnesProcessor.load(
         tmp_path, config=tiny_config(), tokenizer=processor.tokenizer,
         image_processor=processor.image_processor, video_processor=processor.video_processor,
         chat_template="explicit template", trust_remote_code=trust,
@@ -208,8 +208,8 @@ def test_public_load_owns_model_and_processor_with_malicious_metadata(tmp_path, 
     from transformers import AutoProcessor
 
     original = AgnesForConditionalGeneration(tiny_config()).eval()
-    original.save_pretrained(tmp_path)
-    tiny_processor().save_pretrained(tmp_path)
+    original.save(tmp_path)
+    tiny_processor().save(tmp_path)
     for name in ("config.json", "processor_config.json"):
         path = tmp_path / name
         data = json.loads(path.read_text())
@@ -244,7 +244,7 @@ def test_public_load_owns_model_and_processor_with_malicious_metadata(tmp_path, 
 @torch.no_grad()
 def test_malicious_checkpoint_never_selects_python(tmp_path, monkeypatch, trust, bypass):
     model = AgnesForConditionalGeneration(tiny_config()).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     path = tmp_path / "config.json"
     config = json.loads(path.read_text())
     config["auto_map"] = {
@@ -255,13 +255,13 @@ def test_malicious_checkpoint_never_selects_python(tmp_path, monkeypatch, trust,
     # Authored sentinel code, deliberately inspected here; no external Python runs.
     (tmp_path / "poison.py").write_text("raise AssertionError('checkpoint Python executed')\n")
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
-    loaded = AgnesQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust)
+    loaded = AgnesQModel.loader.load(tmp_path, trust_remote_code=trust)
     assert type(loaded) is AgnesForConditionalGeneration
     assert type(loaded.config) is AgnesConfig
     local_config = AgnesQModel.loader.load_config(tmp_path, trust_remote_code=trust)
     assert type(local_config) is AgnesConfig
     with torch.device("meta"):
-        shell = AgnesQModel.loader.from_config(local_config, trust_remote_code=trust)
+        shell = AgnesQModel.loader.build(local_config, trust_remote_code=trust)
     assert type(shell) is AgnesForConditionalGeneration
     assert shell.model.visual.patch_embed.proj.weight.is_meta
     ids = torch.tensor([[1, 4, 7]])

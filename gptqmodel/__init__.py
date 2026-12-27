@@ -454,6 +454,9 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO
+from .models.ports.native.auto import NativeConfig as ModelConfig
+from .models.ports.native.auto import NativeProcessor as Processor
+from .models.ports.native.auto import NativeTokenizer as Tokenizer
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     ADMMQConfig,

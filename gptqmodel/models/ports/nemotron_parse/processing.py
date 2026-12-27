@@ -49,14 +49,14 @@ class NemotronParseProcessor(ProcessorMixin):
         super().__init__(image_processor=image_processor, tokenizer=tokenizer)
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
+    def load(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
         if tokenizer is None:
-            tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
-        return cls(NemotronParseImageProcessor.from_pretrained(model_id_or_path, **kwargs), tokenizer)
+            tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
+        return cls(NemotronParseImageProcessor.load(model_id_or_path, **kwargs), tokenizer)
 
-    def save_pretrained(self, save_directory, **kwargs):
-        files = super().save_pretrained(save_directory, **kwargs)
-        self.image_processor.save_pretrained(save_directory)
+    def save(self, save_directory, **kwargs):
+        files = super().save(save_directory, **kwargs)
+        self.image_processor.save(save_directory)
         return files
 
     def __call__(self, images, text, return_tensors="pt", **kwargs):

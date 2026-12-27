@@ -17,7 +17,7 @@ from gptqmodel.models.ports.runtime.checkpoint_io import _construction_context
 from gptqmodel.utils import torch as torch_utils
 
 
-HELPER = "_hf_loader_from_pretrained_with_dynamic_module_retry"
+HELPER = "_load_dense_model"
 
 
 class _FakeLoader:
@@ -29,12 +29,11 @@ class _FakeLoader:
         self.body_seconds = body_seconds
         self.calls = []
 
-    def from_pretrained(self, path, **kwargs):
+    def load(self, path, **kwargs):
         lock = loader_module.model_global_state_lock()
         self.calls.append(
             {
                 "path": path,
-                "force_download": kwargs.get("force_download"),
                 "writer": lock._writer,
                 "ident": threading.get_ident(),
             }
@@ -48,18 +47,12 @@ class _FakeLoader:
         return "model"
 
 
-def _broken_dynamic_module_error() -> FileNotFoundError:
-    return FileNotFoundError(
-        2, "missing", "/tmp/transformers_modules/qwen/model.py"
-    )
-
-
 def test_helper_does_not_hold_the_writer_for_the_load_body():
     """The weight I/O around construction must stay concurrent (#5304)."""
 
     loader = _FakeLoader(body_seconds=0.2)
 
-    assert loader_module._hf_loader_from_pretrained_with_dynamic_module_retry(
+    assert loader_module._load_dense_model(
         loader, "/tmp/model"
     ) == "model"
 
@@ -72,24 +65,12 @@ def test_helper_does_not_hold_the_writer_for_the_load_body():
     assert loader_module.model_global_state_lock()._writer is None
 
 
-def test_helper_still_retries_a_broken_dynamic_module_cache():
-    loader = _FakeLoader(fail_first=True, error=_broken_dynamic_module_error())
-
-    assert loader_module._hf_loader_from_pretrained_with_dynamic_module_retry(
-        loader, "/tmp/model"
-    ) == "model"
-
-    assert len(loader.calls) == 2
-    assert loader.calls[1]["force_download"] is True
-    assert all(call["writer"] is None for call in loader.calls)
-
-
 def test_helper_releases_the_writer_when_the_load_fails():
     lock = loader_module.model_global_state_lock()
     loader = _FakeLoader(fail_first=True, error=RuntimeError("boom"))
 
     with pytest.raises(RuntimeError, match="boom"):
-        loader_module._hf_loader_from_pretrained_with_dynamic_module_retry(
+        loader_module._load_dense_model(
             loader, "/tmp/model"
         )
 
@@ -190,8 +171,8 @@ def test_every_construction_site_uses_the_guarded_window():
             continue
         func = node.func
         if not isinstance(func, ast.Attribute) or func.attr not in (
-            "from_pretrained",
-            "from_config",
+            "load",
+            "build",
         ):
             continue
         receiver = ast.unparse(func.value)

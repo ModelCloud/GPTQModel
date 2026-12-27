@@ -51,13 +51,13 @@ class _TinyNoPlacementModel(nn.Module):
 
 
 def test_qwen4_exp_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["qwen4_exp"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["qwen4_exp"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen4ExpQModel
 
 
 def test_qwen4_exp_text_model_type_selects_standalone_definition(tmp_path):
-    CONFIG_MAPPING["qwen4_exp_text"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["qwen4_exp_text"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen4ExpTextQModel
 
@@ -319,7 +319,7 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
     )
     source = model_cls(config).eval()
     expected = source.model.language_model.layers[1].ple.ple_embedding.ngram_embedding.weight.detach().clone()
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
 
     with torch.device("meta"):
         shell = model_cls(config).eval()

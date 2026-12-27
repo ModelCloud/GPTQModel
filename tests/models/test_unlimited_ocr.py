@@ -82,7 +82,7 @@ def test_unlimited_ocr_processor_reads_legacy_processor_config(tmp_path, subfold
         vision_config=SimpleNamespace(sam_config=SimpleNamespace(patch_size=16))
     )
 
-    processor = UnlimitedOcrProcessor.from_pretrained(
+    processor = UnlimitedOcrProcessor.load(
         str(tmp_path), config=config, tokenizer=tokenizer, subfolder=subfolder
     )
 

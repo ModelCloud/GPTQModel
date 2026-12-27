@@ -479,7 +479,7 @@ def test_released_inventory_hash_and_canonical_export(tmp_path):
 
     model, _, _, _, _ = _integrated("single", "eager")
     output = tmp_path / "export"
-    model.save_pretrained(output, safe_serialization=True)
+    model.save(output, safe_serialization=True)
     _write_tokenizer(output)
     exported = load_file(output / "model.safetensors")
     assert set(exported) == set(model.state_dict())
@@ -892,7 +892,7 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
         assert isinstance(layer.post_attention_layernorm.weight, torch.nn.Parameter)
 
     destination = tmp_path / "quantized"
-    wrapper.save_quantized(str(destination))
+    wrapper.save(str(destination))
     for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"):
         if (source / name).exists():
             (destination / name).write_bytes((source / name).read_bytes())

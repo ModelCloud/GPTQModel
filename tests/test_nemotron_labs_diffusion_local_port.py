@@ -188,9 +188,9 @@ def test_prefix_cache_read_only_then_commit_and_safetensors(tmp_path, dtype, imp
     state = {k: v.clone() for k, v in model.state_dict().items()}
     for cycle in range(2):
         destination = tmp_path / str(cycle)
-        model.save_pretrained(destination, safe_serialization=True)
+        model.save(destination, safe_serialization=True)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        model = Definition.loader.from_pretrained(destination, dtype=dtype, attn_implementation=impl).eval()
+        model = Definition.loader.load(destination, dtype=dtype, attn_implementation=impl).eval()
         for key, value in model.state_dict().items():
             assert value.dtype == dtype and torch.equal(value, state[key]), key
         torch.testing.assert_close(model(ids).logits, expected, rtol=0, atol=0)
@@ -198,7 +198,7 @@ def test_prefix_cache_read_only_then_commit_and_safetensors(tmp_path, dtype, imp
 
 def hostile_checkpoint(path, model):
     path.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(path)
+    model.save(path)
     marker = path / "EXECUTED"
     (path / "evil.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint code executed')\n")
     config = json.loads((path / "config.json").read_text())
@@ -247,9 +247,9 @@ def test_failed_payload_repair_subfolder_and_retry(tmp_path):
     original = payload.read_bytes()
     payload.write_bytes(b"broken")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
-        Definition.loader.from_pretrained(tmp_path, subfolder="nested")
+        Definition.loader.load(tmp_path, subfolder="nested")
     payload.write_bytes(original)
-    repaired = Definition.loader.from_pretrained(tmp_path, subfolder="nested", attn_implementation="eager").eval()
+    repaired = Definition.loader.load(tmp_path, subfolder="nested", attn_implementation="eager").eval()
     ids = torch.tensor([[1, 3, 4]])
     torch.testing.assert_close(repaired(ids).logits, model(ids).logits, rtol=0, atol=0)
     assert not marker.exists()

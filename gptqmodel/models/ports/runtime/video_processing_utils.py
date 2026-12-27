@@ -145,7 +145,7 @@ class VideoProcessorMixin(BaseImageProcessor):
         return preprocessed_videos
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
@@ -250,7 +250,7 @@ class VideoProcessorMixin(BaseImageProcessor):
 
         return cls.from_dict(video_processor_dict, **kwargs)
 
-    def save_pretrained(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         """
         Save an video processor object to the directory `save_directory`, so that it can be re-loaded using the
         [`~video_processing_utils.VideoProcessorBase.from_pretrained`] class method.

@@ -23,7 +23,7 @@ MODEL_PATH = Path("/monster/data/model/LFM2.5-VL-1.6B")
 
 
 def test_lfm2_vl_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["lfm2_vl"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["lfm2_vl"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is LFM2VLQModel
 

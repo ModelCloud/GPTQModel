@@ -163,7 +163,7 @@ def test_qwen_drive_delegates_visual_positions_and_hybrid_cache(kind):
     from tests.test_qwen_drive_local_port import QwenDriveForConditionalGeneration, media_inputs, tiny_config
 
     torch.manual_seed(177)
-    model = QwenDriveForConditionalGeneration._from_config(tiny_config(), attn_implementation="eager").eval()
+    model = QwenDriveForConditionalGeneration.build(tiny_config(), attn_implementation="eager").eval()
     inputs = media_inputs(kind)
     with eager_torch_ssm_kernels():
         expected = model.generate(**inputs, max_new_tokens=3, do_sample=False, eos_token_id=None)[0, -3:]

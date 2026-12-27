@@ -38,7 +38,7 @@ def _dispatcher(model):
 def test_same_text_different_images_prefill_and_decode_privately(device):
     torch.manual_seed(14)
     config = LlavaConfig.from_dict(json.loads((FIXTURES / "llava.json").read_text())["config"])
-    model = LlavaForConditionalGeneration._from_config(config, attn_implementation="eager").to(device).eval()
+    model = LlavaForConditionalGeneration.build(config, attn_implementation="eager").to(device).eval()
     text = torch.tensor([[4] + [config.image_token_id] * config.image_seq_length], device=device)
     images = [torch.randn(1, 3, 8, 8).to(device) for _ in range(2)]
     expected = []
@@ -91,7 +91,7 @@ def test_qwen_visual_positions_are_restored_between_requests():
 
     torch.manual_seed(52)
     config = Qwen2VLConfig.from_dict(json.loads((FIXTURES / "qwen2_vl.json").read_text())["config"])
-    model = Qwen2VLForConditionalGeneration._from_config(config, attn_implementation="eager").eval()
+    model = Qwen2VLForConditionalGeneration.build(config, attn_implementation="eager").eval()
     tokens = torch.tensor([[3, 4, 4, 4, 4, 8]])
     types = torch.tensor([[0, 1, 1, 1, 1, 0]])
     pixels = torch.randn(4, 1176)
@@ -151,7 +151,7 @@ def test_mllama_cached_image_cross_attention_matches_full_forward():
             "intermediate_layers_indices": [],
         },
     )
-    model = MllamaForConditionalGeneration._from_config(config, attn_implementation="eager").eval()
+    model = MllamaForConditionalGeneration.build(config, attn_implementation="eager").eval()
     model.model.language_model.layers[1].cross_attn_attn_gate.fill_(1.0)
     tokens = torch.tensor([[config.image_token_index, 12, 13]])
     media = {
@@ -205,7 +205,7 @@ def test_processor_prompt_and_decode_matches_native_generation(family, spec, mod
     model_cls = getattr(import_module(base + module_name), class_name)
     config = config_cls.from_dict(spec["config"])
     torch.manual_seed(10)
-    model = model_cls._from_config(config, attn_implementation="eager").eval()
+    model = model_cls.build(config, attn_implementation="eager").eval()
 
     # These fixtures use equal media counts per row. Patch-packed families
     # concatenate their rows along a patch axis instead of a text batch axis.

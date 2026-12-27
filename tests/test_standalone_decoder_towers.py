@@ -51,7 +51,7 @@ def test_standalone_checkpoint_decoder_and_plan(tmp_path, family):
         torch.manual_seed(53)
         reference = AutoModelForCausalLM.from_config(config).eval()
         reference.save_pretrained(tmp_path, save_original_format=False)
-        local, status = definition.loader.from_pretrained(tmp_path, output_loading_info=True, attn_implementation="eager")
+        local, status = definition.loader.load(tmp_path, output_loading_info=True, attn_implementation="eager")
         assert not any(status.values())
         # The standalone runtime uses the canonical vocabulary while the native
         # transformers reference keeps the released projection spellings.
@@ -134,7 +134,7 @@ def test_default_standalone_meta_schema(family, tmp_path):
     loader = DEFINITIONS[family].loader
     with torch.device("meta"):
         reference = AutoModelForCausalLM.from_config(cfg)
-        local = loader.from_config(loader.load_config(tmp_path))
+        local = loader.build(loader.load_config(tmp_path))
     released = reference.state_dict()
     mapped = released_key_map(reference, local.state_dict())
     assert set(mapped) == set(released)
@@ -149,6 +149,6 @@ def test_compass_bare_config_builds_released_attention_pattern(tmp_path):
     cfg.save_pretrained(tmp_path)
     loader = CohereCompassTextQModel.loader
     with torch.device("meta"):
-        model = loader.from_config(loader.load_config(tmp_path))
+        model = loader.build(loader.load_config(tmp_path))
     assert model.config.rope_parameters["full_attention"] is None
     assert model.config.rope_parameters["sliding_attention"]["rope_theta"] == 50000

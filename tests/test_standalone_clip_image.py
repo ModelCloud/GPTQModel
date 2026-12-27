@@ -157,7 +157,7 @@ def test_rendered_llava_prompt(tmp_path, strategy):
     tok.post_processor = processors.TemplateProcessing(single="<s> $A", special_tokens=[("<s>", 1)])
     tok.save(str(tokenizer_file))
     reference = LlavaProcessor.from_pretrained(directory)
-    native = NativeProcessor.from_pretrained(directory)
+    native = NativeProcessor.load(directory)
     prepare = LlavaPromptProcessor.from_checkpoint(directory)
     images = torch.randint(256, (2, 3, 18, 13), dtype=torch.uint8)
     for text, media in [("read image", None), ("USER: café <image><image> image. ASSISTANT:", images)]:

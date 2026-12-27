@@ -245,9 +245,9 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
         assert torch.equal(greedy, manual)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path, max_shard_size="20KB")
+            model.save(path, max_shard_size="20KB")
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-            loaded = OuroQModel.loader.from_pretrained(path, dtype=dtype, attn_implementation=backend).eval()
+            loaded = OuroQModel.loader.load(path, dtype=dtype, attn_implementation=backend).eval()
             for key, value in model.state_dict().items():
                 torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
             torch.testing.assert_close(
@@ -263,7 +263,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
 def write_checkpoint(path, **config_kwargs):
     path.mkdir(parents=True, exist_ok=True)
     model = tiny_model(**config_kwargs)
-    model.save_pretrained(path)
+    model.save(path)
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
@@ -317,9 +317,9 @@ def test_public_owned_loader_hostile_metadata_and_same_path_retry(tmp_path, monk
     original = payload.read_bytes()
     payload.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|deserializ"):
-        OuroQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust)
+        OuroQModel.loader.load(tmp_path, trust_remote_code=trust)
     payload.write_bytes(original)
-    retry = OuroQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust).eval()
+    retry = OuroQModel.loader.load(tmp_path, trust_remote_code=trust).eval()
     with torch.inference_mode():
         torch.testing.assert_close(retry(ids, use_cache=False).logits, expected, atol=1e-6, rtol=1e-6)
     assert not marker.exists()
@@ -398,8 +398,8 @@ def test_weight_assignment_logits_slices_and_embedding_inputs(assign, tied):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_source_full_head_rope_near_released_context_after_load(tmp_path, dtype):
     model = tiny_model(head_dim=128, max_position_embeddings=65536)
-    model.save_pretrained(tmp_path)
-    loaded = OuroQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    model.save(tmp_path)
+    loaded = OuroQModel.loader.load(tmp_path, dtype=dtype).eval()
     rotary = loaded.model.rotary_emb
     inv = 1.0 / (10000.0 ** (torch.arange(0, 128, 2, dtype=torch.float32) / 128))
     assert rotary.inv_freq.dtype == torch.float32

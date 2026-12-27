@@ -389,7 +389,7 @@ def test_conflicting_quantization_configs_follow_the_loader(tmp_path):
 
     from gptqmodel.quantization.config import QuantizeConfig
 
-    resolved = QuantizeConfig.from_pretrained(str(tmp_path))
+    resolved = QuantizeConfig.load(str(tmp_path))
     row = next(check for check in doctor._model_checks(str(tmp_path)) if check.name == "quantization")
 
     assert row.status == doctor.OK

@@ -116,8 +116,8 @@ def test_hymba_checkpoint_flex_hint_loads_with_supported_attention(tmp_path):
     from tests.test_hymba_local_port import tiny_config
 
     config = tiny_config(attn_implementation_new="flex")
-    config.save_pretrained(tmp_path)
-    reloaded = HymbaConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    reloaded = HymbaConfig.load(tmp_path)
     assert reloaded._attn_implementation == "sdpa"
 
 

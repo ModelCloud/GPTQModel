@@ -58,7 +58,7 @@ def test_unknown_attention_backend_is_rejected(implementation):
 def test_unsupported_sdpa_is_rejected_at_construction(implementation):
     assert not GPTPanguForCausalLM._supports_sdpa
     with pytest.raises(ValueError, match="does not support scaled_dot_product_attention"):
-        GPTPanguForCausalLM._from_config(_pangu_config(), attn_implementation=implementation)
+        GPTPanguForCausalLM.build(_pangu_config(), attn_implementation=implementation)
 
 
 def test_set_attn_implementation_rejects_unsupported_sdpa_without_mutating():

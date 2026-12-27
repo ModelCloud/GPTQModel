@@ -213,7 +213,7 @@ def _write_synthetic_exl3_checkpoint(directory, *, source_projection):
         state[f"{module_name}.{name}"] = tensor
     save_file(state, str(shard), metadata={"format": "pt"})
 
-    qcfg.save_pretrained(directory)
+    qcfg.save(directory)
     config_path = directory / "config.json"
     saved_config = json.loads(config_path.read_text(encoding="utf-8"))
     saved_config["quantization_config"] = _quantization_config_for_model_config(

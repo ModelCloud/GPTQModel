@@ -254,7 +254,7 @@ def test_native_marian_decoder_vocabulary(tmp_path):
         pad_token_id=0, bos_token_id=1, eos_token_id=2, decoder_start_token_id=1,
     )
     source, packed = tmp_path / "source", tmp_path / "packed"
-    MarianForCausalLM(config).half().save_pretrained(source)
+    MarianForCausalLM(config).half().save(source)
     _worker("convert", source, "cpu", packed)
     model = load_checkpoint(packed, dtype=torch.float32)
     # The native checkpoint stores a decoder-sized target embedding and head.

@@ -655,10 +655,10 @@ class MiniCPMSALAForCausalLM(MiniCPMSALAPreTrainedModel, GenerationMixin):
         self.post_init()
         describe_text_model(self)
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+    def save(self, *args, save_original_format=False, **kwargs):
         # Canonical GPT-QModel exports keep the runtime vocabulary; loading
         # still accepts released checkpoint spellings through the definition.
-        return super().save_pretrained(
+        return super().save(
             *args, save_original_format=save_original_format, **kwargs
         )
 

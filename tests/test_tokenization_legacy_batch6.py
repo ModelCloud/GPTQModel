@@ -303,7 +303,7 @@ def test_esm_matches_framework(tmp_path):
 
     saved = tmp_path / "saved"
     saved.mkdir()
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded("ACD A")["input_ids"] == package("ACD A")["input_ids"]

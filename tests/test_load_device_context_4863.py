@@ -131,7 +131,7 @@ def _quantized_checkpoint(target: Path, family: str) -> Path:
                 pad_token_id=0,
             )
         ).to(torch.float16).save_pretrained(source)
-    build_wordlevel_tokenizer().save_pretrained(source)
+    build_wordlevel_tokenizer().save(source)
 
     model = GPTQModel.load(
         str(source),

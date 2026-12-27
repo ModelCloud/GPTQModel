@@ -84,7 +84,7 @@ def build(definition, config_class, *, dtype=torch.float32, implementation="eage
     torch.manual_seed(51)
     config = tiny_config(config_class, **kwargs)
     config._attn_implementation = implementation
-    model = definition.loader.from_config(config, dtype=dtype).eval()
+    model = definition.loader.build(config, dtype=dtype).eval()
     if convert:
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     return model
@@ -102,7 +102,7 @@ def checkpoint(path, definition, config_class, *, generation_config=None):
     model = build(definition, config_class)
     if generation_config is not None:
         model.generation_config = copy.deepcopy(generation_config)
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     backend = Tokenizer(
         WordLevel(
             {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "a": 4, "b": 5, "user": 6, "assistant": 7},
@@ -147,7 +147,7 @@ def test_released_generation_policy_is_pinned_for_both_variants():
 def test_ovis26_next_bfloat16_initializes_finite_log_decay():
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(380)
-        model = Ovis2_6_NextQModel.loader.from_config(tiny_config(Ovis2_6_Next_Config), dtype=torch.bfloat16)
+        model = Ovis2_6_NextQModel.loader.build(tiny_config(Ovis2_6_Next_Config), dtype=torch.bfloat16)
     decay = model.llm.model.layers[0].linear_attn.A_log
     assert decay.dtype == torch.bfloat16
     assert torch.isfinite(decay).all()
@@ -225,8 +225,8 @@ def test_public_saved_generation_policy_dense_two_reloads(definition, config_cla
     loaded = GPTQModel.load(str(source), device="cpu", dtype=torch.float32, attn_implementation="eager")
     for cycle in range(cycles):
         target = tmp_path / f"dense{cycle}"
-        loaded.model.save_pretrained(target, safe_serialization=True)
-        loaded.processor.save_pretrained(target)
+        loaded.model.save(target, safe_serialization=True)
+        loaded.processor.save(target)
         assert list(target.glob("*.safetensors"))
         assert not list(target.glob("*.bin"))
         loaded = GPTQModel.load(str(target), device="cpu", dtype=torch.float32, attn_implementation="eager")
@@ -392,7 +392,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
     messages = [{"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": "a b a b"}]}]
     calibration = [loaded.processor(messages, min_pixels=16, max_pixels=16) for _ in range(2)]
-    reference = definition.loader.from_pretrained(source, dtype=torch.float16, attn_implementation="eager").eval()
+    reference = definition.loader.load(source, dtype=torch.float16, attn_implementation="eager").eval()
     _convert_model_with_defuser(definition, reference, cleanup_original=True)
     dense = {key: tensor.clone() for key, tensor in reference.state_dict().items()}
     with torch.inference_mode():
@@ -551,7 +551,7 @@ def test_native_decoder_multimodal_cache_and_causality(definition, config_class,
         changed[:, -1] = 11
         changed_logits = model(**{**inputs, "input_ids": changed}).logits
         torch.testing.assert_close(changed_logits[:, :-1], full[:, :-1], atol=tolerance, rtol=tolerance)
-        independent = model.decoder_class._from_config(model.config.llm_config, dtype=dtype).eval()
+        independent = model.decoder_class.build(model.config.llm_config, dtype=dtype).eval()
         defuser.convert_model(independent, cleanup_original=True)
         # Separate native model, not a call through the wrapper's forward/cache path.
         independent.load_state_dict(model.llm.state_dict(), strict=True)
@@ -576,8 +576,8 @@ def test_safetensors_two_cycles_and_assignment(definition, config_class, dtype, 
             torch.testing.assert_close(fresh(**inputs).logits, expected, atol=0, rtol=0)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path, safe_serialization=True)
-            model = definition.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+            model.save(path, safe_serialization=True)
+            model = definition.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
             _convert_model_with_defuser(definition, model, cleanup_original=True)
             assert model.state_dict().keys() == original.keys()
             for key, tensor in model.state_dict().items():
@@ -773,7 +773,7 @@ def test_processor_pixels_patch_order_prompt_save_reload_and_retry(definition, c
 
     model = checkpoint(tmp_path, definition, config_class)
     tokenizer = PreTrainedTokenizerFast.from_pretrained(tmp_path)
-    processor = Ovis26Processor.from_pretrained(tmp_path, config=model.config, tokenizer=tokenizer)
+    processor = Ovis26Processor.load(tmp_path, config=model.config, tokenizer=tokenizer)
     arrays = [
         np.arange(48, dtype=np.uint8).reshape(4, 4, 3),
         np.arange(48, dtype=np.uint8).reshape(4, 4, 3)[::-1].copy(),
@@ -796,8 +796,8 @@ def test_processor_pixels_patch_order_prompt_save_reload_and_retry(definition, c
     with torch.inference_mode():
         assert model(**result).logits.isfinite().all()
     save = tmp_path / "processor"
-    processor.save_pretrained(save)
-    second = Ovis26Processor.from_pretrained(
+    processor.save(save)
+    second = Ovis26Processor.load(
         save, config=model.config, tokenizer=PreTrainedTokenizerFast.from_pretrained(save)
     )
     for key, value in result.items():
@@ -826,7 +826,7 @@ def test_real_released_tokenizer_assets_ids_chat_and_reload(size, case, trust, b
     for file in ["preprocessor_config.json", "added_tokens.json", "special_tokens_map.json"]:
         (tmp_path / file).write_bytes((FIXTURES / file).read_bytes())
     config = config_class(**json.loads((FIXTURES / f"{size}_config.json").read_text()))
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     original = AutoTokenizer.from_pretrained(tmp_path, trust_remote_code=False)
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -849,7 +849,7 @@ def test_real_released_tokenizer_assets_ids_chat_and_reload(size, case, trust, b
     processor = definition.loader.load_processor(tmp_path, config=config, tokenizer=tokenizer, trust_remote_code=trust)
     assert isinstance(processor, Ovis26Processor)
     saved = tmp_path / "roundtrip"
-    processor.save_pretrained(saved)
+    processor.save(saved)
     reloaded = load_hf_tokenizer(saved, model_config=config, trust_remote_code=trust)
     assert reloaded.encode("Hello, world! 你好", add_special_tokens=False) == original.encode(
         "Hello, world! 你好", add_special_tokens=False

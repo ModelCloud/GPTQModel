@@ -88,7 +88,7 @@ def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_inde
         save_file(state, str(path / "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
-    qcfg.save_pretrained(str(path))
+    qcfg.save(str(path))
     # #6386 rejects a tokenizer that cannot encode text; a three-token
     # `WordLevel` vocabulary is all-special and therefore unusable.
     write_tiny_tokenizer(path, vocab_size=config.vocab_size)

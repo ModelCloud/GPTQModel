@@ -194,7 +194,7 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
 def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
     """#6403: the strict load-argument check must consume ``tokenizer=``.
 
-    ``DeepSeekV41FlashQModel.from_quantized`` rejects every kwarg it does not
+    ``DeepSeekV41FlashQModel._load_quantized`` rejects every kwarg it does not
     read, so the ``tokenizer=`` override added by #6361 has to be popped before
     that check. A supplied tokenizer replaces the checkpoint's own.
     """
@@ -241,7 +241,7 @@ def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_pat
     selection = CheckpointSelection.from_selection_kwargs(
         str(parent), {"subfolder": "nested"},
     ).materialize(parent)
-    direct = DeepSeekV41FlashQModel.from_quantized(
+    direct = DeepSeekV41FlashQModel._load_quantized(
         str(parent), device="cpu", **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
     )
     assert direct.model_local_path == str(parent / "nested")
@@ -755,7 +755,7 @@ def test_v41_accepts_canonical_gptq_torch_backend_9492(monkeypatch):
 
     for backend in (BACKEND.TORCH, BACKEND.GPTQ_TORCH):
         with pytest.raises(_ReachedCheckpoint):
-            DeepSeekV41FlashQModel.from_quantized(".", backend=backend)
+            DeepSeekV41FlashQModel._load_quantized(".", backend=backend)
 
     assert observed == [BACKEND.TORCH, BACKEND.TORCH]
 
@@ -1001,8 +1001,8 @@ def test_v41_absent_checkpoint_metadata_round_trip(tmp_path, metadata):
     assert config.checkpoint_quantization == {}
     assert config.gptqmodel_v41_projections == {}
     assert "quantization_config" not in config.to_dict()
-    config.save_pretrained(tmp_path)
-    restored = DeepSeekV41FlashConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = DeepSeekV41FlashConfig.load(tmp_path)
     assert restored.checkpoint_quantization == {}
     assert restored.gptqmodel_v41_projections == {}
 
@@ -1021,11 +1021,11 @@ def test_engram_config_group_preserves_checkpoint_schema(tmp_path):
     grouped = DeepSeekV41TextConfig(engram=feature)
     assert grouped.engram == DeepSeekV41TextConfig(**legacy).engram == feature
     assert legacy.keys().isdisjoint(vars(grouped))
-    grouped.save_pretrained(tmp_path)
+    grouped.save(tmp_path)
     saved = json.loads((tmp_path / "config.json").read_text())
     assert "engram" not in saved
     assert {key: saved[key] for key in legacy} == legacy
-    assert DeepSeekV41TextConfig.from_pretrained(tmp_path).engram == feature
+    assert DeepSeekV41TextConfig.load(tmp_path).engram == feature
 
     with pytest.raises(ValueError, match="engram_n_heads"):
         DeepSeekV41TextConfig(engram={"heads": 2}, engram_n_heads=1)
@@ -1048,8 +1048,8 @@ def test_candidate_selection_config_boundaries(source_layer, expected, tmp_path)
     assert group.source_layer_id == expected
     assert group == DeepSeekV41TextConfig(candidate_selection=nested).candidate_selection
     assert wire.keys().isdisjoint(vars(config))
-    config.save_pretrained(tmp_path)
-    assert DeepSeekV41TextConfig.from_pretrained(tmp_path).candidate_selection == group
+    config.save(tmp_path)
+    assert DeepSeekV41TextConfig.load(tmp_path).candidate_selection == group
     for text in (wire, {"candidate_selection": nested}):
         source = {"model_type": "deepseek_v41", "text_config": text}
         normalized = model_dimensions(source)
@@ -1077,10 +1077,10 @@ def test_dspark_config_resolves_draft_overrides_and_round_trips(tmp_path):
     draft = draft_config(config)
     assert (draft.n_routed_experts, draft.experts_per_token) == (2, 1)
     assert (config.n_routed_experts, config.experts_per_token) == (4, 2)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     assert "dspark" not in payload and payload["dspark_num_experts_per_tok"] == 1
-    assert DeepSeekV41TextConfig.from_pretrained(tmp_path).dspark == config.dspark
+    assert DeepSeekV41TextConfig.load(tmp_path).dspark == config.dspark
     for text in ({}, {"dspark_block_size": 3}, {"dspark": {"block_size": 3}}):
         source = {"model_type": "deepseek_v41", "text_config": text}
         normalized = model_dimensions(source)

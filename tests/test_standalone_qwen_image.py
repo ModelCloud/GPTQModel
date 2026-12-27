@@ -31,7 +31,7 @@ def test_qwen_raw_image_processor_matches_reference(tmp_path, family, patch, mea
     processor = {"patch_size": patch, "merge_size": 2, "temporal_patch_size": 2, "image_mean": mean,
                  "size": {"shortest_edge": area, "longest_edge": area * 4}}
     tok = _tiny_tokenizer("")
-    tok.save_pretrained(tmp_path)
+    tok.save(tmp_path)
     if family == "qwen2_vl":
         asset = tmp_path / "tokenizer.json"
         tokenizer = json.loads(asset.read_text())
@@ -88,8 +88,8 @@ def test_qwen_raw_image_packed_decode_and_dispatch(tmp_path, device):
     torch.manual_seed(14)
     config = tiny_config()
     source = tmp_path / "raw"
-    native_model(config).save_pretrained(source)
-    _tiny_tokenizer("").save_pretrained(source)
+    native_model(config).save(source)
+    _tiny_tokenizer("").save(source)
     metadata = {"patch_size": 2, "merge_size": 2, "temporal_patch_size": 2,
                 "size": {"shortest_edge": 64, "longest_edge": 192}}
     (source / "preprocessor_config.json").write_text(json.dumps(metadata))

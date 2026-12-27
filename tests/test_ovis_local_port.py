@@ -77,7 +77,7 @@ def inputs_for(model):
 
 def write_checkpoint(path, model=None, hostile=False):
     model = model or tiny_model()
-    model.save_pretrained(path)
+    model.save(path)
     tiny_tokenizer().save_pretrained(path)
     marker = path / "EXECUTED_CHECKPOINT_PYTHON"
     if hostile:
@@ -187,8 +187,8 @@ def test_independent_float64_visual_vocabulary_full_decoder_and_image_merge(layo
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_dtype_native_cache_beam_generation_and_two_safetensors_cycles(tmp_path, layout, dtype):
-    tiny_model(layout).save_pretrained(tmp_path / "initial")
-    model = Ovis.from_pretrained(tmp_path / "initial", dtype=dtype, attn_implementation="eager").eval()
+    tiny_model(layout).save(tmp_path / "initial")
+    model = Ovis.load(tmp_path / "initial", dtype=dtype, attn_implementation="eager").eval()
     ids, pixels = inputs_for(model)
     with torch.no_grad():
         first = model(ids, pixel_values=pixels, use_cache=True)
@@ -205,9 +205,9 @@ def test_dtype_native_cache_beam_generation_and_two_safetensors_cycles(tmp_path,
     state = {key: value.clone() for key, value in model.state_dict().items()}
     for index in range(2):
         path = tmp_path / str(index)
-        model.save_pretrained(path)
+        model.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-        model = Ovis.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+        model = Ovis.load(path, dtype=dtype, attn_implementation="eager").eval()
         with torch.no_grad():
             torch.testing.assert_close(model(ids, pixel_values=pixels, use_cache=False).logits, expected, atol=0, rtol=0)
             for beam, reference in zip((1, 3), generated):
@@ -368,7 +368,7 @@ def test_released_generation_policy_public_load_and_two_safetensors_cycles(tmp_p
         assert not marker.exists()
         if index < 2:
             path = tmp_path / f"round-{index}"
-            wrapper.model.save_pretrained(path)
+            wrapper.model.save(path)
             saved = json.loads((path / "generation_config.json").read_text())
             assert all(saved.get(name) == value for name, value in policy.items() if name != "_from_model_config")
             assert list(path.glob("*.safetensors")) and not list(path.rglob("*.bin"))
@@ -448,13 +448,13 @@ def test_public_missing_asset_failure_then_repaired_same_path(tmp_path, asset):
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_native_attention_backend_capability_and_numerical_parity(tmp_path, layout):
     source = tiny_model(layout)
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
     if source.config.llm_config.model_type == "gemma2":
         with pytest.raises(ValueError, match="does not support"):
-            Ovis.from_pretrained(tmp_path, attn_implementation="sdpa")
+            Ovis.load(tmp_path, attn_implementation="sdpa")
         assert not source._supports_sdpa
         return
-    sdpa = Ovis.from_pretrained(tmp_path, attn_implementation="sdpa").eval()
+    sdpa = Ovis.load(tmp_path, attn_implementation="sdpa").eval()
     ids, pixels = inputs_for(source)
     assert sdpa.llm.config._attn_implementation == "sdpa"
     assert sdpa.visual_tokenizer.backbone.vision_model.config._attn_implementation == "sdpa"
@@ -529,7 +529,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
     assert torch.isfinite(expected).all()
     for index in range(2):
         saved = tmp_path / f"quantized-{index}"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 14
@@ -572,7 +572,7 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
         backend=BACKEND.TORCH,
     )
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert json.loads((saved / "config.json").read_text())["multimodal_max_length"] == 256
 
     reloaded = GPTQModel.load(

@@ -137,7 +137,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
     output_dir.mkdir(parents=True, exist_ok=True)
     offload_dir.mkdir(parents=True, exist_ok=True)
 
-    tokenizer = AutoTokenizer.from_pretrained(str(source_model), use_fast=True)
+    tokenizer = AutoTokenizer.load(str(source_model), use_fast=True)
     qconfig = GGUFConfig(
         bits=4,
         format="q_k_m",
@@ -146,7 +146,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         offload_to_disk_path=str(offload_dir),
     )
 
-    model = GPTQModel.from_pretrained(
+    model = GPTQModel.load(
         model_id_or_path=str(source_model),
         quantize_config=qconfig,
         trust_remote_code=False,
@@ -156,7 +156,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         backend=BACKEND.GGUF_TORCH,
     )
     model.save(str(output_dir))
-    tokenizer.save_pretrained(str(output_dir))
+    tokenizer.save(str(output_dir))
 
     del model
     if torch.cuda.is_available():
@@ -178,14 +178,14 @@ def _build_prompt(tokenizer: AutoTokenizer, target_tokens: int) -> tuple[str, in
 
 def _load_gptqmodel(model_dir: Path, *, device: str):
     dtype = torch.float16 if device == "cuda" else torch.float32
-    model = GPTQModel.from_quantized(
+    model = GPTQModel.load(
         model_id_or_path=str(model_dir),
         backend=BACKEND.GGUF_TORCH,
         device="cuda:0" if device == "cuda" else "cpu",
         dtype=dtype,
         trust_remote_code=False,
     )
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir), use_fast=True)
+    tokenizer = AutoTokenizer.load(str(model_dir), use_fast=True)
     return model, tokenizer
 
 
@@ -347,7 +347,7 @@ def main() -> None:
             _prepare_llama_cpp_monolithic(source_model, llama_f16_path, llama_q4_path, args.threads)
             _prepare_gptqmodel_quantized(source_model, gptq_dir, offload_dir)
 
-        tokenizer = AutoTokenizer.from_pretrained(str(source_model), use_fast=True)
+        tokenizer = AutoTokenizer.load(str(source_model), use_fast=True)
         prompt, hf_token_count = _build_prompt(tokenizer, args.prompt_tokens)
         n_ctx = hf_token_count + args.decode_tokens + 64
         n_batch = max(hf_token_count + 8, 512)

@@ -45,7 +45,7 @@ def test_decoder_quantization_plan(definition_name):
     if definition_name.startswith("BigBird"):
         config.attention_type = "original_full"
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     plan = ModulePlan.from_tree(definition.module_tree)
     quantized = {
         name for block in definition.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block

@@ -9,7 +9,7 @@ from ..native.ernie4_5_vl_moe.processing_ernie4_5_vl_moe import Ernie4_5_VLMoePr
 
 class ErnieVLProcessor(Ernie4_5_VLMoeProcessor):
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from ..native.ernie4_5_vl_moe.image_processing_pil_ernie4_5_vl_moe import Ernie4_5_VLMoeImageProcessorPil
         from ..native.ernie4_5_vl_moe.video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
@@ -18,7 +18,7 @@ class ErnieVLProcessor(Ernie4_5_VLMoeProcessor):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if config is None:
-            config = ErnieVLConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = ErnieVLConfig.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(pretrained_model_name_or_path, model_config=config, **kwargs)
         image_values, _ = Ernie4_5_VLMoeImageProcessorPil.get_image_processor_dict(pretrained_model_name_or_path, **kwargs)

@@ -151,8 +151,8 @@ class Xing4_0Tokenizer(SentencePieceSpecialTokensMixin, PreTrainedTokenizer):
 
         return (out_vocab_file,)
 
-    def _save_pretrained(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
-        files = super()._save_pretrained(save_directory, file_names, legacy_format, filename_prefix)
+    def _save_assets(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
+        files = super()._save_assets(save_directory, file_names, legacy_format, filename_prefix)
         with open(file_names[0], encoding="utf-8") as file:
             config = json.load(file)
         config.update(add_bos_token=self.add_bos_token, add_eos_token=self.add_eos_token)

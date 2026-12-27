@@ -90,7 +90,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         return mm_token_type_ids
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path,
         cache_dir=None,
@@ -121,7 +121,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         config = kwargs.pop("config", None)
         if config is None:
             try:
-                config = InternS2MobiusConfig.from_pretrained(
+                config = InternS2MobiusConfig.load(
                     pretrained_model_name_or_path, **selection_kwargs
                 )
             except OSError:
@@ -129,14 +129,14 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
 
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
-            tokenizer = InternS1Tokenizer.from_pretrained(
+            tokenizer = InternS1Tokenizer.load(
                 pretrained_model_name_or_path, **selection_kwargs
             )
 
         image_processor = kwargs.pop("image_processor", None)
         if image_processor is None:
             try:
-                image_processor = InternS2MobiusImageProcessor.from_pretrained(
+                image_processor = InternS2MobiusImageProcessor.load(
                     pretrained_model_name_or_path, **selection_kwargs
                 )
             except (OSError, ValueError):
@@ -145,7 +145,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         video_processor = kwargs.pop("video_processor", None)
         if video_processor is None:
             try:
-                video_processor = InternS2MobiusVideoProcessor.from_pretrained(
+                video_processor = InternS2MobiusVideoProcessor.load(
                     pretrained_model_name_or_path, **selection_kwargs
                 )
             except (OSError, ValueError):

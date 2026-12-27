@@ -23,19 +23,19 @@ class LlavaNextProcessor(ProcessorMixin):
         self.image_token = image_token
 
     @classmethod
-    def from_pretrained(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
         from ....utils.hf import load_hf_tokenizer
 
         root = Path(directory) / subfolder
         if config is None:
-            config = LlavaNextConfig.from_pretrained(directory, subfolder=subfolder, **kwargs)
+            config = LlavaNextConfig.load(directory, subfolder=subfolder, **kwargs)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(directory, model_config=config, subfolder=subfolder, **kwargs)
         path = root / "processor_config.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         image_settings = settings.get("image_processor")
         if image_settings is None:
-            processor = CLIPImageProcessor.from_pretrained(directory, subfolder=subfolder, **kwargs)
+            processor = CLIPImageProcessor.load(directory, subfolder=subfolder, **kwargs)
         else:
             processor = CLIPImageProcessor.from_dict(image_settings)
         chat_template = root / "chat_template.jinja"
@@ -47,7 +47,7 @@ class LlavaNextProcessor(ProcessorMixin):
             template = json.loads(legacy_template.read_text())["chat_template"]
         return cls(processor, tokenizer, config, settings.get("image_token", "<image>"), template)
 
-    def save_pretrained(self, directory, **kwargs):
+    def save(self, directory, **kwargs):
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
         settings = {"processor_class": type(self).__name__, "image_token": self.image_token,
@@ -55,7 +55,7 @@ class LlavaNextProcessor(ProcessorMixin):
         (root / "processor_config.json").write_text(json.dumps(settings, indent=2) + "\n")
         if self.chat_template is not None:
             (root / "chat_template.jinja").write_text(self.chat_template)
-        return self.tokenizer.save_pretrained(directory, **kwargs)
+        return self.tokenizer.save(directory, **kwargs)
 
     def _tile(self, image):
         vision = self.config.vision_config

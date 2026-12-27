@@ -105,7 +105,7 @@ def test_real_layout_load_router_logits_token_labels_cache_and_reload(tmp_path, 
     positions = torch.arange(5) + torch.tensor([[4096], [8192]])
     labels = torch.tensor([[1, 2, 0, -100, 2], [-100, -100, 1, 0, 2]])
     expected = src(ids, attention_mask=mask, position_ids=positions, labels=labels, output_hidden_states=True)
-    model = beam_token_classifier_loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=attention,
+    model = beam_token_classifier_loader.load(tmp_path, dtype=dtype, attn_implementation=attention,
                                                          trust_remote_code=True).eval()
     released = src.state_dict()
     state = model.state_dict()
@@ -121,9 +121,9 @@ def test_real_layout_load_router_logits_token_labels_cache_and_reload(tmp_path, 
         torch.testing.assert_close(result.hidden_states, expected.hidden_states)
         assert model(ids).loss is None
         dest = tmp_path / str(cycle)
-        model.save_pretrained(dest)
+        model.save(dest)
         assert list(dest.glob("*.safetensors"))
-        model = beam_token_classifier_loader.from_pretrained(dest, attn_implementation=attention, dtype=dtype).eval()
+        model = beam_token_classifier_loader.load(dest, attn_implementation=attention, dtype=dtype).eval()
 
     sequence = ids[:1]
     first = model.model(sequence[:, :3], use_cache=True)

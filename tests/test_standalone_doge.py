@@ -28,7 +28,7 @@ def doge_checkpoint(request, tmp_path_factory):
             layer.self_attn.dt_proj.weight.normal_(0, 0.35)
             layer.input_residual.uniform_(0.8, 1.1)
             layer.post_attention_residual.uniform_(0.6, 1.1)
-    model.save_pretrained(source)
+    model.save(source)
     save_tokenizer(source)
     _worker(f"sharded_{request.param}", source, "cpu", packed)
     return packed

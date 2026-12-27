@@ -49,7 +49,7 @@ class ImageProcessingMixin(PushToHubMixin):
                 raise err
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls: type[ImageProcessorType],
         pretrained_model_name_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
@@ -77,7 +77,7 @@ class ImageProcessingMixin(PushToHubMixin):
 
         return cls.from_dict(image_processor_dict, **kwargs)
 
-    def save_pretrained(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         if os.path.isfile(save_directory):
             raise AssertionError(f"Provided path ({save_directory}) should be a directory, not a file")
 

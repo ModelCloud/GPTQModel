@@ -39,7 +39,7 @@ def test_real_checkpoint_owners_and_moe_consumers(layout):
     definition = BailingMoeQModel
     config = tiny_config(layout, num_nextn_predict_layers=1)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     wrapper = definition(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()
     declared = {p for block in definition.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for p in block}

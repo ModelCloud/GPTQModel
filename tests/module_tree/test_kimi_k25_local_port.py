@@ -88,7 +88,7 @@ def test_pinned_checkpoint_inventory_matches_real_released_layout(tmp_path):
         key = pcre.sub(r"\.weight_(?:packed|scale|shape)$", ".weight", key)
         expected.add(key)
     with torch.device("meta"):
-        model = KimiK25QModel.loader.from_config(tiny_config())
+        model = KimiK25QModel.loader.build(tiny_config())
     assert set(released_state(_ReleasedSpellingModel(model))) == expected
     (tmp_path / "config.json").write_bytes(upstream.read_bytes())
     config = KimiK25QModel.loader.load_config(tmp_path)
@@ -124,7 +124,7 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
     assert MODEL_MAP["kimi_k25"] is KimiK25QModel
     config = tiny_config(q_lora_rank, first_k_dense_replace)
     with torch.device("meta"):
-        model = KimiK25QModel.loader.from_config(config)
+        model = KimiK25QModel.loader.build(config)
     moe_layers = {
         int(match.group(1))
         for key in model.state_dict()
@@ -202,7 +202,7 @@ def test_featureless_awq_real_projection_pack_infer_and_safetensors_retry(tmp_pa
         q_lora_rank, hidden_size=32, intermediate_size=32, moe_intermediate_size=16, kv_lora_rank=16,
         qk_nope_head_dim=8, qk_rope_head_dim=8, v_head_dim=16,
     )
-    model = KimiK25QModel.loader.from_config(config).eval().half()
+    model = KimiK25QModel.loader.build(config).eval().half()
     _convert_model_with_defuser(KimiK25QModel, model, cleanup_original=True)
     media = save_processor(tmp_path)
     wrapper = KimiK25QModel(
@@ -265,7 +265,7 @@ def test_featureless_awq_real_projection_pack_infer_and_safetensors_retry(tmp_pa
         assert torch.isfinite(expected).all() and expected.std() > .01
     output = tmp_path / "model.safetensors"
     save_file({key: value.contiguous() for key, value in model.state_dict().items()}, output, metadata={"format": "pt"})
-    restored = KimiK25QModel.loader.from_config(config).eval().half()
+    restored = KimiK25QModel.loader.build(config).eval().half()
     _convert_model_with_defuser(KimiK25QModel, restored, cleanup_original=True)
     for path, (in_features, out_features) in packed_modules.items():
         parent, _, leaf = path.rpartition(".")

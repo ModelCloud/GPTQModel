@@ -28,8 +28,8 @@ def test_native_mpt_projection_biases_load_with_checkpoint_config(tmp_path, no_b
                     reference.bias.copy_(torch.linspace(-0.15, 0.15, reference.out_features))
                 setattr(parent, name, reference)
         expected = model(ids, use_cache=False).logits
-    model.save_pretrained(tmp_path)
-    loaded = MptQModel.loader.from_pretrained(tmp_path).eval()
+    model.save(tmp_path)
+    loaded = MptQModel.loader.load(tmp_path).eval()
     with torch.inference_mode():
         actual = loaded(ids, use_cache=False).logits
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -58,7 +58,7 @@ def test_mpt_quantized_checkpoint_preserves_nonzero_projection_biases(tmp_path):
             bias.copy_(torch.linspace(-0.125, 0.125, bias.numel(), dtype=bias.dtype))
         expected[name] = bias.detach().clone()
     source = tmp_path / "source"
-    model.save_pretrained(source)
+    model.save(source)
     save_tokenizer(source)
     wrapper = GPTQModel.load(str(source), quantize_config=GPTQConfig(bits=4, group_size=32, device="cpu"),
                              backend=BACKEND.TORCH, dtype=torch.float16)

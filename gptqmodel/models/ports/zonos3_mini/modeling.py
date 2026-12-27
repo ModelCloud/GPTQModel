@@ -198,10 +198,10 @@ class Zonos3Mini(nn.Module):
         return key
 
     @classmethod
-    def from_pretrained(cls, directory):
+    def load(cls, directory):
         from gptqmodel.weight_loader import safe_open
 
-        cfg = Zonos3MiniConfig.from_pretrained(directory)
+        cfg = Zonos3MiniConfig.load(directory)
         with torch.device("meta"):
             model = cls(cfg)
         with safe_open(str(Path(directory) / "model.safetensors"), device="cpu") as archive:
@@ -223,7 +223,7 @@ class Zonos3Mini(nn.Module):
 
     @staticmethod
     def load_tokenizer(directory):
-        return TokenizersBackend.from_pretrained(directory)
+        return TokenizersBackend.load(directory)
 
     @staticmethod
     def sample_frame(scores, history, temperature, top_k, top_p, repetition_penalty, generator):

@@ -189,7 +189,7 @@ class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Ovis2VisionModel(config.vision_config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.visual_embeddings_table = Ovis2VisualEmbeddingTable(
             config.vision_config.vocab, config.text_config.hidden_size
         )

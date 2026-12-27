@@ -27,11 +27,11 @@ def model(request):
 
 def prepared(tmp_path, model, suffix=None):
     write_tiny_tokenizer(tmp_path, vocab_size=64)
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({
         "size": {"height": 16, "width": 16}, "do_resize": True, "do_rescale": True, "do_normalize": True,
     }))
-    processor = PaliGemmaProcessor.from_pretrained(tmp_path)
+    processor = PaliGemmaProcessor.load(tmp_path)
     return processor(images=Image.new("RGB", (21, 28), "orange"), text="caption en", suffix=suffix)
 
 
@@ -60,7 +60,7 @@ def test_image_prefix_and_cached_generation(tmp_path, model):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantization_reload(tmp_path, model, method):
     data = prepared(tmp_path, model, suffix="an image")
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
     wrapped = GPTQModel.load(str(tmp_path), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)

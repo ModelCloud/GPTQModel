@@ -49,7 +49,7 @@ def test_checkpoint_cache_and_streams(tmp_path):
         state[key] = state.pop(model.checkpoint_key(key))
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     safetensors_save_file(state, str(tmp_path / "model.safetensors"))
-    loaded = Zonos3Mini.from_pretrained(tmp_path)
+    loaded = Zonos3Mini.load(tmp_path)
     ids = torch.tensor([[2, 8, 7, 3]])
     cache = DynamicCache(config=loaded.config)
     loaded(ids[:, :-1], cache=cache)

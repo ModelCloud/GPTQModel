@@ -56,10 +56,10 @@ class FuyuProcessor(ProcessorMixin):
         tokenizer = kwargs.pop("tokenizer", None)
         config = kwargs.get("config")
         if tokenizer is None:
-            tokenizer = FuyuTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            tokenizer = FuyuTokenizer.load(pretrained_model_name_or_path, **kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         processor_dict.update(
-            image_processor=FuyuImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            image_processor=FuyuImageProcessor.load(pretrained_model_name_or_path, **kwargs),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

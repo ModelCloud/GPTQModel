@@ -89,7 +89,7 @@ def _tokenizer():
 
 
 def _fixture_model():
-    config = MistralLarge4Config.from_pretrained(str(FIXTURE))
+    config = MistralLarge4Config.load(str(FIXTURE))
     model = MistralLarge4ForConditionalGeneration(config)
     model.load_state_dict(_load("weights.safetensors"), strict=True)
     model.eval()
@@ -184,22 +184,22 @@ def test_checkpoint_conversion_and_loader_roundtrip(tmp_path):
     loader = MODEL_MAP["mistral_large4"].loader
     for weights_name in ("weights.safetensors", "original.safetensors"):
         directory = _make_fixture_dir(tmp_path, weights_name)
-        model = loader.from_pretrained(directory)
+        model = loader.load(directory)
         assert set(model.state_dict()) == set(canonical)
         for key, expected in canonical.items():
             assert torch.equal(model.state_dict()[key], expected), key
         saved = tmp_path / f"saved-{weights_name}"
-        model.save_pretrained(str(saved))
+        model.save(str(saved))
         saved_state = _load_state_dict(saved / "model.safetensors")
         assert set(saved_state) == set(canonical)
         for key, expected in canonical.items():
             assert torch.equal(saved_state[key], expected), key
-        reloaded = loader.from_pretrained(saved)
+        reloaded = loader.load(saved)
         for key, expected in canonical.items():
             assert torch.equal(reloaded.state_dict()[key], expected), key
 
         publisher = tmp_path / f"publisher-{weights_name}"
-        model.save_pretrained(str(publisher), save_original_format=True)
+        model.save(str(publisher), save_original_format=True)
         saved_state = _load_state_dict(publisher / "model.safetensors")
         assert set(saved_state) == set(original)
         for key, expected in original.items():
@@ -208,7 +208,7 @@ def test_checkpoint_conversion_and_loader_roundtrip(tmp_path):
 
 def test_bfloat16_checkpoint_load_preserves_router_and_rotary_weights(tmp_path):
     source = _make_fixture_dir(tmp_path, "original.safetensors")
-    model = MistralLarge4ForConditionalGeneration.from_pretrained(source, dtype=torch.bfloat16)
+    model = MistralLarge4ForConditionalGeneration.load(source, dtype=torch.bfloat16)
     original = _load("original.safetensors")
     weights = model.state_dict()
     for name, released in (
@@ -428,8 +428,8 @@ def test_processor_counts_pixels_and_save_reload(tmp_path):
     assert processed["image_sizes"].tolist() == [[28, 56]]
 
     save_dir = tmp_path / "processor"
-    processor.save_pretrained(str(save_dir))
-    reloaded = MistralLarge4Processor.from_pretrained(str(save_dir))
+    processor.save(str(save_dir))
+    reloaded = MistralLarge4Processor.load(str(save_dir))
     assert reloaded.chat_template == tokenizer.chat_template
     assert reloaded.image_token_id == 1
     for size, string, count in zip(
@@ -452,7 +452,7 @@ def _make_fixture_source(directory: Path) -> tuple[Path, PreTrainedTokenizerFast
     processor = MistralLarge4Processor(
         image_processor=MistralLarge4ImageProcessor(), tokenizer=tokenizer
     )
-    processor.save_pretrained(str(source))
+    processor.save(str(source))
     return source, tokenizer
 
 
@@ -606,16 +606,16 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     tokenizer = _tokenizer()
     MistralLarge4Processor(
         image_processor=MistralLarge4ImageProcessor(), tokenizer=tokenizer
-    ).save_pretrained(str(publisher))
+    ).save(str(publisher))
 
     inputs = _load("inputs.safetensors")
-    fp8_config, unused = MistralLarge4Config.from_pretrained(
+    fp8_config, unused = MistralLarge4Config.load(
         publisher, return_unused_kwargs=True
     )
     assert fp8_config.quantization_config["quant_method"] == "fp8"
     assert unused == {}
     before = sorted(tmp_path.iterdir())
-    eager, loading_info = MistralLarge4ForConditionalGeneration.from_pretrained(
+    eager, loading_info = MistralLarge4ForConditionalGeneration.load(
         tmp_path, subfolder="publisher", dtype=torch.float32, output_loading_info=True
     )
     assert sorted(tmp_path.iterdir()) == before
@@ -634,7 +634,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
             image_sizes=inputs["sizes"],
         ).logits
         reference_model = MistralLarge4ForConditionalGeneration(
-            MistralLarge4Config.from_pretrained(str(FIXTURE))
+            MistralLarge4Config.load(str(FIXTURE))
         ).eval()
         reference_model.load_state_dict(reference, strict=True)
         expected_text = reference_model(input_ids=inputs["text"]).logits

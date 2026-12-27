@@ -44,7 +44,7 @@ def packed_checkpoint(request, tmp_path_factory):
     )
     model = MiniCPMForCausalLM(config).half().eval()
     source = tmp_path_factory.mktemp(layout)
-    model.save_pretrained(source, max_shard_size="64KB")
+    model.save(source, max_shard_size="64KB")
     write_tokenizer(source)
     target = source / "packed"
     conversion = {

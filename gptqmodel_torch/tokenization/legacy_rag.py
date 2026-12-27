@@ -42,7 +42,7 @@ class RagTokenizer:
         self.generator = generator
         self.current_tokenizer = self.question_encoder
 
-    def save_pretrained(self, save_directory):
+    def save(self, save_directory):
         if os.path.isfile(save_directory):
             raise ValueError(
                 f"Provided path ({save_directory}) should be a directory, not a file"
@@ -52,11 +52,11 @@ class RagTokenizer:
             save_directory, "question_encoder_tokenizer"
         )
         generator_path = os.path.join(save_directory, "generator_tokenizer")
-        self.question_encoder.save_pretrained(question_encoder_path)
-        self.generator.save_pretrained(generator_path)
+        self.question_encoder.save(question_encoder_path)
+        self.generator.save(generator_path)
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, pretrained_model_name_or_path, **kwargs):
         config = kwargs.pop("config", None)
         selection = {
             key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs
@@ -91,13 +91,13 @@ class RagTokenizer:
             )
 
         prefix = f"{root_subfolder.strip('/')}/" if root_subfolder else ""
-        question_encoder = AutoTokenizer.from_pretrained(
+        question_encoder = AutoTokenizer.load(
             pretrained_model_name_or_path,
             config=question_encoder_config,
             subfolder=f"{prefix}question_encoder_tokenizer",
             **selection,
         )
-        generator = AutoTokenizer.from_pretrained(
+        generator = AutoTokenizer.load(
             pretrained_model_name_or_path,
             config=generator_config,
             subfolder=f"{prefix}generator_tokenizer",

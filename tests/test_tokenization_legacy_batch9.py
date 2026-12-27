@@ -251,7 +251,7 @@ def test_bertweet_normalization_matches_framework(tmp_path):
     from gptqmodel_torch.tokenization.legacy_bertweet import BertweetTokenizer
 
     path = _write_bertweet(tmp_path / "bertweet")
-    package = BertweetTokenizer.from_pretrained(
+    package = BertweetTokenizer.load(
         str(path), normalization=True
     )
     framework = FrameworkBertweetTokenizer.from_pretrained(
@@ -274,7 +274,7 @@ def test_bertweet_save_reload_matches_framework(tmp_path):
     from gptqmodel_torch.tokenization.legacy_bertweet import BertweetTokenizer
 
     path = _write_bertweet(tmp_path / "bertweet")
-    package = BertweetTokenizer.from_pretrained(str(path))
+    package = BertweetTokenizer.load(str(path))
     framework = FrameworkBertweetTokenizer.from_pretrained(str(path))
 
     package_saved = tmp_path / "package-saved"
@@ -325,15 +325,15 @@ def test_bert_japanese_rejects_unknown_tokenizer_types(tmp_path):
 
     path = _write_bert_japanese(tmp_path / "unknown", "wordpiece")
     with pytest.raises(ValueError, match="word_tokenizer_type"):
-        BertJapaneseTokenizer.from_pretrained(
+        BertJapaneseTokenizer.load(
             str(path), word_tokenizer_type="unknown"
         )
     with pytest.raises(ValueError, match="subword_tokenizer_type"):
-        BertJapaneseTokenizer.from_pretrained(
+        BertJapaneseTokenizer.load(
             str(path), subword_tokenizer_type="unknown"
         )
     with pytest.raises(ValueError, match="vocabulary file"):
-        BertJapaneseTokenizer.from_pretrained(
+        BertJapaneseTokenizer.load(
             str(path), subword_tokenizer_type="sentencepiece", spm_file=None
         )
 
@@ -344,7 +344,7 @@ def test_barthez_serialized_round_trip_matches_framework(tmp_path):
     from gptqmodel_torch.tokenization.legacy_barthez import BarthezTokenizer
 
     path = _write_barthez(tmp_path / "barthez")
-    package = BarthezTokenizer.from_pretrained(
+    package = BarthezTokenizer.load(
         str(path), add_bos_token=True, add_eos_token=True
     )
     framework = FrameworkBarthezTokenizer.from_pretrained(
@@ -354,11 +354,11 @@ def test_barthez_serialized_round_trip_matches_framework(tmp_path):
     framework_saved = tmp_path / "framework-saved"
     package_saved.mkdir()
     framework_saved.mkdir()
-    package.save_pretrained(str(package_saved))
+    package.save(str(package_saved))
     framework.save_pretrained(str(framework_saved))
     assert (package_saved / "tokenizer.json").exists()
     assert (framework_saved / "tokenizer.json").exists()
-    reloaded = BarthezTokenizer.from_pretrained(str(package_saved))
+    reloaded = BarthezTokenizer.load(str(package_saved))
     framework_reloaded = FrameworkBarthezTokenizer.from_pretrained(
         str(framework_saved)
     )
@@ -375,11 +375,11 @@ def test_bartpho_save_reload_matches_framework(tmp_path):
     from gptqmodel_torch.tokenization.legacy_bartpho import BartphoTokenizer
 
     path = _write_bartpho(tmp_path / "bartpho")
-    package = BartphoTokenizer.from_pretrained(str(path))
+    package = BartphoTokenizer.load(str(path))
     framework = FrameworkBartphoTokenizer.from_pretrained(str(path))
     package_saved = tmp_path / "package-saved"
     framework_saved = tmp_path / "framework-saved"
-    package.save_pretrained(str(package_saved))
+    package.save(str(package_saved))
     framework.save_pretrained(str(framework_saved))
     assert (package_saved / "dict.txt").read_text(encoding="utf-8") == (
         framework_saved / "dict.txt"
@@ -388,7 +388,7 @@ def test_bartpho_save_reload_matches_framework(tmp_path):
         framework_saved / "sentencepiece.bpe.model"
     ).read_bytes()
 
-    reloaded = BartphoTokenizer.from_pretrained(str(package_saved))
+    reloaded = BartphoTokenizer.load(str(package_saved))
     framework_reloaded = FrameworkBartphoTokenizer.from_pretrained(
         str(framework_saved)
     )

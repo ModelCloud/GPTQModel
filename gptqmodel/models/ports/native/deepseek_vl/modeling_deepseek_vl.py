@@ -85,9 +85,9 @@ class DeepseekVLModel(ImageTokenDecoder, DeepseekVLPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_model = AutoModel.from_config(config.vision_config)
+        self.vision_model = AutoModel.build(config.vision_config)
         self.aligner = DeepseekVLAligner(config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.post_init()
 
     @can_return_tuple

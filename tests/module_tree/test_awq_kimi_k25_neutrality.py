@@ -21,7 +21,7 @@ EXPERTS = 4
 @pytest.mark.parametrize("q_lora_rank", [None, 8], ids=["dense_q", "split_q"])
 def test_kimi_k25_awq_folds_preserve_dense_and_moe_layer_output(q_lora_rank):
     torch.manual_seed(5)
-    model = KimiK25QModel.loader.from_config(tiny_config(q_lora_rank, first_k_dense_replace=1)).eval().double()
+    model = KimiK25QModel.loader.build(tiny_config(q_lora_rank, first_k_dense_replace=1)).eval().double()
     _convert_model_with_defuser(KimiK25QModel, model, cleanup_original=True)
     with torch.no_grad():
         for name, parameter in model.named_parameters():

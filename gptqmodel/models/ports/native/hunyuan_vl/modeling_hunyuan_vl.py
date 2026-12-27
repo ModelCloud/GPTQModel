@@ -217,8 +217,8 @@ class HunYuanVLModel(CompositeModel, HunYuanVLPreTrainedModel):
 
     def __init__(self, config):
         HunYuanVLPreTrainedModel.__init__(self, config)
-        self.language_model = HunYuanVLTextModel._from_config(config.text_config)
-        self.vision_tower = HunYuanVLVisionTransformer._from_config(config.vision_config)
+        self.language_model = HunYuanVLTextModel.build(config.text_config)
+        self.vision_tower = HunYuanVLVisionTransformer.build(config.vision_config)
         self.rope_deltas = None
         self.post_init()
 

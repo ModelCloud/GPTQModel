@@ -40,8 +40,8 @@ def __getattr__(name):
 class Kimi_K25Model(NativeKimiModel):
     def __init__(self, config):
         Kimi_K25PreTrainedModel.__init__(self, config)
-        self.vision_tower = Kimi_K25VisionModel._from_config(config.vision_config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.vision_tower = Kimi_K25VisionModel.build(config.vision_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.mm_projector = Kimi_K25MultimodalProjection(config)
         self.post_init()
 
@@ -66,9 +66,9 @@ class Kimi_K25ForConditionalGeneration(NativeKimiForConditionalGeneration):
         self.lm_head = nn.Linear(text_config.hidden_size, text_config.vocab, bias=False)
         self.post_init()
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+    def save(self, *args, save_original_format=False, **kwargs):
         # Native reverse QKV conversion also matches dense text q in 5.23.
-        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
+        return super().save(*args, save_original_format=save_original_format, **kwargs)
 
 
 __all__ = ["Kimi_K25Config", "Kimi_K25ForConditionalGeneration", "Kimi_K25Processor"]

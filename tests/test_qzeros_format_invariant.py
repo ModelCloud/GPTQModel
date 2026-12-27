@@ -166,7 +166,7 @@ def _write_checkpoint(path, fmt, sharded=False):
         save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     _save_tokenizer(path)
     return state
 
@@ -257,7 +257,7 @@ def test_optimum_v2_to_v1_export_keeps_live_qzeros(tmp_path):
     # Optimum's save runs inside the bridge's checkpoint-write scope, which
     # drops the runtime layout marker from the published payload.
     with checkpoint_serialization():
-        model.model.save_pretrained(str(target))
+        model.model.save(str(target))
     saved_qzeros = load_file(str(target / "model.safetensors"))[f"{QPROJ}.qzeros"]
     # The hook emits the v1 ``zero - 1`` convention from a converted copy;
     # verify it with an independent nibble oracle, not the converter itself.
@@ -280,7 +280,7 @@ def test_optimum_v2_to_v1_export_keeps_live_qzeros(tmp_path):
         desc_act=False,
         format=FORMAT.GPTQ,
         offload_to_disk=False,
-    ).save_pretrained(str(target))
+    ).save(str(target))
     _save_tokenizer(str(target))
     reloaded = _load(str(target))
     assert torch.equal(_logits(reloaded, input_ids), reference)

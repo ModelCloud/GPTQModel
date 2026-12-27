@@ -14,8 +14,8 @@ def test_inkling2_vision_rotary_survives_checkpoint_load(tmp_path):
         posemb_grid_size=4, projection_hidden_dim=24, text_hidden_size=32, rope_theta=100.0,
     )
     tower = Inkling2LoopVisionModel(config)
-    tower.save_pretrained(tmp_path)
-    loaded = Inkling2LoopVisionModel.from_pretrained(tmp_path, dtype=torch.bfloat16)
+    tower.save(tmp_path)
+    loaded = Inkling2LoopVisionModel.load(tmp_path, dtype=torch.bfloat16)
 
     angles = torch.tensor([[0.0] * 8, [5, 5, 0.5, 0.5, 2, 2, 0.2, 0.2]])
     cos, sin = loaded.rotary(torch.tensor([[0, 0], [2, 5]]))

@@ -280,7 +280,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     config.dtype = dtype
 
     with torch.device("meta"):
-        model = loader.from_config(config, dtype=dtype)
+        model = loader.build(config, dtype=dtype)
         if specs:
             from .gptq import _SOURCE_LINEAR_TYPES, _quantizable_path, make_gptq_projection
 

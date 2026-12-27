@@ -180,7 +180,7 @@ def write_assets(path):
 
 def checkpoint(path, model=None):
     model = model if model is not None else tiny_model()
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     write_assets(path)
     config = json.loads((path / "config.json").read_text())
     config["auto_map"] = dict.fromkeys(["AutoConfig", "AutoModel", "AutoModelForCausalLM"], "evil.Evil")
@@ -224,8 +224,8 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
             torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, logits, rtol=1e-6, atol=1e-7)
         assert loaded.tokenizer.tokenizer.encode("Hello 世界", add_special_tokens=False) == [29864, 34912]
         destination = tmp_path / f"cycle-{index}"
-        loaded.model.save_pretrained(destination, safe_serialization=True)
-        loaded.tokenizer.save_pretrained(destination)
+        loaded.model.save(destination, safe_serialization=True)
+        loaded.tokenizer.save(destination)
         loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", trust_remote_code=trust,
                                attn_implementation="eager")
     assert not marker.exists()
@@ -251,21 +251,21 @@ def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, 
         assert torch.equal(fresh.generate(ids, max_new_tokens=3, do_sample=False), model.generate(ids, max_new_tokens=3, do_sample=False))
         assert torch.equal(fresh.generate(ids, max_new_tokens=3, num_beams=3, do_sample=False), model.generate(ids, max_new_tokens=3, num_beams=3, do_sample=False))
         torch.testing.assert_close(model(ids, return_dict=False, use_cache=False)[0], reference.logits, rtol=0, atol=0)
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     payload = tmp_path / "model.safetensors"
     original = payload.read_bytes()
     payload.write_bytes(b"bad header")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
-            Xing4_0QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager")
+            Xing4_0QModel.loader.load(tmp_path, dtype=dtype, attn_implementation="eager")
     payload.write_bytes(original)
     for index in range(2):
-        restored = Xing4_0QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+        restored = Xing4_0QModel.loader.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
         with torch.no_grad():
             torch.testing.assert_close(restored(ids, use_cache=False).logits, reference.logits, rtol=0, atol=0)
         for name, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[name], value, atol=0, rtol=0)
         assert not list(tmp_path.glob("*.bin"))
-        restored.save_pretrained(tmp_path, safe_serialization=True)
+        restored.save(tmp_path, safe_serialization=True)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -352,7 +352,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     state = {name: value.clone() for name, value in wrapper.model.state_dict().items()}
     for index in range(2):
         destination = tmp_path / f"quantized-{index}"
-        wrapper.save_quantized(str(destination))
+        wrapper.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.rglob("*.bin"))
         saved = {key: value for shard in destination.glob("*.safetensors") for key, value in load_file(shard).items()}
         for key, value in extra.items():
@@ -381,7 +381,7 @@ TOKENIZER_ORACLE = [
 @pytest.mark.parametrize("bos,eos", [(False, False), (True, False), (False, True), (True, True)])
 def test_pinned_source_sentencepiece_ids_special_pairs_chat_and_snapshot_reloads(tmp_path, bos, eos):
     write_assets(tmp_path / "source")
-    tokenizer = Xing4_0Tokenizer.from_pretrained(tmp_path / "source", add_bos_token=bos, add_eos_token=eos)
+    tokenizer = Xing4_0Tokenizer.load(tmp_path / "source", add_bos_token=bos, add_eos_token=eos)
     source_bytes = (tmp_path / "source/tokenizer.model").read_bytes()
     pair_a, pair_b = [29864, 34912], [465, 140, 124428]
     special = ([1] if bos else [], [2] if eos else [])
@@ -406,9 +406,9 @@ def test_pinned_source_sentencepiece_ids_special_pairs_chat_and_snapshot_reloads
                                                  enable_thinking=thinking, return_dict=False) == (
                 [6, 42420, 19376, 124379, 4, 29864, 34912, 5] + ([9, 124361, 35] if thinking else [10]))
         destination = tmp_path / f"cycle-{index}"
-        tokenizer.save_pretrained(destination)
+        tokenizer.save(destination)
         assert (destination / "tokenizer.model").read_bytes() == source_bytes
-        tokenizer = Xing4_0Tokenizer.from_pretrained(destination)
+        tokenizer = Xing4_0Tokenizer.load(destination)
         assert (tokenizer.add_bos_token, tokenizer.add_eos_token) == (bos, eos)
 
 
@@ -519,7 +519,7 @@ def test_fp8_release_quantization_metadata_keeps_the_dense_architecture():
     assert config.rope_parameters["rope_type"] == "yarn"
     dense = read_port_json(ASSETS / "inventory.json")
     with torch.device("meta"):
-        model = Xing4_0QModel.loader.from_config(config)
+        model = Xing4_0QModel.loader.build(config)
     assert type(model) is Xing4_0ForCausalLM
     assert {key: list(value.shape) for key, value in model.state_dict().items()} == {
         canonicalize_checkpoint_key(key): value["shape"] for key, value in dense.items() if not key.startswith("model.layers.40.")}

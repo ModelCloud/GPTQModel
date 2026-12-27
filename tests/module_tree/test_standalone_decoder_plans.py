@@ -28,7 +28,7 @@ def test_standalone_decoder_plan_exercises_every_content_projection(family, tmp_
     config = owner.loader.load_config(tmp_path)
     assert select_model_definition(family, config) is owner
     with torch.device("meta"):
-        model = owner.loader.from_config(config)
+        model = owner.loader.build(config)
     plan = ModulePlan.from_tree(owner.module_tree)
     if family == "prophetnet":
         layer = model.prophetnet.decoder.layers[0]

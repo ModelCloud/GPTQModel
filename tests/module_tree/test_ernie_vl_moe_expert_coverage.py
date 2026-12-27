@@ -106,7 +106,7 @@ def ernie_case():
     config = transformers.AutoConfig.for_model(MODEL_TYPE)
     definition = MODEL_MAP[MODEL_TYPE]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())

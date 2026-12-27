@@ -68,7 +68,7 @@ def test_deepseek_v4_exl3_resolves_native_checkpoint_projection(
 
 
 def test_deepseek_v4_model_type_selects_definition(tmp_path):
-    _tiny_v4_config().save_pretrained(tmp_path)
+    _tiny_v4_config().save(tmp_path)
     assert auto.check_and_get_model_definition(str(tmp_path)) is DeepSeekV4QModel
 
 
@@ -994,8 +994,8 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
         model.model.norm.weight.copy_(
             torch.linspace(0.1, 2.0, model.model.norm.weight.numel())
         )
-    model.save_pretrained(dense_dir)
-    build_wordlevel_tokenizer().save_pretrained(dense_dir)
+    model.save(dense_dir)
+    build_wordlevel_tokenizer().save(dense_dir)
     source_norm = _saved_tensors(dense_dir)["model.norm.weight"].float()
 
     generator = torch.Generator().manual_seed(0)
@@ -1061,7 +1061,7 @@ def test_deepseek_v4_source_layout_keys_convert_to_runtime_names(tmp_path):
 
     torch.manual_seed(0)
     model = DeepseekV4ForCausalLM(_tiny_v4_quantizable_config())
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     source_keys = set(_saved_tensors(tmp_path))
 
     converter = _checkpoint_key_converter(DeepSeekV4QModel, model, to_runtime=True)
@@ -1104,8 +1104,8 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     dense_dir = tmp_path / "dense"
     torch.manual_seed(0)
-    DeepseekV4ForCausalLM(_tiny_v4_quantizable_config()).save_pretrained(dense_dir)
-    build_wordlevel_tokenizer().save_pretrained(dense_dir)
+    DeepseekV4ForCausalLM(_tiny_v4_quantizable_config()).save(dense_dir)
+    build_wordlevel_tokenizer().save(dense_dir)
     (shard,) = dense_dir.glob("*.safetensors")
     generator = torch.Generator().manual_seed(1)
     mtp = {

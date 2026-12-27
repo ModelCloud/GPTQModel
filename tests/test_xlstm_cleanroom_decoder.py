@@ -11,7 +11,7 @@ def test_xlstm_state_and_checkpoint_continuation(tmp_path):
                                   num_blocks=2, num_hidden_layers=2, qk_dim_factor=1.0, v_dim_factor=1.0)
     oracle = AutoModelForCausalLM.from_config(config).eval()
     oracle.save_pretrained(tmp_path)
-    model = xLSTMQModel.loader.from_pretrained(tmp_path).eval()
+    model = xLSTMQModel.loader.load(tmp_path).eval()
     tokens = torch.tensor([[1, 4, 2, 6], [2, 5, 3, 1]])
     with torch.inference_mode():
         expected = oracle(tokens)

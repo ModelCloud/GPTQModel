@@ -18,8 +18,8 @@ def test_text_config_ple(config_type, tmp_path):
     config.ple.embed_dim = 8
     config.vocab_size_per_layer_input = 64
     assert config.ple == GemmaPleConfig(64, 8)
-    config.save_pretrained(tmp_path)
-    assert config_type.from_pretrained(tmp_path).ple == config.ple
+    config.save(tmp_path)
+    assert config_type.load(tmp_path).ple == config.ple
     with pytest.raises(ValueError, match="Conflicting"):
         config_type(ple={"embed_dim": 0}, hidden_size_per_layer_input=8)
 

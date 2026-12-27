@@ -56,7 +56,7 @@ def packed(tmp_path_factory, request):
         # Hold the head dimension constant while exercising multiple activation-order groups.
         options.update(hidden_size=64, num_attention_heads=8, num_key_value_heads=4)
     model = cls(config(**options)).half().eval()
-    model.save_pretrained(root / "source", max_shard_size="24KB")
+    model.save(root / "source", max_shard_size="24KB")
     save_tokenizer(root / "source")
     if mode == "calibrated":
         from gptqmodel_torch.checkpoint import checkpoint_tensors

@@ -478,13 +478,13 @@ def test_full_size_meta_model_matches_released_key_inventory():
 
 def test_bf16_load_keeps_routers_fp32_and_ignores_aux_tensors(tmp_path):
     model = tiny_model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = tmp_path / "model.safetensors"
     state = load_file(payload)
     state["model.language_model.loop_gate.logits"] = torch.zeros(2)
     state["mtp.fc.weight"] = torch.zeros(2, 2)
     save_file(state, payload, metadata={"format": "pt"})
-    loaded = SenseNovaLoopQModel.loader.from_pretrained(tmp_path, dtype=torch.bfloat16).eval()
+    loaded = SenseNovaLoopQModel.loader.load(tmp_path, dtype=torch.bfloat16).eval()
     assert type(loaded) is SenseNovaLoopForConditionalGeneration
     for name, parameter in loaded.named_parameters():
         assert parameter.dtype == (torch.float32 if ".mhc_" in name else torch.bfloat16), name
@@ -497,7 +497,7 @@ def test_bf16_load_keeps_routers_fp32_and_ignores_aux_tensors(tmp_path):
 
 def write_checkpoint(path):
     model = tiny_model()
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = Qwen2Tokenizer(vocab={"a": 0, "b": 1, "c": 2, "d": 3, "ab": 4, "<|endoftext|>": 5, "<|im_end|>": 6},
                                merges=[("a", "b")], unk_token=None)
     tokenizer.add_special_tokens({"additional_special_tokens": [
@@ -506,7 +506,7 @@ def write_checkpoint(path):
         image_processor=Qwen2VLImageProcessor(patch_size=2, temporal_patch_size=2, merge_size=2),
         video_processor=Qwen3VLVideoProcessor(patch_size=2, temporal_patch_size=2, merge_size=2),
         tokenizer=tokenizer,
-    ).save_pretrained(path)
+    ).save(path)
     # Auxiliary tensors of the release that the model does not own.
     save_file({"mtp.fc.weight": torch.ones(2, 2)}, path / "mtp.safetensors", metadata={"format": "pt"})
     state = load_file(path / "model.safetensors")

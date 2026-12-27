@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regression tests for `dynamic` exclusions split across checkpoint metadata.
 
-`QuantizeConfig.from_pretrained` reads the first metadata file that exists,
+`QuantizeConfig.load` reads the first metadata file that exists,
 with `quantize_config.json` winning over `config.json`.  A checkpoint that
 declares a `-:` exclusion only in `config.json` therefore lost it on load and
 demanded packed weights for a layer that was intentionally stored dense.  The
@@ -98,7 +98,7 @@ def test_config_json_exclusion_is_honored_when_sidecar_omits_it(tmp_path, capsys
         sidecar_dynamic={POSITIVE_RULE: {"bits": 8}},
     )
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(EXCLUDED_MODULE) is False
     # Positive overrides still come from the authoritative sidecar.
@@ -117,7 +117,7 @@ def test_sidecar_exclusion_is_honored_when_config_json_omits_it(tmp_path):
         sidecar_dynamic={EXCLUSION: {}, POSITIVE_RULE: {"bits": 8}},
     )
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(EXCLUDED_MODULE) is False
     assert config.dynamic_get(POSITIVE_MODULE, "bits") == 8
@@ -132,7 +132,7 @@ def test_matching_exclusions_are_not_duplicated_or_reported(tmp_path, capsys):
         sidecar_dynamic={EXCLUSION: {}, POSITIVE_RULE: {"bits": 8}},
     )
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(EXCLUDED_MODULE) is False
     assert list(config.dynamic).count(EXCLUSION) == 1
@@ -182,7 +182,7 @@ def test_awq_derived_exclusions_are_not_reported_as_drift(tmp_path, capsys):
 
     _write_awq_metadata(tmp_path, config_mtnc=[_AWQ_MODULE], sidecar_mtnc=[_AWQ_MODULE])
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(_AWQ_MODULE) is False
     assert _AWQ_DERIVED in config.dynamic
@@ -194,7 +194,7 @@ def test_awq_missing_modules_to_not_convert_in_config_json_is_drift(tmp_path, ca
 
     _write_awq_metadata(tmp_path, config_mtnc=[], sidecar_mtnc=[_AWQ_MODULE])
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(_AWQ_MODULE) is False
     output = capsys.readouterr().out
@@ -207,7 +207,7 @@ def test_awq_config_json_modules_to_not_convert_is_honored(tmp_path, capsys):
 
     _write_awq_metadata(tmp_path, config_mtnc=[_AWQ_MODULE], sidecar_mtnc=[], dynamic={})
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(_AWQ_MODULE) is False
     assert "`dynamic` exclusions disagree" in capsys.readouterr().out
@@ -245,7 +245,7 @@ def test_ignore_key_is_translated_on_both_sides(tmp_path, capsys):
         tmp_path, config_ignore=[_AWQ_MODULE], sidecar_ignore=[_AWQ_MODULE]
     )
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(_AWQ_MODULE) is False
     assert _AWQ_DERIVED in config.dynamic
@@ -257,7 +257,7 @@ def test_ignore_only_in_config_json_is_honored_and_reported(tmp_path, capsys):
 
     _write_ignore_metadata(tmp_path, config_ignore=[_AWQ_MODULE], sidecar_ignore=[])
 
-    config = QuantizeConfig.from_pretrained(str(tmp_path))
+    config = QuantizeConfig.load(str(tmp_path))
 
     assert config.dynamic_get(_AWQ_MODULE) is False
     assert "`dynamic` exclusions disagree" in capsys.readouterr().out

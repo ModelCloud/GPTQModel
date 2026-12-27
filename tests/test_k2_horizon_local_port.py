@@ -97,18 +97,18 @@ def test_forward_cache_generation_and_safetensors_roundtrip(tmp_path, variant, b
         assert torch.equal(generated, no_cache)
         assert generated.shape == (1, 8)
 
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors"))
     assert not list(tmp_path.glob("*.bin"))
     snapshot = {name: tensor.clone() for name, tensor in model.state_dict().items()}
     for _ in range(2):
-        model = K2HorizonQModel.loader.from_pretrained(tmp_path, dtype=torch.float32, attn_implementation=backend).eval()
+        model = K2HorizonQModel.loader.load(tmp_path, dtype=torch.float32, attn_implementation=backend).eval()
         assert set(model.state_dict()) == set(snapshot)
         for name, tensor in model.state_dict().items():
             torch.testing.assert_close(tensor, snapshot[name], rtol=0, atol=0)
         with torch.no_grad():
             torch.testing.assert_close(model(ids, attention_mask=mask, use_cache=False).logits, full, rtol=0, atol=0)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -119,7 +119,7 @@ def test_saved_weights_ignore_malicious_auto_map_on_retry(tmp_path, monkeypatch,
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     model = K2HorizonForCausalLM(variant_config(variant)).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {"AutoConfig": "evil.Config", "AutoModelForCausalLM": "evil.Model"}
     (tmp_path / "config.json").write_text(json.dumps(payload))
@@ -129,11 +129,11 @@ def test_saved_weights_ignore_malicious_auto_map_on_retry(tmp_path, monkeypatch,
         expected = model(torch.tensor([[1, 3, 8]]), use_cache=False).logits
     (tmp_path / "model.safetensors").rename(tmp_path / "missing.safetensors")
     with pytest.raises(OSError):
-        K2HorizonQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust)
+        K2HorizonQModel.loader.load(tmp_path, trust_remote_code=trust)
     (tmp_path / "missing.safetensors").rename(tmp_path / "model.safetensors")
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is K2HorizonConfig
-    loaded = K2HorizonQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, dtype=torch.float32).eval()
+    loaded = K2HorizonQModel.loader.load(tmp_path, trust_remote_code=trust, dtype=torch.float32).eval()
     with torch.no_grad():
         # Security/retry is the point here; the reload may select a different attention kernel.
         torch.testing.assert_close(
@@ -318,8 +318,8 @@ def test_low_precision_cache_and_checkpoint_dtype(tmp_path, dtype, variant):
         actual = model(ids[:, 2:], past_key_values=cached.past_key_values).logits
         assert expected.dtype is dtype
         torch.testing.assert_close(actual, expected[:, 2:], rtol=0.02, atol=0.002)
-    model.save_pretrained(tmp_path)
-    loaded = K2HorizonQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    model.save(tmp_path)
+    loaded = K2HorizonQModel.loader.load(tmp_path, dtype=dtype).eval()
     assert all(t.dtype is dtype for t in loaded.parameters())
     with torch.no_grad():
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)
@@ -347,11 +347,11 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     model = K2HorizonForCausalLM(variant_config(variant)).bfloat16().eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
     tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]")
-    tokenizer.save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
     config_path = tmp_path / "config.json"
     config = json.loads(config_path.read_text())
     config["auto_map"] = {"AutoConfig": "evil.Config", "AutoModelForCausalLM": "evil.Model"}
@@ -386,11 +386,11 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     from gptqmodel.quantization.config import AWQConfig
 
     model = K2HorizonForCausalLM(variant_config(variant, intermediate_size=32, moe_intermediate_size=16)).half().eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
     TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]",
-                      eos_token="[EOS]").save_pretrained(tmp_path)
+                      eos_token="[EOS]").save(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[1, 5, 8, 13, 20, 9, 25, 6]]),
@@ -416,7 +416,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
         expected = wrapper.model(**calibration[0], use_cache=False).logits
         assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

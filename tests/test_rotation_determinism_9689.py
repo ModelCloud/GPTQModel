@@ -63,7 +63,7 @@ def _write_tiny_llama(root):
         tie_word_embeddings=False,
     )
     torch.manual_seed(1234)
-    LlamaForCausalLM(config).half().save_pretrained(root)
+    LlamaForCausalLM(config).half().save(root)
     tokenizer = Tokenizer(
         models.WordLevel(
             {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "hello": 4, "world": 5},
@@ -77,7 +77,7 @@ def _write_tiny_llama(root):
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
-    ).save_pretrained(root)
+    ).save(root)
 
 
 def _quantize_once(model_dir, rotation):

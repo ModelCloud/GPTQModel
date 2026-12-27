@@ -204,7 +204,7 @@ def _real_capture(qmodel_cls, source: Path, tmp_path: Path, overrides, loops):
     path = build_tiny_remote_model(source, tmp_path / "tiny", overrides)
     if qmodel_cls is OuroQModel:
         OuroQModel.before_model_load(OuroQModel, str(path), False)
-    model = qmodel_cls.loader.from_pretrained(str(path)).eval()
+    model = qmodel_cls.loader.load(str(path)).eval()
     instance = _wrapper(model, qmodel_cls)
     example = {
         "input_ids": torch.randint(4, 128, (1, 16)),

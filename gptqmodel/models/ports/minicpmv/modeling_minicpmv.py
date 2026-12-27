@@ -234,7 +234,7 @@ class MiniCPMV(TypedPreTrainedModel, GenerationMixin):
         tokenizer = tokenizer or getattr(self, "tokenizer", None)
         processor = processor or self.processor
         if processor is None:
-            processor = MiniCPMVProcessor.from_pretrained(self.config._name_or_path, config=self.config, tokenizer=tokenizer)
+            processor = MiniCPMVProcessor.load(self.config._name_or_path, config=self.config, tokenizer=tokenizer)
         batched = isinstance(msgs[0], list)
         rows = msgs if batched else [msgs]
         if batched and image is not None:

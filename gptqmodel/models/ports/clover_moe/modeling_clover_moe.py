@@ -1437,14 +1437,14 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
             **kwargs,
         }
         try:
-            self.generation_config = self.generation_config_class.from_pretrained(
+            self.generation_config = self.generation_config_class.load(
                 pretrained_model_name_or_path,
                 _from_auto=from_auto_class,
                 _from_pipeline=from_pipeline,
                 **loading,
             )
         except OSError:
-            self.generation_config = self.generation_config_class.from_pretrained(
+            self.generation_config = self.generation_config_class.load(
                 pretrained_model_name_or_path,
                 config_file_name="config.json",
                 _from_auto=from_auto_class,

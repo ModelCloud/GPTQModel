@@ -47,7 +47,7 @@ def test_real_source_tokenizer_ids_chat_masks_and_deleted_source_saves(tmp_path,
         (tmp_path / "tokenizer.model").write_bytes(read_port_asset(FIXTURES / "115B-tokenizer.model"))
         (tmp_path / "tokenizer_config.json").write_bytes(read_port_asset(FIXTURES / "115B-tokenizer_config.json"))
     original = (tmp_path / "tokenizer.model").read_bytes()
-    tokenizer = Telechat2Tokenizer.from_pretrained(tmp_path, add_bos_token=bos, add_eos_token=eos)
+    tokenizer = Telechat2Tokenizer.load(tmp_path, add_bos_token=bos, add_eos_token=eos)
     assert len(tokenizer) == oracle["vocab_size"]
     for case in oracle["cases"]:
         assert tokenizer.encode(case["text"], add_special_tokens=False) == case["ids"]
@@ -65,9 +65,9 @@ def test_real_source_tokenizer_ids_chat_masks_and_deleted_source_saves(tmp_path,
     (tmp_path / "tokenizer.model").unlink()
     for cycle in range(2):
         dest = tmp_path / str(cycle)
-        tokenizer.save_pretrained(dest)
+        tokenizer.save(dest)
         assert (dest / "tokenizer.model").read_bytes() == original
-        tokenizer = Telechat2Tokenizer.from_pretrained(dest)
+        tokenizer = Telechat2Tokenizer.load(dest)
         assert (tokenizer.add_bos_token, tokenizer.add_eos_token) == (bos, eos)
         for case in oracle["cases"]:
             assert tokenizer.encode(case["text"], add_special_tokens=False) == case["ids"]
@@ -210,9 +210,9 @@ def test_dtype_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, impl
         before = model.state_dict()
         for cycle in range(2):
             dest = tmp_path / str(cycle)
-            model.save_pretrained(dest)
+            model.save(dest)
             assert list(dest.glob("*.safetensors")) and not list(dest.glob("*.bin"))
-            model = Telechat2ForCausalLM.from_pretrained(dest, dtype=dtype, attn_implementation=implementation).eval()
+            model = Telechat2ForCausalLM.load(dest, dtype=dtype, attn_implementation=implementation).eval()
             assert model.config.telechat_rope_policy == policy
             for name, value in model.state_dict().items():
                 torch.testing.assert_close(value, before[name], atol=0, rtol=0)
@@ -225,8 +225,8 @@ def test_generation_policy_outputs_tuple_loss_and_retry(tmp_path):
     first = model(ids).logits[:, -1].argmax(-1).item()
     model.generation_config.eos_token_id = [first, 2]
     model.generation_config.do_sample = False
-    model.save_pretrained(tmp_path)
-    loaded = Telechat2ForCausalLM.from_pretrained(tmp_path).eval()
+    model.save(tmp_path)
+    loaded = Telechat2ForCausalLM.load(tmp_path).eval()
     assert loaded.generate(ids, max_new_tokens=5).shape[-1] == 4
     assert loaded.generate(ids, max_new_tokens=3, eos_token_id=None).shape[-1] == 6
     assert len(model(ids, use_cache=False, return_dict=False)) == 1
@@ -240,16 +240,16 @@ def test_generation_policy_outputs_tuple_loss_and_retry(tmp_path):
     original = weightfile.read_bytes()
     weightfile.write_bytes(b"invalid")
     with pytest.raises(Exception):
-        Telechat2ForCausalLM.from_pretrained(tmp_path)
+        Telechat2ForCausalLM.load(tmp_path)
     weightfile.write_bytes(original)
-    torch.testing.assert_close(Telechat2ForCausalLM.from_pretrained(tmp_path)(ids).logits, model(ids).logits)
+    torch.testing.assert_close(Telechat2ForCausalLM.load(tmp_path)(ids).logits, model(ids).logits)
 
 
 def test_headless_checkpoint_fails_without_inventing_a_language_head(tmp_path):
     model = _model()
-    model.transformer.save_pretrained(tmp_path)
+    model.transformer.save(tmp_path)
     with pytest.raises(RuntimeError, match="missing.*lm_head"):
-        Telechat2ForCausalLM.from_pretrained(tmp_path)
+        Telechat2ForCausalLM.load(tmp_path)
 
 
 @pytest.mark.parametrize("kvheads,postnorm,offload", [(4, False, False), (2, True, True), (1, False, True)])
@@ -259,7 +259,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     model = _model(vocab_size=131080, num_key_value_heads=kvheads,
                    apply_residual_connection_post_layernorm=postnorm)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _assets(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
@@ -290,7 +290,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
     assert torch.isfinite(output).all()
     for cycle in range(2):
         saved = tmp_path / f"quantized{cycle}"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
                                  attn_implementation="eager")
@@ -310,7 +310,7 @@ def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path,
     else:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     model = _model(vocab_size=131080)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _assets(tmp_path)
     marker = tmp_path / "EXECUTED"
     (tmp_path / "remote.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('remote')")
@@ -333,8 +333,8 @@ def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path,
         assert loaded.model.generate(ids, do_sample=False, max_new_tokens=2).shape[-1] == 5
         if cycle < 2:
             tmp_path = tmp_path / "saved"
-            loaded.model.save_pretrained(tmp_path)
-            loaded.tokenizer.save_pretrained(tmp_path)
+            loaded.model.save(tmp_path)
+            loaded.tokenizer.save(tmp_path)
     assert not marker.exists()
 
 

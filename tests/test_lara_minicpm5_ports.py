@@ -68,7 +68,7 @@ def test_reference_checkpoint_forward_cache_generation_and_reload(tmp_path, fami
     config_path.write_text(json.dumps(payload))
     (tmp_path / "hostile.py").write_text("raise RuntimeError('checkpoint Python executed')")
     loader = MODEL_MAP[family].loader
-    local = loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=attn).eval()
+    local = loader.load(tmp_path, dtype=dtype, attn_implementation=attn).eval()
     assert local.__class__.__module__.startswith("gptqmodel.models.ports.")
     expected_state = {
         _canonical_state_key(name, family): param for name, param in oracle.state_dict().items()
@@ -99,8 +99,8 @@ def test_reference_checkpoint_forward_cache_generation_and_reload(tmp_path, fami
                 torch.testing.assert_close(*next_steps, atol=tolerance, rtol=tolerance)
         kw = {"attention_mask": mask, "max_new_tokens": 2, "do_sample": False}
         assert torch.equal(local.generate(ids, **kw), oracle.generate(ids, **kw))
-    local.save_pretrained(tmp_path / "saved")
-    restored = loader.from_pretrained(tmp_path / "saved", dtype=dtype, attn_implementation=attn)
+    local.save(tmp_path / "saved")
+    restored = loader.load(tmp_path / "saved", dtype=dtype, attn_implementation=attn)
     for name, weight in restored.state_dict().items():
         torch.testing.assert_close(weight, local.state_dict()[name], atol=0, rtol=0)
 
@@ -112,7 +112,7 @@ def test_full_size_meta_state_inventory(tmp_path, family):
     loader = MODEL_MAP[family].loader
     with torch.device("meta"):
         reference = AutoModelForCausalLM.from_config(config)
-        local = loader.from_config(loader.load_config(tmp_path))
+        local = loader.build(loader.load_config(tmp_path))
     assert {name: weight.shape for name, weight in local.state_dict().items()} == {
         _canonical_state_key(name, family): weight.shape
         for name, weight in reference.state_dict().items()

@@ -43,7 +43,7 @@ def writer(tmp_path: Path) -> LlamaQModel:
     source = tmp_path / "source"
     source.mkdir()
     model = _TinyModel()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"norm.weight": model.norm.weight.detach()}, source / "model.safetensors")
     return LlamaQModel(
         model=model,
@@ -72,7 +72,7 @@ def test_quant_log_columns(
         entry[QUANT_LOG_LOSS_KIND] = loss_kind
     writer.quant_log = [entry]
     output = tmp_path / "saved"
-    writer.save_quantized(str(output))
+    writer._save_quantized(str(output))
     with (output / "quant_log.csv").open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert rows == [

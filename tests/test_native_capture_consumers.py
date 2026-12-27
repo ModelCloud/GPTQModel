@@ -193,8 +193,8 @@ def test_dynamic_staging_survives_config_roundtrip(tmp_path, option, cls, as_obj
             torch.testing.assert_close(entries["up"][0], source[0, :2], rtol=0, atol=0)
 
     check(config)
-    config.save_pretrained(tmp_path)
-    restored = QuantizeConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = QuantizeConfig.load(tmp_path)
     check(restored)
     check(config)
     serialized = restored.to_dict()["dynamic"][next(iter(config.dynamic))][option]
@@ -211,8 +211,8 @@ def test_disabled_gptaq_uses_selected_foem_staging_after_roundtrip(tmp_path):
         gptaq=GPTAQConfig(device="cpu"), foem=FOEMConfig(alpha=0.25, device="meta"),
         dynamic=_rule("up", gptaq=False),
     )
-    config.save_pretrained(tmp_path)
-    for candidate in (config, QuantizeConfig.from_pretrained(tmp_path)):
+    config.save(tmp_path)
+    for candidate in (config, QuantizeConfig.load(tmp_path)):
         entries = _capture(candidate)
         assert {name: {row.device.type for row in rows} for name, rows in entries.items()} == {
             "gate": {"cpu"}, "up": {"meta"}, "down": {"cpu"},

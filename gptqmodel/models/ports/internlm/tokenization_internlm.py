@@ -111,8 +111,8 @@ class InternLMTokenizer(PreTrainedTokenizer):
                 file.write(self._vocab_bytes)
         return (out_vocab_file,)
 
-    def _save_pretrained(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
-        files = super()._save_pretrained(save_directory, file_names, legacy_format, filename_prefix)
+    def _save_assets(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
+        files = super()._save_assets(save_directory, file_names, legacy_format, filename_prefix)
         # HF5 drops these flags for native tokenizer.json post-processors; this
         # SentencePiece implementation still owns their input construction.
         with open(file_names[0], encoding="utf-8") as file:

@@ -31,7 +31,7 @@ def test_full_official_geometry_meta_ownership(name):
     # Native geometry, not a tree-generated fixture; no trained tensors needed.
     config = CodeGenConfig(**CONFIGS[name]["config"], vocab_size=51200)
     with torch.device("meta"):
-        model = CodeGenQModel.loader.from_config(config)
+        model = CodeGenQModel.loader.build(config)
     _convert_model_with_defuser(CodeGenQModel, model, cleanup_original=False)
     wrapper = CodeGenQModel(model=model, quantized=False, quantize_config=None)
     assert MODEL_MAP["codegen"] is CodeGenQModel

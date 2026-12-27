@@ -33,11 +33,11 @@ def tiny_config():
 def test_nanbeige_model_type_selects_owned_definition_and_constructor(tmp_path, trust):
     config = tiny_config()
     config.auto_map = {"AutoConfig": "absent.RemoteConfig", "AutoModelForCausalLM": "absent.RemoteModel"}
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     definition = auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=trust)
     assert definition is NanbeigeQModel
     selected = definition.loader.load_config(str(tmp_path), trust_remote_code=trust)
-    constructed = definition.loader.from_config(selected, trust_remote_code=trust, code_revision="absent")
+    constructed = definition.loader.build(selected, trust_remote_code=trust, code_revision="absent")
     assert type(selected) is NanbeigeConfig
     assert type(constructed) is NanbeigeForCausalLM
     assert len(constructed.model.layers) == 2
@@ -106,12 +106,12 @@ def test_nanbeige_partial_checkpoint_init_keeps_loaded_sibling_tensors(tmp_path)
     config.attention_bias = True
     torch.manual_seed(0)
     model = NanbeigeForCausalLM(config)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     path = tmp_path / "model.safetensors"
     state = load_file(path)
     del state["model.layers.0.self_attn.q.bias"]
     save_file(state, path, metadata={"format": "pt"})
-    loaded = NanbeigeForCausalLM.from_pretrained(tmp_path)
+    loaded = NanbeigeForCausalLM.load(tmp_path)
     assert torch.equal(loaded.model.layers[0].self_attn.q.weight, model.model.layers[0].self_attn.q.weight)
     assert torch.count_nonzero(loaded.model.layers[0].self_attn.q.bias) == 0
 

@@ -205,7 +205,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
         model_id = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0-GPTQ-4bit"
         # revision = "desc_act_true"
 
-        model_q = GPTQModel.from_quantized(
+        model_q = GPTQModel.load(
             model_id,
             # revision=revision,
             device="cuda:0",

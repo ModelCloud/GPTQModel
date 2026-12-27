@@ -47,7 +47,7 @@ def _expected(variant):
 def _load(variant, backend):
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
-        model = MODEL_MAP["instella"].loader.from_pretrained(str(FIXTURES / variant), attn_implementation=backend)
+        model = MODEL_MAP["instella"].loader.load(str(FIXTURES / variant), attn_implementation=backend)
     assert type(model).__module__ == "gptqmodel.models.ports.instella.modeling_instella"
     return model.eval()
 
@@ -208,13 +208,13 @@ def test_valid_config_cases(name, tmp_path):
         assert config.rope_parameters == case["rope_parameters"]
         assert config.rope_theta == case["rope_theta"]
         assert config.num_key_value_heads == case["num_key_value_heads"]
-        config.save_pretrained(tmp_path)
+        config.save(tmp_path)
         saved = json.loads((tmp_path / "config.json").read_text())
         assert ("rope_scaling" in saved) is case["saved_has_rope_scaling"]
         assert saved["rope_parameters"] == case["saved_rope_parameters"]
         for key, value in case["saved_rope_parameters"].items():
             assert type(saved["rope_parameters"][key]) is type(value)
-        reloaded = InstellaConfig.from_pretrained(tmp_path)
+        reloaded = InstellaConfig.load(tmp_path)
     assert reloaded.rope_parameters == case["rope_parameters"]
     assert reloaded.rope_theta == case["rope_theta"]
 

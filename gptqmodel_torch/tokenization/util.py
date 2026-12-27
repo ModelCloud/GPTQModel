@@ -61,7 +61,7 @@ def auto_config(path, trust_remote):
     try:
         from ._framework import AutoConfig
 
-        config = AutoConfig.from_pretrained(path, trust_remote_code=trust_remote)
+        config = AutoConfig.load(path, trust_remote_code=trust_remote)
     except Exception:
         # Tokenizer-only bundles and malformed local configs should not block tokenizer loading.
         return None

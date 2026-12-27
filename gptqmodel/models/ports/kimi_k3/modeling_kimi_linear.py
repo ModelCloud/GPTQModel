@@ -1214,34 +1214,34 @@ def _causal_mask(input_embeds, attention_mask, past):
 
 class KimiModelFactory:
     @classmethod
-    def _from_config(cls, config, **kwargs):
+    def build(cls, config, **kwargs):
         from ..native.kimi_linear.configuration_kimi_linear import KimiLinearConfig as NativeConfig
 
         if type(config) is NativeConfig:
             from ..native.kimi_linear.modeling_kimi_linear import KimiLinearForCausalLM as NativeModel
 
-            return NativeModel._from_config(config, **kwargs)
+            return NativeModel.build(config, **kwargs)
         from .configuration_kimi_k3 import KimiK3Config
 
         if isinstance(config, KimiK3Config):
             from .modeling_kimi_k3 import KimiK3ForConditionalGeneration
 
-            return KimiK3ForConditionalGeneration._from_config(config, **kwargs)
-        return KimiLinearForCausalLM._from_config(config, **kwargs)
+            return KimiK3ForConditionalGeneration.build(config, **kwargs)
+        return KimiLinearForCausalLM.build(config, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         from ..native.kimi_linear.configuration_kimi_linear import KimiLinearConfig as NativeConfig
 
         config = kwargs["config"]
         if type(config) is NativeConfig:
             from ..native.kimi_linear.modeling_kimi_linear import KimiLinearForCausalLM as NativeModel
 
-            return NativeModel.from_pretrained(path, **kwargs)
+            return NativeModel.load(path, **kwargs)
         from .configuration_kimi_k3 import KimiK3Config
 
         if isinstance(config, KimiK3Config):
             from .modeling_kimi_k3 import KimiK3ForConditionalGeneration
 
-            return KimiK3ForConditionalGeneration.from_pretrained(path, **kwargs)
-        return KimiLinearForCausalLM.from_pretrained(path, **kwargs)
+            return KimiK3ForConditionalGeneration.load(path, **kwargs)
+        return KimiLinearForCausalLM.load(path, **kwargs)

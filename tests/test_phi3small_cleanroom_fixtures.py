@@ -104,7 +104,7 @@ def _load_released(work_dir, cleanroom, tag, *, with_inv_freq=False):
     directory = _write_released_checkpoint(
         work_dir, cleanroom, tag, with_inv_freq=with_inv_freq
     )
-    return MODEL_MAP["phi3small"].loader.from_pretrained(
+    return MODEL_MAP["phi3small"].loader.load(
         directory, output_loading_info=True
     )
 
@@ -733,7 +733,7 @@ def test_canonical_save_and_strict_reload(work_dir, cleanroom):
     assert not any("up_proj" in key for key in state_keys)
 
     canonical = work_dir / "saved-canonical"
-    model.save_pretrained(canonical)
+    model.save(canonical)
     canonical_keys = set(load_file(canonical / "model.safetensors"))
     assert "model.token_embedding.weight" in canonical_keys
     assert "model.layers.0.self_attn.fused_qkv.weight" in canonical_keys
@@ -744,7 +744,7 @@ def test_canonical_save_and_strict_reload(work_dir, cleanroom):
     assert config_json["ff_intermediate_size"] == 24
     assert config_json["ff_dim_multiplier"] is None
     assert (canonical / "generation_config.json").is_file()
-    canonical_reloaded, canonical_info = MODEL_MAP["phi3small"].loader.from_pretrained(
+    canonical_reloaded, canonical_info = MODEL_MAP["phi3small"].loader.load(
         canonical, output_loading_info=True
     )
     assert not canonical_info["missing_keys"]
@@ -761,13 +761,13 @@ def test_canonical_save_and_strict_reload(work_dir, cleanroom):
     assert torch.equal(original.logits, canonical_outputs.logits)
 
     original_format = work_dir / "saved-original-format"
-    model.save_pretrained(original_format, save_original_format=True)
+    model.save(original_format, save_original_format=True)
     released_keys = set(load_file(original_format / "model.safetensors"))
     assert "model.embed_tokens.weight" in released_keys
     assert "model.layers.0.self_attn.query_key_value.weight" in released_keys
     assert "model.token_embedding.weight" not in released_keys
     assert "lm_head.weight" not in released_keys
-    reloaded, info = MODEL_MAP["phi3small"].loader.from_pretrained(
+    reloaded, info = MODEL_MAP["phi3small"].loader.load(
         original_format, output_loading_info=True
     )
     assert not info["missing_keys"]
@@ -839,12 +839,12 @@ def test_sdpa_matches_eager_for_padded_unpadded_and_packed_inputs(
     work_dir, cleanroom, device
 ):
     directory = _write_released_checkpoint(work_dir, cleanroom, "dense")
-    eager, info = MODEL_MAP["phi3small"].loader.from_pretrained(
+    eager, info = MODEL_MAP["phi3small"].loader.load(
         directory, attn_implementation="eager", output_loading_info=True
     )
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
-    sdpa, info = MODEL_MAP["phi3small"].loader.from_pretrained(
+    sdpa, info = MODEL_MAP["phi3small"].loader.load(
         directory, attn_implementation="sdpa", output_loading_info=True
     )
     assert not info["missing_keys"]

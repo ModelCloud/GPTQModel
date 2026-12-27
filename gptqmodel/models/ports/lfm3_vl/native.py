@@ -22,7 +22,7 @@ class Lfm3VlNativeProcessor(Lfm3VlProcessor):
         raise ValueError(f"LFM3-VL does not accept checkpoint-selected processor components: {module_name}")
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, tokenizer=None, config=None, **kwargs):
+    def load(cls, model_id_or_path, *, tokenizer=None, config=None, **kwargs):
         # These media processors import torchvision. Resolve them only when the
         # processor is actually built so config/model loading stays dependency-light.
         from ..native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
@@ -33,10 +33,10 @@ class Lfm3VlNativeProcessor(Lfm3VlProcessor):
         kwargs.pop("code_revision", None)
         if tokenizer is None:
             raise ValueError("LFM3-VL processor requires the tokenizer selected by the model loader")
-        image_processor = Qwen2VLImageProcessor.from_pretrained(
+        image_processor = Qwen2VLImageProcessor.load(
             model_id_or_path, trust_remote_code=False, **kwargs,
         )
-        video_processor = Qwen3VLVideoProcessor.from_pretrained(
+        video_processor = Qwen3VLVideoProcessor.load(
             model_id_or_path, trust_remote_code=False, **kwargs,
         )
         processor_dict, processor_kwargs = cls.get_processor_dict(

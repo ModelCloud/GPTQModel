@@ -84,7 +84,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
-from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend  # noqa: E402
+from ..utils.backend_config import Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
@@ -1046,15 +1046,17 @@ def select_model_definition(model_type: str, config) -> type:
     return definition
 
 
-def check_and_get_model_definition(model_dir, trust_remote_code=False, **config_load_kwargs):
-    if "gguf_file" not in config_load_kwargs:
-        model_dir = normalize_model_id_or_path_for_hf_gguf(
-            model_dir,
-            config_load_kwargs,
-            api_name="check_and_get_model_definition",
-        )
-    trust_remote_code = resolve_trust_remote_code(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
-    config = load_model_config(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
+def check_and_get_model_definition(model_dir, trust_remote_code=False, *, _config=None, **config_load_kwargs):
+    config = _config
+    if config is None:
+        if "gguf_file" not in config_load_kwargs:
+            model_dir = normalize_model_id_or_path_for_hf_gguf(
+                model_dir,
+                config_load_kwargs,
+                api_name="check_and_get_model_definition",
+            )
+        trust_remote_code = resolve_trust_remote_code(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
+        config = load_model_config(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
     # Keep the checkpoint's own spelling for dispatch: NativeConfig normalizes
     # aliases such as `qwen4` to the vendored class it can build, but the
     # definition should still be chosen from the published model type.
@@ -1262,11 +1264,7 @@ def _install_kernel_policy(kernel) -> None:
 
 class GPTQModel:
     def __init__(self):
-        raise EnvironmentError(
-            "GPT-QModel is not designed to be instantiated\n"
-            "use `from_pretrained()` to load a pretrained model and prepare for quantization via `.quantize()`.\n"
-            "use `from_quantized()` for inference with a post-quantized model."
-        )
+        raise EnvironmentError("Use GPTQModel.load() to open a source or quantized checkpoint.")
 
     @staticmethod
     def quantize_mlx(model_id_or_path: str, output_path: str, method: str = "gptq", **kwargs):
@@ -1323,9 +1321,7 @@ class GPTQModel:
         kwargs["fuse"] = fuse
         if isinstance(quantize_config, Dict):
             quantize_config = QuantizeConfig(**quantize_config)
-        # from_pretrained resolves the caller's own arguments against the same
-        # config again; only the already-quantized redirect forwards the
-        # resolved enum/policy pair, because it does not receive the config.
+        # Source definitions resolve the original options against the quantization config.
         requested_backend, requested_kernel = backend, kernel
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         _install_kernel_policy(kernel)
@@ -1422,19 +1418,31 @@ class GPTQModel:
         if tokenizer is not None:
             kwargs["tokenizer"] = tokenizer
 
+        normalize_torch_dtype_kwarg(kwargs, api_name="GPTQModel.load")
+        if quantize_config is None:
+            from .. import resize_device_thread_pool
+
+            resize_device_thread_pool(create=False)
         if is_gptqmodel_quantized:
             if quantize_config is not None:
-                # A quantized checkpoint's bits/group_size/method/format come
-                # from the checkpoint itself. Forwarding a caller config into
-                # `from_quantized` would either be ignored (the old behavior)
-                # or silently disagree with the tensors on disk (#4945).
                 raise ValueError(
                     "GPTQModel.load: `quantize_config` cannot be applied to a "
                     "quantized checkpoint; its quantization settings are read "
                     "from the checkpoint. Load without `quantize_config` to use "
                     "them, or pass an unquantized model to quantize."
                 )
-            m = cls.from_quantized(
+            if profile != PROFILE.AUTO:
+                raise ValueError("GPTQModel.load: profile applies only to source checkpoints.")
+        elif allow_remote_adapter or adapter_revision is not None or adapter_sha256 is not None:
+            raise ValueError("Remote adapter options are only valid when loading a quantized checkpoint.")
+
+        definition = check_and_get_model_definition(
+            model_id_or_path, trust_remote_code, _config=model_cfg, **config_load_kwargs,
+        )
+        kwargs.setdefault("tokenizer_trust_remote_code", requested_trust_remote_code)
+        kwargs[INTERNAL_CHECKPOINT_SELECTION_KWARG] = selection
+        if is_gptqmodel_quantized:
+            m = definition._load_quantized(
                 model_id_or_path=model_id_or_path,
                 placement=placement,
                 device=device,
@@ -1442,18 +1450,17 @@ class GPTQModel:
                 kernel=kernel,
                 backend=backend,
                 trust_remote_code=trust_remote_code,
-                tokenizer_trust_remote_code=requested_trust_remote_code,
+                adapter=normalize_adapter(kwargs.pop("adapter", None)),
                 allow_remote_adapter=allow_remote_adapter,
                 adapter_revision=adapter_revision,
                 adapter_sha256=adapter_sha256,
                 module_tree=module_tree,
-                **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
         else:
-            if allow_remote_adapter or adapter_revision is not None or adapter_sha256 is not None:
-                raise ValueError("Remote adapter options are only valid when loading a quantized checkpoint.")
-            m = cls.from_pretrained(
+            if quantize_config is not None:
+                _kick_quantize_prewarms(device, placement, kwargs, model_cfg, quantize_config)
+            m = definition._load_source(
                 model_id_or_path=model_id_or_path,
                 quantize_config=quantize_config,
                 placement=placement,
@@ -1461,18 +1468,12 @@ class GPTQModel:
                 backend=requested_backend,
                 profile=profile,
                 trust_remote_code=trust_remote_code,
-                tokenizer_trust_remote_code=requested_trust_remote_code,
                 kernel=requested_kernel,
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
-                **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
-
-        # debug model structure
-        # if debug:
-        #     print_module_tree(m.model)
 
         if engram is not None:
             quantize_engrams(m, engram)
@@ -1486,257 +1487,6 @@ class GPTQModel:
         m.log_budget()
 
         return m
-
-
-    @classmethod
-    def from_pretrained(
-            cls,
-            model_id_or_path: str,
-            quantize_config: QuantizeConfig,
-            backend: Backend = BACKEND.AUTO,
-            profile: Union[str, int, PROFILE] = PROFILE.AUTO,
-            trust_remote_code: bool = False,
-            p2p: Optional[Union[P2PConfig, Dict]] = None,
-            kernel: Optional[Union[KernelConfig, Dict]] = None,
-            module_tree: Optional[Union[str, List[Any], tuple]] = None,
-            runtime: Optional[RuntimeConfig] = None,
-            **model_init_kwargs,
-    ) -> BaseQModel:
-        checkpoint_selection = model_init_kwargs.pop(
-            INTERNAL_CHECKPOINT_SELECTION_KWARG, None
-        )
-        from .loader import _reject_accelerate_placement_kwargs
-
-        _reject_accelerate_placement_kwargs("GPTQModel.from_pretrained", model_init_kwargs)
-        if isinstance(quantize_config, dict):
-            quantize_config = QuantizeConfig(**quantize_config)
-        # The model definition re-resolves the caller's arguments against the
-        # same config; the already-quantized redirect gets the resolved pair.
-        requested_backend, requested_kernel = backend, kernel
-        backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
-        if p2p is not None and quantize_config is not None:
-            # The looper installs this policy before it enables peer access.
-            quantize_config.p2p = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
-
-        # Install the policy before the thread-pool prebuild reads it. The pool
-        # is a per-process singleton, so a policy installed after the prebuild
-        # would only affect the next process (issue #4396).
-        _install_kernel_policy(kernel)
-        if quantize_config is None:
-            # Dense inference loads do not prebuild the pool, but an earlier
-            # load may have left one at a different worker count.
-            from .. import resize_device_thread_pool
-
-            resize_device_thread_pool(create=False)
-
-        if quantize_config is not None:
-            _kick_quantize_prewarms(
-                model_init_kwargs.get("device"),
-                model_init_kwargs.get("placement"),
-                model_init_kwargs,
-                quantize_config=quantize_config,
-            )
-            _prebuild_device_thread_pool(
-                model_init_kwargs.get("device"), quantize_config=quantize_config
-            )
-
-        model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-            model_id_or_path,
-            model_init_kwargs,
-            api_name="GPTQModel.from_pretrained",
-        )
-        normalize_torch_dtype_kwarg(
-            model_init_kwargs,
-            api_name="GPTQModel.from_pretrained",
-        )
-        backend = normalize_backend(backend)
-        profile = normalize_profile(profile)
-        requested_trust_remote_code = trust_remote_code
-        tokenizer_trust_remote_code = model_init_kwargs.pop(
-            "tokenizer_trust_remote_code",
-            requested_trust_remote_code,
-        )
-        if checkpoint_selection is None:
-            checkpoint_selection = CheckpointSelection.from_selection_kwargs(
-                model_id_or_path, _get_config_load_kwargs(model_init_kwargs)
-            )
-            if isinstance(model_id_or_path, str) and isdir(model_id_or_path):
-                checkpoint_selection = checkpoint_selection.materialize(
-                    model_id_or_path
-                )
-        config_load_kwargs = checkpoint_selection.hub_kwargs
-        trust_remote_code = resolve_trust_remote_code(
-            model_id_or_path,
-            trust_remote_code=trust_remote_code,
-            **config_load_kwargs,
-        )
-        config = load_model_config(
-            model_id_or_path,
-            trust_remote_code=trust_remote_code,
-            **config_load_kwargs,
-        )
-        native_floatx_source = native_floatx_source_format(
-            config,
-            model_local_path=checkpoint_selection.local_path,
-        )
-        if (
-            quantize_config is not None
-            and native_floatx_source is not None
-        ):
-            log.info(
-                "Loader: treating native FP8/NVFP4 checkpoint as a source model for new quantization."
-            )
-        elif _is_supported_quantization_config(config) and (
-            not _uses_auto_module_decoder(quantize_config)
-            or native_floatx_source is None
-        ):
-            log.warn("Model is already quantized, will use `from_quantized` to load quantized model.\n"
-                           "If you want to quantize the model, please pass un_quantized model path or id, and use "
-                           "`from_pretrained` with `quantize_config`.")
-            if profile != PROFILE.AUTO:
-                raise ValueError(
-                    f"profile={profile.value} cannot be applied when redirecting an already-quantized "
-                    "checkpoint to from_quantized(); omit profile or call from_quantized() directly."
-                )
-            # Preserve every explicit load option on the redirect. The caller
-            # asked for this backend, placement, dtype, and fusion behavior;
-            # silently selecting different defaults can load the checkpoint on
-            # the wrong device or backend. `quantize_config` is a target
-            # quantization request and cannot apply to an already-quantized
-            # source, so it is intentionally not forwarded.
-            return cls.from_quantized(
-                model_id_or_path,
-                placement=model_init_kwargs.pop("placement", None),
-                device=model_init_kwargs.pop("device", None),
-                backend=backend,
-                adapter=model_init_kwargs.pop("adapter", None),
-                trust_remote_code=trust_remote_code,
-                tokenizer_trust_remote_code=tokenizer_trust_remote_code,
-                p2p=p2p,
-                kernel=kernel,
-                module_tree=module_tree,
-                **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
-                **model_init_kwargs,
-            )
-
-        if quantize_config is not None:
-            _kick_quantize_prewarms(
-                model_init_kwargs.get("device"),
-                model_init_kwargs.get("placement"),
-                model_init_kwargs,
-                config,
-                quantize_config,
-            )
-
-        if quantize_config and quantize_config.dynamic:
-            log.warn(
-                "GPT-QModel's per-module `dynamic` quantization feature is fully supported in latest vLLM and SGLang but not yet available in hf transformers.")
-
-        model_definition = check_and_get_model_definition(
-            model_id_or_path,
-            trust_remote_code,
-            **config_load_kwargs,
-        )
-
-        return model_definition.from_pretrained(
-            pretrained_model_id_or_path=model_id_or_path,
-            quantize_config=quantize_config,
-            backend=requested_backend,
-            profile=profile,
-            trust_remote_code=trust_remote_code,
-            tokenizer_trust_remote_code=tokenizer_trust_remote_code,
-            module_tree=module_tree,
-            p2p=p2p,
-            kernel=requested_kernel,
-            runtime=runtime,
-            **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
-            **model_init_kwargs,
-        )
-
-    @classmethod
-    def from_quantized(
-            cls,
-            model_id_or_path: Optional[str],
-            placement=None,
-            device: Optional[Union[str, int]] = None,
-            backend: Backend = BACKEND.AUTO,
-            adapter: Optional[Adapter | Dict] = None,
-            trust_remote_code: bool = False,
-            allow_remote_adapter: bool = False,
-            adapter_revision: Optional[str] = None,
-            adapter_sha256: Optional[str] = None,
-            p2p: Optional[Union[P2PConfig, Dict]] = None,
-            kernel: Optional[Union[KernelConfig, Dict]] = None,
-            module_tree: Optional[Union[str, List[Any], tuple]] = None,
-            runtime: Optional[RuntimeConfig] = None,
-            **kwargs,
-    ) -> BaseQModel:
-        from .loader import _reject_accelerate_placement_kwargs
-
-        ensure_nofile_limit()
-        _reject_accelerate_placement_kwargs("GPTQModel.from_quantized", kwargs)
-        checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
-        backend, kernel = resolve_backend_config(backend, kernel, runtime)
-        _install_kernel_policy(kernel)
-        # Retune an existing singleton pool before any module is built. A
-        # post-quantized load may be the second load in the process and must
-        # honour its own ``cpu_workers`` (issue #4396).
-        from .. import resize_device_thread_pool
-
-        resize_device_thread_pool(create=False)
-        model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-            model_id_or_path,
-            kwargs,
-            api_name="GPTQModel.from_quantized",
-        )
-        normalize_torch_dtype_kwarg(
-            kwargs,
-            api_name="GPTQModel.from_quantized",
-        )
-        requested_trust_remote_code = trust_remote_code
-        tokenizer_trust_remote_code = kwargs.pop("tokenizer_trust_remote_code", requested_trust_remote_code)
-        if checkpoint_selection is None:
-            checkpoint_selection = CheckpointSelection.from_selection_kwargs(
-                model_id_or_path, _get_config_load_kwargs(kwargs)
-            )
-            if isinstance(model_id_or_path, str) and isdir(model_id_or_path):
-                checkpoint_selection = checkpoint_selection.materialize(
-                    model_id_or_path
-                )
-        config_load_kwargs = checkpoint_selection.hub_kwargs
-        trust_remote_code = resolve_trust_remote_code(
-            model_id_or_path,
-            trust_remote_code=trust_remote_code,
-            **config_load_kwargs,
-        )
-        # normalize adapter to instance
-        adapter = normalize_adapter(adapter)
-
-        model_definition = check_and_get_model_definition(
-            model_id_or_path,
-            trust_remote_code,
-            **config_load_kwargs,
-        )
-
-        backend = normalize_backend(backend)
-
-        return model_definition.from_quantized(
-            model_id_or_path=model_id_or_path,
-            placement=placement,
-            device=device,
-            p2p=p2p,
-            kernel=kernel,
-            backend=backend,
-            trust_remote_code=trust_remote_code,
-            tokenizer_trust_remote_code=tokenizer_trust_remote_code,
-            adapter=adapter,
-            allow_remote_adapter=allow_remote_adapter,
-            adapter_revision=adapter_revision,
-            adapter_sha256=adapter_sha256,
-            module_tree=module_tree,
-            **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
-            **kwargs,
-        )
 
     class adapter:
         @classmethod

@@ -11,8 +11,8 @@ from gptqmodel.models.ports.native.mpt.modeling_mpt import MptForCausalLM
 def test_mpt_fractional_attention_dropout_survives_config_roundtrip(tmp_path):
     config = MptConfig(d_model=32, n_heads=4, n_layers=2, vocab_size=37, max_seq_len=64,
                        bos_token_id=1, eos_token_id=2, attn_config={"attn_pdrop": 0.2})
-    config.save_pretrained(tmp_path)
-    restored = MptConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = MptConfig.load(tmp_path)
     model = MptForCausalLM(restored)
     assert restored.attn_config.attn_pdrop == 0.2
     assert model.transformer.blocks[0].self_attn.attn_dropout_p == 0.2

@@ -263,7 +263,7 @@ def test_cpm_requires_rjieba(tmp_path, monkeypatch):
     path = _cpm_checkpoint(tmp_path / "cpm")
     monkeypatch.setitem(sys.modules, "rjieba", None)
     with pytest.raises(ImportError, match="install rjieba"):
-        legacy_cpm.CpmTokenizer.from_pretrained(str(path))
+        legacy_cpm.CpmTokenizer.load(str(path))
 
 
 def _fake_sacremoses(monkeypatch):
@@ -342,7 +342,7 @@ def test_flaubert_requires_sacremoses(tmp_path, monkeypatch):
     path = _flaubert_checkpoint(tmp_path / "flaubert")
     monkeypatch.setitem(sys.modules, "sacremoses", None)
     with pytest.raises(ImportError, match="sacremoses"):
-        FlaubertTokenizer.from_pretrained(str(path))
+        FlaubertTokenizer.load(str(path))
 
 
 def test_layoutlmv2_matches_framework(tmp_path):

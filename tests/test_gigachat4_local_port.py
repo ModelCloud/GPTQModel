@@ -1027,7 +1027,7 @@ def test_package_selection_ignores_checkpoint_python(
         trust_remote_code=trust,
         _fast_init=True,
     )
-    model = GigaChat4QModel.loader.from_config(config, trust_remote_code=trust)
+    model = GigaChat4QModel.loader.build(config, trust_remote_code=trust)
     assert type(config).__module__.startswith("gptqmodel.models.ports.gigachat4.")
     assert type(model).__module__.startswith("gptqmodel.models.ports.gigachat4.")
     assert type(shell) is type(model)
@@ -1199,7 +1199,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
     attn = "self_attn"
     mlp = "mlp"
     path = tmp_path / f"source-{method}"
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
     generator = torch.Generator().manual_seed(27)

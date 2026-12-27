@@ -43,7 +43,7 @@ def packed(request, tmp_path_factory):
         state = model.state_dict()
         if request.param == "convert":
             state = {key.replace(".g_proj.", ".gate_proj."): value for key, value in state.items()}
-        model.save_pretrained(source, state_dict=state, max_shard_size="35KB")
+        model.save(source, state_dict=state, max_shard_size="35KB")
     save_tokenizer(source)
     config_path = source / "config.json"
     metadata = json.loads(config_path.read_text())

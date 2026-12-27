@@ -19,7 +19,7 @@ MODEL_PATH = Path("/monster/data/model/MiniMax-M3")
 
 
 def test_minimax_m3_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["minimax_m3_vl"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["minimax_m3_vl"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is MiniMaxM3VLGPTQ
 

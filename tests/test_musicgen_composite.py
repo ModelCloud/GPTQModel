@@ -67,7 +67,7 @@ def test_composite_generation(model):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_composite_quantized_reload(tmp_path, model, method):
     write_tiny_tokenizer(tmp_path, vocab_size=64)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({"sampling_rate": 32000}))
     wrapped = GPTQModel.load(str(tmp_path), quantize_config=method(bits=4, group_size=16, device="cpu",
                               offload_to_disk=False), backend=BACKEND.TORCH, dtype=torch.bfloat16)

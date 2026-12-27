@@ -826,7 +826,7 @@ quantize_config = SINQConfig(
 
 model = GPTQModel.load("Qwen/Qwen3-0.6B", quantize_config)
 model.quantize()
-model.save_quantized("Qwen3-0.6B-sinq")
+model.save("Qwen3-0.6B-sinq")
 ```
 
 Use `codebook="uniform"` (the default) for the affine grid, `codebook="nf4"`
@@ -849,7 +849,7 @@ quantize_config = SINQConfig(
 
 model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantize_config)
 model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
-model.save_quantized("Qwen2.5-0.5B-asinq")
+model.save("Qwen2.5-0.5B-asinq")
 ```
 
 ## Support

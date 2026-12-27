@@ -41,7 +41,7 @@ def test_definition_alias_loads_owned_provider(tmp_path, model_type, tokenizer_c
     tokenizer = _load_package_tokenizer(path, _config(model_type))
     assert type(tokenizer) is expected
     vendored = VendoredQwen2Tokenizer if expected is tokenization_qwen2.Qwen2Tokenizer else VendoredQwen3_5Tokenizer
-    assert tokenizer.encode("ab a") == vendored.from_pretrained(path).encode("ab a")
+    assert tokenizer.encode("ab a") == vendored.load(path).encode("ab a")
 
 
 @pytest.mark.parametrize(
@@ -55,7 +55,7 @@ def test_definition_alias_loads_owned_provider(tmp_path, model_type, tokenizer_c
 )
 def test_native_alias_loads_owned_provider(tmp_path, model_type, tokenizer_class, expected):
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, tokenizer_class)
-    tokenizer = NativeTokenizer.from_pretrained(path, config=_config(model_type))
+    tokenizer = NativeTokenizer.load(path, config=_config(model_type))
     assert type(tokenizer) is expected
 
 
@@ -89,4 +89,4 @@ def test_sensenova_loop_loader_uses_owned_qwen2_provider(tmp_path):
     path = _write_qwen_bpe(tmp_path / "ckpt", "sensenova_loop", "Qwen2Tokenizer")
     tokenizer = SenseNovaLoopQModel.loader.load_tokenizer(path)
     assert type(tokenizer) is tokenization_qwen2.Qwen2Tokenizer
-    assert tokenizer.encode("ab a") == VendoredQwen2Tokenizer.from_pretrained(path).encode("ab a")
+    assert tokenizer.encode("ab a") == VendoredQwen2Tokenizer.load(path).encode("ab a")

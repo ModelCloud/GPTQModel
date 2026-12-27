@@ -199,7 +199,7 @@ class ZacComponent(nn.Module):
         return name
 
     @classmethod
-    def from_pretrained(cls, directory):
+    def load(cls, directory):
         from gptqmodel.weight_loader import safe_open
 
         path = Path(directory)

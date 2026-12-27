@@ -65,7 +65,7 @@ class _DummyQuantizeConfig:
     def to_dict(self):
         return {"meta": dict(self._meta)}
 
-    def save_pretrained(self, _):  # pragma: no cover - not exercised in this test
+    def save(self, _):  # pragma: no cover - not exercised in this test
         return None
 
     def extract_adapter_rank_patterns(self):  # pragma: no cover - not exercised here
@@ -98,7 +98,7 @@ class _DummyModel(torch.nn.Module):
         self.generation_config = _DummyGenerationConfig()
         self._tracker = tracker
 
-    def save_pretrained(self, *_args, **_kwargs):
+    def save(self, *_args, **_kwargs):
         self._tracker["config_snapshot"] = dict(self.config.__dict__)
         self._tracker["generation_snapshot"] = dict(self.generation_config.__dict__)
         raise RuntimeError("stop after checks")
@@ -142,7 +142,7 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     config_snapshot = tracker["config_snapshot"]
     generation_snapshot = tracker["generation_snapshot"]
@@ -187,7 +187,7 @@ def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     saved = tracker["generation_snapshot"]
     assert saved["do_sample"] is True
@@ -230,7 +230,7 @@ def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monk
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     # The removed EXL3 error ledger and its manifest are no longer written.
     assert staged["names"] == ["quant_log.csv"]
@@ -274,7 +274,7 @@ def test_exl3_config_payload_can_omit_external_tensor_storage():
 
 def test_config_only_save_preserves_existing_weight_shards(tmp_path):
     class Config:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             payload = {
                 "architectures": self.architectures,
                 "dtype": self.dtype,
@@ -282,7 +282,7 @@ def test_config_only_save_preserves_existing_weight_shards(tmp_path):
             (Path(save_dir) / "config.json").write_text(json.dumps(payload))
 
     class GenerationConfig:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             (Path(save_dir) / "generation_config.json").write_text(
                 json.dumps({"do_sample": False})
             )
@@ -296,7 +296,7 @@ def test_config_only_save_preserves_existing_weight_shards(tmp_path):
         def can_generate():
             return True
 
-        def save_pretrained(self, *_args, **_kwargs):
+        def save(self, *_args, **_kwargs):
             raise AssertionError("config-only save must not call model.save_pretrained")
 
     shard = tmp_path / "model-00011-of-00013.safetensors"

@@ -123,11 +123,11 @@ class MiniMaxM3VLGPTQ(BaseQModel):
                 trust_remote_code=False,
             )
         return MiniMaxM3VLProcessor(
-            image_processor=MiniMaxM3VLImageProcessor.from_pretrained(
+            image_processor=MiniMaxM3VLImageProcessor.load(
                 self.model_local_path
             ),
             tokenizer=tokenizer,
-            video_processor=MiniMaxM3VLVideoProcessor.from_pretrained(
+            video_processor=MiniMaxM3VLVideoProcessor.load(
                 self.model_local_path
             ),
         )

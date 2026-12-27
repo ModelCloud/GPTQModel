@@ -241,7 +241,7 @@ def test_prepare_module_forward_promotes_a_var_keyword_block_input():
 
 def test_hymba_tree_declares_the_norm_the_layer_actually_owns():
     plan = ModulePlan.from_tree(HymbaQModel.module_tree)
-    model = HymbaQModel.loader.from_config(_config(num_experts=3, num_experts_per_tok=2))
+    model = HymbaQModel.loader.build(_config(num_experts=3, num_experts_per_tok=2))
 
     assert plan.find("post_attention_layernorm") is None, (
         "HymbaDecoderLayer has no post_attention_layernorm; declaring it left the "
@@ -426,7 +426,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
 
     # AWQ kernels need 16-column groups: widen the experts' 24-wide inner dim.
     model = tiny_model(intermediate_size=32, num_memory_tokens=0, **options)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(
         {f"t{i}": i for i in range(37)}, unk_token="t0")), unk_token="t0", pad_token="t0").save_pretrained(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
@@ -453,7 +453,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == quantized
     with torch.inference_mode():

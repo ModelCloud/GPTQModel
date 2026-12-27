@@ -127,7 +127,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
         if "layernorm" in name:
             value.uniform_(0.5, 1.5)
             norms[name] = value.half().clone()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
@@ -144,7 +144,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
     expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in restored.model.modules()) == 14

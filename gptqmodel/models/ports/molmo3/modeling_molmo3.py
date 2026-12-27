@@ -224,10 +224,10 @@ class Molmo3Model(Molmo3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         width = config.vision_config.hidden_size * len(config.adapter_config.vision_feature_layer)
-        self.vision_tower = Molmo3VisionModel._from_config(config.vision_config)
+        self.vision_tower = Molmo3VisionModel.build(config.vision_config)
         self.patch_position_embedding = PatchPositions(config, width)
         self.multi_modal_projector = MolmoAdapter(config.adapter_config, width)
-        self.language_model = Molmo3TextModel._from_config(config.text_config)
+        self.language_model = Molmo3TextModel.build(config.text_config)
         self.grounding_subpatch_proj = SubpatchProjector(width, config.subpatch_hidden_size)
         self.grounding_embed = GroundingFeedback(config)
         self.grounding = MolmoGrounding(config, width)

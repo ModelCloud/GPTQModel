@@ -27,7 +27,7 @@ def source(tmp_path_factory):
         config["vision_config"]["max_image_size"] = 32
         model = HYV4VLForConditionalGeneration(HYV4VLConfig(**config)).eval()
         source = tmp_path_factory.mktemp("hy4-vision")
-        model.save_pretrained(source, save_original_format=True)
+        model.save(source, save_original_format=True)
     checkpoint = source / "model.safetensors"
     state = {
         name.replace(".hc_pre.hc_attn_layer.", ".hc_attn_layer.hc_pre.")
@@ -173,7 +173,7 @@ def test_hyv4vl_packed_media_and_dispatch(source, tmp_path, checkpoint_format, d
         [sys.executable, "-m", __name__, str(source), str(packed), checkpoint_format, device],
         check=True, timeout=180,
     )
-    config = HYV4VLConfig.from_pretrained(source, attn_implementation="eager")
+    config = HYV4VLConfig.load(source, attn_implementation="eager")
     model = HYV4VLForConditionalGeneration(config).eval().to(device)
     model.set_experts_implementation("eager")
     state = _glm_unpacked_state(packed, device)

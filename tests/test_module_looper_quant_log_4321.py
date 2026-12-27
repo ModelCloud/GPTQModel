@@ -206,7 +206,7 @@ def test_writer_writes_quant_log_csv_when_log_is_non_empty(writer, tmp_path, mon
 
     monkeypatch.setattr(builtins, "open", fake_open)
 
-    writer.save_quantized(str(tmp_path / "saved"))
+    writer._save_quantized(str(tmp_path / "saved"))
 
     assert opened["path"].endswith("quant_log.csv")
     rows = list(csv.DictReader(io.StringIO(opened["buffer"].getvalue())))

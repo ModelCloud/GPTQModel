@@ -54,8 +54,8 @@ class Kimi_K25Processor(NativeKimiProcessor):
             from .tokenization_kimi import TikTokenTokenizer
 
             if config is None:
-                config = Kimi_K25Config.from_pretrained(pretrained_model_name_or_path, **kwargs)
-            tokenizer = TikTokenTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+                config = Kimi_K25Config.load(pretrained_model_name_or_path, **kwargs)
+            tokenizer = TikTokenTokenizer.load(pretrained_model_name_or_path, **kwargs)
             tokenizer = Tokenicer.load(
                 tokenizer, model_config=config, trust_remote_code=False
             ).tokenizer
@@ -71,8 +71,8 @@ class Kimi_K25Processor(NativeKimiProcessor):
                     video_processor = Kimi_K25VideoProcessor(**video_options)
             else:
                 if image_processor is None:
-                    image_processor = Kimi_K25ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
+                    image_processor = Kimi_K25ImageProcessor.load(pretrained_model_name_or_path, **kwargs)
                 if video_processor is None:
-                    video_processor = Kimi_K25VideoProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
+                    video_processor = Kimi_K25VideoProcessor.load(pretrained_model_name_or_path, **kwargs)
         processor_dict.update(image_processor=image_processor, tokenizer=tokenizer, video_processor=video_processor)
         return processor_dict, kwargs

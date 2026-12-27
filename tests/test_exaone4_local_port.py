@@ -62,7 +62,7 @@ def tiny_model(model_type, **text_overrides):
     if model_type == "exaone4_5":
         for name, value in text_overrides.items():
             setattr(config.text_config, name, value)
-    return MODEL_MAP[model_type].loader.from_config(config, attn_implementation="eager").eval()
+    return MODEL_MAP[model_type].loader.build(config, attn_implementation="eager").eval()
 
 
 def tiny_tokenizer():
@@ -121,7 +121,7 @@ def test_text_alias_uses_native_config_and_model_without_checkpoint_code(tmp_pat
     definition = check_and_get_model_definition(str(tmp_path), trust_remote_code=trust)
     assert definition is MODEL_MAP[model_type]
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    model = definition.loader.from_config(config, trust_remote_code=trust, attn_implementation="eager")
+    model = definition.loader.build(config, trust_remote_code=trust, attn_implementation="eager")
     assert type(model) is Exaone4ForCausalLM
     assert model(torch.tensor([[1, 5, 9]]), use_cache=False).logits.shape == (1, 3, 128)
     assert not marker.exists()
@@ -140,7 +140,7 @@ def test_native_multimodal_config_already_normalizes_legacy_text_identity():
 def test_vendored_port_matches_transformers_oracle(layer_types, implementation):
     torch.manual_seed(7)
     config = tiny_text_config(layer_types=layer_types)
-    model = MODEL_MAP["exaone4"].loader.from_config(deepcopy(config), attn_implementation=implementation).eval()
+    model = MODEL_MAP["exaone4"].loader.build(deepcopy(config), attn_implementation=implementation).eval()
     oracle = NativeExaone4ForCausalLM._from_config(
         NativeExaone4Config(**config.to_dict()), attn_implementation=implementation
     ).eval()
@@ -172,7 +172,7 @@ def test_native_cache_generation_and_safetensors_roundtrip(tmp_path, model_type,
     generated = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None)
     no_cache = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None)
     assert torch.equal(generated, no_cache)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert (tmp_path / "model.safetensors").is_file()
     assert not list(tmp_path.glob("*.bin"))
     serialized = json.loads((tmp_path / "config.json").read_text())
@@ -182,16 +182,16 @@ def test_native_cache_generation_and_safetensors_roundtrip(tmp_path, model_type,
         serialized["model_type"] = model_type
         (tmp_path / "config.json").write_text(json.dumps(serialized))
     config = load_model_config(tmp_path)
-    loaded = MODEL_MAP[model_type].loader.from_pretrained(tmp_path, config=config, attn_implementation="eager").eval()
+    loaded = MODEL_MAP[model_type].loader.load(tmp_path, config=config, attn_implementation="eager").eval()
     assert loaded.state_dict().keys() == model.state_dict().keys()
     for key, tensor in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], tensor, atol=0, rtol=0)
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, atol=0, rtol=0)
     second = tmp_path / "second"
-    loaded.save_pretrained(second)
+    loaded.save(second)
     # The legacy input identity is migrated, not perpetuated on the next save.
     assert json.loads((second / "config.json").read_text()).get("model_type") == model.config.model_type
-    loaded_again = MODEL_MAP[model_type].loader.from_pretrained(second, attn_implementation="eager").eval()
+    loaded_again = MODEL_MAP[model_type].loader.load(second, attn_implementation="eager").eval()
     torch.testing.assert_close(loaded_again(ids, use_cache=False).logits, expected, atol=0, rtol=0)
 
 
@@ -206,8 +206,8 @@ def test_selected_subfolder_and_invalid_config_retry(tmp_path):
     assert type(loaded) is Exaone4Config
     assert loaded.model_type == "exaone4"
     with pytest.raises(ValueError, match="requires exaone4 or exaone4_5_text"):
-        Exaone4TextConfig.from_pretrained(tmp_path)
-    assert type(Exaone4TextConfig.from_pretrained(tmp_path, subfolder="text")) is Exaone4Config
+        Exaone4TextConfig.load(tmp_path)
+    assert type(Exaone4TextConfig.load(tmp_path, subfolder="text")) is Exaone4Config
     assert not marker.exists()
     with pytest.raises(ValueError):
         AutoConfig.from_pretrained(subfolder, trust_remote_code=False)
@@ -220,8 +220,8 @@ def test_native_media_processor_save_reload_and_failure_retry(tmp_path, modality
     from PIL import Image
 
     processor = tiny_processor()
-    processor.save_pretrained(tmp_path)
-    tiny_vision_config().save_pretrained(tmp_path)
+    processor.save(tmp_path)
+    tiny_vision_config().save(tmp_path)
     loaded = MODEL_MAP["exaone4_5"].loader.load_processor(tmp_path, trust_remote_code=False)
     assert type(loaded) is Exaone4_5_Processor
     model = tiny_model("exaone4_5")
@@ -253,8 +253,8 @@ def test_native_media_processor_save_reload_and_failure_retry(tmp_path, modality
     with pytest.raises((ValueError, RuntimeError), match="features|tokens"):
         model(**broken, use_cache=False)
     torch.testing.assert_close(model(**batch, use_cache=False).logits, expected, atol=0, rtol=0)
-    model.save_pretrained(tmp_path)
-    reloaded = MODEL_MAP["exaone4_5"].loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model.save(tmp_path)
+    reloaded = MODEL_MAP["exaone4_5"].loader.load(tmp_path, attn_implementation="eager").eval()
     # Weights and buffers reload bit-exactly; reloaded storage may take a different kernel path.
     torch.testing.assert_close(reloaded(**batch, use_cache=False).logits, expected, atol=1e-6, rtol=1e-6)
 
@@ -269,9 +269,9 @@ def test_public_load_ignores_hostile_model_config(tmp_path, monkeypatch, model_t
     model = tiny_model(model_type)
     ids = torch.tensor([[1, 5, 9]])
     expected = model(ids, use_cache=False).logits
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     if model_type == "exaone4_5":
-        tiny_processor().save_pretrained(tmp_path)
+        tiny_processor().save(tmp_path)
     else:
         tiny_tokenizer().save_pretrained(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())

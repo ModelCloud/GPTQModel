@@ -147,9 +147,9 @@ class PushToHubMixin:
             revision=revision,
         )
 
-    def save_pretrained(self, *args, **kwargs):
+    def save(self, *args, **kwargs):
         raise NotImplementedError(
-            f"{self.__class__.__name__} must implement `save_pretrained` to use `push_to_hub`."
+            f"{self.__class__.__name__} must implement `save` to use `push_to_hub`."
         )
 
     def push_to_hub(
@@ -169,7 +169,7 @@ class PushToHubMixin:
         model_card = create_and_tag_model_card(repo_id, tags, token=token)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            self.save_pretrained(tmp_dir, max_shard_size=max_shard_size)
+            self.save(tmp_dir, max_shard_size=max_shard_size)
             model_card.save(os.path.join(tmp_dir, "README.md"))
             return self._upload_modified_files(
                 tmp_dir,

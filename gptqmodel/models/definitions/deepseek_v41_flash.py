@@ -51,12 +51,12 @@ class DeepSeekV41FlashQModel(BaseQModel):
     }]
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_id_or_path, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
+    def _load_source(cls, model_id_or_path, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
         if quantize_config is not None and quantize_config.method not in (METHOD.GPTQ, METHOD.EXL3):
             raise ValueError("DeepSeek V4.1 projection quantization uses GPTQ or Q4NX EXL3")
         if profile != PROFILE.AUTO:
             raise ValueError("DeepSeek V4.1 Flash supports the default load profile")
-        loaded = cls.from_quantized(pretrained_model_id_or_path, **kwargs)
+        loaded = cls._load_quantized(model_id_or_path, **kwargs)
         if quantize_config is not None:
             if loaded.quantized:
                 raise ValueError("DeepSeek V4.1 projection quantization requires a published source checkpoint")
@@ -64,7 +64,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         return loaded
 
     @classmethod
-    def from_quantized(
+    def _load_quantized(
         cls,
         model_id_or_path,
         placement=None,
@@ -81,7 +81,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
     ):
         from ..loader import _reject_accelerate_placement_kwargs, resolve_accel_device
 
-        _reject_accelerate_placement_kwargs("DeepSeekV41FlashQModel.from_quantized", kwargs)
+        _reject_accelerate_placement_kwargs("DeepSeekV41FlashQModel._load_quantized", kwargs)
         device = resolve_accel_device(device)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         if adapter is not None or any(kwargs.pop(name, None) for name in (
@@ -106,7 +106,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         model_id_or_path = fspath(model_id_or_path)
         tokenizer_trust = kwargs.pop("tokenizer_trust_remote_code", trust_remote_code)
         kwargs.pop("code_revision", None)
-        normalize_torch_dtype_kwarg(kwargs, api_name="DeepSeekV41FlashQModel.from_quantized")
+        normalize_torch_dtype_kwarg(kwargs, api_name="DeepSeekV41FlashQModel._load_quantized")
         dtype = kwargs.pop("dtype", "auto")
         # A caller-supplied tokenizer replaces the checkpoint's own (#6361).
         # It must be popped before the strict-argument check below, which
@@ -161,10 +161,3 @@ class DeepSeekV41FlashQModel(BaseQModel):
             self, save_dir, safetensors_metadata=safetensors_metadata,
             max_shard_size=max_shard_size, meta_quantizer=meta_quantizer,
         )
-
-    def save_quantized(self, save_dir, **kwargs):
-        if not self.quantized:
-            raise ValueError("Call quantize() before saving a DeepSeek V4.1 quantized checkpoint")
-        return self.save(save_dir, **kwargs)
-
-    save_pretrained = save

@@ -29,11 +29,11 @@ def _release_checkpoint(path, family):
         config.qk_rope_head_dim = 16
         config.v_head_dim = 16
         config.kv_lora_rank = 16
-    config.save_pretrained(path)
+    config.save(path)
     definition = MODEL_MAP[family]
     config = definition.loader.load_config(path)
     torch.manual_seed(12)
-    model = definition.loader.from_config(config, attn_implementation="eager").eval()
+    model = definition.loader.build(config, attn_implementation="eager").eval()
     if hasattr(config, "n_routed_experts"):
         _convert_model_with_defuser(definition, model, cleanup_original=True)
     weights = dict(model.state_dict())

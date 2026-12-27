@@ -181,12 +181,12 @@ class _FixtureModelLoader:
         kwargs.pop("code_revision", None)
         return self._config_class.from_pretrained(model_id_or_path, **kwargs)
 
-    def from_config(self, config, **kwargs):
+    def build(self, config, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         return self._model_class._from_config(config, **kwargs)
 
-    def from_pretrained(self, model_id_or_path, **kwargs):
+    def load(self, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if kwargs.get("config") is None:
@@ -216,7 +216,7 @@ class ParallelCalibrationQModel(BaseQModel):
 def install_fixture_loader(monkeypatch):
     """Route ``from_pretrained`` config selection through the fixture loader.
 
-    ``BaseQModel.from_pretrained`` resolves the config through
+    ``BaseQModel._load_source`` resolves the config through
     ``gptqmodel.models.loader.load_model_config``, which rejects model types
     without a package-owned port. This synthetic test type has no production
     port, so select its config through the fixture-local loader instead.
@@ -298,7 +298,7 @@ def _quantize(
     tokenizer = _build_fixture(
         tmp_path, text_hidden=text_hidden, vision_hidden=vision_hidden
     )
-    model = ParallelCalibrationQModel.from_pretrained(
+    model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
         quantize_config=QuantizeConfig(
             bits=4, group_size=32, device="cpu", desc_act=False
@@ -451,7 +451,7 @@ def test_single_branch_replay_context_is_unchanged(tmp_path):
         vision_hidden=64,
         num_vision_layers=0,
     )
-    model = ParallelCalibrationQModel.from_pretrained(
+    model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
         quantize_config=QuantizeConfig(
             bits=4, group_size=32, device="cpu", desc_act=False

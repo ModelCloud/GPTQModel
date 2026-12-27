@@ -59,7 +59,7 @@ def _stage_checkpoint(path: Path, weights: dict[str, torch.Tensor] | None = None
 
 
 def _load(path: Path):
-    return PaddleOCRVLQModel.loader.from_pretrained(
+    return PaddleOCRVLQModel.loader.load(
         path,
         dtype=torch.float32,
         attn_implementation="eager",
@@ -211,7 +211,7 @@ def test_strict_load_grouped_ingress_sentinels_and_roundtrip(tmp_path, fixture_t
     )
 
     saved = tmp_path / "saved"
-    model.save_pretrained(saved)
+    model.save(saved)
     saved_weights = load_file(str(saved / "model.safetensors"))
     assert set(saved_weights) == set(state)
     assert "modality_projector.linear_2.weight" in saved_weights
@@ -609,7 +609,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
 
     target = _stage_checkpoint(tmp_path / "ckpt")
     write_tiny_tokenizer(target, vocab_size=64)
-    dense = PaddleOCRVLQModel.loader.from_pretrained(
+    dense = PaddleOCRVLQModel.loader.load(
         target,
         dtype=torch.float16,
         attn_implementation="eager",
@@ -665,7 +665,7 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
 
     target = _stage_checkpoint(tmp_path / "ckpt")
     write_tiny_tokenizer(target, vocab_size=64)
-    dense = PaddleOCRVLQModel.loader.from_pretrained(
+    dense = PaddleOCRVLQModel.loader.load(
         target,
         dtype=torch.float16,
         attn_implementation="eager",

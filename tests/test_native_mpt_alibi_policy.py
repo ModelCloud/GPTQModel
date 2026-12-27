@@ -37,8 +37,8 @@ def test_mpt_learned_positions_restore_when_alibi_is_disabled(tmp_path):
     model = MptForCausalLM(config).eval()
     ids = torch.tensor([[1, 3, 4, 5, 6]])
     positions = torch.tensor([[5, 6, 7, 8, 9]])
-    model.save_pretrained(tmp_path)
-    restored = MptQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model.save(tmp_path)
+    restored = MptQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     with torch.inference_mode():
         hidden = restored.transformer.token_embedding(ids) + model.transformer.wpe(positions)
         mask = create_causal_mask(config, hidden, None, None, positions)

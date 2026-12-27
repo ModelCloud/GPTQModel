@@ -31,7 +31,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_pari
 def _tiny_lfm2_moe() -> Lfm2MoeForCausalLM:
     payload = json.loads((FIXTURES / "lfm2_moe.json").read_text(encoding="utf-8"))
     config = CONFIG_MAPPING["lfm2_moe"].from_dict(payload["config"])
-    return Lfm2MoeForCausalLM._from_config(config)
+    return Lfm2MoeForCausalLM.build(config)
 
 
 def _stub_definition(cls, model, model_local_path: str = ""):

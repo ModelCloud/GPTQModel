@@ -38,7 +38,7 @@ def test_deepseek_vl_v2_optional_dependency_points_to_media_extra(monkeypatch, d
 
     monkeypatch.setattr(local, "import_module", import_without_optional_dep)
     with pytest.raises(ImportError, match=rf"{dependency}.*gptqmodel\[media\]"):
-        loader.from_config(SimpleNamespace())
+        loader.build(SimpleNamespace())
 
 
 @pytest.mark.parametrize("model_type", ["llama", "internlm"])
@@ -141,15 +141,11 @@ def checkpoint(path, model_type="unported_fixture"):
     return marker
 
 
-@pytest.mark.parametrize("entry", [GPTQModel.load, GPTQModel.from_pretrained, GPTQModel.from_quantized])
-def test_public_load_requires_security_bypass_before_config_code(tmp_path, entry):
+def test_public_load_requires_security_bypass_before_config_code(tmp_path):
     path = tmp_path / "remote"
     marker = checkpoint(path)
     with pytest.raises(RemoteCodeSecurityError, match=BYPASS_ENV):
-        if entry.__name__ == "from_pretrained":
-            entry(str(path), quantize_config=None, trust_remote_code=True)
-        else:
-            entry(str(path), trust_remote_code=True)
+        GPTQModel.load(str(path), trust_remote_code=True)
     assert not marker.exists()
 
 
@@ -223,7 +219,7 @@ def test_local_config_and_loader_win_over_auto_map_even_with_bypass(tmp_path, mo
                                num_local_experts=2, num_experts_per_tok=1, head_dim=8, rotary_dim=8)
     assert type(config).__module__.startswith("gptqmodel.")
     with torch.device("meta"):
-        model = loader.from_config(config, trust_remote_code=True)
+        model = loader.build(config, trust_remote_code=True)
     assert type(model).__module__.startswith("gptqmodel.")
     assert next(model.parameters()).device.type == "meta"
     assert not marker.exists()
@@ -345,7 +341,7 @@ def test_typed_config_construction_uses_package_reader(tmp_path, monkeypatch, so
 
     monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(reject_framework_config_read))
     source = checkpoint if source_kind == "directory" else config_file
-    config, unused = LlamaConfig.from_pretrained(
+    config, unused = LlamaConfig.load(
         source,
         hidden_size=64,
         local_files_only=True,
@@ -594,9 +590,8 @@ def test_package_gguf_reader_handles_real_metadata_arrays(tmp_path, endian):
     assert tensors == {}
 
 
-@pytest.mark.parametrize("entry", ["load", "from_pretrained", "from_quantized"])
 @pytest.mark.parametrize("bypass", [False, True])
-def test_public_dispatch_uses_local_definition_and_disables_checkpoint_model_code(tmp_path, monkeypatch, entry, bypass):
+def test_public_dispatch_uses_local_definition_and_disables_checkpoint_model_code(tmp_path, monkeypatch, bypass):
     path = tmp_path / "local"
     marker = checkpoint(path, "minimax")
     loader = LocalModelLoader(
@@ -613,12 +608,11 @@ def test_public_dispatch_uses_local_definition_and_disables_checkpoint_model_cod
         return sentinel
 
     monkeypatch.setitem(MODEL_MAP_CASEFOLD, "minimax", SimpleNamespace(
-        loader=loader, from_pretrained=consume, from_quantized=consume,
+        loader=loader, _load_source=consume, _load_quantized=consume,
     ))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
-    kwargs = {"quantize_config": None} if entry == "from_pretrained" else {}
-    assert getattr(GPTQModel, entry)(str(path), trust_remote_code=True, **kwargs) is sentinel
+    assert GPTQModel.load(str(path), trust_remote_code=True) is sentinel
     assert captured and captured[0]["trust_remote_code"] is False
     assert not marker.exists()
 
@@ -703,7 +697,7 @@ def legacy_owned_checkpoint(tmp_path, monkeypatch):
     )).eval()
     root = tmp_path / "neutral"
     path = root / "nested"
-    model.save_pretrained(path)
+    model.save(path)
     TokenizersBackend(tokenizer_object=Tokenizer(models.WordLevel(
         {f"t{i}": i for i in range(32)}, unk_token="t0",
     )), unk_token="t0").save_pretrained(path)

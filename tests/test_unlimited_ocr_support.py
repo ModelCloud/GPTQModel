@@ -76,7 +76,7 @@ def test_unlimited_ocr_native_config_preserves_legacy_values(tmp_path, model_typ
 def native_wrapper():
     wrapper = object.__new__(UnlimitedOCRQModel)
     nn.Module.__init__(wrapper)
-    wrapper.model = UnlimitedOCRQModel.loader.from_config(tiny_config()).eval()
+    wrapper.model = UnlimitedOCRQModel.loader.build(tiny_config()).eval()
     return wrapper
 
 

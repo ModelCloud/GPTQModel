@@ -18,7 +18,7 @@ def _reference():
 
     config = tiny_molmo3_config()
     config.architectures = ["Molmo3ForConditionalGeneration"]
-    model = Molmo3ForConditionalGeneration._from_config(config, attn_implementation="eager").eval()
+    model = Molmo3ForConditionalGeneration.build(config, attn_implementation="eager").eval()
     rng = torch.Generator().manual_seed(414)
     for name, parameter in sorted(model.named_parameters()):
         center = 1.0 if name.endswith("norm.weight") else 0.0

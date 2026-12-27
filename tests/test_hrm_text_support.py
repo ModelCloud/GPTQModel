@@ -40,7 +40,7 @@ class _DummyHrmModel(nn.Module):
 
 
 def test_hrm_text_model_type_selects_hrm_text_definition(tmp_path):
-    CONFIG_MAPPING["hrm_text"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["hrm_text"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is HrmTextQModel
 

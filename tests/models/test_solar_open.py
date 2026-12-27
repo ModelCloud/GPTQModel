@@ -155,7 +155,7 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     expected_gate = source_expert.gate.weight.detach().clone()
     expected_up = source_expert.up.weight.detach().clone()
     expected_down = source_expert.down.weight.detach().clone()
-    source.save_pretrained(tmp_path, safe_serialization=True)
+    source.save(tmp_path, safe_serialization=True)
 
     shell = build_shell_model(
         SolarOpenQModel.loader,
@@ -191,7 +191,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
     native_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
     source = _tiny_model()
-    source.save_pretrained(native_dir, safe_serialization=True)
+    source.save(native_dir, safe_serialization=True)
     tokenizer = _save_tiny_tokenizer(native_dir)
     calibration = []
     for text in CALIBRATION_TEXTS:

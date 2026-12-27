@@ -180,9 +180,9 @@ def test_generation_cache_safetensors_and_failure_retry(tmp_path, dtype, mode):
             model(ids, input_mode=8)
         torch.testing.assert_close(model(ids, input_mode=mode).logits, expected, atol=0, rtol=0)
         for _ in range(2):
-            model.save_pretrained(tmp_path, safe_serialization=True)
+            model.save(tmp_path, safe_serialization=True)
             assert (tmp_path / "model.safetensors").is_file()
-            model = Phi4MMForCausalLM.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+            model = Phi4MMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(model(ids, input_mode=mode).logits, expected, atol=0, rtol=0)
 
 
@@ -363,7 +363,7 @@ def _checkpoint(path, **overrides):
     values = {"vocab_size": 200064, "bos_token_id": 199999, "eos_token_id": 199999, "pad_token_id": 199999}
     values.update(overrides)
     model = _model(**values)
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     _assets(path)
     marker = path / "checkpoint_executed"
     (path / "evil.py").write_text(
@@ -424,8 +424,8 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
         assert wrapped.model.generate(**inputs, max_new_tokens=2).shape[-1] == 4
     for i in range(2):
         destination = tmp_path / f"dense-{i}"
-        wrapped.model.save_pretrained(destination, safe_serialization=True)
-        wrapped.processor.save_pretrained(destination)
+        wrapped.model.save(destination, safe_serialization=True)
+        wrapped.processor.save(destination)
         wrapped = GPTQModel.load(
             str(destination), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
         )
@@ -465,7 +465,7 @@ def test_real_source_processor_pixels_audio_ids_and_save(tmp_path, sample_rate):
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
     _assets(tmp_path)
-    tokenizer = TokenizersBackend.from_pretrained(tmp_path)
+    tokenizer = TokenizersBackend.load(tmp_path)
     processor = Phi4MMGPTQ.loader.load_processor(tmp_path, tokenizer=tokenizer)
     image = Image.fromarray((np.arange(33 * 45 * 3).reshape(33, 45, 3) * 17).astype("uint8"))
     waveform = np.sin(np.arange(sample_rate // 5) * 0.041).astype("float32")
@@ -489,8 +489,8 @@ def test_real_source_processor_pixels_audio_ids_and_save(tmp_path, sample_rate):
         np.maximum((np.abs(spectrum).astype("float32") ** 2) @ processor.audio_processor._mel, 1)
     ).astype("float32")
     np.testing.assert_allclose(inputs["input_audio_embeds"][0].numpy(), expected, atol=2e-5, rtol=2e-5)
-    processor.save_pretrained(tmp_path / "saved")
-    restored = Phi4MMProcessor.from_pretrained(tmp_path / "saved")
+    processor.save(tmp_path / "saved")
+    restored = Phi4MMProcessor.load(tmp_path / "saved")
     repeat = restored("hello <|image_1|> <|audio_1|> world", images=image, audios=[(waveform, sample_rate)])
     for name, value in inputs.items():
         if isinstance(value, torch.Tensor):
@@ -539,8 +539,8 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
             assert torch.equal(cached, uncached)
         baseline = expected.logits.clone()
         for _ in range(2):
-            model.save_pretrained(tmp_path, safe_serialization=True)
-            model = Phi4MMForCausalLM.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+            model.save(tmp_path, safe_serialization=True)
+            model = Phi4MMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(model(**inputs).logits, baseline, atol=0, rtol=0)
 
 

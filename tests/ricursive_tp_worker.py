@@ -55,12 +55,12 @@ def main():
         reference.to(device=device, dtype=dtype)
         ids = ids.to(device)
         if dist.get_rank() == 0:
-            reference.save_pretrained(saved[0])
+            reference.save(saved[0])
         dist.barrier()
         mesh = init_device_mesh(runtime, (dist.get_world_size(),), mesh_dim_names=("tp",))
         model = (
             type(reference)
-            .from_pretrained(
+            .load(
                 saved[0],
                 tp_plan="auto",
                 device_mesh=mesh,

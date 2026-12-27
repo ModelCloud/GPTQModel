@@ -15,7 +15,7 @@ from tests.test_spark2_5_local_port import tiny_model
 
 
 def test_spark2_5_model_type_selects_definition(tmp_path, monkeypatch):
-    tiny_model().config.save_pretrained(tmp_path)
+    tiny_model().config.save(tmp_path)
 
     def checkpoint_python_forbidden(*args, **kwargs):
         raise AssertionError("Package-owned Spark must never import checkpoint Python")
@@ -66,10 +66,10 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
 def test_spark2_5_current_native_masks_and_hybrid_cache_repeated_load(tmp_path, implementation):
     model = tiny_model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     tokens = torch.tensor([[3, 4, 5, 6, 7, 8]])
     for _ in range(2):
-        loaded = Spark2_5QModel.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
+        loaded = Spark2_5QModel.loader.load(tmp_path, attn_implementation=implementation).eval()
         assert type(loaded) is Spark2_5ForCausalLM
         with torch.inference_mode():
             expected = loaded(tokens, use_cache=False).logits

@@ -26,15 +26,15 @@ def _install_fake_dense_load(monkeypatch, tmp_path, captured, pool_sizes):
 
     CONFIG_MAPPING["llama"](
         hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2, vocab_size=32
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
 
     class _Definition:
         @staticmethod
-        def from_pretrained(**kwargs):
+        def _load_source(**kwargs):
             captured.append(kwargs)
             pool_sizes.append(len(gptqmodel.get_device_thread_pool()._worker_groups["cpu"]))
-            return SimpleNamespace(loaded=True)
+            return SimpleNamespace(loaded=True, log_budget=lambda: None)
 
     monkeypatch.setattr(auto, "check_and_get_model_definition", lambda *args, **kwargs: _Definition)
     return str(tmp_path)
@@ -56,11 +56,11 @@ def isolated_pool(monkeypatch):
             pool.shutdown(wait=True)
 
 
-def test_from_pretrained_installs_runtime_cpu_workers_before_the_pool(isolated_pool, monkeypatch, tmp_path):
+def test_load_installs_runtime_cpu_workers_before_the_pool(isolated_pool, monkeypatch, tmp_path):
     captured, pool_sizes = [], []
     model_dir = _install_fake_dense_load(monkeypatch, tmp_path, captured, pool_sizes)
 
-    auto.GPTQModel.from_pretrained(
+    auto.GPTQModel.load(
         model_dir,
         quantize_config=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=2),
@@ -78,13 +78,13 @@ def test_second_load_resizes_the_existing_singleton_pool(isolated_pool, monkeypa
     captured, pool_sizes = [], []
     model_dir = _install_fake_dense_load(monkeypatch, tmp_path, captured, pool_sizes)
 
-    auto.GPTQModel.from_pretrained(
+    auto.GPTQModel.load(
         model_dir,
         quantize_config=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=2),
         device="cpu",
     )
-    auto.GPTQModel.from_pretrained(
+    auto.GPTQModel.load(
         model_dir,
         quantize_config=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=5),
@@ -95,13 +95,13 @@ def test_second_load_resizes_the_existing_singleton_pool(isolated_pool, monkeypa
     assert len(gptqmodel.get_device_thread_pool()._worker_groups["cpu"]) == 5
 
 
-def test_from_pretrained_forwards_kernel_and_p2p_to_the_definition(isolated_pool, monkeypatch, tmp_path):
+def test_load_forwards_kernel_and_p2p_to_the_definition(isolated_pool, monkeypatch, tmp_path):
     captured, pool_sizes = [], []
     model_dir = _install_fake_dense_load(monkeypatch, tmp_path, captured, pool_sizes)
     policy = KernelConfig(gguf_cpp_native_matmul=False, gguf_cpp_threads=3)
     p2p = P2PConfig(mode="off")
 
-    auto.GPTQModel.from_pretrained(
+    auto.GPTQModel.load(
         model_dir,
         quantize_config=_fake_quantize_config(),
         kernel=policy,

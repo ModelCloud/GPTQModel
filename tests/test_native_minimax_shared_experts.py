@@ -64,7 +64,7 @@ def test_standalone_minimax_exports_shared_mlp():
 @pytest.mark.parametrize("layout", ["released", "canonical"])
 def test_native_minimax_loads_shared_experts_layouts(tmp_path, layout):
     torch.manual_seed(7411)
-    source = MODEL_MAP["minimax"].loader.from_config(_tiny_config()).eval()
+    source = MODEL_MAP["minimax"].loader.build(_tiny_config()).eval()
     prefix = "model.layers.0.shared_experts."
     state = source.state_dict()
     sentinel_values = {"gate": 0.125, "up": -0.375, "down": 0.625}
@@ -73,7 +73,7 @@ def test_native_minimax_loads_shared_experts_layouts(tmp_path, layout):
 
     checkpoint_path = tmp_path / layout
     checkpoint_path.mkdir()
-    source.config.save_pretrained(checkpoint_path)
+    source.config.save(checkpoint_path)
     if layout == "released":
         disk_state = {
             name.replace(".shared_experts.", ".shared_mlp."): tensor.contiguous().clone()
@@ -83,7 +83,7 @@ def test_native_minimax_loads_shared_experts_layouts(tmp_path, layout):
         disk_state = {name: tensor.contiguous().clone() for name, tensor in state.items()}
     save_file(disk_state, str(checkpoint_path / "model.safetensors"), metadata={"format": "pt"})
 
-    loaded, info = MODEL_MAP["minimax"].loader.from_pretrained(
+    loaded, info = MODEL_MAP["minimax"].loader.load(
         checkpoint_path,
         dtype=torch.float32,
         output_loading_info=True,

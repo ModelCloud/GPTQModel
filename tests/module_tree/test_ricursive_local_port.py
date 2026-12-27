@@ -40,7 +40,7 @@ def _canonical_checkpoint_key(key):
 
 @pytest.mark.parametrize("release", ["preview", "base"])
 def test_released_1203_keys_and_all_shapes_equal_live_meta_owners(release):
-    config = RicursiveConfig.from_pretrained(DATA / "ricursive/fixtures" / release)
+    config = RicursiveConfig.load(DATA / "ricursive/fixtures" / release)
     with torch.device("meta"):
         model = RicursiveForCausalLM(config)
     # Both releases publish the same tensor headers.

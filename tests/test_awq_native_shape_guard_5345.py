@@ -39,7 +39,7 @@ def _build_native_awq_checkpoint(directory: Path, group_size: int) -> Path:
         max_position_embeddings=64,
         tie_word_embeddings=True,
     )
-    Qwen2ForCausalLM(config).to(torch.float16).save_pretrained(source)
+    Qwen2ForCausalLM(config).to(torch.float16).save(source)
     write_tiny_tokenizer(source, vocab_size=_VOCAB)
 
     generator = torch.Generator().manual_seed(1)

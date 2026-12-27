@@ -76,7 +76,7 @@ def tiny_config(text=False, kv_heads=2, tied=False):
 
 def native_model(config):
     model_class = Qwen2VLTextModel if config.model_type == "qwen2_vl_text" else Qwen2VLForConditionalGeneration
-    return model_class._from_config(config, attn_implementation="eager").eval()
+    return model_class.build(config, attn_implementation="eager").eval()
 
 
 def _tiny_tokenizer(chat_template: str) -> PreTrainedTokenizerFast:
@@ -126,7 +126,7 @@ def _tiny_tokenizer(chat_template: str) -> PreTrainedTokenizerFast:
 def save_fixture(path, text=False, hostile=False, legacy=False):
     torch.manual_seed(317)
     model = native_model(tiny_config(text, tied=legacy))
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     if legacy:
         from safetensors.torch import save_file
 
@@ -151,7 +151,7 @@ def save_fixture(path, text=False, hostile=False, legacy=False):
             video_processor=Qwen2VLVideoProcessor(
                 patch_size=2, temporal_patch_size=2, merge_size=2, min_pixels=16, max_pixels=64
             ),
-        ).save_pretrained(path)
+        ).save(path)
     if hostile:
         marker = path / "EXECUTED"
         (path / "evil.py").write_text(
@@ -197,11 +197,11 @@ def output_tensor(model, ids, **kwargs):
 
 def test_native_task_mapping_is_not_a_causal_alias():
     cfg = tiny_config(True)
-    assert type(AutoModel.from_config(cfg)) is Qwen2VLTextModel
-    for build in (AutoModelForCausalLM.from_config, NativeForImageTextToText._from_config):
+    assert type(AutoModel.build(cfg)) is Qwen2VLTextModel
+    for build in (AutoModelForCausalLM.build, NativeForImageTextToText.build):
         with pytest.raises(ValueError, match="no vendored"):
             build(cfg)
-    assert type(Qwen2VLQModel.loader.from_config(cfg)) is Qwen2VLTextModel
+    assert type(Qwen2VLQModel.loader.build(cfg)) is Qwen2VLTextModel
 
 
 @pytest.mark.parametrize("text", [False, True])
@@ -209,7 +209,7 @@ def test_native_task_mapping_is_not_a_causal_alias():
 def test_vendored_classes_match_transformers_oracle(text, implementation):
     torch.manual_seed(5)
     cfg = tiny_config(text, kv_heads=2)
-    model = Qwen2VLQModel.loader.from_config(copy.deepcopy(cfg), attn_implementation=implementation).eval()
+    model = Qwen2VLQModel.loader.build(copy.deepcopy(cfg), attn_implementation=implementation).eval()
     oracle_config = (OracleQwen2VLTextConfig if text else OracleQwen2VLConfig)(**cfg.to_dict())
     oracle_class = oracle_modeling.Qwen2VLTextModel if text else oracle_modeling.Qwen2VLForConditionalGeneration
     oracle = oracle_class._from_config(oracle_config, attn_implementation=implementation).eval()
@@ -267,8 +267,8 @@ def test_selected_native_classes_and_public_security(tmp_path, monkeypatch, text
 def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads, dtype, implementation):
     torch.manual_seed(123)
     cfg = tiny_config(text, kv_heads, tied=kv_heads == 1)
-    model = Qwen2VLQModel.loader.from_config(cfg, dtype=dtype, attn_implementation=implementation).eval()
-    reference = type(model)._from_config(copy.deepcopy(cfg), dtype=dtype, attn_implementation=implementation).eval()
+    model = Qwen2VLQModel.loader.build(cfg, dtype=dtype, attn_implementation=implementation).eval()
+    reference = type(model).build(copy.deepcopy(cfg), dtype=dtype, attn_implementation=implementation).eval()
     reference.load_state_dict(model.state_dict())
     ids = torch.tensor([[1, 7, 4, 17, 8, 12]])
     with torch.no_grad():
@@ -294,10 +294,10 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path, safe_serialization=True)
+            model.save(path, safe_serialization=True)
             assert not list(path.glob("*.bin"))
             config = Qwen2VLQModel.loader.load_config(path)
-            model = Qwen2VLQModel.loader.from_pretrained(
+            model = Qwen2VLQModel.loader.load(
                 path, config=config, dtype=dtype, attn_implementation=implementation
             ).eval()
             for key, value in state.items():
@@ -316,7 +316,7 @@ def test_failed_config_load_then_same_path_repair(tmp_path):
     with pytest.raises(ValueError, match="Unsupported Qwen2-VL"):
         Qwen2VLQModel.loader.load_config(path)
     config_path.write_text(valid)
-    reloaded = Qwen2VLQModel.loader.from_pretrained(path)
+    reloaded = Qwen2VLQModel.loader.load(path)
     ids = torch.tensor([[1, 4, 6]])
     torch.testing.assert_close(output_tensor(reloaded, ids), output_tensor(reference, ids))
 
@@ -326,7 +326,7 @@ def test_failed_config_load_then_same_path_repair(tmp_path):
 def test_direct_assignment_and_subfolder_public_reload(tmp_path, text, assign):
     path = tmp_path / "checkpoint" / "nested"
     expected = save_fixture(path, text)
-    model = Qwen2VLQModel.loader.from_config(copy.deepcopy(expected.config))
+    model = Qwen2VLQModel.loader.build(copy.deepcopy(expected.config))
     model.load_state_dict(expected.state_dict(), strict=True, assign=assign)
     ids = torch.tensor([[1, 4, 19, 8]])
     torch.testing.assert_close(output_tensor(model, ids), output_tensor(expected, ids))
@@ -361,7 +361,7 @@ def test_foreign_config_rejected_without_initializing_wrong_model():
     from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 
     with pytest.raises(ValueError, match="exact native"):
-        Qwen2VLQModel.loader.from_config(Qwen2Config(vocab_size=64, hidden_size=32))
+        Qwen2VLQModel.loader.build(Qwen2Config(vocab_size=64, hidden_size=32))
 
 
 @pytest.mark.parametrize("dtype,implementation", [(torch.float32, "eager"), (torch.bfloat16, "sdpa")])
@@ -408,7 +408,7 @@ def test_independent_decoder_equations_and_3axis_rope(kv_heads, implementation):
 
     torch.manual_seed(219)
     cfg = tiny_config(True, kv_heads)
-    model = Qwen2VLQModel.loader.from_config(cfg, attn_implementation=implementation).double().eval()
+    model = Qwen2VLQModel.loader.build(cfg, attn_implementation=implementation).double().eval()
     # Nonzero Q/K/V biases prevent a projection-order or bias omission from hiding.
     with torch.no_grad():
         for name, parameter in model.named_parameters():
@@ -483,7 +483,7 @@ def test_real_pinned_tokenizer_and_media_processor(tmp_path, text):
         cfg.vision_config.patch_size = 14
         cfg.image_token_id, cfg.video_token_id = 151655, 151656
         cfg.vision_start_token_id, cfg.vision_end_token_id = 151652, 151653
-    native_model(cfg).save_pretrained(source)
+    native_model(cfg).save(source)
     for name, digest in assets["sha256"].items():
         content = read_port_asset(port / "released_assets" / name)
         assert hashlib.sha256(content).hexdigest() == digest
@@ -491,7 +491,7 @@ def test_real_pinned_tokenizer_and_media_processor(tmp_path, text):
     if not text:
         Qwen2VLVideoProcessor(
             patch_size=14, temporal_patch_size=2, merge_size=2, min_pixels=3136, max_pixels=3136
-        ).save_pretrained(source)
+        ).save(source)
     model = GPTQModel.load(str(source), dtype=torch.float32, device="cpu", attn_implementation="eager")
     for oracle in assets["oracles"]:
         assert model.tokenizer.encode(oracle["text"], add_special_tokens=False) == oracle["ids"]
@@ -537,7 +537,7 @@ def test_real_pinned_tokenizer_and_media_processor(tmp_path, text):
         assert not torch.allclose(model.model(**changed).logits[:, -1], logits[:, -1])
         assert model.generate(**inputs, max_new_tokens=2, do_sample=False).shape[1] == inputs.input_ids.shape[1] + 2
     destination = tmp_path / "processor-reload"
-    processor.save_pretrained(destination)
+    processor.save(destination)
     restored = OracleQwen2VLProcessor.from_pretrained(destination)
     restored_inputs = restored(text=[prompt], images=[image], return_tensors="pt")
     for key in inputs:
@@ -647,8 +647,8 @@ def test_video_position_rate_survives_checkpoint_reload(rate, expected_times, tm
     config = tiny_config()
     if rate is not None:
         config.vision_config.tokens_per_second = rate
-    config.save_pretrained(tmp_path)
-    config = Qwen2VLConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    config = Qwen2VLConfig.load(tmp_path)
     model = Qwen2VLForConditionalGeneration(config).model
     merge = config.vision_config.spatial_merge_size
     ids = torch.full((1, 3), config.video_token_id)

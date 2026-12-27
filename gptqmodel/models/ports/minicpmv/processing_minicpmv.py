@@ -33,11 +33,11 @@ class MiniCPMVProcessor(ProcessorMixin):
         self.version = float(image_processor.version)
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, config=None, tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if config is None:
-            config = MiniCPMVConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = MiniCPMVConfig.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             # The shared loader owns Tokenicer normalization and the default-deny
             # boundary; processors must not rediscover checkpoint Python.
@@ -57,11 +57,11 @@ class MiniCPMVProcessor(ProcessorMixin):
         settings.setdefault("use_image_id", config.use_image_id)
         return cls(MiniCPMVImageProcessor(**settings), tokenizer)
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         path = Path(save_directory)
         path.mkdir(parents=True, exist_ok=True)
-        self.image_processor.save_pretrained(path)
-        self.tokenizer.save_pretrained(path)
+        self.image_processor.save(path)
+        self.tokenizer.save(path)
         destination = path / "processor_config.json"
         destination.write_text(json.dumps({"processor_class": type(self).__name__}, indent=2) + "\n")
         return [str(destination)]

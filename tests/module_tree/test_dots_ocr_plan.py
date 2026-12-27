@@ -40,7 +40,7 @@ def test_registry_and_registered_blocks_match_fixture():
 
 
 def test_actual_decoder_ownership_quantization_scope_and_node_paths():
-    config = DotsOCRConfig.from_pretrained(FIXTURES)
+    config = DotsOCRConfig.load(FIXTURES)
     model = DotsOCRForCausalLM(config).eval()
     _convert_model_with_defuser(DotsOCRQModel, model, cleanup_original=False)
     wrapper = DotsOCRQModel(model=model, quantized=False, quantize_config=None)
@@ -105,7 +105,7 @@ def test_actual_decoder_ownership_quantization_scope_and_node_paths():
 
 
 def test_canonical_runtime_names_not_released_spellings():
-    config = DotsOCRConfig.from_pretrained(FIXTURES)
+    config = DotsOCRConfig.load(FIXTURES)
     model = DotsOCRForCausalLM(config)
     state_keys = set(model.state_dict())
     assert "model.embed_tokens.weight" not in state_keys

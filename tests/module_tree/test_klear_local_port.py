@@ -71,7 +71,7 @@ def test_real_state_owners_and_consumers(device, layout, kv, bias):
                 "periodic": {"decoder_sparse_step": 2}, "no-shared": {"n_shared_experts": 0}}
     config = tiny_config(num_key_value_heads=kv, attention_bias=bias, **variants[layout])
     with torch.device(device):
-        model = KlearQModel.loader.from_config(config)
+        model = KlearQModel.loader.build(config)
     assert type(model) is KlearMoeForCausalLM
     _convert_model_with_defuser(KlearQModel, model, cleanup_original=False)
     wrapper = _wrapper(model)
@@ -116,7 +116,7 @@ def test_awq_folds_are_neutral_on_dense_and_moe_layers(layout, kv, bias):
                 "periodic": {"decoder_sparse_step": 2}, "no-shared": {"n_shared_experts": 0}}
     torch.manual_seed(3)
     config = tiny_config(num_key_value_heads=kv, attention_bias=bias, **variants[layout])
-    model = KlearQModel.loader.from_config(config).eval()
+    model = KlearQModel.loader.build(config).eval()
     _convert_model_with_defuser(KlearQModel, model, cleanup_original=False)
     ids = torch.tensor([[1, 7, 8, 9, 5, 6, 11, 3]])
 
@@ -176,7 +176,7 @@ def test_pinned_base_and_instruct_checkpoint_full_meta_inventory():
     standalone = resolve_config(config.to_dict()).config
     standalone["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 128}
     with torch.device("meta"):
-        model = KlearQModel.loader.from_config(config)
+        model = KlearQModel.loader.build(config)
         packed = decoder_class(standalone)(standalone)
     checkpoint_names = set()
     for pattern in CHECKPOINT_PATTERNS:

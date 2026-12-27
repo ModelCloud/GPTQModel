@@ -86,8 +86,8 @@ class TestLlama3_3FP4AutoDecoder(ModelTest):
                 self.NATIVE_MODEL_ID,
                 self.TRUST_REMOTE_CODE,
             )
-            model = model_definition.from_pretrained(
-                pretrained_model_id_or_path=self.NATIVE_MODEL_ID,
+            model = model_definition._load_source(
+                model_id_or_path=self.NATIVE_MODEL_ID,
                 quantize_config=quantize_config,
                 backend=self.LOAD_BACKEND,
                 trust_remote_code=self.TRUST_REMOTE_CODE,

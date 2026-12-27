@@ -36,7 +36,7 @@ _RELEASED_LEAVES = {
 
 
 def test_all_released_checkpoint_keys_and_shapes_match_exact_meta_model():
-    config = Spark2_5Config.from_pretrained(DATA / "spark2_5/fixtures")
+    config = Spark2_5Config.load(DATA / "spark2_5/fixtures")
     with torch.device("meta"):
         model = Spark2_5ForCausalLM(config)
     actual = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}

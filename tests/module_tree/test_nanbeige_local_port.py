@@ -81,7 +81,7 @@ def test_complete_real_checkpoint_headers_match_exact_meta_owners(source):
 def test_released_compressed_metadata_preserves_exact_dense_architecture_contract(source, tmp_path):
     metadata = RELEASED_CONFIGS[source]
     config = NanbeigeConfig(**metadata)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     reloaded = NanbeigeQModel.loader.load_config(str(tmp_path), trust_remote_code=True, code_revision="ignored")
     assert type(reloaded) is NanbeigeConfig
     assert reloaded.quantization_config == metadata["quantization_config"]

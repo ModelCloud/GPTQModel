@@ -228,11 +228,11 @@ class InternS2MobiusPreTrainedModel(HybridPreTrainedModel):
     supports_gradient_checkpointing = True
     _no_split_modules = ["InternS2MobiusDecoderLayer", "InternS2MobiusVisionBlock"]
 
-    def save_pretrained(self, *args, **kwargs):
+    def save(self, *args, **kwargs):
         # Canonical runtime exports are part of the port contract.  The load
         # side translates released spellings, while exports stay canonical.
         kwargs.setdefault("save_original_format", False)
-        return super().save_pretrained(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -522,14 +522,14 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         super().__init__(config)
         if isinstance(config, InternS2MobiusTextConfig):
             self.visual = None
-            self.language_model = InternS2MobiusTextModel._from_config(config)
+            self.language_model = InternS2MobiusTextModel.build(config)
         else:
             self.visual = (
-                InternS2MobiusVisionModel._from_config(config.vision_config)
+                InternS2MobiusVisionModel.build(config.vision_config)
                 if config.vision_config is not None
                 else None
             )
-            self.language_model = InternS2MobiusTextModel._from_config(config.text_config)
+            self.language_model = InternS2MobiusTextModel.build(config.text_config)
         self.post_init()
         if self.visual is None:
             describe_text_model(self, backbone="language_model")

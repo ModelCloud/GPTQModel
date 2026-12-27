@@ -272,7 +272,7 @@ def test_public_hostile_load_real_tokenizer_generation_policy_and_two_reloads(tm
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     model = tiny_model(vocab_size=131072, tie_word_embeddings=True)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tokenizer(tmp_path, real=True)
     policy = GenerationConfig.from_dict(json.loads(read_port_asset(FIXTURES / "generation_config.json")))
     policy.save_pretrained(tmp_path)
@@ -300,8 +300,8 @@ def test_public_hostile_load_real_tokenizer_generation_policy_and_two_reloads(tm
         assert not marker.exists()
         if cycle < 2:
             saved = tmp_path / f"dense{cycle}"
-            loaded.model.save_pretrained(saved)
-            loaded.tokenizer.save_pretrained(saved)
+            loaded.model.save(saved)
+            loaded.tokenizer.save(saved)
             assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
             tmp_path = saved
 
@@ -317,14 +317,14 @@ def test_state_assignment_safetensors_and_failed_load_repair_retry(tmp_path, dty
         expected = model(ids, use_cache=False).logits
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        fresh.save_pretrained(path)
+        fresh.save(path)
         tensor_file = next(path.glob("*.safetensors"))
         payload = tensor_file.read_bytes()
         tensor_file.write_bytes(b"truncated")
         with pytest.raises(Exception, match="header|Header"):
-            Spark2_5QModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager")
+            Spark2_5QModel.loader.load(path, dtype=dtype, attn_implementation="eager")
         tensor_file.write_bytes(payload)
-        fresh = Spark2_5QModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+        fresh = Spark2_5QModel.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
         for key, value in fresh.state_dict().items():
             torch.testing.assert_close(value, reference[key], atol=0, rtol=0)
         assert fresh.lm_head.weight is fresh.model.embedding.weight
@@ -383,7 +383,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
         num_key_value_heads=kv_heads,
         tie_word_embeddings=True,
     )
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tokenizer(tmp_path)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     loaded = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16)
@@ -433,7 +433,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     assert logits.isfinite().all()
     for cycle in range(2):
         destination = tmp_path / f"packed{cycle}"
-        loaded.save_quantized(str(destination))
+        loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         loaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert {
@@ -506,9 +506,9 @@ def test_generation_eos_sampling_overrides_and_policy_immutability(tmp_path):
         stop = int(model(ids, use_cache=False).logits[0, -1].argmax())
     model.generation_config.eos_token_id = [stop, 1]
     model.generation_config.do_sample = False
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     for cycle in range(3):
-        fresh = Spark2_5QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        fresh = Spark2_5QModel.loader.load(tmp_path, attn_implementation="eager").eval()
         original = copy.deepcopy(fresh.generation_config.to_dict())
         with torch.inference_mode():
             assert fresh.generate(ids, max_new_tokens=4).shape[1] == ids.shape[1] + 1
@@ -540,7 +540,7 @@ def test_generation_eos_sampling_overrides_and_policy_immutability(tmp_path):
         assert fresh.generation_config.to_dict() == original
         if cycle < 2:
             destination = tmp_path / f"policy{cycle}"
-            fresh.save_pretrained(destination)
+            fresh.save(destination)
             tmp_path = destination
 
 
@@ -563,6 +563,6 @@ def test_pinned_real_tokenizer_source_ids_decode_chat_and_roundtrip(tmp_path, ca
     )
     for cycle in range(2):
         saved = tmp_path / f"tok{cycle}"
-        tokenizer.save_pretrained(saved)
+        tokenizer.save(saved)
         tokenizer = Tokenicer.load(str(saved), trust_remote_code=False, model_config=tiny_config())
         assert tokenizer(expected["text"], add_special_tokens=False)["input_ids"] == expected["ids"]

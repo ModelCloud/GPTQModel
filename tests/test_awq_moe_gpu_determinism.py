@@ -62,7 +62,7 @@ def _build_tiny_fixture(model_dir: Path) -> None:
         bos_token_id=1,
         eos_token_id=2,
     )
-    Qwen3MoeForCausalLM(config).half().save_pretrained(model_dir)
+    Qwen3MoeForCausalLM(config).half().save(model_dir)
 
     words = [f"w{index}" for index in range(64)]
     tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))

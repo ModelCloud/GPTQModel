@@ -10,7 +10,7 @@ def test_rwkv_checkpoint_and_batched_state_match_full_context(tmp_path):
     config = AutoConfig.for_model("rwkv", vocab_size=64, hidden_size=32, num_hidden_layers=4, rescale_every=2)
     ref = AutoModelForCausalLM.from_config(config).eval()
     ref.save_pretrained(tmp_path)
-    local = RwkvQModel.loader.from_pretrained(tmp_path).eval()
+    local = RwkvQModel.loader.load(tmp_path).eval()
     ids = torch.tensor([[1, 4, 7, 9], [1, 12, 3, 5]])
     with torch.inference_mode():
         expected = ref(ids, output_hidden_states=True)

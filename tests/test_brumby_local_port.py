@@ -70,7 +70,7 @@ def _poison(path):
 def test_definition_owned_loading_ignores_checkpoint_python(tmp_path, monkeypatch, trust, bypass):
     torch.manual_seed(17)
     original = BrumbyForCausalLM(tiny_config()).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     marker = _poison(tmp_path)
     # The existing security bypass itself is the tested public surface.
     if bypass:
@@ -81,13 +81,13 @@ def test_definition_owned_loading_ignores_checkpoint_python(tmp_path, monkeypatc
     assert type(config) is BrumbyConfig
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is BrumbyQModel
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    model = BrumbyQModel.loader.from_pretrained(tmp_path, config=config, trust_remote_code=trust).eval()
+    model = BrumbyQModel.loader.load(tmp_path, config=config, trust_remote_code=trust).eval()
     assert type(model) is BrumbyForCausalLM
     x = torch.tensor([[3, 7, 8, 4]])
     with torch.no_grad():
         torch.testing.assert_close(model(x).logits, original(x).logits, rtol=0, atol=0)
     with torch.device("meta"):
-        shell = BrumbyQModel.loader.from_config(config, trust_remote_code=trust)
+        shell = BrumbyQModel.loader.build(config, trust_remote_code=trust)
     assert next(shell.parameters()).device.type == "meta"
     assert not marker.exists()
 
@@ -119,8 +119,8 @@ def test_generation_hf_chunked_prefill_embeds_and_legacy_rope(tmp_path):
     cache = model(ids[:, :4]).past_key_values
     resumed = model.generate(ids, past_key_values=cache, max_new_tokens=3, do_sample=False, eos_token_id=None)
     assert torch.equal(resumed, expected)
-    model.save_pretrained(tmp_path)
-    reload = BrumbyQModel.loader.from_pretrained(tmp_path).eval()
+    model.save(tmp_path)
+    reload = BrumbyQModel.loader.load(tmp_path).eval()
     torch.testing.assert_close(reload(ids, use_cache=False).logits, model(ids, use_cache=False).logits, rtol=0, atol=0)
 
 
@@ -288,15 +288,15 @@ def test_native_forward_generation_cache_and_safetensors(tmp_path, use_exp, layo
     beam = model.generate(ids[:1], attention_mask=mask[:1], num_beams=2, max_new_tokens=3, eos_token_id=None)
     assert beam.shape == (1, 10)
     assert torch.isfinite(model(ids, attention_mask=mask, labels=ids).loss)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    reloaded = BrumbyQModel.loader.from_pretrained(tmp_path).eval()
+    reloaded = BrumbyQModel.loader.load(tmp_path).eval()
     torch.testing.assert_close(reloaded(ids, attention_mask=mask, use_cache=False).logits, full, rtol=0, atol=0)
     assert set(reloaded.state_dict()) == set(model.state_dict())
     for name, tensor in model.state_dict().items():
         assert torch.equal(tensor, reloaded.state_dict()[name]), name
-    reloaded.save_pretrained(tmp_path / "again")
-    again = BrumbyQModel.loader.from_pretrained(tmp_path / "again").eval()
+    reloaded.save(tmp_path / "again")
+    again = BrumbyQModel.loader.load(tmp_path / "again").eval()
     torch.testing.assert_close(again(ids, attention_mask=mask, use_cache=False).logits, full, rtol=0, atol=0)
 
 
@@ -454,7 +454,7 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
         chunk_size=3,
     )
     original = BrumbyForCausalLM(config).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     tokenizer = Tokenizer(
         WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2, "a": 3, "b": 4, "c": 5, "d": 6, "e": 7}, unk_token="[UNK]")
     )

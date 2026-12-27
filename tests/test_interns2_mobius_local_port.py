@@ -76,8 +76,8 @@ def tokenizer_assets_fixture(tmp_path):
         vocab_file=str(tmp_path / "vocab.json"),
         merges_file=str(tmp_path / "merges.txt"),
     )
-    tokenizer.save_pretrained(tmp_path)
-    tiny_config().save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
+    tiny_config().save(tmp_path)
     return tmp_path
 
 
@@ -531,7 +531,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     config_payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
     source = tmp_path / "source"
     _write_checkpoint(source, config_payload, fixture_tensors("weights.safetensors"))
-    loaded, info = definition.loader.from_pretrained(
+    loaded, info = definition.loader.load(
         str(source), dtype=torch.float32, output_loading_info=True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
@@ -566,11 +566,11 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     assert canonical_keys <= set(state)
 
     saved = tmp_path / "saved"
-    loaded.save_pretrained(saved, safe_serialization=True)
+    loaded.save(saved, safe_serialization=True)
     saved_state = load_file(saved / "model.safetensors")
     assert set(saved_state) == set(state)
     assert not any("q_proj" in key or "down_proj" in key or "patch_embed." in key for key in saved_state)
-    reloaded, reload_info = definition.loader.from_pretrained(
+    reloaded, reload_info = definition.loader.load(
         str(saved), dtype=torch.float32, output_loading_info=True
     )
     assert not reload_info["missing_keys"] and not reload_info["unexpected_keys"]
@@ -586,7 +586,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     weights["model.visual.blocks.0.attn.qkv.weight"][0].fill_(-2.25)
     sentinel = tmp_path / "sentinel"
     _write_checkpoint(sentinel, config_payload, weights)
-    sentinel_model = definition.loader.from_pretrained(str(sentinel), dtype=torch.float32)
+    sentinel_model = definition.loader.load(str(sentinel), dtype=torch.float32)
     torch.testing.assert_close(
         sentinel_model.lm_head.weight[7], torch.full((32,), 12.5), atol=0, rtol=0
     )
@@ -622,7 +622,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     missing_weights.pop(gate_key)
     missing = tmp_path / "missing"
     _write_checkpoint(missing, config_payload, missing_weights)
-    partial, partial_info = definition.loader.from_pretrained(
+    partial, partial_info = definition.loader.load(
         str(missing), dtype=torch.float32, output_loading_info=True
     )
     assert set(partial_info["missing_keys"]) == {missing_key, gate_key}
@@ -642,7 +642,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     _write_checkpoint(hostile, hostile_payload, fixture_tensors("weights.safetensors"))
     (hostile / "evil.py").write_text("raise AssertionError('checkpoint code ran')\n", encoding="utf-8")
     for trust_remote_code in (False, True):
-        model = definition.loader.from_pretrained(
+        model = definition.loader.load(
             str(hostile), dtype=torch.float32, trust_remote_code=trust_remote_code
         )
         assert type(model) is InternS2MobiusForConditionalGeneration
@@ -666,7 +666,7 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
     payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))["text_config"]
     source = tmp_path / "text_only"
     _write_checkpoint(source, payload, text_state)
-    loaded, info = definition.loader.from_pretrained(
+    loaded, info = definition.loader.load(
         str(source), dtype=torch.float32, output_loading_info=True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]
@@ -696,8 +696,8 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
             loaded.get_image_features(inputs["pixels"], inputs["grid"])
 
     saved = tmp_path / "text_saved"
-    loaded.save_pretrained(saved, safe_serialization=True)
-    restored, restore_info = definition.loader.from_pretrained(
+    loaded.save(saved, safe_serialization=True)
+    restored, restore_info = definition.loader.load(
         str(saved), dtype=torch.float32, output_loading_info=True
     )
     assert not restore_info["missing_keys"] and not restore_info["unexpected_keys"]
@@ -739,14 +739,14 @@ def test_tied_text_checkpoint_uses_direct_embedding_owner(tmp_path):
     assert model.lm_head.weight is embedding
     with torch.no_grad():
         embedding[9].fill_(0.25)
-    model.save_pretrained(tmp_path)
-    restored = MODEL_MAP["interns2_mobius"].loader.from_pretrained(tmp_path, dtype=torch.float32)
+    model.save(tmp_path)
+    restored = MODEL_MAP["interns2_mobius"].loader.load(tmp_path, dtype=torch.float32)
     assert restored.lm_head.weight is restored.get_input_embeddings().weight
     torch.testing.assert_close(restored.lm_head.weight[9], torch.full((config.hidden_size,), 0.25))
 
 
 def test_processor_image_video_fixtures_and_mm_types(tokenizer_assets, tmp_path):
-    processor = InternS2MobiusProcessor.from_pretrained(
+    processor = InternS2MobiusProcessor.load(
         tokenizer_assets, local_files_only=True
     )
     assert type(processor.tokenizer) is InternS1Tokenizer
@@ -830,9 +830,9 @@ def test_processor_image_video_fixtures_and_mm_types(tokenizer_assets, tmp_path)
     assert single_batch["pixel_values_videos"].shape == (16, 1536)
 
     saved = tmp_path / "processor"
-    processor.save_pretrained(saved)
-    tiny_config().save_pretrained(saved)
-    restored = InternS2MobiusProcessor.from_pretrained(saved, local_files_only=True)
+    processor.save(saved)
+    tiny_config().save(saved)
+    restored = InternS2MobiusProcessor.load(saved, local_files_only=True)
     again = restored(
         text=prompt,
         images=image,
@@ -844,7 +844,7 @@ def test_processor_image_video_fixtures_and_mm_types(tokenizer_assets, tmp_path)
 
 
 def test_tokenizer_domain_spans_nfc_and_assets(tokenizer_assets, tmp_path):
-    tokenizer = InternS1Tokenizer.from_pretrained(tokenizer_assets, local_files_only=True)
+    tokenizer = InternS1Tokenizer.load(tokenizer_assets, local_files_only=True)
     smiles_offset = _DOMAIN_OFFSETS["tokenizer_SMILES"]
     protein_offset = _DOMAIN_OFFSETS["tokenizer_protein"]
     nucleotide_offset = _DOMAIN_OFFSETS["tokenizer_nucleotide"]
@@ -915,8 +915,8 @@ def test_tokenizer_domain_spans_nfc_and_assets(tokenizer_assets, tmp_path):
     assert tokenizer.decode(nested_ids) == nested
 
     saved = tmp_path / "tokenizer"
-    tokenizer.save_pretrained(saved)
-    restored = InternS1Tokenizer.from_pretrained(saved, local_files_only=True)
+    tokenizer.save(saved)
+    restored = InternS1Tokenizer.load(saved, local_files_only=True)
     for text in ("Hi é中 123", "<SMILES>CCO</SMILES>", protected, nested):
         assert restored(text, add_special_tokens=False)["input_ids"] == ids(text)
 
@@ -940,7 +940,7 @@ def test_tokenizer_domain_spans_nfc_and_assets(tokenizer_assets, tmp_path):
     (aliases / "tokenizer_FASTA.model").write_bytes(
         (tokenizer_assets / "tokenizer_nucleotide.model").read_bytes()
     )
-    alias_tokenizer = InternS1Tokenizer.from_pretrained(aliases, local_files_only=True)
+    alias_tokenizer = InternS1Tokenizer.load(aliases, local_files_only=True)
     assert alias_tokenizer("<protein>ACD</protein>", add_special_tokens=False)["input_ids"][1:2] == [
         tokenizer("<protein>ACD</protein>", add_special_tokens=False)["input_ids"][1]
     ]
@@ -1061,7 +1061,7 @@ def test_text_only_composite_config_and_vision_omission(tmp_path, tiny_model):
     }
     source = tmp_path / "composite_text_only"
     _write_checkpoint(source, payload, state)
-    loaded, info = definition.loader.from_pretrained(
+    loaded, info = definition.loader.load(
         str(source), dtype=torch.float32, output_loading_info=True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]
@@ -1202,9 +1202,9 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
         merges_file=str(source / "merges.txt"),
     )
     tokenizer.pad_token = tokenizer.convert_ids_to_tokens(0)
-    tokenizer.save_pretrained(source)
-    processor = InternS2MobiusProcessor.from_pretrained(source, local_files_only=True)
-    processor.save_pretrained(source)
+    tokenizer.save(source)
+    processor = InternS2MobiusProcessor.load(source, local_files_only=True)
+    processor.save(source)
 
     loaded = GPTQModel.load(
         str(source), device="cpu", dtype=torch.float32, trust_remote_code=False
@@ -1236,9 +1236,9 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
         merges_file=str(source / "merges.txt"),
     )
     tokenizer.pad_token = tokenizer.convert_ids_to_tokens(0)
-    tokenizer.save_pretrained(source)
-    processor = InternS2MobiusProcessor.from_pretrained(source, local_files_only=True)
-    processor.save_pretrained(source)
+    tokenizer.save(source)
+    processor = InternS2MobiusProcessor.load(source, local_files_only=True)
+    processor.save(source)
 
     loaded = GPTQModel.load(
         str(source),
@@ -1287,9 +1287,9 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
         merges_file=str(source / "merges.txt"),
     )
     tokenizer.pad_token = tokenizer.convert_ids_to_tokens(0)
-    tokenizer.save_pretrained(source)
-    processor = InternS2MobiusProcessor.from_pretrained(source, local_files_only=True)
-    processor.save_pretrained(source)
+    tokenizer.save(source)
+    processor = InternS2MobiusProcessor.load(source, local_files_only=True)
+    processor.save(source)
 
     wrapper = GPTQModel.load(
         str(source),
@@ -1452,7 +1452,7 @@ def test_port_runs_without_transformers():
 
 
 def test_tokenizer_auto_detection_priority(tokenizer_assets):
-    tokenizer = InternS1Tokenizer.from_pretrained(tokenizer_assets, local_files_only=True)
+    tokenizer = InternS1Tokenizer.load(tokenizer_assets, local_files_only=True)
     smiles_offset = _DOMAIN_OFFSETS["tokenizer_SMILES"]
     protein_offset = _DOMAIN_OFFSETS["tokenizer_protein"]
     nucleotide_offset = _DOMAIN_OFFSETS["tokenizer_nucleotide"]

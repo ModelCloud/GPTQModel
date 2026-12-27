@@ -99,7 +99,7 @@ def test_save_pretrained_writes_object_valued_overrides(tmp_path):
         },
     )
 
-    config.save_pretrained(str(tmp_path))
+    config.save(str(tmp_path))
 
     written = json.loads((tmp_path / "quantize_config.json").read_text(encoding="utf-8"))
     assert written["dynamic"][r".*down_proj"]["pack_dtype"] == "int16"

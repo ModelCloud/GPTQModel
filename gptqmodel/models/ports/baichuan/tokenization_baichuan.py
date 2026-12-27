@@ -176,12 +176,12 @@ class BaichuanTokenizer(SentencePieceSpecialTokensMixin, PreTrainedTokenizer):
 
         return (out_vocab_file,)
 
-    def save_pretrained(self, save_directory, *args, **kwargs):
+    def save(self, save_directory, *args, **kwargs):
         # Transformers 5 removes legacy BOS/EOS flags from its generic saved
         # config. This Python backend still owns their source semantics in
         # build_inputs_with_special_tokens, so persist the live values rather
         # than changing them to a fast-backend post-processor convention.
-        files = super().save_pretrained(save_directory, *args, **kwargs)
+        files = super().save(save_directory, *args, **kwargs)
         config_file = files[0]
         with open(config_file, encoding="utf-8") as handle:
             config = json.load(handle)

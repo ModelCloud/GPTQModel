@@ -82,7 +82,7 @@ def test_nonfinite_unused_norm_is_preserved_and_active_vision_weights_are_reject
     definition, config_class = CASES[1]
     config = tiny_config(config_class).to_dict()
     config["vit_config"].update(hidden_size=1152, num_attention_heads=16, num_hidden_layers=1)
-    source_model = definition.loader.from_config(config_class.from_dict(config), dtype=torch.bfloat16)
+    source_model = definition.loader.build(config_class.from_dict(config), dtype=torch.bfloat16)
     tensors = source_model.state_dict()
     prefix = "visual_tokenizer.vit.vision_model"
     # #7759 renamed the preserved-but-unused norm to the canonical spelling.
@@ -137,7 +137,7 @@ def _source(variant):
     definition, config_class = CASES[0 if variant == "moe" else 1]
     config = tiny_config(config_class, fullatt_block_indexes=[0])
     config._attn_implementation = "eager"
-    reference = definition.loader.from_config(config, dtype=torch.float32).eval()
+    reference = definition.loader.build(config, dtype=torch.float32).eval()
     reference.llm.set_experts_implementation("eager")
     return reference
 

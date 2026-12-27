@@ -39,7 +39,7 @@ def packed(request, tmp_path_factory):
     with torch.random.fork_rng():
         torch.manual_seed(823)
         model = MptForCausalLM(config).half().eval()
-        model.save_pretrained(source, max_shard_size="48KB")
+        model.save(source, max_shard_size="48KB")
     if not clipped:
         file = source / "config.json"
         raw = json.loads(file.read_text())

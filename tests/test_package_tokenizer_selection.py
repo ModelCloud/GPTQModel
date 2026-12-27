@@ -137,7 +137,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, class_name)
     config = load_model_config(path)
     vendored = NativeTokenizer.tokenizer_class(path, config=config)
-    reference = vendored.from_pretrained(path, clean_up_tokenization_spaces=True)
+    reference = vendored.load(path, clean_up_tokenization_spaces=True)
     native_calls = []
 
     class Decoder:
@@ -165,7 +165,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
     assert native_calls == [tuple(long_ids)] * 2
 
     saved = tmp_path / "saved"
-    actual.save_pretrained(saved)
+    actual.save(saved)
     assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == class_name
     restored = load_hf_tokenizer(saved, model_config=config)
     assert type(restored) is type(actual.tokenizer)
@@ -182,7 +182,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
     assert explicit.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
     assert native_calls == [tuple(long_ids)] * 3
 
-    direct = NativeTokenizer.from_pretrained(path, config=config)
+    direct = NativeTokenizer.load(path, config=config)
     assert type(direct) is getattr(gpt_bytelevel, class_name)
 
 
@@ -239,7 +239,7 @@ def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypat
     backend.decoder = decoders.ByteLevel()
     backend.save(os.path.join(path, "tokenizer.json"))
     config = load_model_config(path)
-    reference = WhisperTokenizer.from_pretrained(path)
+    reference = WhisperTokenizer.load(path)
     native_calls = []
 
     class Decoder:
@@ -271,7 +271,7 @@ def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypat
         assert len(native_calls) > previous_calls
 
     saved = tmp_path / "saved"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     restored = load_hf_tokenizer(saved, model_config=config)
     assert restored.decode(stamped, decode_with_timestamps=True) == reference.decode(stamped, decode_with_timestamps=True)
     previous_calls = len(native_calls)
@@ -334,7 +334,7 @@ def test_owned_codegen_decode_preserves_truncation_and_cleanup(tmp_path, monkeyp
     assert calls == [tuple(ids)] * 2
 
     saved = tmp_path / "saved"
-    actual.save_pretrained(saved)
+    actual.save(saved)
     assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == "CodeGenTokenizer"
     restored = load_hf_tokenizer(saved, model_config=config)
     assert restored.decode(ids, **options) == reference.decode(ids, **options)
@@ -411,7 +411,7 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
     actual = load_hf_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
-    reference = VendoredQwen2Tokenizer.from_pretrained(path)
+    reference = VendoredQwen2Tokenizer.load(path)
     expected_encoding = reference("ab a", return_offsets_mapping=True)
     assert actual("ab a", return_offsets_mapping=True).data == expected_encoding.data
     ids = [*expected_encoding.input_ids, reference.eos_token_id]
@@ -464,7 +464,7 @@ def test_owned_qwen_multimodal_preserves_serialized_provider(tmp_path, monkeypat
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "PreTrainedTokenizerFast", prefix=True)
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: pytest.fail("serialized provider"))
     tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
-    expected = TokenizersBackend.from_pretrained(path)
+    expected = TokenizersBackend.load(path)
     assert type(tokenizer) in (TokenizersBackend, OwnedSerializedBackend)
     assert tokenizer("ab a", return_offsets_mapping=True).data == expected("ab a", return_offsets_mapping=True).data
 
@@ -473,7 +473,7 @@ def test_owned_qwen_convert_tokens_to_string_preserves_native_decode_cache(tmp_p
     from gptqmodel.models.ports.qwen.tokenization_qwen2 import Qwen2Tokenizer
 
     path = _write_qwen_bpe(tmp_path / "ckpt", "qwen2", "Qwen2Tokenizer")
-    tokenizer = Qwen2Tokenizer.from_pretrained(path)
+    tokenizer = Qwen2Tokenizer.load(path)
     probes = []
 
     class NativeDecoder:
@@ -518,7 +518,7 @@ def test_owned_qwen_table_build_does_not_stall_warm_or_short_requests(tmp_path):
 
     # Case 1: While keep-special table build is blocked, both (a) a cold short request
     # on either skip profile and (b) a warm skip-special request complete without waiting.
-    tok = Qwen2Tokenizer.from_pretrained(path)
+    tok = Qwen2Tokenizer.load(path)
     build_entered = threading.Event()
     release_build = threading.Event()
     build_calls = []
@@ -546,7 +546,7 @@ def test_owned_qwen_table_build_does_not_stall_warm_or_short_requests(tmp_path):
     expected_keep = tok._tokenizer.decode(long_ids, skip_special_tokens=False)
 
     # First check cold short fallback while keep-special is building.
-    tok_cold = Qwen2Tokenizer.from_pretrained(path)
+    tok_cold = Qwen2Tokenizer.load(path)
     tok_cold._enable_owned_decode(GatedDecoder)
     build_result = {}
 
@@ -595,7 +595,7 @@ def test_owned_qwen_table_build_does_not_stall_warm_or_short_requests(tmp_path):
     # Case 2: Invalidation while a build is in flight does not block and discards the stale table.
     build_entered.clear()
     release_build.clear()
-    tok_inv = Qwen2Tokenizer.from_pretrained(path)
+    tok_inv = Qwen2Tokenizer.load(path)
     tok_inv._enable_owned_decode(GatedDecoder)
     t_inv = threading.Thread(target=run_keep_build, args=(tok_inv, "inv_keep"))
     t_inv.start()
@@ -689,7 +689,7 @@ def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: reject_native_binding)
     tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
     assert type(tokenizer) is TokenizersBackend
-    reference = TokenizersBackend.from_pretrained(path)
+    reference = TokenizersBackend.load(path)
     assert tokenizer("a", return_offsets_mapping=True).data == reference("a", return_offsets_mapping=True).data
     assert tokenizer.decode([1, 5]) == reference.decode([1, 5])
 
@@ -701,7 +701,7 @@ def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
     from gptqmodel_torch.tokenization import owned_serialized
 
     path = _write_qwen_bpe(tmp_path / "ckpt", "llama", "TokenizersBackend")
-    reference = TokenizersBackend.from_pretrained(path)
+    reference = TokenizersBackend.load(path)
     calls = []
 
     class NativeDecoder:
@@ -725,10 +725,10 @@ def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
     assert encoding.data == expected.data
     assert encoding.sequence_ids() == expected.sequence_ids()
 
-    wrapper.save_pretrained(tmp_path / "saved")
+    wrapper.save(tmp_path / "saved")
     saved = json.loads((tmp_path / "saved" / "tokenizer_config.json").read_text())
     assert saved["tokenizer_class"] == "TokenizersBackend"
-    assert TokenizersBackend.from_pretrained(tmp_path / "saved").decode(ids) == reference.decode(ids)
+    assert TokenizersBackend.load(tmp_path / "saved").decode(ids) == reference.decode(ids)
 
     fresh = load_hf_tokenizer(path, model_config=load_model_config(path))
     backend = fresh.backend_tokenizer
@@ -741,7 +741,7 @@ def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
     assert load_hf_tokenizer(reference, model_config=load_model_config(path)) is reference
     other = _write(tmp_path / "other", "llama", {"tokenizer_class": "TokenizersBackend", "pad_token": "<pad>"}, byte_level=True)
     assert type(load_hf_tokenizer(other, model_config=load_model_config(other))) is TokenizersBackend
-    from_factory = NativeTokenizer.from_pretrained(path)
+    from_factory = NativeTokenizer.load(path)
     assert type(from_factory) is owned_serialized.TokenizersBackend
     assert from_factory.decode(ids) == reference.decode(ids)
     assert calls[-1] == tuple(ids) and len(calls) == 3

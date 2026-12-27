@@ -196,7 +196,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
 
     loaded_config = loader.load_config(str(tmp_path))
     assert type(loaded_config) is type(config)
-    model = loader.from_pretrained(str(tmp_path), config=loaded_config).eval()
+    model = loader.load(str(tmp_path), config=loaded_config).eval()
 
     assert type(model).__module__.startswith(NATIVE), type(model).__module__
     offenders = sorted({

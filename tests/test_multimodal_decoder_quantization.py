@@ -28,14 +28,14 @@ def _checkpoint_and_row(source, family):
     ids = torch.arange(16)[None]
     if family == "fuyu":
         ref = transformers.FuyuForCausalLM(transformers.FuyuConfig(text_config=text, image_token_id=40, patch_size=2))
-        FuyuProcessor(FuyuImageProcessor(), tokenizer).save_pretrained(source)
+        FuyuProcessor(FuyuImageProcessor(), tokenizer).save(source)
         ids[0, 1:3] = 40
         row = {"input_ids": ids, "pixel_values": torch.randn(2, 12)}
         return ref, row, "model.vision_embed_tokens", 8
     if family == "git":
         vision = {**text, "num_hidden_layers": 1, "image_size": 8, "patch_size": 4}
         ref = transformers.GitForCausalLM(transformers.GitConfig(**text, vision_config=vision))
-        GitProcessor(CLIPImageProcessor(), tokenizer).save_pretrained(source)
+        GitProcessor(CLIPImageProcessor(), tokenizer).save(source)
         row = {"input_ids": ids, "pixel_values": torch.randn(1, 3, 8, 8)}
         return ref, row, "git.image_encoder.vision_model", 12
     if family == "moss_transcribe_diarize":
@@ -45,7 +45,7 @@ def _checkpoint_and_row(source, family):
         config = transformers.MossTranscribeDiarizeConfig(audio_config=audio, text_config=text,
                                                          audio_token_id=40, audio_merge_size=2)
         ref = transformers.MossTranscribeDiarizeForConditionalGeneration(config)
-        MossTranscribeDiarizeProcessor(MossTranscribeDiarizeFeatureExtractor(feature_size=8), tokenizer).save_pretrained(source)
+        MossTranscribeDiarizeProcessor(MossTranscribeDiarizeFeatureExtractor(feature_size=8), tokenizer).save(source)
         ids[0, 1:7] = 40
         row = {"input_ids": ids, "input_features": torch.randn(1, 8, 24),
                "input_features_mask": torch.ones(1, 24, dtype=torch.long)}
@@ -61,7 +61,7 @@ def _checkpoint_and_row(source, family):
     visual_vocab.write_text("<|image token|>\n<|image start|>\n<|image end|>\n<|visual token 000000|>\n")
     tokens = Emu3Tokenizer(str(text_vocab), str(visual_vocab), pad_token="<|endoftext|>",
                            bos_token="<|extra_203|>", eos_token="<|extra_204|>")
-    tokens.save_pretrained(source)
+    tokens.save(source)
     ids[:, 1] = tokens.encode("<|visual token 000000|>")[0]
     return ref, {"input_ids": ids}, "model.token_embedding", 14
 

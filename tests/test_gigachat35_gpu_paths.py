@@ -82,7 +82,7 @@ def test_gpu_multi_device_placement_and_disk_offload(tmp_path):
         pytest.skip("requires at least two visible accelerators")
     source_dir = tmp_path / "source"
     source = tiny_model(first_k_dense_replace=1, v_head_dim=16)
-    source.save_pretrained(source_dir)
+    source.save(source_dir)
     write_tokenizer(source_dir)
 
     devices = [f"accel:{index}" for index in range(min(torch.cuda.device_count(), 4))]
@@ -219,7 +219,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         v_head_dim=16,
         first_k_dense_replace=1,
     )
-    source.save_pretrained(source_dir)
+    source.save(source_dir)
     write_tokenizer(source_dir)
     ids = _ids()
     generator = torch.Generator().manual_seed(27)

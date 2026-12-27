@@ -11,10 +11,10 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 @pytest.mark.parametrize("family", VARIANTS)
 def test_decoder_weights_and_expert_owners(family, tmp_path):
     definition = MODEL_MAP[family]
-    tiny_config(family).save_pretrained(tmp_path)
+    tiny_config(family).save(tmp_path)
     config = definition.loader.load_config(tmp_path)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     if hasattr(config, "n_routed_experts"):
         assert _convert_model_with_defuser(definition, model, cleanup_original=True)
         assert len(model.model.layers[-1].mlp.experts) == config.n_routed_experts

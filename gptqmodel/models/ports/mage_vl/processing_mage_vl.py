@@ -112,7 +112,7 @@ class MageVLProcessor:
     # ------------------------------------------------------------------ utils
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path: str, **kwargs):
+    def load(cls, pretrained_model_name_or_path: str, **kwargs):
         import json
 
         from ....utils.hub import cached_file
@@ -126,7 +126,7 @@ class MageVLProcessor:
         kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
         codec_override = kwargs.pop("codec_config", None)
-        image_processor = Qwen2VLImageProcessorPil.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        image_processor = Qwen2VLImageProcessorPil.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             from gptqmodel_torch.tokenization import Tokenicer
 
@@ -168,7 +168,7 @@ class MageVLProcessor:
         return cls(image_processor=image_processor, tokenizer=tokenizer, video_processor=video_processor,
                    codec_config={**codec_defaults, **(codec_override or {})})
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         import json
         from pathlib import Path
 
@@ -176,8 +176,8 @@ class MageVLProcessor:
             raise ValueError("Saving a Mage-VL processor requires an image processor.")
         path = Path(save_directory)
         path.mkdir(parents=True, exist_ok=True)
-        self.tokenizer.save_pretrained(path, **kwargs)
-        self.image_processor.save_pretrained(path)
+        self.tokenizer.save(path, **kwargs)
+        self.image_processor.save(path)
         config_path = path / "preprocessor_config.json"
         config = json.loads(config_path.read_text())
         config["processor_class"] = type(self).__name__

@@ -242,7 +242,7 @@ Measured with the commands in the pull request:
 ## Quantized load keyword validation (#4945)
 
 `from_quantized` consumes its options with `pop`. A keyword that no `pop`
-touched used to reach `QuantizeConfig.from_pretrained`, which ignored it, so a
+touched used to reach `QuantizeConfig.load`, which ignored it, so a
 typo of a real option changed nothing. The loader now records every consumed
 key and rejects the rest, deriving the accepted set from the function's own
 signature and pops instead of a hand-written allow-list.
@@ -252,7 +252,7 @@ flowchart TD
     A["GPTQModel.load(path, **kwargs)"] --> B{"checkpoint has a GPTQModel<br/>quantization config?"}
     B -- yes --> C{"quantize_config= also passed?"}
     C -- yes --> D["ValueError: config comes<br/>from the checkpoint"]
-    C -- no --> E["ModelLoader.from_quantized<br/>(_TrackedKwargs records every pop)"]
+    C -- no --> E["ModelLoader._load_quantized<br/>(_TrackedKwargs records every pop)"]
     E --> F{"backend is VLLM or SGLang?"}
     F -- yes --> G["pass through: engine owns<br/>its runtime options"]
     F -- no --> H{"kwargs left after<br/>normalisation?"}

@@ -225,7 +225,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         self.audio_tokenizer = audio_tokenizer
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *args, audio_tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *args, audio_tokenizer=None, **kwargs):
         # Component classes are package metadata. Checkpoint auto_map and class
         # strings never participate in model, codec or processor selection.
         if args:
@@ -242,7 +242,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         tokenizer = kwargs.pop("tokenizer", None)
         processor_dict, options = cls.get_processor_dict(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
-            config = config or Lfm3OmniConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = config or Lfm3OmniConfig.load(pretrained_model_name_or_path, **kwargs)
             tokenizer = load_hf_tokenizer(
                 pretrained_model_name_or_path, config=config, model_config=config, trust_remote_code=False, **kwargs
             )
@@ -259,7 +259,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
                 )}
                 components.append(component_class(**values))
             else:
-                components.append(component_class.from_pretrained(pretrained_model_name_or_path, **kwargs))
+                components.append(component_class.load(pretrained_model_name_or_path, **kwargs))
         processor = cls.from_args_and_dict(
             [components[0], components[1], tokenizer, components[2]], processor_dict, **options
         )
@@ -277,10 +277,10 @@ class Lfm3OmniProcessor(ProcessorMixin):
             output["audio_tokenizer_subfolder"] = "audio_tokenizer"
         return output
 
-    def save_pretrained(self, save_directory, push_to_hub=False, **kwargs):
-        files = super().save_pretrained(save_directory, push_to_hub=False, **kwargs)
+    def save(self, save_directory, push_to_hub=False, **kwargs):
+        files = super().save(save_directory, push_to_hub=False, **kwargs)
         if getattr(self, "audio_tokenizer", None) is not None:
-            self.audio_tokenizer.save_pretrained(os.path.join(save_directory, "audio_tokenizer"))
+            self.audio_tokenizer.save(os.path.join(save_directory, "audio_tokenizer"))
         if push_to_hub:
             repo_id = kwargs.pop("repo_id", os.path.basename(os.path.abspath(save_directory)))
             self.push_to_hub(repo_id, **kwargs)
@@ -300,7 +300,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
             if subfolder != "audio_tokenizer":
                 raise ValueError("Expected the bundled codec in the audio_tokenizer subfolder")
             codec_class = LiquidCodecModel
-            processor_dict["audio_tokenizer"] = codec_class.from_pretrained(
+            processor_dict["audio_tokenizer"] = codec_class.load(
                 pretrained_model_name_or_path, subfolder=os.path.join(parent, subfolder), **codec_kwargs
             )
         return processor_dict, kwargs

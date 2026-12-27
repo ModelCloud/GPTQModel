@@ -38,7 +38,7 @@ class NativeQwen3Config:
     """
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         payload, kwargs = read_pretrained_config_dict(model_id_or_path, **kwargs)
         if payload.get("model_type") != "qwen3":
             raise ValueError(
@@ -59,7 +59,7 @@ class Qwen3Tokenizer:
     """
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
         from ....utils.hf import get_config_selection_kwargs
@@ -69,11 +69,11 @@ class Qwen3Tokenizer:
             from ..qwen.tokenization_qwen2 import select_owned_provider
 
             provider, native_decoder = select_owned_provider(Qwen2Tokenizer, kwargs)
-            tokenizer = provider.from_pretrained(model_id_or_path, **kwargs)
+            tokenizer = provider.load(model_id_or_path, **kwargs)
             if native_decoder is not None and type(tokenizer) is provider:
                 tokenizer._enable_owned_decode(native_decoder)
             return tokenizer
-        tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
+        tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
         return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
 
 

@@ -22,8 +22,8 @@ def test_vocabulary_roundtrip(cls, tmp_path):
     assert {"vocab_size", "vocab", "unpadded_vocab_size", "lm_head_size"}.isdisjoint(vars(config))
     assert config.vocab == config.vocabulary.embedding_rows == 64
     config.vocabulary = {"embedding_rows": 80, "output_rows": 70}
-    config.save_pretrained(tmp_path)
-    assert cls.from_pretrained(tmp_path).vocabulary == config.vocabulary
+    config.save(tmp_path)
+    assert cls.load(tmp_path).vocabulary == config.vocabulary
     with pytest.raises(ValueError, match="Conflicting"):
         cls(vocabulary=fields, vocab=65)
 
@@ -46,8 +46,8 @@ def test_original_causal_head_rows(tied, expected, tmp_path):
     ids = torch.tensor([[1, 2]])
     assert model.config.vocabulary.output_rows == model.lm_head.weight.shape[0] == expected
     assert model(ids).logits.shape[-1] == expected
-    model.save_pretrained(tmp_path)
-    restored = type(model).from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model.save(tmp_path)
+    restored = type(model).load(tmp_path, attn_implementation="eager").eval()
     assert restored(ids).logits.shape[-1] == expected
 
 
@@ -58,12 +58,12 @@ def test_omitted_physical_rows_reload_from_checkpoint(tmp_path):
     with torch.inference_mode():
         expected = model(ids).logits
     assert expected.shape[-1] == 63
-    model.save_pretrained(tmp_path, max_shard_size="32KB")
+    model.save(tmp_path, max_shard_size="32KB")
     path = tmp_path / "config.json"
     data = json.loads(path.read_text())
     del data["lm_head_size"]
     path.write_text(json.dumps(data))
-    reloaded = type(model).from_pretrained(tmp_path, attn_implementation="eager").eval()
+    reloaded = type(model).load(tmp_path, attn_implementation="eager").eval()
     assert reloaded.config.vocabulary.output_rows == reloaded.lm_head.weight.shape[0] == 64
     assert "lm_head_size" not in reloaded.config.to_dict()
     with torch.inference_mode():

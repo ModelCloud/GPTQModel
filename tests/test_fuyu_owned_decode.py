@@ -17,7 +17,7 @@ from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized, 
 
 def _checkpoint(path, config_cls, *, duplicate_special=False, extra_pieces=0):
     config = config_cls()
-    config.save_pretrained(path)
+    config.save(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "▁a", "b", "<0xC3>", "<0xA9>", "<0xFF>")]
     if config_cls is Phi3Config:
         pieces = [piece for piece, _ in vocab] + ["▁", "a"]
@@ -46,7 +46,7 @@ def _checkpoint(path, config_cls, *, duplicate_special=False, extra_pieces=0):
         unk_token="<unk>",
         pad_token="<unk>",
         clean_up_tokenization_spaces=False,
-    ).save_pretrained(path)
+    ).save(path)
     return config
 
 
@@ -102,7 +102,7 @@ def _test_builders(monkeypatch, calls):
 )
 def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch, config_cls):
     config = _checkpoint(tmp_path, config_cls)
-    baseline = RustTokenizer.from_pretrained(tmp_path)
+    baseline = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
@@ -166,7 +166,7 @@ def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_p
 )
 def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch, config_cls):
     config = _checkpoint(tmp_path, config_cls)
-    baseline = RustTokenizer.from_pretrained(tmp_path)
+    baseline = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
     explicit = load_hf_tokenizer(
@@ -193,7 +193,7 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
 
 def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, FuyuConfig)
-    reference = RustTokenizer.from_pretrained(tmp_path)
+    reference = RustTokenizer.load(tmp_path)
     monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
     monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: True)
 
@@ -207,7 +207,7 @@ def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_pa
 
 def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, PersimmonConfig)
-    reference = RustTokenizer.from_pretrained(tmp_path)
+    reference = RustTokenizer.load(tmp_path)
     monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
     monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: True)
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
@@ -229,7 +229,7 @@ def test_fuyu_tokenizer_uses_owned_provider_for_declared_gpt2_provider(tmp_path,
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: None)
     monkeypatch.setattr(gpt_bytelevel, "saved_graph_supported", lambda: True)
     path = _write_qwen_bpe(tmp_path / "ckpt", "fuyu", "GPT2Tokenizer")
-    tokenizer = FuyuTokenizer.from_pretrained(path)
+    tokenizer = FuyuTokenizer.load(path)
     assert type(tokenizer) is gpt_bytelevel.GPT2Tokenizer
 
 
@@ -247,7 +247,7 @@ def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypat
 
 def test_large_bpe_byte_fallback_waits_for_decode_volume(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, Phi3Config, extra_pieces=200)
-    reference = RustTokenizer.from_pretrained(tmp_path)
+    reference = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
     monkeypatch.setattr(owned_byte_fallback, "_MAX_BPE_VOCAB_SIZE", 128)
@@ -295,7 +295,7 @@ def test_ernie_byte_fallback_attaches_after_media_token_normalization(tmp_path, 
 )
 def test_owned_byte_fallback_filters_every_id_for_a_special_spelling(tmp_path, monkeypatch, config_cls):
     config = _checkpoint(tmp_path, config_cls, duplicate_special=True)
-    reference = RustTokenizer.from_pretrained(tmp_path)
+    reference = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)

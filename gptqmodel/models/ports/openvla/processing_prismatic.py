@@ -86,19 +86,19 @@ class PrismaticProcessor(ProcessorMixin):
         super().__init__(image_processor=image_processor, tokenizer=tokenizer, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *, tokenizer=None, config=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *, tokenizer=None, config=None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from .configuration_prismatic import OpenVLAConfig
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if config is None:
-            config = OpenVLAConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = OpenVLAConfig.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
                 pretrained_model_name_or_path, model_config=config, trust_remote_code=False, **kwargs,
             )
-        image_processor = PrismaticImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        image_processor = PrismaticImageProcessor.load(pretrained_model_name_or_path, **kwargs)
         return cls(image_processor=image_processor, tokenizer=tokenizer)
 
     def __call__(self, text=None, images=None, padding=False, truncation=None, max_length=None,

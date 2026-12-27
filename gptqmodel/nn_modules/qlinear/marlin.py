@@ -606,7 +606,7 @@ class MarlinLinear(GPTQQuantLinear):
                 raise RuntimeError(
                     "Marlin rewrites `qweight` into its runtime tile layout and replaces "
                     "`qzeros`/`g_idx`; the original checkpoint tensors cannot be "
-                    "reconstructed. Use `GPTQModel.save()`/`save_quantized()` for a "
+                    "reconstructed. Use `model.save()` for a "
                     "loadable checkpoint, or reload the original checkpoint."
                 )
         super()._save_to_state_dict(destination, prefix, keep_vars)

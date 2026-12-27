@@ -19,7 +19,7 @@ class UnlimitedOcrConfigLoader:
     """Canonicalize only the published legacy alias before native conversion lookup."""
 
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         payload, kwargs = PreTrainedConfig.get_config_dict(path, **kwargs)
         if payload.get("model_type") not in {"unlimited_ocr", "unlimited-ocr"}:
             raise ValueError("Unlimited-OCR requires unlimited_ocr or unlimited-ocr model_type")
@@ -31,7 +31,7 @@ class UnlimitedOcrProcessor:
     """Bind exact native media components without checkpoint processor discovery."""
 
     @classmethod
-    def from_pretrained(cls, path, *, config, tokenizer, **kwargs):
+    def load(cls, path, *, config, tokenizer, **kwargs):
         # The image processor imports torchvision. Import it only when a
         # processor is requested, keeping config/model imports dependency-light.
         from ..native.unlimited_ocr.image_processing_unlimited_ocr import UnlimitedOcrImageProcessor
@@ -60,7 +60,7 @@ class UnlimitedOcrProcessor:
                         image_kwargs["size"] = {"height": int(height), "width": int(width)}
                     image_processor = UnlimitedOcrImageProcessor(**image_kwargs)
         if image_processor is None:
-            image_processor = UnlimitedOcrImageProcessor.from_pretrained(path, **kwargs)
+            image_processor = UnlimitedOcrImageProcessor.load(path, **kwargs)
 
         return NativeUnlimitedOcrProcessor(
             image_processor=image_processor,
@@ -87,16 +87,16 @@ class UnlimitedOcrForConditionalGeneration:
             )
 
     @classmethod
-    def _from_config(cls, config, **kwargs):
+    def build(cls, config, **kwargs):
         cls._validate_attention(config, kwargs)
-        return NativeUnlimitedOcrForConditionalGeneration._from_config(config, **kwargs)
+        return NativeUnlimitedOcrForConditionalGeneration.build(config, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         if kwargs.get("config") is None:
-            kwargs["config"] = UnlimitedOcrConfigLoader.from_pretrained(path)
+            kwargs["config"] = UnlimitedOcrConfigLoader.load(path)
         cls._validate_attention(kwargs["config"], kwargs)
-        return NativeUnlimitedOcrForConditionalGeneration.from_pretrained(path, **kwargs)
+        return NativeUnlimitedOcrForConditionalGeneration.load(path, **kwargs)
 
 
 __all__ = ["UnlimitedOcrConfigLoader", "UnlimitedOcrForConditionalGeneration", "UnlimitedOcrProcessor", "UnlimitedOcrTokenizer"]

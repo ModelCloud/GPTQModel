@@ -125,7 +125,7 @@ def test_retired_env_var_set_after_import_warns_at_load(monkeypatch):
     monkeypatch.setattr(auto, "normalize_model_id_or_path_for_hf_gguf", stop)
     try:
         with pytest.raises(RuntimeError, match="stop"):
-            auto.GPTQModel.from_quantized("does-not-exist")
+            auto.GPTQModel.load("does-not-exist")
     finally:
         reset_kernel_config()
     assert any("GPTQMODEL_CUDA_WORKERS" in message for message in warned)

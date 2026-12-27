@@ -89,7 +89,7 @@ def test_save_shell_build_enters_model_load_lock(tmp_path, monkeypatch):
     observed = []
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             observed.append(lock.held())
             raise _Stop
 
@@ -116,7 +116,7 @@ def test_dequant_from_config_enters_model_load_lock(monkeypatch):
     class _Loader:
         __name__ = "FakeAutoModel"
 
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             observed.append(lock.held())
             return SimpleNamespace()
 
@@ -162,7 +162,7 @@ def test_tt_blockfloat_from_config_enters_model_load_lock(tmp_path, monkeypatch)
 
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
-    monkeypatch.setattr(LlamaForCausalLM, "_from_config", classmethod(_fake_from_config))
+    monkeypatch.setattr(LlamaForCausalLM, "build", classmethod(_fake_from_config))
 
     with pytest.raises(_Stop):
         tt_module.build_blockfloat_model(str(checkpoint), dtype=torch.float32)
@@ -181,7 +181,7 @@ def test_concurrent_from_config_cannot_change_default_dtype(tmp_path):
     builds = []
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             # Mimic transformers' local_torch_dtype: set the process-global
             # default dtype, construct, then restore it.
             builds.append(True)
@@ -291,7 +291,7 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
         tie_word_embeddings=False,
     )
     torch.manual_seed(0)
-    LlamaForCausalLM(config).half().eval().save_pretrained(str(source))
+    LlamaForCausalLM(config).half().eval().save(str(source))
     # #6386 rejects a tokenizer that cannot encode ordinary text; an
     # all-special `WordLevel` vocabulary is unusable.
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)

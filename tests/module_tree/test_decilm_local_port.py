@@ -113,7 +113,7 @@ def test_pinned_real_checkpoint_manifest_matches_exact_meta_key_set(alias):
     if alias == "nemotron-nas":
         assert config.num_key_value_heads is None and config.intermediate_size is None
     with torch.device("meta"):
-        model = DeciLMQModel.loader.from_config(config)
+        model = DeciLMQModel.loader.build(config)
     released = sorted(_released_key(name) for name in model.state_dict())
     assert len(released) == contract["key_count"]
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == contract["sorted_keys_sha256"]

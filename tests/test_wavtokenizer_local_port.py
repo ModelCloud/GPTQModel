@@ -23,8 +23,8 @@ def test_codec_checkpoint_matches_reference(tmp_path, ratios):
         source.save_pretrained(tmp_path)
         waveform = torch.randn(2, 1, 103)
 
-    codec = WavTokenizerModel.from_pretrained(tmp_path).eval()
-    encoder = WavTokenizerEncoderModel.from_pretrained(tmp_path).eval()
+    codec = WavTokenizerModel.load(tmp_path).eval()
+    encoder = WavTokenizerEncoderModel.load(tmp_path).eval()
     released = source.state_dict()
     state = codec.state_dict()
     mapping = runtime_checkpoint_key_map(codec, released)

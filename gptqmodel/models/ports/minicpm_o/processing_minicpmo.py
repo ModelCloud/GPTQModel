@@ -1023,7 +1023,7 @@ class MiniCPMOProcessor(ProcessorMixin):
             self._init_streaming_processor()
 
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
         from .configuration_minicpmo import MiniCPMOConfig
@@ -1032,7 +1032,7 @@ class MiniCPMOProcessor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
-        config = config or MiniCPMOConfig.from_pretrained(path, **kwargs)
+        config = config or MiniCPMOConfig.load(path, **kwargs)
         options = {
             key: value
             for key, value in kwargs.items()
@@ -1066,7 +1066,7 @@ class MiniCPMOProcessor(ProcessorMixin):
             cls = MiniCPMOProcessor26
         return cls(image, audio, tokenizer, audio_pool_step=config.audio_pool_step)
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         import json
         from pathlib import Path
 
@@ -1090,7 +1090,7 @@ class MiniCPMOProcessor(ProcessorMixin):
         }
         filename = directory / "preprocessor_config.json"
         filename.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
-        self.tokenizer.save_pretrained(directory)
+        self.tokenizer.save(directory)
         return [str(filename)]
 
     def get_audio_placeholder(

@@ -15,7 +15,7 @@ def test_decoder_projected_logits_and_cached_continuation(tmp_path, key, definit
                                   num_attention_heads=4, num_key_value_heads=2, bos_token_id=1, eos_token_id=2)
     oracle = AutoModelForCausalLM.from_config(config, attn_implementation=implementation).eval()
     oracle.save_pretrained(tmp_path)
-    local = definition.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
+    local = definition.loader.load(tmp_path, attn_implementation=implementation).eval()
     assert canonical_state_dict(local).keys() == canonical_state_dict(oracle).keys()
     prompt = torch.tensor([[1, 6, 4, 3, 2], [0, 0, 4, 7, 1]])
     mask = prompt.ne(0).long()

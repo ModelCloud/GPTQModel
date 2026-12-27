@@ -40,7 +40,7 @@ class _FakeModel:
     device = "cuda:0"
 
     @classmethod
-    def from_quantized(cls, *_args, **_kwargs):
+    def load(cls, *_args, **_kwargs):
         return cls()
 
     def generate(self, input_ids, max_new_tokens, **_kwargs):
@@ -87,7 +87,7 @@ def test_inference_speed_pins_bare_cuda_to_current_device(monkeypatch):
 
     class _CapturingModel(_FakeModel):
         @classmethod
-        def from_quantized(cls, model_path, backend, device):
+        def load(cls, model_path, backend, device):
             captured["device"] = device
             return cls()
 

@@ -387,7 +387,7 @@ def main() -> None:
     torch.cuda.set_device(args.device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=args.local_files_only)
+    tokenizer = AutoTokenizer.load(args.model, local_files_only=args.local_files_only)
     calibration_ids = _load_windows(
         tokenizer, "train", args.calibration_rows, args.calibration_seq_len
     )

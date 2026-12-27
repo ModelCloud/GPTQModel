@@ -31,7 +31,7 @@ NATIVE_TYPES = [
 def local_model(model_type="longllama", *, dtype=None, **overrides):
     from gptqmodel.models.ports.llama.dispatch import _config_class
 
-    return LlamaQModel.loader.from_config(
+    return LlamaQModel.loader.build(
         _config_class(model_type).from_dict(tiny_payload(model_type, **overrides)),
         **({"dtype": dtype} if dtype is not None else {}),
     ).eval()
@@ -90,7 +90,7 @@ def test_alias_ignores_hostile_code(tmp_path, monkeypatch, model_type, trust, by
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert config.model_type == model_type
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    model = LlamaQModel.loader.from_config(config, trust_remote_code=trust)
+    model = LlamaQModel.loader.build(config, trust_remote_code=trust)
     assert model.config.model_type == model_type
     with torch.inference_mode():
         logits = model(torch.tensor([[3, 7, 5]]), use_cache=False).logits
@@ -107,7 +107,7 @@ def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type
     hostile_config(tmp_path, model_type, head_dim=8, attn_implementation=implementation, **config_overrides)
     config = load_model_config(tmp_path, trust_remote_code=True)
     config._attn_implementation = implementation
-    model = LlamaQModel.loader.from_config(config).eval()
+    model = LlamaQModel.loader.build(config).eval()
     assert type(model) is MODEL_FOR_CAUSAL_LM_MAPPING[config.model_type]
     if model_type in ("cohere", "cohere2"):
         attention = model.model.layers[0].self_attn
@@ -121,8 +121,8 @@ def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type
         continued = model(ids[:, 2:], attention_mask=mask, past_key_values=first.past_key_values).logits
         torch.testing.assert_close(continued, expected[:, 2:], atol=3e-6, rtol=3e-5)
         generation = model.generate(ids[:1], max_new_tokens=2, do_sample=False, eos_token_id=None)
-    model.save_pretrained(tmp_path)
-    loaded = LlamaQModel.loader.from_pretrained(
+    model.save(tmp_path)
+    loaded = LlamaQModel.loader.load(
         tmp_path, config=load_model_config(tmp_path), attn_implementation=implementation
     ).eval()
     assert type(loaded) is type(model)
@@ -144,10 +144,10 @@ def test_legacy_safetensors_replacement_and_retry(tmp_path, dtype, model_type):
     ids = torch.tensor([[3, 7, 5, 9, 4, 8, 6, 12, 3, 6, 5, 9]])
     with torch.inference_mode():
         expected = model(ids, use_cache=True).logits
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = load_file(tmp_path / "model.safetensors")
     assert set(payload) == set(model.state_dict())
-    loaded = LlamaQModel.loader.from_pretrained(tmp_path, config=load_model_config(tmp_path), dtype=dtype).eval()
+    loaded = LlamaQModel.loader.load(tmp_path, config=load_model_config(tmp_path), dtype=dtype).eval()
     assert {p.dtype for p in loaded.parameters()} == {dtype}
     with torch.inference_mode():
         torch.testing.assert_close(loaded(ids).logits, expected, atol=0, rtol=0)
@@ -158,12 +158,12 @@ def test_legacy_safetensors_replacement_and_retry(tmp_path, dtype, model_type):
     save_file(wrong, tmp_path / "model.safetensors", metadata={"format": "pt"})
     default_dtype = torch.get_default_dtype()
     with pytest.raises((RuntimeError, ValueError), match="[Ss]ize mismatch|[Ss]hape mismatch|ignore_mismatched_sizes"):
-        LlamaQModel.loader.from_pretrained(tmp_path, config=load_model_config(tmp_path), dtype=dtype)
+        LlamaQModel.loader.load(tmp_path, config=load_model_config(tmp_path), dtype=dtype)
     assert torch.get_default_dtype() == default_dtype
     replacement = dict(payload)
     replacement["lm_head.weight"] = payload["lm_head.weight"] + 0.2 * torch.randn_like(payload["lm_head.weight"])
     save_file(replacement, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    repaired = LlamaQModel.loader.from_pretrained(tmp_path, config=load_model_config(tmp_path), dtype=dtype).eval()
+    repaired = LlamaQModel.loader.load(tmp_path, config=load_model_config(tmp_path), dtype=dtype).eval()
     torch.testing.assert_close(repaired.lm_head.weight, replacement["lm_head.weight"], atol=0, rtol=0)
     with torch.inference_mode():
         assert not torch.allclose(repaired(ids).logits, expected)
@@ -341,7 +341,7 @@ def test_allowlist_and_incompatible_cache_fail_closed():
     config = LlamaConfig(hidden_size=32, num_hidden_layers=1, num_attention_heads=4)
     config.model_type = "longllama"
     with pytest.raises(ValueError, match="Expected package-selected"):
-        LlamaAliasForCausalLM._from_config(config)
+        LlamaAliasForCausalLM.build(config)
     model = local_model()
     with pytest.raises(ValueError, match="own six-tensor"):
         model(torch.tensor([[3, 7]]), past_key_values=DynamicCache())
@@ -428,10 +428,10 @@ def test_subfolder_config_payload_and_save_retry(tmp_path, model_type):
     folder = tmp_path / "nested"
     hostile_config(folder, model_type)
     model = local_model(model_type)
-    model.save_pretrained(folder)
+    model.save(folder)
     model_class = type(model)
     config = load_model_config(tmp_path, subfolder="nested", trust_remote_code=True)
-    restored = LlamaQModel.loader.from_pretrained(tmp_path, subfolder="nested", config=config).eval()
+    restored = LlamaQModel.loader.load(tmp_path, subfolder="nested", config=config).eval()
     assert type(restored) is model_class
     with torch.inference_mode():
         ids = torch.tensor([[3, 7, 5]])
@@ -458,7 +458,7 @@ def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_ty
     from gptqmodel import BACKEND, GPTQModel
 
     model = local_model(model_type)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     save_tokenizer(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {"AutoConfig": "hostile.Config", "AutoModelForCausalLM": "hostile.Model"}
@@ -510,7 +510,7 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
         use_qk_norm=model_type == "cohere",
         qk_layernorm=model_type == "stablelm",
     )
-    model.save_pretrained(source)
+    model.save(source)
     save_tokenizer(source)
     before = {k: v.clone() for k, v in model.state_dict().items() if ".weight" not in k or "norm" in k}
     wrapper = GPTQModel.load(
@@ -603,7 +603,7 @@ def test_original_yi_layout_loads_ln1_ln2_and_source_defaults(tmp_path):
     )
     config = load_model_config(tmp_path)
     assert config.model_type == "yi"
-    loaded = LlamaQModel.loader.from_pretrained(tmp_path, config=config).eval()
+    loaded = LlamaQModel.loader.load(tmp_path, config=config).eval()
     for key, value in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
 

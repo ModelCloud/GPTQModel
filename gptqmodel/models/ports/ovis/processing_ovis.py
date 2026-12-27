@@ -169,16 +169,16 @@ class OvisProcessor(ProcessorMixin):
         self.config = config
 
     @classmethod
-    def from_pretrained(cls, path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = config if config is not None else OvisConfig.from_pretrained(path, **kwargs)
+        config = config if config is not None else OvisConfig.load(path, **kwargs)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
             tokenizer = load_hf_tokenizer(path, model_config=config, trust_remote_code=False, **kwargs)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         image_cls = CLIPImageProcessor if config.visual_tokenizer_config.model_type == "clip_visual_tokenizer" else SiglipImageProcessor
-        processor = image_cls.from_pretrained(path, **kwargs)
+        processor = image_cls.load(path, **kwargs)
         if not processor.do_resize or getattr(processor, "do_center_crop", False) or not processor.do_rescale or not processor.do_normalize:
             raise ValueError("Unqualified Ovis image processor settings")
         return cls(processor, tokenizer, config)
@@ -214,7 +214,7 @@ class OvisProcessor(ProcessorMixin):
         return BatchFeature({"input_ids": ids.unsqueeze(0), "attention_mask": torch.ones(1, len(ids), dtype=torch.long),
                              "pixel_values": [pixels]})
 
-    def save_pretrained(self, path, **kwargs):
-        self.image_processor.save_pretrained(path, **kwargs)
-        self.tokenizer.save_pretrained(path, **kwargs)
-        self.config.save_pretrained(path)
+    def save(self, path, **kwargs):
+        self.image_processor.save(path, **kwargs)
+        self.tokenizer.save(path, **kwargs)
+        self.config.save(path)

@@ -8,7 +8,7 @@ from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
 
 def test_smollm3_model_type_selects_llama_definition(tmp_path):
-    CONFIG_MAPPING["smollm3"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["smollm3"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is LlamaQModel
 

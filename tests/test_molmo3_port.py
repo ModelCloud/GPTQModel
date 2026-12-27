@@ -68,7 +68,7 @@ def _released_parameter_name(name):
 def test_molmo3_reference_logits_cached_generation_and_grounding_keys():
     reference = Path(__file__).parent / "fixtures/ports/molmo3/upstream_parity.json"
     expected = json.loads(reference.read_text())
-    model = Molmo3ForConditionalGeneration._from_config(tiny_molmo3_config(), attn_implementation="eager").eval()
+    model = Molmo3ForConditionalGeneration.build(tiny_molmo3_config(), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(414)
     for _, weight in sorted(model.named_parameters(), key=lambda item: _released_parameter_name(item[0])):
         weight.copy_(torch.rand(weight.shape, generator=generator) * .3 - .15)
@@ -96,8 +96,8 @@ def test_molmo3_reference_logits_cached_generation_and_grounding_keys():
 @torch.inference_mode()
 def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     config = tiny_molmo3_config()
-    model = Molmo3ForConditionalGeneration._from_config(config, attn_implementation="eager").eval()
-    config.save_pretrained(tmp_path)
+    model = Molmo3ForConditionalGeneration.build(config, attn_implementation="eager").eval()
+    config.save(tmp_path)
     state = {_released_parameter_name(name): value for name, value in model.state_dict().items()}
     decoder_prefix = "model.language_model.layers.0."
     original_prefix = "model.transformer.blocks.0."
@@ -121,7 +121,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     state["model.transformer.wte.new_embedding"] = emb[60:].contiguous()
     SafeTensors.save(tmp_path / "model.safetensors", state, metadata={"format": "pt"})
 
-    loaded, info = Molmo3ForConditionalGeneration.from_pretrained(
+    loaded, info = Molmo3ForConditionalGeneration.load(
         tmp_path, attn_implementation="eager", output_loading_info=True,
     )
     assert not info["missing_keys"]
@@ -155,7 +155,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
 
 def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
     config = tiny_molmo3_config()
-    Molmo3ForConditionalGeneration(config).half().save_pretrained(tmp_path)
+    Molmo3ForConditionalGeneration(config).half().save(tmp_path)
     special = {
         "center_patch_token": "51", "image_token": "52", "image_start_token": "53",
         "image_end_token": "54", "image_patch_token": "55", "low_res_image_start_token": "56",
@@ -166,7 +166,7 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
     tokenizer = TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0", extra_special_tokens=special)
     Molmo3Processor(
         image_processor=Molmo2ImageProcessor(), video_processor=Molmo3VideoProcessor(), tokenizer=tokenizer,
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
 
     quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(

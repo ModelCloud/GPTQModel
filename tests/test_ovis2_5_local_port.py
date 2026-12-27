@@ -204,9 +204,9 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
         tensors = {k: v.clone() for k, v in model.state_dict().items()}
         for iteration in range(2):
             path = tmp_path / str(iteration)
-            model.save_pretrained(path)
+            model.save(path)
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-            model = Ovis2_5.from_pretrained(path, dtype=dtype).eval()
+            model = Ovis2_5.load(path, dtype=dtype).eval()
             for key, value in tensors.items():
                 assert torch.equal(model.state_dict()[key], value), key
             torch.testing.assert_close(model(**inputs, use_cache=False).logits, actual.logits, atol=tol, rtol=tol)
@@ -218,7 +218,7 @@ def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, m
     from gptqmodel import GPTQModel
 
     model = _model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _assets(tmp_path)
     marker = tmp_path / "executed"
     (tmp_path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('remote code')\n")
@@ -277,7 +277,7 @@ def test_direct_assignment_and_invalid_media_failure_then_retry(assign):
 
 def test_patchification_pixels_and_video_frame_order(tmp_path):
     tokenizer = _assets(tmp_path)
-    processor = Ovis2_5Processor.from_pretrained(tmp_path, config=_config(), tokenizer=tokenizer)
+    processor = Ovis2_5Processor.load(tmp_path, config=_config(), tokenizer=tokenizer)
     frames = [Image.fromarray((np.arange(192).reshape(8, 8, 3) + i * 20).astype(np.uint8)) for i in range(3)]
     messages = [{"role": "user", "content": [{"type": "video", "video": frames}, {"type": "text", "text": "4 5"}]}]
     ids, pixels, grid = processor.preprocess_inputs(messages, min_pixels=64, max_pixels=64)
@@ -292,8 +292,8 @@ def test_patchification_pixels_and_video_frame_order(tmp_path):
     torch.testing.assert_close(pixels, torch.from_numpy(np.stack(expected)), atol=2e-7, rtol=1e-6)
     assert grid.tolist() == [[3, 4, 4]] and ids[0].tolist() == [-303] + [-300] * 12 + [-304, 4, 5]
     saved = tmp_path / "processor"
-    processor.save_pretrained(saved)
-    reloaded = Ovis2_5Processor.from_pretrained(saved)
+    processor.save(saved)
+    reloaded = Ovis2_5Processor.load(saved)
     again = reloaded.preprocess_inputs(messages, min_pixels=64, max_pixels=64)
     assert all(torch.equal(a, b) for a, b in zip((ids, pixels, grid), again))
 
@@ -395,10 +395,10 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
         assert model.generation_config.to_dict() == policy.to_dict()
         if cycle < 2:
             directory = tmp_path / str(cycle)
-            model.save_pretrained(directory)
+            model.save(directory)
             _assets(directory)
             model = (GPTQModel.load(str(directory), device="cpu", dtype=torch.float32).model
-                     if cycle == 0 else Ovis2_5.from_pretrained(directory)).eval()
+                     if cycle == 0 else Ovis2_5.load(directory)).eval()
 
 
 @pytest.mark.parametrize("kv,bias", [(4, False), (2, True), (1, False)])
@@ -410,7 +410,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     from gptqmodel.quantization.config import AWQConfig
 
     model = _model(text={"num_key_value_heads": kv, "attention_bias": bias}).half()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _assets(tmp_path)
     quantized_weights = {f"llm.model.layers.{i}.{name}.weight" for i in range(2) for name in (
         "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
@@ -477,7 +477,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     tensors = {k: v.clone() for k, v in wrapper.model.state_dict().items()}
     for iteration in range(2):
         destination = tmp_path / f"quantized-{iteration}"
-        wrapper.save_quantized(str(destination))
+        wrapper.save(str(destination))
         wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14

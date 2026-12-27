@@ -571,7 +571,7 @@ def _load_vendored_checkpoint(checkpoint, config_class, model_class):
         config_class=f"{config_class.__module__}.{config_class.__name__}",
         model_class=f"{model_class.__module__}.{model_class.__name__}",
     )
-    return loader.from_pretrained(checkpoint).eval()
+    return loader.load(checkpoint).eval()
 
 
 def _translate_oracle_tensors(source, target):
@@ -1087,7 +1087,7 @@ def test_qwen3_shared_router_normalization(tmp_path, family, top_k, normalize):
     (tmp_path / "config.json").write_text(json.dumps(data))
 
     loader = MODEL_MAP[family].loader
-    model = loader.from_config(loader.load_config(tmp_path), attn_implementation="eager")
+    model = loader.build(loader.load_config(tmp_path), attn_implementation="eager")
     router = model.model.language_model.layers[0].mlp.router
     expert_logits = torch.arange(8, dtype=torch.float32)
     router.weight.zero_()

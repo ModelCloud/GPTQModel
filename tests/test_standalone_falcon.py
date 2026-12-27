@@ -63,7 +63,7 @@ def packed_falcon(request, tmp_path_factory):
                 value.uniform_(-0.07, 0.07)
             if ("ln_" in name or "layernorm" in name) and name.endswith(".weight"):
                 value.uniform_(0.6, 1.4)
-        model.save_pretrained(dense, max_shard_size="40KB")
+        model.save(dense, max_shard_size="40KB")
     if family != "falcon":
         payload.update(architectures=["RWForCausalLM"], model_type=family)
         for old, new in (

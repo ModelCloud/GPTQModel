@@ -166,10 +166,10 @@ def test_generation_and_two_safetensors_cycles(tmp_path):
     beam = model.generate(**data, max_new_tokens=3, do_sample=False, num_beams=3)
     for cycle in range(2):
         target = tmp_path / str(cycle)
-        model.save_pretrained(target)
+        model.save(target)
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         state = {k: v.clone() for k, v in model.state_dict().items()}
-        model = ZDTaichu5_0_ForConditionalGeneration.from_pretrained(target, attn_implementation="eager").eval()
+        model = ZDTaichu5_0_ForConditionalGeneration.load(target, attn_implementation="eager").eval()
         for key, value in model.state_dict().items():
             torch.testing.assert_close(value, state[key], atol=0, rtol=0)
         torch.testing.assert_close(model(**data, use_cache=False).logits, expected, atol=0, rtol=0)
@@ -207,7 +207,7 @@ def test_full_release_inventory_and_config_isolation():
 
 def test_real_pinned_bpe_and_image_video_processor(tmp_path):
     release_assets(tmp_path)
-    tokenizer = TokenizersBackend.from_pretrained(tmp_path)
+    tokenizer = TokenizersBackend.load(tmp_path)
     source = Tokenizer.from_str((tmp_path / "tokenizer.json").read_text())
     for text in ["Hello world!", "中文 Taichu café 123\n", "<|vision_start|><|image_pad|><|vision_end|>"]:
         assert tokenizer.encode(text, add_special_tokens=False) == source.encode(text).ids
@@ -223,8 +223,8 @@ def test_real_pinned_bpe_and_image_video_processor(tmp_path):
     assert frames["pixel_values"].shape == (2, 3, 16, 16)
     assert frames["input_ids"].eq(248056).sum() == 8
     assert not frames["input_ids"].eq(248057).any()
-    proc.save_pretrained(tmp_path / "saved")
-    restored = ZDTaichu5_0_Processor.from_pretrained(tmp_path / "saved")
+    proc.save(tmp_path / "saved")
+    restored = ZDTaichu5_0_Processor.load(tmp_path / "saved")
     again = restored(text="describe <|video_pad|>", videos=[pixels, pixels], return_tensors="pt")
     for key, value in frames.items():
         torch.testing.assert_close(again[key], value, atol=0, rtol=0)
@@ -234,7 +234,7 @@ def test_video_before_image_keeps_visual_payload_order(tmp_path):
     release_assets(tmp_path)
     proc = ZDTaichu5_0_Processor(
         ZDTaichu5_0_ImageProcessor(image_size=16, patch_size=4, max_num_tiles=1),
-        TokenizersBackend.from_pretrained(tmp_path),
+        TokenizersBackend.load(tmp_path),
     )
     image = Image.new("RGB", (16, 16), "red")
     frames = [Image.new("RGB", (16, 16), "blue"), Image.new("RGB", (16, 16), "green")]
@@ -253,10 +253,10 @@ def test_public_load_never_executes_hostile_model_tokenizer_processor(tmp_path, 
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     model = ZDTaichu5_0_ForConditionalGeneration(public_config()).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     release_assets(tmp_path)
     image = ZDTaichu5_0_ImageProcessor(image_size=16, patch_size=4, max_num_tiles=1)
-    image.save_pretrained(tmp_path)
+    image.save(tmp_path)
     sentinel = tmp_path / "EXECUTED"
     hostile = "from pathlib import Path\nPath(" + repr(str(sentinel)) + ").touch()\nraise RuntimeError('checkpoint Python executed')\n"
     (tmp_path / "hostile.py").write_text(hostile)
@@ -410,7 +410,7 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
 
     torch.manual_seed(93)
     source = ZDTaichu5_0_ForConditionalGeneration(public_config(layout=layout, kv_heads=kv_heads, bias=bias)).eval()
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
     release_assets(tmp_path)
     model = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(
         device="cpu", bits=4, group_size=16, fallback=None, offload_to_disk=offload,
@@ -502,28 +502,28 @@ def test_assignment_failure_repair_and_cache_preservation(tmp_path, assign):
         target(**{**data, "pixel_values": data["pixel_values"].repeat(2, 1, 1, 1)}, past_key_values=cache)
     assert cache.get_seq_length() == length
     assert target(input_ids=torch.tensor([[6]]), past_key_values=cache).logits.isfinite().all()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = (tmp_path / "model.safetensors").read_bytes()
     (tmp_path / "model.safetensors").write_bytes(b"corrupt")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
-        ZDTaichu5QModel.loader.from_pretrained(tmp_path)
+        ZDTaichu5QModel.loader.load(tmp_path)
     (tmp_path / "model.safetensors").write_bytes(payload)
-    repaired = ZDTaichu5QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+    repaired = ZDTaichu5QModel.loader.load(tmp_path, attn_implementation="eager")
     torch.testing.assert_close(repaired(**data, use_cache=False).logits, expected, atol=0, rtol=0)
 
 
 def test_processor_asset_failure_repair_and_pixel_oracle(tmp_path):
     release_assets(tmp_path)
-    public_config().save_pretrained(tmp_path)
+    public_config().save(tmp_path)
     config_path = tmp_path / "processor_config.json"
     payload = json.loads(config_path.read_text())
     payload["image_processor"]["norm_std"] = [0, 1, 1]
     config_path.write_text(json.dumps(payload))
     with pytest.raises(ValueError, match="normalization"):
-        ZDTaichu5_0_Processor.from_pretrained(tmp_path)
+        ZDTaichu5_0_Processor.load(tmp_path)
     payload["image_processor"]["norm_std"] = [0.229, 0.224, 0.225]
     config_path.write_text(json.dumps(payload))
-    proc = ZDTaichu5_0_Processor.from_pretrained(tmp_path)
+    proc = ZDTaichu5_0_Processor.load(tmp_path)
     image = Image.new("RGB", (16, 16), (70, 110, 190))
     actual = proc(text="<|image_pad|>", images=[image], return_tensors="pt")
     channels = (torch.tensor([70, 110, 190]) / 255 - torch.tensor([0.485, 0.456, 0.406])) / torch.tensor([0.229, 0.224, 0.225])
@@ -547,8 +547,8 @@ def test_released_generation_policy_eos_sampling_and_two_cycles(tmp_path):
     sample = model.generate(**data, max_new_tokens=3, return_dict_in_generate=True, output_scores=True)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save_pretrained(path)
-        model = ZDTaichu5QModel.loader.from_pretrained(path, attn_implementation="eager")
+        model.save(path)
+        model = ZDTaichu5QModel.loader.load(path, attn_implementation="eager")
         assert model.generation_config.to_dict() == policy_before
         torch.manual_seed(24)
         actual = model.generate(**data, max_new_tokens=3, return_dict_in_generate=True, output_scores=True)

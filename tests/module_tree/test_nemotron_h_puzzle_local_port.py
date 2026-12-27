@@ -89,7 +89,7 @@ def test_puzzle_is_not_the_native_homogeneous_architecture():
     assert NemotronHPuzzleQModel.require_monkeypatch is False
     assert NemotronHPuzzleQModel.require_pkgs == []
     with torch.device("meta"):
-        assert type(NemotronHPuzzleQModel.loader.from_config(small_config())) is NemotronHPuzzleForCausalLM
+        assert type(NemotronHPuzzleQModel.loader.build(small_config())) is NemotronHPuzzleForCausalLM
 
 
 def _released_checkpoint_key(name):

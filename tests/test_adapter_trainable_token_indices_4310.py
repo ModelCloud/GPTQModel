@@ -50,7 +50,7 @@ def test_trainable_token_indices_config_is_rejected(tmp_path):
     )
 
     with pytest.raises(ValueError, match="trainable_token_indices"):
-        LoraConfig.from_pretrained(path=str(tmp_path), filename=ADAPTER_CONFIG)
+        LoraConfig.load(path=str(tmp_path), filename=ADAPTER_CONFIG)
 
 
 def test_trainable_tokens_delta_tensor_is_rejected(tmp_path):

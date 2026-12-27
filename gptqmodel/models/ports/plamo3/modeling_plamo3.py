@@ -382,10 +382,10 @@ class Plamo3PreTrainedModel(TypedPreTrainedModel):
             model, state_dict, checkpoint_files, selected, expected_keys
         )
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+    def save(self, *args, save_original_format=False, **kwargs):
         """Write canonical runtime keys; released spellings are load-only."""
 
-        return super().save_pretrained(
+        return super().save(
             *args, save_original_format=save_original_format, **kwargs
         )
 

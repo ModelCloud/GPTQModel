@@ -788,7 +788,7 @@ def test_mlx_stock_compatible_export_loads_with_stock_mlx_lm(tmp_path):
     out = tmp_path / "export"
     save_model(str(out), mlx_model, donate_model=True)
     save_config(mlx_config, config_path=str(out / "config.json"))
-    source.tokenizer.save_pretrained(str(out))
+    source.tokenizer.save(str(out))
 
     loaded, _ = mlx_load(str(out))
     o_proj = loaded.model.layers[0].self_attn.o_proj

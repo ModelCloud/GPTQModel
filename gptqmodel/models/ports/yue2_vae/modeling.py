@@ -72,7 +72,7 @@ class YuE2VAE(nn.Module):
         )
 
     @classmethod
-    def from_pretrained(cls, directory):
+    def load(cls, directory):
         """Load the original local release, folding weight normalization once."""
         path = Path(directory)
         config = json.loads((path / "config.json").read_text())

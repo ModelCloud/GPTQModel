@@ -148,7 +148,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
 ):
     source = tiny_model(**GPU_TINY_OPTIONS)
     source_dir = tmp_path / "source"
-    source.save_pretrained(source_dir)
+    source.save(source_dir)
     write_tokenizer(source_dir)
     generator = torch.Generator().manual_seed(31)
     rows = torch.randint(

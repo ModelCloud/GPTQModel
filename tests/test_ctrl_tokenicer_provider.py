@@ -40,7 +40,7 @@ def test_ctrl_normal_provider_uses_toke_nicer_for_ids(tmp_path, monkeypatch):
     assert provider("   ").input_ids == []
     assert provider("a<unk>b", split_special_tokens=True).input_ids == [3, 0, 0, 0, 0, 0, 2]
     saved = tmp_path / "saved"
-    provider.save_pretrained(saved)
+    provider.save(saved)
     provider = _load(saved)
 
     def reference_called(*_args, **_kwargs):

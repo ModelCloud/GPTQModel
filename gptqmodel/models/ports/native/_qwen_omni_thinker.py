@@ -146,9 +146,9 @@ class OmniThinkerModel(OmniRotaryPositions, CompositeModel):
 
     def __init__(self, config):
         Qwen2PreTrainedModel.__init__(self, config)
-        self.audio_tower = self.audio_class._from_config(config.audio_config)
-        self.visual = self.vision_class._from_config(config.vision_config)
-        self.language_model = self.text_class._from_config(config.text_config)
+        self.audio_tower = self.audio_class.build(config.audio_config)
+        self.visual = self.vision_class.build(config.vision_config)
+        self.language_model = self.text_class.build(config.text_config)
         self.spatial_merge_size = config.vision_config.spatial_merge_size
         self.rope_deltas = None
         self.post_init()

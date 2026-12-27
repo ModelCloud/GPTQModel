@@ -72,7 +72,7 @@ def _install_loader_stubs(monkeypatch, *, source_dir, seen):
 def _dummy_qmodel():
     class _FakeInnerLoader:
         @staticmethod
-        def from_pretrained(_path, config=None, **_kwargs):
+        def load(_path, config=None, **_kwargs):
             model = _FakeCheckpointModel()
             model.config = config
             return model
@@ -113,7 +113,7 @@ def _write_source(tmp_path):
     return source_dir
 
 
-def test_from_pretrained_runs_eagerly_inside_torch_compile(monkeypatch, tmp_path):
+def test_load_source_runs_eagerly_inside_torch_compile(monkeypatch, tmp_path):
     _require_dynamo()
     source_dir = _write_source(tmp_path)
     seen = []
@@ -125,13 +125,13 @@ def test_from_pretrained_runs_eagerly_inside_torch_compile(monkeypatch, tmp_path
     control = torch.compile(lambda: torch.compiler.is_compiling(), backend="eager")
     assert control() is True
 
+    config = QuantizeConfig(bits=4, group_size=128, offload_to_disk=False)
+
     @torch.compile(backend="eager")
     def load():
-        return definition.from_pretrained(
+        return definition._load_source(
             str(source_dir),
-            quantize_config=QuantizeConfig(
-                bits=4, group_size=128, offload_to_disk=False
-            ),
+            quantize_config=config,
             trust_remote_code=False,
         )
 
@@ -142,10 +142,10 @@ def test_from_pretrained_runs_eagerly_inside_torch_compile(monkeypatch, tmp_path
     except BaseException as exc:  # noqa: BLE001 - asserted below
         error = exc
 
+    assert error is None, f"source load failed while eager: {error!r}"
     assert seen and all(flag is False for flag in seen), (
-        "from_pretrained was traced by an outer torch.compile instead of running eagerly"
+        "_load_source was traced by an outer torch.compile instead of running eagerly"
     )
-    assert error is None, f"from_pretrained failed while eager: {error!r}"
     assert instance is not None
 
 

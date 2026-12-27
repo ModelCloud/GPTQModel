@@ -56,9 +56,9 @@ _PRELUDE = textwrap.dedent(
         }))
         config = load_model_config(checkpoint, trust_remote_code=False)
         assert type(config).__module__.startswith("gptqmodel.models.ports.native.llama")
-        source = LlamaQModel.loader.from_config(config)
+        source = LlamaQModel.loader.build(config)
         expected_embedding = source.get_input_embeddings().weight.detach().clone()
-        source.save_pretrained(checkpoint)
+        source.save(checkpoint)
 
         alphabet = list("etaoinshrdlucmfwypvbgkjqxz")
         backend = Tokenizer(models.BPE(unk_token=None))

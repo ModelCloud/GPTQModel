@@ -38,14 +38,14 @@ def packed(request, tmp_path_factory):
         time_step_limit=(0.01, 0.4),
     )
     torch.manual_seed(315)
-    BambaForCausalLM(cfg).half().save_pretrained(root / "dense", max_shard_size="32KB")
+    BambaForCausalLM(cfg).half().save(root / "dense", max_shard_size="32KB")
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",
         pad_token="0",
         bos_token="1",
         eos_token="2",
-    ).save_pretrained(root / "dense")
+    ).save(root / "dense")
     return convert_sharded(root / "dense", root / "packed", mode)
 
 
@@ -78,8 +78,8 @@ def test_mixer_wire_schema_and_family_head_dimensions(family, tmp_path):
     cfg.mamba_n_heads = 12
     assert cfg.mixer.heads == 12 and cfg.mixer.groups == 3
     cfg = cls.from_dict(source, mixer={"state_size": 16})
-    cfg.save_pretrained(tmp_path)
-    restored = cls.from_pretrained(tmp_path)
+    cfg.save(tmp_path)
+    restored = cls.load(tmp_path)
     assert restored.mixer.state_size == 16 and restored.to_dict()["mamba_d_state"] == 16
     normalized = model_dimensions(source)
     assert checkpoint_dimensions(normalized, source=source) == source

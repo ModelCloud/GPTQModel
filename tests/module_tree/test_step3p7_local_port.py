@@ -137,7 +137,7 @@ def test_live_defused_owners_and_module_plan_flags(tmp_path):
 def test_released_keys_map_bidirectionally_without_touching_mtp():
     config = Step3p7Config.from_dict(RELEASED_CONFIG)
     with torch.device("meta"):
-        model = Step3p7QModel.loader.from_config(config, dtype=torch.bfloat16)
+        model = Step3p7QModel.loader.build(config, dtype=torch.bfloat16)
     runtime = {
         name: tuple(tensor.shape) for name, tensor in model.state_dict().items()
     }

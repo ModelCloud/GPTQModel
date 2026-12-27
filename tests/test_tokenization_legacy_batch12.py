@@ -334,7 +334,7 @@ def test_fsmt_matches_framework_and_round_trips(tmp_path, monkeypatch):
     assert package("ab", "a")["input_ids"] == framework("ab", "a")["input_ids"]
 
     saved = tmp_path / "fsmt_saved"
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     assert not (saved / "tokenizer.json").exists()
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is FSMTTokenizer
@@ -362,7 +362,7 @@ def test_fsmt_requires_sacremoses(tmp_path, monkeypatch):
     path = _write_fsmt(tmp_path / "fsmt")
     monkeypatch.setitem(sys.modules, "sacremoses", None)
     with pytest.raises(ImportError, match="sacremoses"):
-        FSMTTokenizer.from_pretrained(str(path))
+        FSMTTokenizer.load(str(path))
 
 
 def _run_without_transformers(program, *args):

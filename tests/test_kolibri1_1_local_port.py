@@ -42,15 +42,15 @@ def tiny():
 def test_shared_sparse_kv_prefill_cached_decoding_and_reload(tmp_path, backend, dtype):
     torch.manual_seed(1447)
     reference = ReferenceModel._from_config(ReferenceConfig(**tiny()), dtype=dtype, attn_implementation=backend).eval()
-    port = Kolibri1_1QModel.loader.from_config(
+    port = Kolibri1_1QModel.loader.build(
         Kolibri1_1Config(**tiny()), dtype=dtype, attn_implementation=backend
     ).eval()
     port.load_state_dict(
         {Kolibri1_1QModel.checkpoint_key_for_load(name): value for name, value in reference.state_dict().items()},
         strict=True,
     )
-    port.save_pretrained(tmp_path)
-    restored = Kolibri1_1QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=backend).eval()
+    port.save(tmp_path)
+    restored = Kolibri1_1QModel.loader.load(tmp_path, dtype=dtype, attn_implementation=backend).eval()
     ids = torch.tensor([[0, 0, 4, 6, 8, 4, 3, 7, 9, 4, 8], [2, 1, 4, 6, 8, 4, 3, 7, 9, 4, 8]])
     reference_cache = local_cache = None
     with torch.inference_mode():
@@ -86,8 +86,8 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
 
     source = tmp_path / "source"
     cfg = Kolibri1_1Config(**{**tiny(), "num_experts_per_tok": 3})
-    m = Kolibri1_1QModel.loader.from_config(cfg).eval()
-    m.save_pretrained(source)
+    m = Kolibri1_1QModel.loader.build(cfg).eval()
+    m.save(source)
     vocab = {"<pad>": 0, **{str(i): i for i in range(1, cfg.vocab_size)}}
     tok = Tokenizer(models.WordLevel(vocab, unk_token="<pad>"))
     PreTrainedTokenizerFast(tokenizer_object=tok, pad_token="<pad>").save_pretrained(source)
@@ -137,7 +137,7 @@ def test_chunked_indexer_keeps_query_specific_pool(monkeypatch):
     from gptqmodel.models.ports.kolibri1_1 import modeling
 
     cfg = Kolibri1_1Config(**tiny())
-    model = Kolibri1_1QModel.loader.from_config(cfg, attn_implementation="eager").eval()
+    model = Kolibri1_1QModel.loader.build(cfg, attn_implementation="eager").eval()
     ids = torch.tensor([[3, 2, 1, 6, 7, 1, 4, 8]])
     with torch.no_grad():
         reference = model(ids, output_attentions=True)
@@ -157,7 +157,7 @@ def test_release_metadata_and_multilingual_tokenizer():
     port_config = Kolibri1_1QModel.loader.load_config(repo, revision=revision)
     with torch.device("meta"):
         reference = ReferenceModel(ref_config)
-        local = Kolibri1_1QModel.loader.from_config(port_config)
+        local = Kolibri1_1QModel.loader.build(port_config)
     shapes = {name: value.shape for name, value in local.state_dict().items()}
     reference_shapes = {
         Kolibri1_1QModel.checkpoint_key_for_load(name): value.shape
@@ -174,7 +174,7 @@ def test_release_metadata_and_multilingual_tokenizer():
 
 def test_default_config_meta_builds_without_external_checkpoint():
     with torch.device("meta"):
-        model = Kolibri1_1QModel.loader.from_config(Kolibri1_1Config())
+        model = Kolibri1_1QModel.loader.build(Kolibri1_1Config())
     assert model.model.token_embedding.padding_idx is None
     assert len(model.model.layers) == 50
 
@@ -199,6 +199,6 @@ def test_checkpoint_key_hooks_keep_runtime_names_canonical():
         assert save(canonical) == released
 
     with torch.device("meta"):
-        model = Kolibri1_1QModel.loader.from_config(Kolibri1_1Config())
+        model = Kolibri1_1QModel.loader.build(Kolibri1_1Config())
     for name in model.state_dict():
         assert load(save(name)) == name

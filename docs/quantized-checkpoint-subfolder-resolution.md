@@ -21,7 +21,7 @@ loader code runs.
 
 ```mermaid
 flowchart TD
-    A["load / from_pretrained / from_quantized(model, subfolder, revision)"] --> S["_get_config_load_kwargs"]
+    A["load / source or packed checkpoint(model, subfolder, revision)"] --> S["_get_config_load_kwargs"]
     S --> S1{"subfolder syntax valid?"}
     S1 -- No --> R1["ValueError"]
     S1 -- Yes --> S2["check_and_get_model_definition(root, subfolder, revision)"]
@@ -32,7 +32,7 @@ flowchart TD
     D -- No --> E["checkpoint_dir"]
     E --> F["AutoConfig.from_pretrained(root, subfolder)"]
     E --> G["get_checkpoints(checkpoint_dir)"]
-    E --> H["QuantizeConfig.from_pretrained(root, subfolder)"]
+    E --> H["QuantizeConfig.load(root, subfolder)"]
     E --> I["resolve_checkpoint_adapter_path(manifest, checkpoint_dir)"]
     E --> T["load_hf_tokenizer(root, subfolder, revision)"]
     H --> J["adapter provenance = (abspath(checkpoint_dir), manifest)"]
@@ -70,7 +70,7 @@ keeps the `AutoConfig`/tokenizer default.
 flowchart TD
     A["from_quantized(model, subfolder)"] --> B["AutoConfig.from_pretrained(root, subfolder)"]
     A --> C["get_checkpoints(root)"]
-    A --> D["QuantizeConfig.from_pretrained(root)"]
+    A --> D["QuantizeConfig.load(root)"]
     A --> E["resolve_checkpoint_adapter_path(manifest, root)"]
     C --> F["FileNotFoundError: no shards at the root"]
     D --> G["FileNotFoundError: no config at the root"]
@@ -84,7 +84,7 @@ flowchart TD
 | --- | --- | --- |
 | `models/loader.py:1756` pops `subfolder` and forwards it only through `cached_file_kwargs` to `AutoConfig` | Architecture config honored the subfolder; every other artifact used the root | One `checkpoint_dir` is resolved and reused |
 | `utils/model.py:1714` local branch of `get_checkpoints` | Searched `model_id_or_path` directly; `subfolder` was ignored | Joins the validated subfolder before searching |
-| `quantization/config.py:5868` `QuantizeConfig.from_pretrained` | Popped only `format`; joined `QUANT_CONFIG_FILENAME_COMPAT` under `save_dir` (`:4759`) | Honors `subfolder` and records the resolved directory as the adapter provenance |
+| `quantization/config.py:5868` `QuantizeConfig.load` | Popped only `format`; joined `QUANT_CONFIG_FILENAME_COMPAT` under `save_dir` (`:4759`) | Honors `subfolder` and records the resolved directory as the adapter provenance |
 | `models/loader.py:1828` adapter manifest resolution | Used `model_local_path`, so a manifest under `nested/` was rejected as outside the checkpoint | Uses `checkpoint_dir` |
 | `quantization/config.py:4776` adapter provenance | `(abspath(save_dir), manifest)` | `(abspath(checkpoint_dir), manifest)` |
 | `models/auto.py:628` `_get_config_load_kwargs` | Returned only the GGUF selector, so `{"subfolder": "nested"}` produced `{}` and detection read the root config | Forwards the validated config-selection options |
@@ -115,8 +115,8 @@ selected artifact options to the tokenizer constructor.
 | `pytest tests/test_checkpoint_subfolder_resolution.py -q` | 18 passed |
 | same file with the dispatch/tokenizer changes reverted | 5 failed, 13 passed |
 | `pytest tests/test_checkpoint_subfolder_resolution.py tests/test_local_model_paths.py tests/test_adapter_remote_security.py -q` | 98 passed |
-| issue repro `QuantizeConfig.from_pretrained(root, subfolder="nested")` | returned `bits=4`; `FileNotFoundError` before the fix |
-| issue repro `GPTQModel.from_quantized(root, subfolder="nested")` | got past model-type detection; `Unrecognized model in <root>` before the fix |
+| issue repro `QuantizeConfig.load(root, subfolder="nested")` | returned `bits=4`; `FileNotFoundError` before the fix |
+| issue repro `GPTQModel.load(root, subfolder="nested")` | got past model-type detection; `Unrecognized model in <root>` before the fix |
 
 The loader-level test (`test_loader_resolves_adapter_manifest_under_subfolder`)
 drives `from_quantized` far enough to reach the manifest resolver and asserts it

@@ -69,7 +69,7 @@ def test_shards_and_cached_generation(tmp_path):
         safetensors_save_file(shard, str(tmp_path / name))
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": names}))
-    loaded = Zonos3Small.from_pretrained(tmp_path)
+    loaded = Zonos3Small.load(tmp_path)
     for key, weight in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], weight)
     ids = torch.tensor([[2, 7, 125]])

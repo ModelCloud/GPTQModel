@@ -21,7 +21,7 @@ def test_unlimited_ocr_loads_vision_qkv_split_into_canonical_roles(tmp_path):
             stock.get_parameter(f"{attention}.{role}_proj.bias").fill_(offset / 32)
     stock.save_pretrained(tmp_path)
 
-    loaded = local_model_loader("unlimited_ocr").from_pretrained(tmp_path)
+    loaded = local_model_loader("unlimited_ocr").load(tmp_path)
     for role in ("q", "k", "v"):
         for field in ("weight", "bias"):
             source = stock.get_parameter(f"{attention}.{role}_proj.{field}")

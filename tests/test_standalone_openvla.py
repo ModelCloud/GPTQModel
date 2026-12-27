@@ -29,7 +29,7 @@ def source(tmp_path_factory):
         head[:31745].zero_()
         head[32000:].zero_()
     model.config.architectures = ["OpenVLAForActionPrediction"]
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file(model.state_dict(), source / "model.safetensors")
     (source / "processor_config.json").write_text('{"processor_class":"PrismaticProcessor"}\n')
     (source / "generation_config.json").write_text('{"eos_token_id":null}\n')
@@ -123,7 +123,7 @@ def test_openvla_packed_action_and_dispatch(source, tmp_path, fmt, device):
 
     packed = tmp_path / "packed"
     subprocess.run([sys.executable, "-m", __name__, str(source), str(packed), fmt, device], check=True, timeout=180)
-    cfg = OpenVLAConfig.from_pretrained(source, attn_implementation="eager")
+    cfg = OpenVLAConfig.load(source, attn_implementation="eager")
     model = OpenVLAForActionPrediction(cfg).eval()
     model.load_state_dict(unpack_weights(dict(checkpoint_tensors(packed)), fmt, 16, torch.float32), strict=True)
     model.to(device)

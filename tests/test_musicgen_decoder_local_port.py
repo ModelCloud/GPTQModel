@@ -28,7 +28,7 @@ def test_conditioned_codebook_cache(melody, tmp_path):
     torch.manual_seed(317)
     reference = tiny_reference(melody)
     reference.save_pretrained(tmp_path)
-    local = getattr(musicgen, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
+    local = getattr(musicgen, type(reference).__name__).load(tmp_path, attn_implementation="eager")
     local.load_state_dict(_canonical_state(reference), strict=True)
 
     assert set(local.state_dict()) == set(_canonical_state(reference))
@@ -49,7 +49,7 @@ def test_parallel_codebook_delay_pattern_and_generation(melody, tmp_path):
     torch.manual_seed(553)
     reference = tiny_reference(melody)
     reference.save_pretrained(tmp_path)
-    local = getattr(musicgen, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
+    local = getattr(musicgen, type(reference).__name__).load(tmp_path, attn_implementation="eager")
     local.load_state_dict(_canonical_state(reference), strict=True)
     prompt = torch.full((2, 1), 32)
     torch.testing.assert_close(local.build_delay_pattern_mask(prompt, 32, 8),
@@ -136,7 +136,7 @@ def test_extract_decoder_from_composite_archive(tmp_path, family, sharded):
         save_file(weights, src / "model.safetensors")
     dst = tmp_path / "standalone"
     extract(src, dst)
-    local = port.from_pretrained(dst)
+    local = port.load(dst)
 
     reference_state = _canonical_state(reference)
     if family == "moshi":
@@ -155,7 +155,7 @@ def test_musicgen_conditional_and_unconditional_guidance(tmp_path):
     torch.manual_seed(19)
     reference = tiny_reference(False)
     reference.save_pretrained(tmp_path)
-    local = musicgen.MusicgenForCausalLM.from_pretrained(tmp_path, attn_implementation="eager")
+    local = musicgen.MusicgenForCausalLM.load(tmp_path, attn_implementation="eager")
     local.load_state_dict(_canonical_state(reference), strict=True)
     prompt = torch.full((2, 1), 32)
     generation = {"decoder_start_token_id": 32, "num_return_sequences": 1, "num_beams": 1,

@@ -29,20 +29,20 @@ class Qwen3ASRProcessor:
         )
 
     @classmethod
-    def from_pretrained(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
         root = Path(directory) / subfolder
         path = root / "processor_config.json"
         if not path.exists():
             path = root / "preprocessor_config.json"
         if tokenizer is None:
-            tokenizer = TokenizersBackend.from_pretrained(directory, subfolder=subfolder, **kwargs)
+            tokenizer = TokenizersBackend.load(directory, subfolder=subfolder, **kwargs)
         return cls(tokenizer, json.loads(path.read_text()))
 
-    def save_pretrained(self, directory, **kwargs):
+    def save(self, directory, **kwargs):
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
         (root / "processor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n")
-        return self.tokenizer.save_pretrained(directory, **kwargs)
+        return self.tokenizer.save(directory, **kwargs)
 
     def apply_transcription_request(self, audio, *, language=None, sampling_rate=16000, return_tensors="pt"):
         if sampling_rate != self.sampling_rate:

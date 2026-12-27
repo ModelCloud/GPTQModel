@@ -67,7 +67,7 @@ def _text_model(definition):
     spec = next(spec for spec, expected in CONFIGS if expected is definition and ":" not in spec)
     config = TEXT_CONFIGS[model_type].from_dict(_payload(spec))
     with torch.device("meta"):
-        return definition.loader.from_config(config)
+        return definition.loader.build(config)
 
 
 @pytest.mark.parametrize("spec,expected", CONFIGS, ids=[spec for spec, _ in CONFIGS])

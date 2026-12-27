@@ -61,7 +61,7 @@ def _model(dtype=torch.float32, layout="hybrid", **kwargs):
     from gptqmodel.models.ports.raon1_mini.modeling_raon1_mini import Raon1MiniForCausalLM
 
     torch.manual_seed(5173)
-    model = Raon1MiniForCausalLM._from_config(_config(layout, **kwargs), dtype=dtype).eval()
+    model = Raon1MiniForCausalLM.build(_config(layout, **kwargs), dtype=dtype).eval()
     with torch.no_grad():
         for name, tensor in model.named_parameters():
             if tensor.dtype == torch.float8_e4m3fn:
@@ -293,9 +293,9 @@ def test_dense_two_safetensors_cycles_preserve_every_tensor_and_fp32_policy(tmp_
         expected = model(ids, use_cache=False).logits
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path)
+            model.save(path)
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-            model = Raon1MiniQModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager")
+            model = Raon1MiniQModel.loader.load(path, dtype=dtype, attn_implementation="eager")
             _assert_tensors(model.state_dict(), state)
             torch.testing.assert_close(model(ids, use_cache=False).logits, expected)
             for name, value in model.named_parameters():
@@ -398,7 +398,7 @@ def test_public_model_tokenizer_hostile_maps_fail_repair_retry_and_two_reloads(t
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     model = _model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile(tmp_path)
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is type(model.config)
@@ -420,8 +420,8 @@ def test_public_model_tokenizer_hostile_maps_fail_repair_retry_and_two_reloads(t
             assert not marker.exists()
             if cycle < 2:
                 tmp_path = tmp_path / f"reload{cycle}"
-                loaded.model.save_pretrained(tmp_path)
-                loaded.tokenizer.save_pretrained(tmp_path)
+                loaded.model.save(tmp_path)
+                loaded.tokenizer.save(tmp_path)
 
 
 MX = {"quant_method": "mxfp8", "weight_block_size": [1, 32], "activation_scheme": "dynamic", "dequantize": False}
@@ -546,7 +546,7 @@ def test_compressed_model_two_exact_safetensors_cycles(tmp_path, dtype):
         expected = model(ids).logits
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path)
+            model.save(path)
             _write_tokenizer(path)
             loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn_implementation="eager")
             model = loaded.model
@@ -563,7 +563,7 @@ def test_compressed_source_quantize_materializes_dense_experts(tmp_path, dtype):
 
     model = _model(dtype=dtype, quantization_config=MX)
     path = tmp_path / "source"
-    model.save_pretrained(path)
+    model.save(path)
     _write_tokenizer(path)
     loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn_implementation="eager")
     ids = torch.tensor([[1, 3, 7, 9]])
@@ -625,7 +625,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
 
     model = _model(layout=layout, dtype=torch.float16)
     source = tmp_path / "source"
-    model.save_pretrained(source)
+    model.save(source)
     _write_tokenizer(source)
     cfg = AWQConfig(
         bits=4,
@@ -790,8 +790,8 @@ def test_saved_generation_sampling_presence_and_multiple_eos_policies(tmp_path):
         assert stopped.shape[1] == ids.shape[1] + 1
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path)
-            model = Raon1MiniQModel.loader.from_pretrained(path, attn_implementation="eager")
+            model.save(path)
+            model = Raon1MiniQModel.loader.load(path, attn_implementation="eager")
             assert model.generation_config.presence_penalty == 1.5
             torch.manual_seed(317)
             assert torch.equal(model.generate(ids), generated.sequences)
@@ -812,7 +812,7 @@ def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, 
     (tmp_path / "tokenizer_config.json").write_bytes(read_port_asset(port / "released_tokenizer_config.json"))
     (tmp_path / "chat_template.jinja").write_bytes(read_port_asset(port / "released_chat_template.jinja"))
     config = _config(vocab_size=259840, pad_token_id=259200, eos_token_id=[259202, 259200])
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     marker = _hostile(tmp_path)
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -831,7 +831,7 @@ def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, 
     ).endswith("<think></think>\n\n")
     for cycle in range(2):
         target = tmp_path / f"tokenizer{cycle}"
-        tok.save_pretrained(target)
+        tok.save(target)
         tok = load_hf_tokenizer(str(target), model_config=config, trust_remote_code=trust)
         for row in reference["cases"]:
             assert tok.encode(row["text"], add_special_tokens=False) == row["ids"]
@@ -867,8 +867,8 @@ def test_recurrent_attention_group_preserves_checkpoint_layout(tmp_path):
     original = config.recurrent_attention
     config.recurrent_attention = {"heads": original.heads + 1, "decay_rank": 11}
     config.rda_config["opaque"] = "extension"
-    config.save_pretrained(tmp_path)
-    restored = type(config).from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = type(config).load(tmp_path)
     assert restored.recurrent_attention.heads == original.heads + 1
     assert restored.recurrent_attention.decay_rank == 11
     assert restored.to_dict()["rda_config"]["opaque"] == "extension"

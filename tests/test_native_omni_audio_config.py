@@ -17,8 +17,8 @@ from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 ])
 def test_audio_frontend_preserves_key_projection_shape(config_cls, extra, spatial, tmp_path):
     config = config_cls.from_dict({"d_model": 16, "encoder_attention_heads": 2, **extra})
-    config.save_pretrained(tmp_path)
-    restored = config_cls.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = config_cls.load(tmp_path)
     assert restored.spatial_convolution is spatial
     attention = OmniAudioAttention(restored)
     assert ("k.bias" in attention.state_dict()) is spatial
@@ -42,7 +42,7 @@ def test_qwen3_omni_audio_matches_transformers_at_published_window_boundary(leng
         torch.manual_seed(271)
         reference = Reference._from_config(ReferenceConfig(**settings), attn_implementation="eager").eval()
         features = torch.randn(8, sum(lengths))
-    encoder = Qwen3OmniMoeAudioEncoder._from_config(
+    encoder = Qwen3OmniMoeAudioEncoder.build(
         Qwen3OmniMoeAudioEncoderConfig(**settings), attn_implementation="eager",
     ).eval()
     reference_state = reference.state_dict()
@@ -72,5 +72,5 @@ def test_omni_merge_size_survives_nested_overrides_and_reload(tmp_path):
         config = config_class.from_dict({}, vision_config={"spatial_merge_size": 3})
         assert generation_spatial_merge_size(config) == 3
         config.vision_config.spatial_merge_size = 4
-        config.save_pretrained(tmp_path)
-        assert generation_spatial_merge_size(config_class.from_pretrained(tmp_path)) == 4
+        config.save(tmp_path)
+        assert generation_spatial_merge_size(config_class.load(tmp_path)) == 4

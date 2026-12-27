@@ -13,7 +13,7 @@ from gptqmodel.utils.model import find_modules
 def test_flint_model_definition_is_registered(tmp_path):
     from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    CONFIG_MAPPING["flint"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["flint"]().save(tmp_path)
     assert auto.check_and_get_model_definition(str(tmp_path)) is FlintQModel
 
 

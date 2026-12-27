@@ -75,7 +75,7 @@ def _write_minimal_tokenizer(path: Path, vocab_size: int) -> None:
         pad_token="w0",
         bos_token="w1",
         eos_token="w2",
-    ).save_pretrained(str(path))
+    ).save(str(path))
 
 
 def _build_qwen3_fp8_source(path: Path) -> None:

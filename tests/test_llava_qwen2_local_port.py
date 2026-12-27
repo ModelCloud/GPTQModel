@@ -227,9 +227,9 @@ def test_image_cache_generation_and_safetensors_round_trip(tmp_path, tower, impl
         perturbed[:, -1] = 12
         torch.testing.assert_close(model(perturbed, images=images).logits[:, :-1], full.logits[:, :-1],
                                    atol=tolerance, rtol=tolerance)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-        reloaded = LlavaQwen2QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=implementation)
+        reloaded = LlavaQwen2QModel.loader.load(tmp_path, dtype=dtype, attn_implementation=implementation)
         assert set(reloaded.state_dict()) == set(model.state_dict())
         for key, value in reloaded.state_dict().items():
             torch.testing.assert_close(value, model.state_dict()[key], atol=0, rtol=0)
@@ -411,7 +411,7 @@ def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tm
     from gptqmodel.models.auto import check_and_get_model_definition
     from gptqmodel.utils.hf import load_model_config
     model = _model("clip")
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = tmp_path / "EXECUTED"
     (tmp_path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python')\n")
@@ -446,7 +446,7 @@ def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tm
 @pytest.mark.parametrize("aspect", ["pad", "square", "anyres"])
 def test_owned_processor_image_chat_ids_pixels_and_save_reload(tmp_path, aspect):
     model = _model("clip", image_aspect_ratio=aspect, image_grid_pinpoints=[[32, 16]])
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     tokenizer = _write_tokenizer(tmp_path)
     processor = LlavaQwen2QModel.loader.load_processor(tmp_path, config=model.config, tokenizer=tokenizer)
     image = Image.new("RGB", (30, 14), (50, 100, 150))
@@ -461,7 +461,7 @@ def test_owned_processor_image_chat_ids_pixels_and_save_reload(tmp_path, aspect)
     assert torch.isfinite(pixels).all()
     with torch.inference_mode():
         assert model(**encoded).logits.shape[-1] == 48
-    processor.save_pretrained(tmp_path)
+    processor.save(tmp_path)
     reloaded = LlavaQwen2QModel.loader.load_processor(tmp_path)
     repeated = reloaded.apply_chat_template(conversation, add_generation_prompt=True, tokenize=True, return_dict=True)
     assert torch.equal(repeated.input_ids, encoded.input_ids)
@@ -480,7 +480,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
     model = _model(tower, mm_patch_merge_type=merge,
                    image_aspect_ratio="square" if merge == "flat" else "anyres",
                    image_grid_pinpoints=[[size, size]])
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
@@ -526,7 +526,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
         expected = wrapper.model(**batch, use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert {name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected_names

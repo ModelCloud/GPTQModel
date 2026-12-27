@@ -76,7 +76,7 @@ def _tiny(model_type: str):
         Path(tmp, "config.json").write_text(json.dumps({"model_type": model_type, **CONFIG}), encoding="utf-8")
         loaded = definition.loader.load_config(tmp)
     torch.manual_seed(0)
-    model = definition.loader.from_config(loaded).eval().double()
+    model = definition.loader.build(loaded).eval().double()
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     with torch.no_grad():
         for name, parameter in model.named_parameters():

@@ -20,7 +20,7 @@ def owned_config_dir(tmp_path):
         attn_implementation="eager",
         auto_map={"AutoConfig": "forbidden.Config", "AutoModel": "forbidden.Model"},
     )
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     return tmp_path
 
 

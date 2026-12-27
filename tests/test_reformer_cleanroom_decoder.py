@@ -22,7 +22,7 @@ def test_chunked_autoregressive_reformer_checkpoint(tmp_path, positional):
                                   max_position_embeddings=32, axial_pos_embds=positional)
     ref = AutoModelForCausalLM.from_config(config).eval()
     ref.save_pretrained(tmp_path)
-    model = ReformerQModel.loader.from_pretrained(tmp_path).eval()
+    model = ReformerQModel.loader.load(tmp_path).eval()
     ids = torch.tensor([[1, 6, 4, 3, 8, 3, 4, 7, 2], [0, 0, 1, 4, 7, 3, 8, 9, 5]])
     with torch.inference_mode():
         full = model(ids, attention_mask=ids.ne(0))

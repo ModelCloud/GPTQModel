@@ -86,7 +86,7 @@ def _tiny_model_dir(tmp_path_factory) -> str:
     config._attn_implementation = "eager"
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(destination)
-    build_wordlevel_tokenizer().save_pretrained(destination)
+    build_wordlevel_tokenizer().save(destination)
     return str(destination)
 
 

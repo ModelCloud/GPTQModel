@@ -166,7 +166,7 @@ def test_phobert_matches_framework_and_round_trips(tmp_path):
     )
 
     saved = tmp_path / "phobert_saved"
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded.encode("ab a") == framework.encode("ab a")
@@ -186,7 +186,7 @@ def test_myt5_matches_framework_and_round_trips(tmp_path):
     )
 
     saved = tmp_path / "myt5_saved"
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded.encode("éab") == framework.encode("éab")
@@ -210,7 +210,7 @@ def test_speecht5_matches_framework_and_round_trips(tmp_path):
     ]
 
     saved = tmp_path / "speecht5_saved"
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved), normalize=True)
     assert type(reloaded) is type(package)
     assert reloaded.encode("hello 123") == framework.encode("hello 123")
@@ -267,7 +267,7 @@ def test_vits_matches_framework_and_round_trips(tmp_path):
     _assert_slow_parity(package, framework, ("ab!", "a b"))
 
     saved = tmp_path / "vits_saved"
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded.encode("ab!") == framework.encode("ab!")

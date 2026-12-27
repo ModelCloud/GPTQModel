@@ -36,7 +36,7 @@ def _tiny_zamba_config() -> ZambaConfig:
 
 
 def test_zamba_model_type_selects_definition(tmp_path):
-    _tiny_zamba_config().save_pretrained(tmp_path)
+    _tiny_zamba_config().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is ZambaQModel
 
@@ -113,8 +113,8 @@ def test_mixer_geometry_checkpoint_overrides_and_incremental_edits(tmp_path):
     cfg.n_mamba_heads = 3
     cfg.mamba_expand = 3
     assert cfg.mixer.heads == cfg.mixer.expand == 3
-    cfg.save_pretrained(tmp_path)
-    restored = ZambaConfig.from_pretrained(tmp_path, mixer={"state_size": 12})
+    cfg.save(tmp_path)
+    restored = ZambaConfig.load(tmp_path, mixer={"state_size": 12})
     assert restored.mixer.state_size == 12 and restored.to_dict()["mamba_d_state"] == 12
     assert "mixer" not in restored.to_dict()
     source = {"model_type": "zamba", **options}

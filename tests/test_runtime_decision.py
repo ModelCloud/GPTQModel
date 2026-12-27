@@ -85,12 +85,12 @@ def test_decision_config_round_trip_matches_the_framework(tmp_path):
     )
     framework_config = framework.DecisionConfig(**config.__dict__)
     our_dir, their_dir = tmp_path / "ours", tmp_path / "theirs"
-    config.save_pretrained(our_dir)
+    config.save(our_dir)
     framework_config.save_pretrained(their_dir)
     assert (our_dir / "decision.json").read_text() == (their_dir / "decision.json").read_text()
     assert (our_dir / "decision_template.jinja").read_text() == (their_dir / "decision_template.jinja").read_text()
 
-    loaded = ours.DecisionConfig.from_pretrained(our_dir)
+    loaded = ours.DecisionConfig.load(our_dir)
     expected = framework.DecisionConfig.from_pretrained(their_dir)
     assert vars(loaded) == vars(expected)
     with pytest.raises(Exception, match="noul_options"):

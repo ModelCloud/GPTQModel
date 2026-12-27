@@ -70,7 +70,7 @@ def test_audio_conditioned_text_generation_matches_native(family):
         from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import Qwen2AudioForConditionalGeneration
 
         spec = json.loads((Path(__file__).parent / "fixtures/ports/native_parity/qwen2_audio.json").read_text())
-        model = Qwen2AudioForConditionalGeneration._from_config(
+        model = Qwen2AudioForConditionalGeneration.build(
             Qwen2AudioConfig.from_dict(spec["config"]), attn_implementation="eager"
         ).eval()
         inputs = [
@@ -151,7 +151,7 @@ def test_native_audio_towers_and_paged_conditioned_decode(family, frames):
         config_cls = getattr(configs, spec["config_class"])
         model_cls = getattr(models, name)
         config = config_cls.from_dict(spec["config"])
-    model = model_cls._from_config(config, attn_implementation="eager").eval()
+    model = model_cls.build(config, attn_implementation="eager").eval()
     dispatcher = _dispatch(model)
     audio_id = (model.thinker if is_omni else model).config.audio_token_id
     prefix = [10, 4] if is_omni else [10]

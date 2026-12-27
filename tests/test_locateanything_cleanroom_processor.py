@@ -30,7 +30,7 @@ def _image(name):
 
 
 def _processor():
-    tokenizer = TokenizersBackend.from_pretrained(str(FIXTURES))
+    tokenizer = TokenizersBackend.load(str(FIXTURES))
     return LocateAnythingProcessor(LocateAnythingImageProcessor(patch_size=2), tokenizer)
 
 
@@ -63,7 +63,7 @@ def test_image_processor_matches_fixture_exactly(case):
 def test_image_processor_rejects_non_images_and_saves_its_keys(tmp_path):
     with pytest.raises(ValueError, match="Invalid image type"):
         LocateAnythingImageProcessor()(np.zeros((4, 4, 3), dtype=np.uint8))
-    LocateAnythingImageProcessor(patch_size=2).save_pretrained(tmp_path)
+    LocateAnythingImageProcessor(patch_size=2).save(tmp_path)
     saved = json.loads((tmp_path / "preprocessor_config.json").read_text())
     assert saved == {
         "image_mean": [0.5, 0.5, 0.5],
@@ -197,16 +197,16 @@ def test_save_and_reload_round_trip(tmp_path):
     processor = _processor()
     with pytest.raises(ValueError):
         (tmp_path / "file").write_text("x")
-        processor.save_pretrained(tmp_path / "file")
+        processor.save(tmp_path / "file")
     target = tmp_path / "saved"
-    processor.save_pretrained(target)
+    processor.save(target)
     saved = json.loads((target / "processor_config.json").read_text())
     for key in ("image_end_token", "image_placeholder", "image_start_token", "image_token",
                 "merge_kernel_size", "processor_class", "video_placeholder", "video_token", "image_processor"):
         assert key in saved, key
     assert (target / "preprocessor_config.json").is_file()
 
-    reloaded = LocateAnythingProcessor.from_pretrained(target, tokenizer=processor.tokenizer)
+    reloaded = LocateAnythingProcessor.load(target, tokenizer=processor.tokenizer)
     assert type(reloaded) is LocateAnythingProcessor
     assert type(reloaded.image_processor) is LocateAnythingImageProcessor
     assert reloaded.image_processor.to_dict() == processor.image_processor.to_dict()
@@ -224,7 +224,7 @@ def test_save_and_reload_round_trip(tmp_path):
 
 def test_from_pretrained_ignores_hostile_auto_map(tmp_path, monkeypatch):
     processor = _processor()
-    processor.save_pretrained(tmp_path)
+    processor.save(tmp_path)
     hostile = {"AutoProcessor": "evil.Processor", "AutoTokenizer": ["evil.Tok", None],
                "AutoImageProcessor": "evil.ImageProcessor"}
     for name in ("processor_config.json", "tokenizer_config.json", "preprocessor_config.json"):

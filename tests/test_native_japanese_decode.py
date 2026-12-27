@@ -205,8 +205,8 @@ def test_japanese_decode_observes_mutable_tables_and_save_reload(provider, tmp_p
 
     # Save and reload preserves native decoding.
     saved = tmp_path / "saved"
-    provider.save_pretrained(str(saved))
-    reloaded = GPTNeoXJapaneseTokenizer.from_pretrained(str(saved))
+    provider.save(str(saved))
+    reloaded = GPTNeoXJapaneseTokenizer.load(str(saved))
     assert reloaded._native_decoder is not None
 
     def reference_called(_ids, **_kwargs):

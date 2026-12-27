@@ -48,11 +48,10 @@ def test_all_excluded_run_refuses_save(source, tmp_path):
     output = tmp_path / "output"
     output.mkdir()
     (output / "config.json").write_text('{"previous": true}')
-    for save in ("save", "save_pretrained", "save_quantized"):
-        with pytest.raises(ValueError, match="Save aborted"):
-            getattr(model, save)(str(output))
-        assert {path.name for path in output.iterdir()} == {"config.json"}
-        assert (output / "config.json").read_text() == '{"previous": true}'
+    with pytest.raises(ValueError, match="Save aborted"):
+        model.save(str(output))
+    assert {path.name for path in output.iterdir()} == {"config.json"}
+    assert (output / "config.json").read_text() == '{"previous": true}'
 
 
 @pytest.mark.parametrize("entry,mode", [("quantize", QuantizeEmbed.BOTH), ("requantize", QuantizeEmbed.OUTPUT)])

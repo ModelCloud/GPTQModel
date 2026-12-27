@@ -54,7 +54,7 @@ def test_declared_outer_kwargs_hook_the_removed_hooks_module(model_type, monkeyp
     module_path, kwargs = EXPECTED[model_type]
     definition_cls = MODEL_MAP[model_type]
     with torch.device("meta"):
-        model = definition_cls.loader.from_config(_config(model_type))
+        model = definition_cls.loader.build(_config(model_type))
     definition = object.__new__(definition_cls)
     nn.Module.__init__(definition)
     definition.model = model

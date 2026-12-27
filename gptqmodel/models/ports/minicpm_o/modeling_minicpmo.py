@@ -1089,7 +1089,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
         if processor is not None:
             self.processor = processor
         if not hasattr(self, "processor") or self.processor is None:
-            self.processor = MiniCPMOProcessor.from_pretrained(
+            self.processor = MiniCPMOProcessor.load(
                 self.config._name_or_path,
                 config=self.config,
                 tokenizer=tokenizer,
@@ -2455,7 +2455,7 @@ class MiniCPMODuplex:
         if instance.processor is None:
             from .processing_minicpmo import MiniCPMOProcessor
 
-            instance.processor = MiniCPMOProcessor.from_pretrained(
+            instance.processor = MiniCPMOProcessor.load(
                 instance.name_or_path,
                 config=model.config,
                 tokenizer=instance.tokenizer,

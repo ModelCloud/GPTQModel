@@ -23,7 +23,7 @@ def test_multilingual_causal_checkpoint(tmp_path, sinusoidal):
     torch.manual_seed(178)
     ref = Oracle(OracleConfig(**spec)).eval()
     ref.save_pretrained(tmp_path)
-    model, loading = XLMWithLMHeadModel.from_pretrained(tmp_path, output_loading_info=True)
+    model, loading = XLMWithLMHeadModel.load(tmp_path, output_loading_info=True)
     assert not loading["missing_keys"] and not loading["unexpected_keys"]
     inputs = torch.tensor([[3, 5, 7, 2], [2, 6, 9, 4]])
     langs = torch.tensor([[0, 1, 2, 1], [1, 2, 1, 2]])
@@ -83,7 +83,7 @@ def test_adaptive_head_and_incremental_cache(tmp_path):
     }
     ref = Oracle(OracleConfig(**spec)).eval()
     ref.save_pretrained(tmp_path)
-    model = XLMWithLMHeadModel.from_pretrained(tmp_path)
+    model = XLMWithLMHeadModel.load(tmp_path)
     ids = torch.tensor([[3, 4, 5, 6], [7, 9, 11, 15]])
     left, right = DynamicCache(config=ref.config), DynamicCache(config=model.config)
     with torch.inference_mode():

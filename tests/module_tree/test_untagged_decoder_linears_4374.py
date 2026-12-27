@@ -325,7 +325,7 @@ def _tiny_qwen4_exp_config():
 def test_qwen4_exp_ple_and_hyper_connection_leaves_are_excluded(definition, config_factory):
     config = config_factory()
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
     assert layers

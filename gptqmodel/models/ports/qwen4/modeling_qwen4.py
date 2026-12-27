@@ -306,8 +306,8 @@ class Qwen4Model(Qwen3_5Model):
 
     def __init__(self, config):
         Qwen4ExpPreTrainedModel.__init__(self, config)
-        self.visual = self.vision_model_class._from_config(config.vision_config)
-        self.language_model = self.text_model_class._from_config(config.text_config)
+        self.visual = self.vision_model_class.build(config.vision_config)
+        self.language_model = self.text_model_class.build(config.text_config)
         self.rope_deltas = None
         self.post_init()
 
@@ -361,7 +361,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
 
     def __init__(self, config):
         Qwen4ExpPreTrainedModel.__init__(self, config)
-        self.model = self.model_class._from_config(config)
+        self.model = self.model_class.build(config)
         text = config.get_text_config()
         self.lm_head = nn.Linear(text.hidden_size, text.vocab, bias=False)
         self.post_init()

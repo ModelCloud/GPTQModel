@@ -39,7 +39,7 @@ flowchart TD
     C -->|permission denied| X["Raise before checkpoint Python or norm updates"]
     D -->|invalid or ambiguous config| X
     D --> E["local_model_loader_for_config(selected config)"]
-    E -->|package-owned| L["LocalModelLoader.from_pretrained"]
+    E -->|package-owned| L["LocalModelLoader._load_source"]
     E -->|no local binding| X["Raise unsupported model port error"]
     L --> P["Load on CPU with selected config and student dtype"]
     P -->|missing or invalid payload| X

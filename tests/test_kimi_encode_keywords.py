@@ -21,7 +21,7 @@ PROVIDERS = (
 
 @pytest.fixture(params=PROVIDERS)
 def tokenizer(request):
-    return request.param.from_pretrained(ASSETS, local_files_only=True)
+    return request.param.load(ASSETS, local_files_only=True)
 
 
 @pytest.mark.parametrize("allow_special", [False, True])

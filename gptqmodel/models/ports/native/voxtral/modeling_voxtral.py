@@ -80,7 +80,7 @@ class VoxtralModel(VoxtralPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.audio_tower = self.encoder_class(config.audio_config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.multi_modal_projector = self.projector_class(config)
         self.post_init()
 

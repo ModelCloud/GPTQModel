@@ -95,7 +95,7 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).half().eval()
     source = tmp_path / "dense"
-    model.save_pretrained(source)
+    model.save(source)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(128)}, unk_token="0")),
         unk_token="0", pad_token="0")
@@ -293,7 +293,7 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).half().eval()
     source = tmp_path / "dense"
-    model.save_pretrained(source)
+    model.save(source)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(128)}, unk_token="0")),
         unk_token="0", pad_token="0")

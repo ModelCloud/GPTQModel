@@ -71,7 +71,7 @@ def test_black_box_multimodal_logits_cache_generate_and_checkpoint(tmp_path, fam
     with torch.random.fork_rng():
         torch.manual_seed(384)
         upstream = getattr(transformers, family + "ForConditionalGeneration")(upstream_config).eval()
-        model = owner(family).loader.from_config(local_config(family, kw), attn_implementation=backend).eval()
+        model = owner(family).loader.build(local_config(family, kw), attn_implementation=backend).eval()
         upstream_state = upstream.state_dict()
         pairs, missing, unexpected = align_state(upstream_state, model.state_dict())
         assert not missing and not unexpected, f"{family}: missing={missing} unexpected={unexpected}"
@@ -134,8 +134,8 @@ def test_black_box_multimodal_logits_cache_generate_and_checkpoint(tmp_path, fam
                 ),
                 generated,
             )
-            model.save_pretrained(tmp_path)
-            restored = owner(family).loader.from_pretrained(tmp_path, attn_implementation=backend)
+            model.save(tmp_path)
+            restored = owner(family).loader.load(tmp_path, attn_implementation=backend)
             torch.testing.assert_close(restored(**args).logits, actual.logits, atol=0, rtol=0)
 
 
@@ -170,8 +170,8 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
     cls = owner(family)
     config = local_config(family, configuration(family))
     src = tmp_path / "source"
-    model = cls.loader.from_config(config, attn_implementation="eager")
-    model.save_pretrained(src)
+    model = cls.loader.build(config, attn_implementation="eager")
+    model.save(src)
     image_token = "<image>" if granite else "<|image_pad|>"
     vocab = {"<unk>": 0, "<bos>": 1, "<eos>": 2, "doc": 3, image_token: 97, "<|video_pad|>": 98}
     backend = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
@@ -213,7 +213,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
             tokenizer=tok,
             chat_template=template,
         )
-    proc.save_pretrained(src)
+    proc.save(src)
     if not granite:
         assert cls.loader.load_processor(src, config=config).video_processor.fps == 7.0
     from safetensors.torch import load_file, save_file
@@ -244,7 +244,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
         metadata = json.loads(config_file.read_text())
         metadata["vision_config"]["model_type"] = "rice_vit"
         config_file.write_text(json.dumps(metadata))
-        original = cls.loader.from_pretrained(src, attn_implementation="eager")
+        original = cls.loader.load(src, attn_implementation="eager")
         for name, weight in model.state_dict().items():
             torch.testing.assert_close(original.state_dict()[name], weight, rtol=0, atol=0)
     wrap = GPTQModel.load(

@@ -99,7 +99,7 @@ def write_tokenizer(path: Path) -> None:
 
 def tiny_model(tmp_path: Path):
     source = _checkpoint_dir(tmp_path)
-    model, info = Step3p7QModel.loader.from_pretrained(
+    model, info = Step3p7QModel.loader.load(
         source,
         dtype=torch.float32,
         attn_implementation="eager",
@@ -117,7 +117,7 @@ def _assert_finite_close(actual, expected, *, atol=ATOL, rtol=RTOL):
 
 
 def test_config_fixture_and_released_normalization_roundtrips():
-    tiny = Step3p7Config.from_pretrained(FIXTURES)
+    tiny = Step3p7Config.load(FIXTURES)
     assert tiny.model_type == "step3p7"
     assert tiny.image_token_id == 63
     assert tiny.image_token_len == 4
@@ -441,7 +441,7 @@ def test_released_packed_vision_qkv_loads_in_checkpoint_order(tmp_path):
             for projection, value in zip(("q", "k", "v"), projections, strict=True)
         })
     save_file(state, path, metadata={"format": "pt"})
-    model, info = Step3p7QModel.loader.from_pretrained(
+    model, info = Step3p7QModel.loader.load(
         source, dtype=torch.float32, attn_implementation="eager", output_loading_info=True
     )
     assert not info["missing_keys"]
@@ -457,7 +457,7 @@ def test_released_packed_vision_qkv_loads_in_checkpoint_order(tmp_path):
     duplicate[f"{slot}.v.weight"] = torch.zeros_like(expected[f"{slot}.v.weight"])
     save_file(duplicate, path, metadata={"format": "pt"})
     with pytest.raises(ValueError, match=r"Conflicting checkpoint keys.*self_attn\.v\.weight"):
-        Step3p7QModel.loader.from_pretrained(source, dtype=torch.float32)
+        Step3p7QModel.loader.load(source, dtype=torch.float32)
 
 
 def test_dense_logits_and_structured_output(tmp_path):
@@ -592,7 +592,7 @@ def test_vision_and_projector_shapes(tmp_path):
 def test_released_meta_inventory_and_mtp_out_of_model(tmp_path):
     config = Step3p7Config.from_dict(RELEASED_CONFIG)
     with torch.device("meta"):
-        model = Step3p7QModel.loader.from_config(config, dtype=torch.bfloat16)
+        model = Step3p7QModel.loader.build(config, dtype=torch.bfloat16)
     assert len(model.model.language_model.layers) == 45
     state = set(model.state_dict())
     assert not any(name.startswith("model.layers.45.") for name in state)
@@ -750,7 +750,7 @@ def test_tokenizer_backend_selection_and_hostile_auto_map_ignored(tmp_path):
     tokenizer = Step3p7QModel.loader.load_tokenizer(str(source))
     assert type(tokenizer).__name__ == "TokenizersBackend"
 
-    config = Step3p7Config.from_pretrained(source)
+    config = Step3p7Config.load(source)
     for name_or_path in (
         "stepfun-ai/Step-3.7-Flash",
         "StepFun-AI/Step-3.7-Flash",
@@ -806,7 +806,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     model = tiny_model(tmp_path / "load")
     ids = CASES["ids"]
     saved = tmp_path / "saved"
-    model.save_pretrained(saved, safe_serialization=True)
+    model.save(saved, safe_serialization=True)
     saved_state = load_file(str(saved / "model.safetensors"))
     for key in (
         "model.language_model.token_embedding.weight",
@@ -832,7 +832,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
         for marker in ("embed_tokens", "q_proj", "multi_modal_projector")
     )
 
-    reloaded, info = Step3p7QModel.loader.from_pretrained(
+    reloaded, info = Step3p7QModel.loader.load(
         saved,
         dtype=torch.float32,
         attn_implementation="eager",
@@ -868,15 +868,15 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     text["mlp_layer_types"] = ["dense"] * 45
     (mtp_source / "config.json").write_text(json.dumps(payload))
     mtp_config = Step3p7Config.from_dict(payload)
-    mtp_model = Step3p7QModel.loader.from_config(
+    mtp_model = Step3p7QModel.loader.build(
         mtp_config, dtype=torch.float32
     )
-    mtp_model.save_pretrained(mtp_source, safe_serialization=True)
+    mtp_model.save(mtp_source, safe_serialization=True)
     state = load_file(str(mtp_source / "model.safetensors"))
     mtp_key = "model.layers.45.input_layernorm.weight"
     state[mtp_key] = torch.ones(32)
     save_file(state, mtp_source / "model.safetensors", metadata={"format": "pt"})
-    loaded, info = Step3p7QModel.loader.from_pretrained(
+    loaded, info = Step3p7QModel.loader.load(
         mtp_source,
         dtype=torch.float32,
         attn_implementation="eager",
@@ -893,7 +893,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     state = load_file(str(missing_source / "model.safetensors"))
     state.pop("model.language_model.layers.0.self_attn.q_proj.weight")
     save_file(state, missing_source / "model.safetensors", metadata={"format": "pt"})
-    loaded, info = Step3p7QModel.loader.from_pretrained(
+    loaded, info = Step3p7QModel.loader.load(
         missing_source,
         dtype=torch.float32,
         attn_implementation="eager",
@@ -914,7 +914,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
         state, duplicate_source / "model.safetensors", metadata={"format": "pt"}
     )
     with pytest.raises(ValueError, match="Conflicting checkpoint keys"):
-        Step3p7QModel.loader.from_pretrained(
+        Step3p7QModel.loader.load(
             duplicate_source, dtype=torch.float32, output_loading_info=True
         )
 
@@ -1167,7 +1167,7 @@ from gptqmodel.models.ports.step3p7.configuration_step3p7 import Step3p7Config
 source = sys.argv[1]
 config = Step3p7Config.from_pretrained(source)
 assert config.model_type == "step3p7"
-model, info = Step3p7QModel.loader.from_pretrained(
+model, info = Step3p7QModel.loader.load(
     source,
     dtype=torch.float32,
     attn_implementation="eager",

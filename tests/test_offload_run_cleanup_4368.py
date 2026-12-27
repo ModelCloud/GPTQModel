@@ -59,7 +59,7 @@ def _build_writer(tmp_path: Path, offload_root: Path, value: float) -> LlamaQMod
     source = tmp_path / "source"
     source.mkdir(exist_ok=True)
     model = _TinyModel()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"norm.weight": model.norm.weight.detach()}, source / "model.safetensors")
     with torch.no_grad():
         model.proj.qweight.fill_(value)
@@ -142,14 +142,14 @@ def test_failed_save_keeps_run_directory_for_retry(tmp_path):
     def _boom(**_kwargs):
         raise RuntimeError("disk full")
 
-    original = writer.save_quantized
-    writer.save_quantized = _boom
+    original = writer._save_quantized
+    writer._save_quantized = _boom
     with pytest.raises(RuntimeError, match="disk full"):
         writer.save(str(tmp_path / "saved"))
     assert os.path.isdir(run_root)
 
     # The retry after the transient failure still resolves the bundles.
-    writer.save_quantized = original
+    writer._save_quantized = original
     writer.save(str(tmp_path / "saved"))
     torch.testing.assert_close(
         _saved_tensor(tmp_path / "saved", "proj.qweight"),

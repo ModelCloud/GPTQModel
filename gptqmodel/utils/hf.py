@@ -533,7 +533,7 @@ def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_s
     selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
     _validate_selected_gguf(normalized_model_id_or_path, selected)
     try:
-        config = AutoConfig.from_pretrained(
+        config = AutoConfig.load(
             normalized_model_id_or_path,
             trust_remote_code=False,
             **selected,
@@ -664,7 +664,7 @@ def _load_remote_model_config(model_id_or_path, payload, **kwargs):
     load_kwargs.pop("code_revision", None)
     load_kwargs.setdefault("_from_auto", True)
     load_kwargs.setdefault("name_or_path", model_id_or_path)
-    return config_class.from_pretrained(model_id_or_path, **load_kwargs)
+    return config_class.load(model_id_or_path, **load_kwargs)
 
 
 def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kwargs):
@@ -763,7 +763,7 @@ def has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs
     from ..models.ports.native.auto import AutoConfig
 
     try:
-        config = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
+        config = AutoConfig.load(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
         return local_model_loader_for_config(config.to_dict()) is not None
     except (AttributeError, KeyError, TypeError, ValueError, OSError, ImportError):
         return False
@@ -1208,7 +1208,7 @@ def _missing_tokenizer_message(
             f"{problem}. The loaded tokenizer produced no text tokens, so calibration would "
             "see empty rows and `generate()` would fail. Save a working tokenizer next to the "
             "model, or pass one explicitly: "
-            "`GPTQModel.load(..., tokenizer=AutoTokenizer.from_pretrained(<source>))` or "
+            "`GPTQModel.load(..., tokenizer=Tokenizer.load(<source>))` or "
             "`quantize(..., tokenizer=...)`."
         )
     return (
@@ -1216,7 +1216,7 @@ def _missing_tokenizer_message(
         "ships no tokenizer files; it encodes every calibration row to no tokens, makes "
         "`generate()` fail, and would overwrite the model's pad token. Save the tokenizer next "
         "to the model, or pass a real tokenizer explicitly: "
-        "`GPTQModel.load(..., tokenizer=AutoTokenizer.from_pretrained(<source>))` or "
+        "`GPTQModel.load(..., tokenizer=Tokenizer.load(<source>))` or "
         "`quantize(..., tokenizer=...)`."
     )
 
@@ -1480,12 +1480,12 @@ def _load_sanitized_generation_config(path: str) -> Optional[GenerationConfig]:
         if declared is None:
             # No readable payload, so there is no declared `do_sample` to
             # preserve. Let transformers resolve the defaults.
-            cfg = GenerationConfig.from_pretrained(pretrained_model_name=path)
+            cfg = GenerationConfig.load(pretrained_model_name=path)
         else:
             # Load with `do_sample=True` so transformers does not warn that the
             # file's sampling fields are invalid, then restore the declared
             # value. The file remains authoritative.
-            cfg = GenerationConfig.from_pretrained(pretrained_model_name=path, do_sample=True)
+            cfg = GenerationConfig.load(pretrained_model_name=path, do_sample=True)
             cfg.do_sample = declared.get("do_sample") if "do_sample" in declared else None
     except Exception:
         log.debug("generation config %s could not be loaded; falling back to defaults", path, exc_info=True)
@@ -1532,7 +1532,7 @@ def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool
     return True
 
 
-# TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.from_config()
+# TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.build()
 def _is_standard_generation_config(value) -> bool:
     """Whether ``value`` is the package GenerationConfig base."""
 
@@ -1559,7 +1559,7 @@ def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
             try:
                 cfg = _load_sanitized_generation_config(path)
                 if cfg is None:
-                    cfg = GenerationConfig.from_pretrained(pretrained_model_name=path)
+                    cfg = GenerationConfig.load(pretrained_model_name=path)
                     _sanitize_generation_config(cfg, drop_sampling_fields=False)
                 if cfg != model.generation_config:
                     # ``generation_config.json`` is the checkpoint's own
@@ -1742,7 +1742,7 @@ def build_shell_model(
     pb = log.spinner(title="Model loading...", interval=0.1)
     try:
         with init_empty_weights(include_buffers=True):
-            shell = loader.from_config(
+            shell = loader.build(
                 config,
                 trust_remote_code=trust_remote_code,
                 **init_kwargs,

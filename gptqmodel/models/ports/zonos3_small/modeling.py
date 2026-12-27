@@ -134,11 +134,11 @@ class Zonos3Small(nn.Module):
         return value
 
     @classmethod
-    def from_pretrained(cls, directory, *, device="cpu", dtype=None):
+    def load(cls, directory, *, device="cpu", dtype=None):
         from gptqmodel.weight_loader import safe_open
 
         root = Path(directory)
-        config = Zonos3SmallConfig.from_pretrained(root)
+        config = Zonos3SmallConfig.load(root)
         with torch.device("meta"):
             model = cls(config)
         index = json.loads((root / "model.safetensors.index.json").read_text())["weight_map"]

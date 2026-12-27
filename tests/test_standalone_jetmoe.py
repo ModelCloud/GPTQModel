@@ -37,7 +37,7 @@ def jetmoe_source(tmp_path_factory):
         for layer in model.model.layers:
             layer.mlp.bias.copy_(torch.linspace(-0.05, 0.02, native.hidden_size))
             layer.self_attn.experts.bias.copy_(torch.linspace(0.03, -0.01, native.hidden_size))
-    model.save_pretrained(source, max_shard_size="32KB")
+    model.save(source, max_shard_size="32KB")
     (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
     save_tokenizer(source)
     return source

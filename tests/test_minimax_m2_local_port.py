@@ -85,7 +85,7 @@ def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, po
 
 def tiny_model(model_type, **kwargs):
     torch.manual_seed(431)
-    return MODEL_MAP[model_type].loader.from_config(tiny_config(model_type, **kwargs)).eval()
+    return MODEL_MAP[model_type].loader.build(tiny_config(model_type, **kwargs)).eval()
 
 
 def bare_wrapper(model_type, model):
@@ -249,7 +249,7 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
 
 def test_original_partial_rope_changes_native_logits():
     model = tiny_model("minimax", layout="full")
-    native = AutoModelForCausalLM.from_config(tiny_config("minimax", layout="full")).eval()
+    native = AutoModelForCausalLM.build(tiny_config("minimax", layout="full")).eval()
     native.load_state_dict(model.state_dict())
     with torch.inference_mode():
         actual = model(IDS, use_cache=False).logits
@@ -287,10 +287,10 @@ def test_native_cache_causality_generation_and_safetensors(tmp_path, model_type,
         assert torch.equal(generated, manual)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save_pretrained(path, safe_serialization=True)
+        model.save(path, safe_serialization=True)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         config = load_model_config(path)
-        restored = MODEL_MAP[model_type].loader.from_pretrained(path, config=config, dtype=dtype).eval()
+        restored = MODEL_MAP[model_type].loader.load(path, config=config, dtype=dtype).eval()
         assert set(restored.state_dict()) == set(model.state_dict())
         for key, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[key], value, rtol=0, atol=0)
@@ -318,7 +318,7 @@ def hostile_checkpoint(path, model_type, **kwargs):
     if model_type == "minimax_m2":
         for layer in model.model.layers:
             layer.mlp.e_score_correction_bias.copy_(torch.tensor([0.001234567, -0.01234567, 0.00345678]))
-    model.save_pretrained(path)
+    model.save(path)
     save_file(source_state(model), path / "model.safetensors", metadata={"format": "pt"})
     local_tokenizer(path)
     marker = path / "EXECUTED"
@@ -343,7 +343,7 @@ def test_entire_pinned_checkpoint_inventory_matches_real_meta_model(model_type):
     else:
         config = AutoConfig.for_model(model_type, **{k: v for k, v in raw.items() if k != "model_type"})
     with torch.device("meta"):
-        model = MODEL_MAP[model_type].loader.from_config(config)
+        model = MODEL_MAP[model_type].loader.build(config)
     keys = read_port_json(ASSETS / f"{model_type}_checkpoint_keys.json")
     key_set = set(keys)
     assert len(keys) == key_count
@@ -413,7 +413,7 @@ def test_released_rotary_width_64_of_128_has_independent_source_equations():
     config = tiny_config("minimax", layout="full")
     config.head_dim = 128
     config.rotary_dim = 64
-    model = MODEL_MAP["minimax"].loader.from_config(config).eval()
+    model = MODEL_MAP["minimax"].loader.build(config).eval()
     attn = model.model.layers[0].self_attn
     torch.manual_seed(37)
     x = torch.randn(2, 7, 32) * 2
@@ -432,7 +432,7 @@ def test_config_omitting_head_dim_derives_width_from_hidden_size():
     config = tiny_config("minimax", head_dim=None)
     assert config.head_dim == config.hidden_size // config.num_attention_heads
     expected = config.hidden_size // config.num_attention_heads
-    model = MODEL_MAP["minimax"].loader.from_config(config).eval()
+    model = MODEL_MAP["minimax"].loader.build(config).eval()
     assert [layer.self_attn.head_dim for layer in model.model.layers] == [expected] * config.num_hidden_layers
     with torch.inference_mode():
         logits = model(IDS).logits

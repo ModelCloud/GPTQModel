@@ -86,7 +86,7 @@ def extract(source: Path, destination: Path):
     with TemporaryDirectory(dir=destination.parent) as temp:
         output = Path(temp) / "decoder"
         output.mkdir()
-        config.save_pretrained(output)
+        config.save(output)
         mapping = {}
         for i, group in enumerate(groups, start=1):
             file = "model.safetensors" if len(groups) == 1 else f"model-{i:05d}-of-{len(groups):05d}.safetensors"

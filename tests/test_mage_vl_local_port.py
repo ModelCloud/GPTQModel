@@ -151,7 +151,7 @@ def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, 
     from gptqmodel.models.local import LocalModelLoader
 
     model = _model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _processor_assets(tmp_path)
     marker = tmp_path / "checkpoint_executed"
     (tmp_path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python executed')\n")
@@ -227,9 +227,9 @@ def test_multimodal_native_decoder_cache_and_safetensors(tmp_path, dtype, heads,
         first = model(**prefix, use_cache=True).past_key_values
         no_mask = model(ids[:, -2:], past_key_values=first, use_cache=True)
         torch.testing.assert_close(no_mask.logits, actual[:, -2:], atol=tolerance, rtol=tolerance)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
-        restored = MageVLQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+        restored = MageVLQModel.loader.load(tmp_path, dtype=dtype)
         torch.testing.assert_close(restored(**inputs).logits, actual, atol=tolerance, rtol=tolerance)
         assert restored.state_dict().keys() == model.state_dict().keys()
         for key, tensor in model.state_dict().items():
@@ -271,7 +271,7 @@ def test_image_video_generation_causality_and_bad_visual_retry():
 
 def test_ragged_image_batch_beam_generation_matches_native_decoder(tmp_path):
     _processor_assets(tmp_path)
-    processor = MageVLProcessor.from_pretrained(tmp_path)
+    processor = MageVLProcessor.load(tmp_path)
     processor.tokenizer.padding_side = "left"
     images = [Image.fromarray(np.arange(h * w * 3, dtype=np.uint8).reshape(h, w, 3))
               for h, w in ((4, 4), (4, 8))]
@@ -298,7 +298,7 @@ def test_explicit_implicit_grid_rope_and_numpy_frame_retry(tmp_path):
         implicit = model(**{k: v for k, v in inputs.items() if k != "patch_positions"}).logits
     torch.testing.assert_close(explicit, implicit)
     _processor_assets(tmp_path)
-    p = MageVLProcessor.from_pretrained(tmp_path)
+    p = MageVLProcessor.load(tmp_path)
     with pytest.raises(TypeError, match="Expected file path"):
         p(text="<|vision_start|><|video_pad|><|vision_end|>", videos=[[]])
     frames = np.arange(3 * 4 * 4 * 3, dtype=np.uint8).reshape(3, 4, 4, 3)
@@ -352,7 +352,7 @@ def test_vision_variants_and_window_isolation(norm, head, position):
 
 def test_processor_images_frame_video_prompt_order_save_reload_and_retry(tmp_path):
     _processor_assets(tmp_path)
-    processor = MageVLProcessor.from_pretrained(tmp_path)
+    processor = MageVLProcessor.load(tmp_path)
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
     frames = [image, Image.fromarray(np.full((4, 4, 3), 210, dtype=np.uint8))]
     text = "<|vision_start|><|video_pad|><|vision_end|> 4 <|vision_start|><|image_pad|><|vision_end|>"
@@ -368,8 +368,8 @@ def test_processor_images_frame_video_prompt_order_save_reload_and_retry(tmp_pat
     repaired = processor(text=text, images=[image], videos=[frames])
     torch.testing.assert_close(repaired["pixel_values"], inputs["pixel_values"])
     saved = tmp_path / "saved"
-    processor.save_pretrained(saved)
-    reloaded = MageVLProcessor.from_pretrained(saved)
+    processor.save(saved)
+    reloaded = MageVLProcessor.load(saved)
     after = reloaded(text=text, images=[image], videos=[frames])
     for key in inputs:
         assert torch.equal(inputs[key], after[key]), key
@@ -391,7 +391,7 @@ def test_neural_codec_rejects_before_subprocess_and_frame_retry(tmp_path, monkey
         process_codec_video("video.mp4", CodecConfig(engine="dcvc-rt", cache_root=tmp_path))
     assert not list(tmp_path.iterdir())
     _processor_assets(tmp_path)
-    p = MageVLProcessor.from_pretrained(tmp_path)
+    p = MageVLProcessor.load(tmp_path)
     image = Image.new("RGB", (4, 4), color=(20, 100, 200))
     inputs = p(text="<|vision_start|><|video_pad|><|vision_end|>", videos=[[image]])
     assert inputs["input_ids"].eq(60).sum() == 1
@@ -450,20 +450,20 @@ def test_checkpoint_codec_settings_only_supply_processing_options(tmp_path):
     }
     config_path.write_text(json.dumps(payload))
 
-    processor = MageVLProcessor.from_pretrained(tmp_path)
+    processor = MageVLProcessor.load(tmp_path)
     assert processor._codec_config_defaults == {"target_canvas": 24}
 
     caller_cache = tmp_path / "caller-cache"
-    processor = MageVLProcessor.from_pretrained(
+    processor = MageVLProcessor.load(
         tmp_path, codec_config={"target_canvas": 20, "cache_root": caller_cache, "timeout_seconds": 15},
     )
     assert processor._codec_config_defaults["cache_root"] == caller_cache
     assert processor._codec_config_defaults["timeout_seconds"] == 15
     # Caller execution policy layers over, rather than discards, checkpoint geometry.
-    processor = MageVLProcessor.from_pretrained(tmp_path, codec_config={"cache_root": caller_cache})
+    processor = MageVLProcessor.load(tmp_path, codec_config={"cache_root": caller_cache})
     assert processor._codec_config_defaults == {"target_canvas": 24, "cache_root": caller_cache}
     saved = tmp_path / "saved"
-    processor.save_pretrained(saved)
+    processor.save(saved)
     assert json.loads((saved / "preprocessor_config.json").read_text())["codec"] == {"target_canvas": 24}
 
 
@@ -513,7 +513,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     from gptqmodel.quantization.config import AWQConfig
 
     model = _model(text={"num_key_value_heads": kv, "attention_bias": bias})
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _processor_assets(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
@@ -558,7 +558,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     packed = {k: v.clone() for k, v in wrapper.model.state_dict().items()}
     for iteration in range(2):
         path = tmp_path / f"quantized-{iteration}"
-        wrapper.save_quantized(str(path))
+        wrapper.save(str(path))
         wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14

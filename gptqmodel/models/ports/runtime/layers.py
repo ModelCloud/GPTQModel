@@ -75,7 +75,7 @@ class _TaskHead:
             return self.base_model_class(config)
         from ...native.auto import AutoModel
 
-        return AutoModel.from_config(config)
+        return AutoModel.build(config)
 
     def _register_base_model(self, config):
         """Register the decoder under ``base_model_prefix``."""

@@ -54,7 +54,7 @@ def test_native_mpt_multiquery_checkpoint_calibrates(tmp_path):
 
     config = _config({"attn_type": "multiquery_attention"})
     source = tmp_path / "source"
-    MptForCausalLM(config).eval().save_pretrained(source)
+    MptForCausalLM(config).eval().save(source)
     save_tokenizer(source)
     wrapper = GPTQModel.load(str(source), quantize_config=GPTQConfig(bits=4, group_size=32, device="cpu"),
                              backend=BACKEND.TORCH, dtype=torch.float32)

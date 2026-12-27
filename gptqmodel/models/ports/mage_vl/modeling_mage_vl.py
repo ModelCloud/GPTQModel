@@ -880,8 +880,8 @@ class MageVLModel(MageVLPreTrainedModel):
 
     def __init__(self, config: MageVLConfig):
         super().__init__(config)
-        self.visual = MageVLVisionPretrainedModel._from_config(config.vision_config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.visual = MageVLVisionPretrainedModel.build(config.vision_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.streammind_gate = None
         self._streammind_model_path: str | None = None
 
@@ -1197,8 +1197,8 @@ class MageVLForConditionalGeneration(MageVLPreTrainedModel, GenerationMixin):
         self.post_init()
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+    def load(cls, pretrained_model_name_or_path, *args, **kwargs):
+        model = super().load(pretrained_model_name_or_path, *args, **kwargs)
         model.model._streammind_model_path = str(pretrained_model_name_or_path)
         return model
 

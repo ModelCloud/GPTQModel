@@ -368,7 +368,7 @@ def test_bloom_awq_cpu_quantization_completes(tmp_path, post_layernorm):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
-        BloomForCausalLM(config).save_pretrained(tmp_path)
+        BloomForCausalLM(config).save(tmp_path)
     tokenizer = Tokenizer(
         WordLevel({"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3, "a": 4, "b": 5, "c": 6, "d": 7}, unk_token="[UNK]")
     )

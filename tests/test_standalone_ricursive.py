@@ -23,7 +23,7 @@ def ripple_source(tmp_path_factory):
         # Make the seed dominate the value stream so sharing the query's
         # activation ordering would alter the stored column groups.
         model.model.layers[1].self_attn.value_res_lambda.fill_(-6)
-    model.save_pretrained(folder)
+    model.save(folder)
     save_tokenizer(folder)
     return folder
 

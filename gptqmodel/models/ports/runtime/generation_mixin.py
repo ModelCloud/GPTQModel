@@ -418,7 +418,7 @@ class GenerationMixin(ContinuousMixin):
             }
             # Load generation config
             try:
-                self.generation_config = GenerationConfig.from_pretrained(
+                self.generation_config = GenerationConfig.load(
                     pretrained_model_name_or_path,
                     _from_auto=from_auto_class,
                     _from_pipeline=from_pipeline,
@@ -431,7 +431,7 @@ class GenerationMixin(ContinuousMixin):
                 logger.info(
                     "Generation config file not found, using a generation config created from the model config."
                 )
-                self.generation_config = GenerationConfig.from_pretrained(
+                self.generation_config = GenerationConfig.load(
                     pretrained_model_name_or_path,
                     config_file_name="config.json",
                     _from_auto=from_auto_class,

@@ -137,7 +137,7 @@ def test_alibi_source_equations_apply_positional_bias_once(backend):
     torch.manual_seed(940)
     config = tiny_config("mha")
     config._attn_implementation = backend
-    model = FalconQModel.loader.from_config(config).double().eval()
+    model = FalconQModel.loader.build(config).double().eval()
     ids = torch.tensor([[1, 4, 6, 9, 3], [1, 3, 8, 5, 7]])
     expected = source_oracle(model, ids)
     actual = model(ids, use_cache=False).logits
@@ -154,7 +154,7 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
     config._attn_implementation = backend
     # Match HF loading: construct compute dtype without downcasting the
     # nonpersistent FP32 RoPE frequency buffer via blanket Module.to().
-    model = FalconQModel.loader.from_config(config, dtype=dtype).eval()
+    model = FalconQModel.loader.build(config, dtype=dtype).eval()
     if not config.alibi:
         assert type(model) is FalconForCausalLM
     ids = torch.tensor([[1, 4, 6, 9, 3, 8, 5], [0, 0, 1, 5, 7, 6, 4]])
@@ -179,10 +179,10 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             dest = tmp_path / str(cycle)
-            model.save_pretrained(dest, safe_serialization=True)
+            model.save(dest, safe_serialization=True)
             assert list(dest.glob("*.safetensors"))
             assert not list(dest.glob("*.bin"))
-            model = FalconQModel.loader.from_pretrained(dest, dtype=dtype, attn_implementation=backend).eval()
+            model = FalconQModel.loader.load(dest, dtype=dtype, attn_implementation=backend).eval()
             for name, tensor in model.state_dict().items():
                 assert tensor.dtype == state[name].dtype
                 torch.testing.assert_close(tensor, state[name], atol=0, rtol=0)
@@ -198,7 +198,7 @@ def test_alibi_non_power_two_heads_padding_and_attention_outputs(backend, heads,
     torch.manual_seed(942)
     config = tiny_config("mha", hidden_size=heads * 8, num_attention_heads=heads, num_kv_heads=heads)
     config._attn_implementation = backend
-    model = FalconQModel.loader.from_config(config).double().eval()
+    model = FalconQModel.loader.build(config).double().eval()
     ids = torch.tensor([[1, 4, 6, 9, 3, 8], [0, 0, 1, 5, 7, 6]])
     mask = (ids != 0).long()
     expected, expected_weights = source_oracle(model, ids, mask, return_attentions=True)
@@ -232,8 +232,8 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
 
     torch.manual_seed(943)
     config = tiny_config(layout)
-    model = FalconQModel.loader.from_config(config).eval()
-    model.save_pretrained(path, safe_serialization=True)
+    model = FalconQModel.loader.build(config).eval()
+    model.save(path, safe_serialization=True)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
@@ -305,14 +305,14 @@ def test_failure_repair_retry_subfolder_and_assign(tmp_path, layout, alias):
     weights = weights_path.read_bytes()
     weights_path.write_bytes(b"broken")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor"):
-        definition.loader.from_pretrained(tmp_path, subfolder="nested", config=config)
+        definition.loader.load(tmp_path, subfolder="nested", config=config)
     weights_path.write_bytes(weights)
-    restored = definition.loader.from_pretrained(tmp_path, subfolder="nested", config=config).eval()
+    restored = definition.loader.load(tmp_path, subfolder="nested", config=config).eval()
     ids = torch.tensor([[1, 4, 7]])
     with torch.no_grad():
         torch.testing.assert_close(restored(ids).logits, reference(ids).logits, atol=2e-7, rtol=1e-5)
     for assign in (False, True):
-        clone = definition.loader.from_config(config)
+        clone = definition.loader.build(config)
         clone.load_state_dict(reference.state_dict(), strict=True, assign=assign)
         for key, value in clone.state_dict().items():
             torch.testing.assert_close(value, reference.state_dict()[key], atol=0, rtol=0)
@@ -382,7 +382,7 @@ def test_historical_config_selects_exact_native_geometry(tmp_path, model_type):
     assert config.new_decoder_architecture is (model_type.lower() == "refinedweb")
     assert config.multi_query is False
     assert config.parallel_attn is (model_type.lower() == "refinedweb")
-    model = MODEL_MAP_CASEFOLD[model_type.lower()].loader.from_config(config).eval()
+    model = MODEL_MAP_CASEFOLD[model_type.lower()].loader.build(config).eval()
     assert type(model) is FalconForCausalLM
     assert model.transformer.h[0].self_attn.fused_qkv.weight.shape == (
         64 if model_type.lower() == "refinedweb" else 96, 32,
@@ -413,7 +413,7 @@ def test_source_defaults_old_embed_and_canonical_config_save(tmp_path, alias):
     assert config.vocab_size == 250880
     assert config.num_kv_heads == 6
     assert config.bos_token_id == 1 and config.eos_token_id == 2
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     restored = load_model_config(tmp_path)
     assert type(restored) is FalconConfig
     assert restored.model_type == "falcon"
@@ -425,7 +425,7 @@ def test_source_defaults_old_embed_and_canonical_config_save(tmp_path, alias):
 def test_legacy_mqa_accepts_only_equivalent_explicit_kv_metadata(kv):
     config = RWConfig(model_type="RefinedWebModel", hidden_size=32, n_head=4, n_layer=1,
                       multi_query=True, n_head_kv=kv)
-    model = MODEL_MAP_CASEFOLD["refinedwebmodel"].loader.from_config(config)
+    model = MODEL_MAP_CASEFOLD["refinedwebmodel"].loader.build(config)
     assert model.transformer.h[0].self_attn.fused_qkv.weight.shape == (48, 32)
     with pytest.raises(ValueError, match="MHA/MQA"):
         RWConfig(model_type="RefinedWebModel", hidden_size=32, n_head=4, multi_query=True, n_head_kv=2)

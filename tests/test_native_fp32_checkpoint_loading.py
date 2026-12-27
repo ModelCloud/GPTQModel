@@ -217,7 +217,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     bias_name = "model.layers.1.mlp.gate.moe_statics.e_score_correction_bias"
     bias = reference.state_dict()[bias_name]
     bias.copy_(torch.tensor([0.001234567, -0.1234567, 0.2345678]))
-    reference.save_pretrained(source)
+    reference.save(source)
     model = GPTQModel.load(
         str(source), quantize_config=AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
         backend=BACKEND.TORCH, dtype=dtype, attn_implementation="eager",

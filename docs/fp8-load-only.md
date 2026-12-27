@@ -41,7 +41,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["FP8 checkpoint<br/>fp8 / FineGrainedFP8 / ModelOpt / MXFP8 / NVFP8<br/>legacy gptqmodel_fp8"] --> B["QuantizeConfig.from_pretrained"]
+    A["FP8 checkpoint<br/>fp8 / FineGrainedFP8 / ModelOpt / MXFP8 / NVFP8<br/>legacy gptqmodel_fp8"] --> B["QuantizeConfig.load"]
     B --> A2{"quant_method"}
     A2 -- "gptqmodel_fp8 (legacy)" --> A3["normalize to METHOD.FP8"]
     A2 -- "fp8" --> A3

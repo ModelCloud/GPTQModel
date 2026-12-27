@@ -247,8 +247,8 @@ def test_from_pretrained_converts_distributed_config_mapping(tmp_path):
     from ricursive_test_utils import make_model
 
     model = make_model()
-    model.save_pretrained(tmp_path)
-    loaded = type(model).from_pretrained(tmp_path, distributed_config={}, local_files_only=True)
+    model.save(tmp_path)
+    loaded = type(model).load(tmp_path, distributed_config={}, local_files_only=True)
     assert isinstance(loaded.config.distributed_config, DistributedConfig)
     assert loaded.config.distributed_config.tp_size == 1
 

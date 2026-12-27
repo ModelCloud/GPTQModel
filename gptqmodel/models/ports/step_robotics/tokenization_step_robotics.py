@@ -11,9 +11,9 @@ class Step3VLTokenizer(NativeTokenizer):
     """Resolve the checkpoint tokenizer through the shared Tokenicer."""
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, model_type=None, **kwargs):
+    def load(cls, model_id_or_path, *, model_type=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
-        return super().from_pretrained(
+        return super().load(
             model_id_or_path, model_type=model_type, **kwargs
         )
 

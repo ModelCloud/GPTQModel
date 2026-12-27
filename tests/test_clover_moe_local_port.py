@@ -292,7 +292,7 @@ def test_hostile_auto_map_is_ignored_and_checkpoint_loads(tmp_path, monkeypatch)
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python')\n"
     )
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
-    loaded = CloverMoeQModel.loader.from_pretrained(
+    loaded = CloverMoeQModel.loader.load(
         tmp_path, trust_remote_code=True, attn_implementation="eager"
     ).eval()
     assert not marker.exists()
@@ -365,7 +365,7 @@ def test_initialization_missing_and_saved_slots(tmp_path):
     decay_bias = state["model.layers.0.linear_attn.dt_bias"].fill_(0.375)
     save_file(state, tmp_path / "model.safetensors")
     shutil.copyfile(FIXTURES / "eager.json", tmp_path / "config.json")
-    loaded = CloverMoeQModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+    loaded = CloverMoeQModel.loader.load(tmp_path, attn_implementation="eager")
     attention = loaded.model.layers[0].self_attn
     assert not torch.equal(attention.conv.weight, initial_conv)
     assert torch.equal(attention.o_norm.weight, torch.ones_like(attention.o_norm.weight))
@@ -561,7 +561,7 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
 
     fresh = _model("eager")
     save_dir = tmp_path / "saved"
-    fresh.save_pretrained(save_dir)
+    fresh.save(save_dir)
     with safe_open(save_dir / "model.safetensors", framework="pt", device="cpu") as handle:
         saved_keys = set(handle.keys())
     assert "model.token_embedding.weight" in saved_keys
@@ -570,7 +570,7 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
     assert "model.layers.0.self_attn.fused_qkv.weight" in saved_keys
     assert not any(".linear_attn." in key for key in saved_keys)
     assert "model.layers.1.self_attn.q_proj.weight" not in saved_keys
-    loaded = CloverMoeQModel.loader.from_pretrained(
+    loaded = CloverMoeQModel.loader.load(
         save_dir, attn_implementation="eager"
     ).eval()
     assert set(loaded.state_dict()) == set(fresh.state_dict())
@@ -614,7 +614,7 @@ def _write_released_layout(checkpoint):
 def test_indexed_sidecars_supply_preview_weights(tmp_path):
     checkpoint = tmp_path / "checkpoint"
     source = _write_released_layout(checkpoint)
-    loaded = CloverMoeQModel.loader.from_pretrained(
+    loaded = CloverMoeQModel.loader.load(
         checkpoint, attn_implementation="eager"
     ).eval()
     for suffix in ("conv_right_weight", "bd_softmax_logit_scale",
@@ -633,7 +633,7 @@ def test_indexed_sidecars_supply_preview_weights(tmp_path):
 
     (checkpoint / "bd_gdn_softmax_scalars.safetensors").unlink()
     with pytest.raises(OSError, match="bd_gdn_softmax_scalars.safetensors"):
-        CloverMoeQModel.loader.from_pretrained(
+        CloverMoeQModel.loader.load(
             checkpoint, attn_implementation="eager"
         )
 

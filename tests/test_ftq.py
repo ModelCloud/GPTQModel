@@ -299,8 +299,8 @@ def test_ftq_config_roundtrip_and_legacy_fine_delta_mode(tmp_path):
     assert config.fine_delta_mode == "canonical"
     with pytest.raises(ValueError, match="fine_delta_mode"):
         FTQConfig(bits=4, fine_delta_mode="unknown")
-    config.save_pretrained(tmp_path)
-    reloaded = QuantizeConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    reloaded = QuantizeConfig.load(tmp_path)
     assert isinstance(reloaded, FTQConfig)
     assert reloaded.fine_delta_mode == "canonical"
 
@@ -308,7 +308,7 @@ def test_ftq_config_roundtrip_and_legacy_fine_delta_mode(tmp_path):
     payload = json.loads(payload_path.read_text())
     del payload["fine_delta_mode"]
     payload_path.write_text(json.dumps(payload))
-    legacy = QuantizeConfig.from_pretrained(tmp_path)
+    legacy = QuantizeConfig.load(tmp_path)
     assert isinstance(legacy, FTQConfig)
     assert legacy.fine_delta_mode == "legacy"
 

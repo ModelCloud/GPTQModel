@@ -345,7 +345,7 @@ def test_published_checkpoint_exact_ownership_on_real_meta_model(layout):
     observed = PUBLISHED[layout]
     config = InternS1Config(**observed["config"])
     with torch.device("meta"):
-        model = InternS1QModel.loader.from_config(config)
+        model = InternS1QModel.loader.build(config)
     keys = model.state_dict()
     assert len(keys) == observed["key_count"]
     runtime_names = {normalize(name) for name in keys}
@@ -559,15 +559,15 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
     from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
-    tokenizer = InternS1Tokenizer.from_pretrained(tokenizer_assets)
+    tokenizer = InternS1Tokenizer.load(tokenizer_assets)
     config = tiny_config(moe)
     if moe == "hybrid":
         config.text_config.mlp_only_layers = [0]
     elif moe == "moe_dense_only":
         config.text_config.mlp_only_layers = [0, 1]
     config.image_token_id = tokenizer.context_image_token_id
-    model = InternS1ForConditionalGeneration._from_config(config).eval()
-    model.save_pretrained(tokenizer_assets, safe_serialization=True)
+    model = InternS1ForConditionalGeneration.build(config).eval()
+    model.save(tokenizer_assets, safe_serialization=True)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tokenizer_assets), quantize_config=qcfg, backend=BACKEND.TORCH,
                             dtype=torch.float16)
@@ -586,7 +586,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
         expected = wrapper.model(**inputs, use_cache=False).logits
         assert torch.isfinite(expected).all()
     saved = tokenizer_assets / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in loaded.model.modules()) == expected_count
@@ -603,7 +603,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
         torch.testing.assert_close(loaded.model(**restored_inputs, use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)
         torch.testing.assert_close(wrapper.model(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)
     again_path = tokenizer_assets / "quantized_again"
-    loaded.save_quantized(str(again_path))
+    loaded.save(str(again_path))
     again = GPTQModel.load(str(again_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     for key, value in loaded.model.state_dict().items():
         torch.testing.assert_close(again.model.state_dict()[key], value, rtol=0, atol=0)
@@ -616,7 +616,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
-    tokenizer = InternS1Tokenizer.from_pretrained(tokenizer_assets)
+    tokenizer = InternS1Tokenizer.load(tokenizer_assets)
     config = tiny_config(True)
     # Top-1 of eight experts leaves some experts unrouted by the calibration.
     config.text_config.num_experts = 8
@@ -624,8 +624,8 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     config.text_config.mlp_only_layers = [0]
     config.image_token_id = tokenizer.context_image_token_id
     torch.manual_seed(1)
-    model = InternS1ForConditionalGeneration._from_config(config).eval()
-    model.save_pretrained(tokenizer_assets, safe_serialization=True)
+    model = InternS1ForConditionalGeneration.build(config).eval()
+    model.save(tokenizer_assets, safe_serialization=True)
     wrapper = GPTQModel.load(str(tokenizer_assets), quantize_config=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     planner = wrapper.awq_get_modules_for_scaling
@@ -661,7 +661,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
         expected = wrapper.model(input_ids=ids, use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tokenizer_assets / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(input_ids=ids, use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)

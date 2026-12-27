@@ -43,7 +43,7 @@ for model_type in ("llama", "qwen3", "mistral", "gemma2"):
         vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
         num_attention_heads=2, num_key_value_heads=2, head_dim=8,
     )
-    MODEL_MAP[model_type].loader.from_config(config)
+    MODEL_MAP[model_type].loader.build(config)
 
 declared = sys.argv[2]
 tokenizer = load_hf_tokenizer(declared, model_config=load_model_config(declared))

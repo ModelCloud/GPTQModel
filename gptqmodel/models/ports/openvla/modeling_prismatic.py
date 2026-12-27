@@ -103,7 +103,7 @@ class PrismaticForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         self.projector = PrismaticProjector(config.use_fused_vision_backbone,
                                             self.vision_backbone.embed_dim, config.text_config.hidden_size)
         classes = {"llama": LlamaForCausalLM, "mistral": MistralForCausalLM, "phi": PhiForCausalLM}
-        self.language_model = classes[config.text_config.model_type]._from_config(
+        self.language_model = classes[config.text_config.model_type].build(
             config.text_config, attn_implementation=config._attn_implementation,
         )
         if config.text_config.model_type == "phi":

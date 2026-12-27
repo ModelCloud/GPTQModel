@@ -35,7 +35,7 @@ def _measure(op, repeats, sync=lambda: None):
 
 
 def _checkpoint_router(path, layer):
-    config = Inkling2LoopConfig.from_pretrained(path, local_files_only=True).text_config
+    config = Inkling2LoopConfig.load(path, local_files_only=True).text_config
     index = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
     weights = []
     for suffix in ("weight", "bias"):

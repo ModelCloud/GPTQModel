@@ -127,7 +127,7 @@ def _build_calibration_dataset(tokenizer: PreTrainedTokenizerFast, pad_tail: int
 def test_jamba_registry_selects_definition(tmp_path):
     from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    CONFIG_MAPPING["jamba"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["jamba"]().save(tmp_path)
 
     assert auto.MODEL_MAP["jamba"] is JambaQModel
     assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=False) is JambaQModel
@@ -390,8 +390,8 @@ def test_recurrent_geometry_preserves_ffn_width_and_rank_checkpoint(tmp_path):
     assert cfg.mixer.time_step_rank == 3 and cfg.intermediate_size == 192
     cfg.mamba_expand = 4
     cfg.mamba_d_state = 12
-    cfg.save_pretrained(tmp_path)
-    restored = LocalConfig.from_pretrained(tmp_path, mixer={"conv_kernel": 7})
+    cfg.save(tmp_path)
+    restored = LocalConfig.load(tmp_path, mixer={"conv_kernel": 7})
     assert restored.mixer.expand == 4 and restored.mixer.state_size == 12 and restored.mixer.conv_kernel == 7
     assert restored.to_dict()["mamba_d_conv"] == 7 and "mixer" not in restored.to_dict()
     runtime = model_dimensions(source)

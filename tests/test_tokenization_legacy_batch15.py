@@ -293,7 +293,7 @@ def test_perceiver_matches_framework(tmp_path):
 
     saved = tmp_path / "saved_perceiver"
     saved.mkdir()
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     assert type(reloaded) is type(package)
     assert reloaded("Hi") == package("Hi")
@@ -312,7 +312,7 @@ def test_perceiver_loads_through_package_loaders(tmp_path):
     )
     assert tokenizer("Hi")["input_ids"] == [4, 78, 111, 5]
 
-    auto = _framework.AutoTokenizer.from_pretrained(str(path))
+    auto = _framework.AutoTokenizer.load(str(path))
     assert type(auto).__module__ == "gptqmodel_torch.tokenization.legacy_perceiver"
     assert auto("Hi") == tokenizer("Hi")
 
@@ -360,7 +360,7 @@ def test_seamless_matches_framework(tmp_path, model_type):
 
     saved = tmp_path / f"saved_{model_type}"
     saved.mkdir()
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     assert (saved / "tokenizer.json").exists()
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     framework_reloaded = transformers.SeamlessM4TTokenizer.from_pretrained(str(saved))
@@ -399,7 +399,7 @@ def test_rag_matches_framework(tmp_path):
 
     saved = tmp_path / "saved_rag"
     saved.mkdir()
-    package.save_pretrained(str(saved))
+    package.save(str(saved))
     shutil.copy2(path / "config.json", saved / "config.json")
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     framework_reloaded = transformers.RagTokenizer.from_pretrained(str(saved))
@@ -421,14 +421,14 @@ def test_rag_loads_through_package_loaders(tmp_path):
     assert type(tokenizer).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
     assert tokenizer("hello world") == framework("hello world")
 
-    auto = _framework.AutoTokenizer.from_pretrained(str(path))
+    auto = _framework.AutoTokenizer.load(str(path))
     assert type(auto).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
     assert auto("hello world") == framework("hello world")
 
     config = _namespace_config_from_dict(
         json.loads((path / "config.json").read_text(encoding="utf-8")), str(path)
     )
-    explicit = type(tokenizer).from_pretrained(str(path), config=config)
+    explicit = type(tokenizer).load(str(path), config=config)
     assert explicit("hello world") == framework("hello world")
 
 

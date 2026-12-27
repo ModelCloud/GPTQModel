@@ -441,7 +441,7 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=2, min_length=1))
 
     packed = tmp_path / "packed"
-    model.save_quantized(str(packed))
+    model.save(str(packed))
     dense = tmp_path / "dense"
     dequantize_model(packed, dense, target_dtype=torch.float32, device="cpu")
 

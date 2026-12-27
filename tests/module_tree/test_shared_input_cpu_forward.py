@@ -109,7 +109,7 @@ def _jamba_cfg():
 
 def _spark_cfg():
     # Use the pinned release config through the package-owned class, then shrink it.
-    cfg = Spark2_5Config.from_pretrained(
+    cfg = Spark2_5Config.load(
         Path(__file__).resolve().parents[1] / "fixtures/ports/spark2_5/fixtures"
     )
     cfg.vocab_size = VOCAB
@@ -509,7 +509,7 @@ def _build(name):
     elif isinstance(cfg, ModelingConfig):
         # Vendored configs describe the canonical runtime (`mlp.down`); the
         # stock Transformers classes still use the released `down_proj`.
-        model = qmodel_cls.loader.from_config(cfg).eval()
+        model = qmodel_cls.loader.build(cfg).eval()
         _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
     else:
         model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
@@ -529,7 +529,7 @@ def _build_partial(name):
         model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
         convert_model(model, cleanup_original=False)
     else:
-        model = qmodel_cls.loader.from_config(cfg).eval()
+        model = qmodel_cls.loader.build(cfg).eval()
         _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
     layers = model
     for part in qmodel_cls.extract_layers_node()[0].split("."):

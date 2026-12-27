@@ -65,7 +65,7 @@ def _audit_layer(layer, config):
 def test_published_1_5b_state_dict_matches_every_checkpoint_key_and_shape():
     config = HymbaConfig(**json.loads((FIXTURES / "upstream_config.json").read_text()))
     with torch.device("meta"):
-        model = HymbaQModel.loader.from_config(config)
+        model = HymbaQModel.loader.build(config)
     actual = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     # The official safetensors header stores the tied embedding once. HF's
     # state_dict exposes its lm_head alias too; it is not a missing weight.

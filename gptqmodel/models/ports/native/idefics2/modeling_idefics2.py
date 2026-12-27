@@ -223,7 +223,7 @@ class Idefics2Model(Idefics2PreTrainedModel):
         super().__init__(config)
         self.vision_model = self.vision_type(config.vision_config)
         self.connector = self.connector_type(config)
-        self.text_model = AutoModel.from_config(config.text_config)
+        self.text_model = AutoModel.build(config.text_config)
         self.image_seq_len = self.image_sequence_length(config)
         self.image_token_id = config.image_token_id
         self.vocab_size = config.text_config.vocab

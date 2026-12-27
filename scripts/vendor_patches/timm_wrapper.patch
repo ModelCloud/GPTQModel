@@ -45,3 +45,19 @@
  from ...runtime import is_timm_available, is_torch_available, requires
  
  
+@@ -127,12 +128,12 @@
+ 
+         return BatchFeature({"pixel_values": images}, tensor_type=return_tensors)
+ 
+-    def save_pretrained(self, *args, **kwargs):
++    def save(self, *args, **kwargs):
+         # disable it to make checkpoint the same as in `timm` library.
+         logger.warning_once(
+-            "The `save_pretrained` method is disabled for TimmWrapperImageProcessor. "
++            "The `save` method is disabled for TimmWrapperImageProcessor. "
+             "The image processor configuration is saved directly in `config.json` when "
+-            "`save_pretrained` is called for saving the model."
++            "`save` is called for saving the model."
+         )
+ 
+ 

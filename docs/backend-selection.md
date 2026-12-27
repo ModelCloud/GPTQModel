@@ -24,7 +24,7 @@ model = GPTQModel.load("org/unquantized-model", quantize_config=qcfg,
 # model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
 ```
 
-`GPTQModel.from_pretrained`, `GPTQModel.from_quantized`, and `model.quantize`
+`GPTQModel.load` and `model.quantize`
 also accept typed backend configurations. A quantization-time `backend=`
 overrides the selection retained by the loader. Use `backend=BACKEND.AUTO`
 without a retained selection to run the existing automatic chooser.
@@ -104,7 +104,7 @@ weight caches are refused, and those fields only warn.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load / from_pretrained / from_quantized<br/>BaseQModel.quantize"] --> B["resolve_backend_config(backend, kernel, runtime)"]
+    A["GPTQModel.load<br/>BaseQModel.quantize"] --> B["resolve_backend_config(backend, kernel, runtime)"]
     A -- "quantization config present" --> R["resolve_quantize_backend<br/>argument or QuantizeConfig.kernel / .runtime"]
     R -- "legacy kernel + typed backend or runtime<br/>(any source)" --> E
     R --> B
@@ -195,7 +195,7 @@ plus `kernel=` silently dropped the runtime settings instead of raising.
 | `GPTQConfig(runtime=R)` plus `kernel=K` | `R` silently dropped | `ValueError` |
 | `GPTQConfig(kernel=K)` plus `runtime=R` or a typed backend | `ValueError` | `ValueError` |
 
-`GPTQModel.load` and `GPTQModel.from_pretrained` forward the caller's own
+`GPTQModel.load` forwards the caller's own
 `backend`, `kernel` and `runtime` to the model definition, which resolves them
 again against the same config; the redirect to `from_quantized` receives the
 resolved `(BACKEND, policy)` pair because it does not receive the config.

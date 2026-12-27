@@ -101,7 +101,7 @@ def test_blenderbot_native_decode_preserves_continuations_and_special_filtering(
     assert provider.decode([5, 6]) == "ab"
     assert getattr(provider, "_joined_decoder", None) is None
     saved = tmp_path / "saved"
-    provider.save_pretrained(saved)
+    provider.save(saved)
     provider = _load(saved).tokenizer
 
     def reference_called(*_args, **_kwargs):

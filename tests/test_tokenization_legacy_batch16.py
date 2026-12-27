@@ -168,7 +168,7 @@ def test_speech2text_matches_framework(tmp_path):
     )
 
     saved = tmp_path / "saved_speech2text"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     reloaded = load_hf_tokenizer(
         str(saved), local_files_only=True, return_tokenicer=True
     ).tokenizer
@@ -262,7 +262,7 @@ def test_tapas_matches_framework(tmp_path):
     )
 
     saved = tmp_path / "saved_tapas"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     reloaded = load_hf_tokenizer(
         str(saved), local_files_only=True, return_tokenicer=True
     ).tokenizer
