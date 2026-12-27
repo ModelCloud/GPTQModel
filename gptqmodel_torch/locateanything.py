@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
-from .dimensions import StandaloneConfigBoundary
 from .checkpoint_metadata import checkpoint_config
+from .dimensions import StandaloneConfigBoundary
 from .llama import StandaloneQwen2, StandaloneQwen3, _AppendCache
 from .llava import StandaloneLlava, _ModalPrefill
 from .locateanything_masks import apply_cached_window, apply_uncached_windows, causal_visibility
@@ -124,8 +124,8 @@ class StandaloneLocateAnything(nn.Module, metaclass=StandaloneConfigBoundary):
     def dtype(self):
         return self.language_model.dtype
 
-    def load_generation_settings(self, directory):
-        settings = checkpoint_config(directory, "tokenizer_config.json", optional=True) or {}
+    def load_generation_settings(self, src):
+        settings = checkpoint_config(src, "tokenizer_config.json", optional=True) or {}
         limit = settings.get("model_max_length")
         if limit is not None:
             self.max_length = min(self.max_length, _positive_int(limit, "model_max_length"))

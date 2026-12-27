@@ -159,6 +159,11 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
         torch.testing.assert_close(tensors[f"{key}.{suffix}"], values, rtol=0, atol=0)
     reference.load_state_dict(unpack_weights(tensors, "gptq_v2", 16, torch.float32))
     model = load_checkpoint(packed)
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "generation_config.json").write_text(json.dumps({"guidance_scale": 2.75}))
+    model.load_generation_settings(src=settings)
+    assert model.generation_config.guidance_scale == 2.75
     for sample in samples:
         ids = sample["input_ids"].flatten(0, -2)
         condition = sample["encoder_hidden_states"]

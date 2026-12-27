@@ -196,8 +196,8 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
             .replace(".post_attention_layernorm.", ".norm2.")
         )
 
-    def load_generation_settings(self, directory):
-        settings = checkpoint_config(directory, "generation_config.json", optional=True) or {}
+    def load_generation_settings(self, src):
+        settings = checkpoint_config(src, "generation_config.json", optional=True) or {}
         if "eos_token_id" in settings:
             self.action_eos_token_ids = self._eos_ids(settings["eos_token_id"])
 
