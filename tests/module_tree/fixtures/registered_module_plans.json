@@ -338,6 +338,7 @@
     "sdar": "SDARQModel",
     "granite_docling": "GraniteDoclingQModel",
     "granite_speech": "GraniteSpeechQModel",
+    "granite_speech_plus": "GraniteSpeechPlusQModel",
     "hy_v4_vl": "HYV4VLQModel",
     "inkling2": "Inkling2QModel",
     "internlm3": "InternLM3QModel",
@@ -4372,6 +4373,17 @@
       ]
     },
     "GraniteSpeechQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q.base_layer", "self_attn.k", "self_attn.v.base_layer"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "GraniteSpeechPlusQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],

@@ -69,6 +69,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Granite / SWA / MoE / MoE SWA / MoE Hybrid / MoE Shared | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid`, `granitemoeshared` |
 | Granite Docling | `granite_docling` |
 | Granite Speech | `granite_speech` |
+| Granite Speech Plus | `granite_speech_plus` |
 | GRIN-MoE | `grinmoe` |
 | Helium | `helium` |
 | HRM | `hrm_text` |
@@ -571,3 +572,14 @@ output to `model.generate` or use it as a calibration row with representative te
 
 GPTQ and AWQ target the language decoder. The CLIP tower, frame pooling
 and multimodal projector retain floating-point weights.
+
+### Granite Speech Plus 4.1
+
+Load the `granite_speech_plus` checkpoint with `GPTQModel.load`. Prepare a
+16 kHz mono waveform and a prompt with one `<|audio|>` marker per clip.
+The audio projector consumes the configured encoder block inputs together
+with the final encoder output.
+
+Use processor batches for calibration and generation. GPTQ and AWQ quantize
+the language decoder while retaining the audio encoder and projector in
+floating point.

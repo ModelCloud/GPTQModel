@@ -1,0 +1,8 @@
+Granite Speech Plus
+Independent implementation using GPT-QModel's existing Granite Speech encoder,
+feature extraction, projector, and language decoder.
+
+Published checkpoint and processor
+https://huggingface.co/ibm-granite/granite-speech-4.1-2b-plus/tree/e69efe37f97b6283c61f5a8dadda2b3eb67765d62
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/granite_speech_plus

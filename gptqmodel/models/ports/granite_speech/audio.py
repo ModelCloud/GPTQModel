@@ -105,14 +105,22 @@ class GraniteSpeechEncoder(nn.Module):
         self.ctc = nn.Linear(config.hidden_dim, config.output_dim)
         self.ctc_feedback = nn.Linear(config.output_dim, config.hidden_dim)
 
-    def forward(self, features):
+    def _encode(self, features, tapped_layers):
         if features.ndim != 3 or features.shape[1] == 0:
             raise ValueError("Granite Speech features must have a nonempty [batch, frames, channels] shape")
         hidden = self.input_linear(features.to(self.input_linear.weight))
-        for index, layer in enumerate(self.layers, 1):
+        intermediate = []
+        midpoint = len(self.layers) // 2
+        for index, layer in enumerate(self.layers):
+            if index in tapped_layers:
+                intermediate.append(hidden)
             hidden = layer(hidden)
-            if index == len(self.layers) // 2:
+            if index + 1 == midpoint:
                 hidden = hidden + self.ctc_feedback(self.ctc(hidden).softmax(-1))
+        return hidden, intermediate
+
+    def forward(self, features):
+        hidden, _ = self._encode(features, ())
         return hidden
 
 

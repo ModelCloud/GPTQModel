@@ -225,6 +225,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.granite_speech.configuration.GraniteSpeechConfig": [
         "granite_speech"
     ],
+    "gptqmodel.models.ports.granite_speech_plus.configuration.GraniteSpeechPlusConfig": [
+        "granite_speech_plus"
+    ],
     "gptqmodel.models.ports.granitemoeshared.GraniteMoeSharedConfig": [
         "granitemoeshared"
     ],
