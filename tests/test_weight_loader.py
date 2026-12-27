@@ -1983,7 +1983,7 @@ def test_weight_norm_parametrization_list_keeps_its_placement_rule(tmp_path):
 
 
 def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
-    from gptqmodel.weight_loader import read_checkpoint
+    from gptqmodel.weight_loader import checkpoint_files, load_state_dict, read_checkpoint
 
     declared = torch.full((2, 2), 3.0)
     extra = torch.full((2, 2), 7.0)
@@ -1992,21 +1992,25 @@ def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
     index = tmp_path / "model.safetensors.index.json"
     index.write_text(json.dumps({"weight_map": {"left.weight": shared.name}}), encoding="utf-8")
 
-    indexed = read_checkpoint(index)
+    assert checkpoint_files(src=index) == [str(shared)]
+    assert set(load_state_dict(src=shared)) == {"left.weight", "right.weight"}
+    loader = WeightLoader(Placement.single("cpu"))
+    indexed = read_checkpoint(src=index)
+    assert set(loader.read(src=index)) == {"left.weight"}
     assert set(indexed) == {"left.weight"}
     assert torch.equal(indexed["left.weight"], declared)
     with pytest.raises(KeyError, match="right.weight"):
         read_checkpoint(index, ["right.weight"])
     assert set(read_checkpoint(shared)) == {"left.weight", "right.weight"}
 
-    for load in (WeightLoader(Placement.single("cpu")).load, load_into_existing):
+    for load in (loader.load, load_into_existing):
         target = nn.ModuleDict({
             "left": nn.Linear(2, 2, bias=False),
             "right": nn.Linear(2, 2, bias=False),
         })
         with torch.no_grad():
             target["right"].weight.zero_()
-        report = load(target, index)
+        report = load(target, src=index)
         assert report.loaded == ["left.weight"]
         assert report.missing == ["right.weight"]
         assert torch.equal(target["left"].weight, declared)
