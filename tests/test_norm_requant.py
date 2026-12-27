@@ -312,7 +312,7 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
     source_file = source / "model.safetensors"
     save_file(student.state_dict(), str(source_file))
     # #6473: the writer reads the source checkpoint through a CheckpointSource.
-    turtle = CheckpointSource.from_checkpoint(model_local_path=str(source), config=None)
+    turtle = CheckpointSource.load(src=str(source), config=None)
 
     tune_norm_params(
         student,

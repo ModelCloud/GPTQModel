@@ -167,7 +167,6 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     turtle = CheckpointSource(
         session=CheckpointSession(str(tmp_path)),
         config=shell.config,
-        model_init_kwargs={},
         module_tree=SolarOpenQModel.module_tree,
         hf_conversion_map_reversed=SolarOpenQModel.resolve_hf_conversion_map_reversed(shell),
         target_model=shell,

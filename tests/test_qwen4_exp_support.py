@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from datashoal import SafeTensors
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
@@ -318,8 +319,12 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
         vision_end_token_id=63,
     )
     source = model_cls(config).eval()
-    expected = source.model.language_model.layers[1].ple.ple_embedding.ngram_embedding.weight.detach().clone()
-    source.save(tmp_path)
+    key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
+    state = dict(source.state_dict())
+    expected = state.pop(key)
+    for index, part in enumerate(expected.chunk(text_config["split_ngram_parts"], dim=0)):
+        state[key.removesuffix(".weight") + f".shard_{index}.weight"] = part.contiguous()
+    SafeTensors.save(tmp_path / "model.safetensors", state, metadata={"format": "pt"})
 
     with torch.device("meta"):
         shell = model_cls(config).eval()
@@ -332,10 +337,9 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
         "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
     ]
     assert not [name for name, _ in shell.named_buffers() if name.endswith(suffixes)]
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource.load(
+        src=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={},
         module_tree=Qwen4ExpQModel.module_tree,
         hf_conversion_map_reversed=Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=shell),
         target_model=shell,

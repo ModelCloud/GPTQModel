@@ -470,7 +470,7 @@ def test_gptqmodel_load_rejects_a_quantize_config_for_a_quantized_source(
 
 
 
-    with pytest.raises(ValueError, match="quantize_config.*quantized checkpoint"):
+    with pytest.raises(ValueError, match="`quant`.*quantized checkpoint"):
         GPTQModel.load(str(model_dir), quant=target_config)
 
 
@@ -724,7 +724,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
-    monkeypatch.setattr(loader.CheckpointSource, "from_checkpoint", classmethod(lambda cls, **_kwargs: None))
+    monkeypatch.setattr(loader.CheckpointSource, "load", classmethod(lambda cls, **_kwargs: None))
 
     with pytest.raises(RuntimeError, match="can't open model path"):
         DummyQModel._load_source(
@@ -1100,7 +1100,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
     assert result.quantized is False
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
     assert tokenizer_calls[0]["gguf_file"] == "bonsai.gguf"
-    assert auto_dtype_calls[0]["quant_inference"] is False
+    assert auto_dtype_calls == [{"config": result.config, "device": loader.DEVICE.CPU}]
     assert model_calls[0]["path"] == "/tmp/fake-model"
     assert model_calls[0]["kwargs"]["gguf_file"] == "bonsai.gguf"
     assert model_calls[0]["kwargs"]["dtype"] is torch.bfloat16

@@ -52,10 +52,9 @@ def _build_lazy_turtle(
     shard_name = "model.safetensors"
     save_file(checkpoint_tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, checkpoint_tensors)
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=config or SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
         module_tree=module_tree,
         hf_conversion_map_reversed=hf_conversion_map_reversed,
         target_model=target_model,
@@ -1543,7 +1542,7 @@ _DECLARED_LAZY_ALIASES = {
     ), _VISION_BLOCK_ATTENTION_ALIAS),
     **dict.fromkeys((
         "bart", "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart",
-        "musicgen_decoder", "musicgen_melody_decoder", "mvp", "pegasus", "plbart",
+        "musicgen", "musicgen_melody", "musicgen_decoder", "musicgen_melody_decoder", "mvp", "pegasus", "plbart",
         "prophetnet", "trocr", "whisper", "xglm",
     ), _ENCODER_CROSS_ATTENTION_ALIAS),
     **dict.fromkeys(("biogpt", "opt"), _DECODER_FC_ALIAS),
@@ -1589,6 +1588,10 @@ _DECLARED_LAZY_ALIASES = {
 # `MODELING_VOCABULARY.md` checkpoint spellings, and the probe list below only
 # needs to include the entries whose output the test can assert.
 _DECLARED_ALIAS_ONLY_MODELS = frozenset({
+    "longt5",
+    "mt5",
+    "t5",
+    "umt5",
     "bert",
     "bert-generation",
     "big_bird",
@@ -1824,10 +1827,9 @@ def _split_shard_gate_up_turtle(tmp_path, shell):
             _WeightConverterStub(["mlp.gate_scale", "mlp.up_scale"], "mlp.gate_up_scale", [Concatenate(dim=0)]),
         ]
     )
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
         hf_conversion_map_reversed=reversed_map,
         target_model=shell,
     )
@@ -2420,7 +2422,7 @@ def test_gpt_neox_definition_resolves_lm_head_through_class_keyed_mapping(tmp_pa
     assert turtle.translator._resolve_checkpoint_tensor_name("lm_head", "weight") == "embed_out.weight"
 
 
-def test_from_checkpoint_surfaces_construction_error(tmp_path, monkeypatch):
+def test_checkpoint_source_load_surfaces_construction_error(tmp_path, monkeypatch):
     """Issue #4093 item 8: a swallowed cause hid the real .bin conversion error."""
 
     def _boom(self, **kwargs):
@@ -2431,8 +2433,8 @@ def test_from_checkpoint_surfaces_construction_error(tmp_path, monkeypatch):
     save_file({"w": torch.zeros(1)}, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
 
     with pytest.raises(RuntimeError, match="cannot open") as excinfo:
-        CheckpointSource.from_checkpoint(
-            model_local_path=str(tmp_path),
+        CheckpointSource.load(
+            src=str(tmp_path),
             config=SimpleNamespace(),
         )
 
@@ -2573,8 +2575,8 @@ def test_bulk_meta_sync_reuses_only_the_same_source_layout(tmp_path, monkeypatch
     shell.a = nn.Linear(3, 2, bias=False, device="meta")
     shell.b = nn.Linear(2, 3, bias=False, device="meta")
     shell.c = nn.Linear(3, 2, bias=False, device="meta")
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path),
+    source = CheckpointSource.load(
+        src=str(tmp_path),
         config=SimpleNamespace(),
         target_model=shell,
         checkpoint_aliases=((r"^[abc]\.", "original."),),

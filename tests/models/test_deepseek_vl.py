@@ -210,10 +210,9 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
     conversion_map = DeepSeekVLQModel.resolve_hf_conversion_map_reversed(target_model=reference_shell)
     assert conversion_map is not None
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
         module_tree=DeepSeekVLQModel.module_tree,
         hf_conversion_map_reversed=conversion_map,
         target_model=shell,

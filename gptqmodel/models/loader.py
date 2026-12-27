@@ -3714,10 +3714,10 @@ def ModelLoader(cls):
                 shell_model_init_kwargs.update(hf_gguf_load_kwargs)
                 model._model_init_kwargs = shell_model_init_kwargs
                 _maybe_print_module_tree(model=model)
-                checkpoint_source = CheckpointSource.from_checkpoint(
-                    model_local_path=model_local_path,
+                checkpoint_source = CheckpointSource.load(
+                    src=model_local_path,
                     config=config if mimo_source else model.config,
-                    model_init_kwargs=shell_model_init_kwargs,
+                    dtype=dtype,
                     module_tree=copy.deepcopy(getattr(cls, "module_tree", None)),
                     hf_conversion_map_reversed=copy.deepcopy(
                         cls.resolve_hf_conversion_map_reversed(target_model=model)

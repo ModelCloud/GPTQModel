@@ -172,10 +172,9 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
             self.model = _Core()
 
     shell = _Wrapper()
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
         module_tree=LFM2VLQModel.module_tree,
         hf_conversion_map_reversed=LFM2VLQModel.resolve_hf_conversion_map_reversed(),
         target_model=shell,

@@ -252,10 +252,9 @@ def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_deco
         "encoder.language_model.token_embedding.weight": "decoder.token_embedding.weight",
     }
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=checkpoint,
+    turtle = CheckpointSource.load(
+        src=checkpoint,
         config=config,
-        model_init_kwargs={},
         module_tree=DiffusionGemmaQModel.module_tree,
         hf_conversion_map_reversed=DiffusionGemmaQModel.resolve_hf_conversion_map_reversed(shell),
         target_model=shell,

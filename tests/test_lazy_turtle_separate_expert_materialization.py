@@ -53,7 +53,7 @@ def shell_and_checkpoint(path, layout, dtype):
                     state[f"block.experts.gate_proj{packed_suffix}"].fill_(500)
     save_file(state, path / "model.safetensors")
     turtle = CheckpointSource(session=CheckpointSession(str(path)), config=SimpleNamespace(),
-                        model_init_kwargs={"dtype": dtype}, target_model=shell,
+                        dtype=dtype, target_model=shell,
                         hf_conversion_map_reversed={})
     return shell, turtle, expected
 

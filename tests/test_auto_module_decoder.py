@@ -588,10 +588,9 @@ def test_shell_materialize_forward_defers_fp8_quant_source_until_quantization(tm
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -696,8 +695,8 @@ def test_fp8_forward_and_quant_source_share_the_declared_scale_semantics(
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(
             _experts_implementation=None,
             quantization_config={
@@ -706,7 +705,6 @@ def test_fp8_forward_and_quant_source_share_the_declared_scale_semantics(
                 "weight_scale_semantics": semantics,
             },
         ),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -788,10 +786,9 @@ def test_shell_materialize_forward_decodes_when_passthrough_forward_policy_is_de
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -861,10 +858,9 @@ def test_shell_materialize_quant_source_swaps_back_to_dense_module(tmp_path, mon
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -939,10 +935,9 @@ def test_shell_materialize_forward_builds_fp8_wrapper_from_weight_scale_metadata
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale", "linear.bias"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1042,8 +1037,8 @@ def test_shell_materialize_nvfp4_weights_decodes_checkpoint_scale_storage(tmp_pa
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell
-    harness.checkpoint_source = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path), config=config, model_init_kwargs={}
+    harness.checkpoint_source = CheckpointSource.load(
+        src=str(tmp_path), config=config
     )
     assert harness.checkpoint_source is not None
     harness._checkpoint_source_lock = threading.RLock()
@@ -1085,10 +1080,9 @@ def test_shell_materialize_forward_decodes_fp4_source_to_dense_module(tmp_path):
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale", "linear.bias"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1155,10 +1149,9 @@ def test_shell_materialize_forward_decodes_signed_packed_fp4_with_direct_scale(t
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.scale"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1234,13 +1227,12 @@ def test_shell_materialize_forward_builds_fp4_wrapper_when_native_supported(tmp_
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale", "linear.bias"])
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(
             _experts_implementation=None,
             quantization_config={"format": "nvfp4"},
         ),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1558,10 +1550,9 @@ def test_mxfp4_fused_expert_checkpoint_tensors_resolve_blocks_scales_and_bias(tm
             ),
         )
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource.load(
+        src=str(tmp_path),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
 
