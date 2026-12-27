@@ -210,6 +210,26 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
     } == previous
 
 
+@pytest.mark.parametrize("supports_shards", [True, False])
+def test_single_global_keeps_root_together_with_small_layer_limit(tmp_path, monkeypatch, supports_shards):
+    writer = _build_writer(tmp_path)
+    _patch_writer_env(monkeypatch)
+    writer.qlinear_kernel.SUPPORTS_SHARDS = supports_shards
+    shard = ShardConfig(layout="per_layer_with_single_global", max_shard_size=64)
+    dst = tmp_path / "save"
+    writer.save(dst=dst, shard=shard)
+
+    index = json.loads((dst / "model.safetensors.index.json").read_text())
+    files = index["weight_map"]
+    assert {name for key, name in files.items() if not key.startswith("model.layers.")} == {"global.safetensors"}
+    assert (dst / "global.safetensors").is_file()
+    layer = {files["model.layers.0.weight"], files["model.layers.0.bias"]}
+    assert len(layer) == (2 if supports_shards else 1)
+    assert all((dst / name).is_file() for name in layer)
+    assert shard.max_shard_size == 64
+    assert shard.layer_prefixes is None
+
+
 def test_save_quantized_split_by_layer_still_shards_large_layer(tmp_path, monkeypatch):
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
