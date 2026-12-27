@@ -77,21 +77,21 @@ def _looper_policy(qcfg):
 def test_typed_backend_after_runtime_config_load_and_quantize(fake_load):
     """(a) the documented flow: typed backend after a ``runtime=`` config."""
 
-    qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
+    qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
     fake_load(qcfg)
     assert qcfg.kernel is None
     fake_load(qcfg, backend=TorchConfig(streaming=True))
     assert qcfg.kernel is None
     policy = _looper_policy(qcfg)
     assert policy.torch_streaming is True
-    assert policy.max_packers == 2
+    assert policy.cpu_pack_workers == 2
 
     # BaseQModel.quantize(backend=TorchConfig(...)) on the loaded config.
     selected, policy = resolve_quantize_backend(TorchConfig(stream_tile=64), qcfg, inherit=True)
     assert selected is BACKEND.GPTQ_TORCH
     assert policy.torch_stream_tile == 64
     assert policy.torch_streaming is False
-    assert policy.max_packers == 2
+    assert policy.cpu_pack_workers == 2
     assert qcfg.kernel is None
     assert _looper_policy(qcfg) is policy
 
@@ -100,13 +100,13 @@ def test_reusing_a_config_with_a_different_runtime(fake_load):
     """(b) the second ``runtime=`` replaces the first."""
 
     qcfg = QuantizeConfig(bits=4)
-    fake_load(qcfg, runtime=RuntimeConfig(max_packers=2))
-    second = RuntimeConfig(max_packers=3)
+    fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
+    second = RuntimeConfig(cpu_pack_workers=3)
     fake_load(qcfg, runtime=second)
     assert qcfg.kernel is None
     assert qcfg.runtime is second
-    assert _looper_policy(qcfg).max_packers == 3
-    assert get_kernel_config().max_packers == 3
+    assert _looper_policy(qcfg).cpu_pack_workers == 3
+    assert get_kernel_config().cpu_pack_workers == 3
 
 
 def test_enum_selection_after_a_typed_load_uses_defaults(fake_load):
@@ -137,7 +137,7 @@ def test_quantize_enum_after_a_typed_load_drops_the_typed_settings(fake_load):
 def test_config_runtime_conflicts_with_a_kernel_argument(fake_load):
     """Related: ``QuantizeConfig.runtime`` + ``load(kernel=...)`` used to drop the runtime."""
 
-    runtime = RuntimeConfig(max_packers=2, gptq_fused_block_update=False)
+    runtime = RuntimeConfig(cpu_pack_workers=2, gptq_fused_block_update=False)
     qcfg = QuantizeConfig(bits=4, runtime=runtime)
     with pytest.raises(ValueError, match="QuantizeConfig.runtime and legacy kernel= cannot be supplied together"):
         fake_load(qcfg, kernel=KernelConfig(marlin_fp32=False))
@@ -149,7 +149,7 @@ def test_config_kernel_conflicts_with_a_runtime_argument(fake_load):
     kernel = KernelConfig(marlin_fp32=False)
     qcfg = QuantizeConfig(bits=4, kernel=kernel)
     with pytest.raises(ValueError, match="runtime= and legacy QuantizeConfig.kernel cannot be supplied together"):
-        fake_load(qcfg, runtime=RuntimeConfig(max_packers=2))
+        fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
     assert qcfg.kernel is kernel and qcfg.runtime is None
     with pytest.raises(ValueError, match="QuantizeConfig.kernel cannot be supplied together"):
         fake_load(qcfg, backend=TorchConfig())
@@ -157,22 +157,22 @@ def test_config_kernel_conflicts_with_a_runtime_argument(fake_load):
 
 def test_reusing_a_config_with_a_different_legacy_kernel(fake_load):
     qcfg = QuantizeConfig(bits=4)
-    fake_load(qcfg, kernel=KernelConfig(max_packers=2))
-    second = KernelConfig(max_packers=3)
-    fake_load(qcfg, kernel={"max_packers": 3})
+    fake_load(qcfg, kernel=KernelConfig(cpu_pack_workers=2))
+    second = KernelConfig(cpu_pack_workers=3)
+    fake_load(qcfg, kernel={"cpu_pack_workers": 3})
     assert qcfg.kernel == second
-    assert _looper_policy(qcfg).max_packers == 3
+    assert _looper_policy(qcfg).cpu_pack_workers == 3
 
 
 def test_quant_linear_kwargs_carry_the_resolved_policy():
     """Every config class builds its kernels from the resolved policy."""
 
     for qcfg in (QuantizeConfig(bits=4), AWQConfig(bits=4)):
-        resolve_quantize_backend(MarlinConfig(fp32=False), qcfg, runtime=RuntimeConfig(max_packers=2))
+        resolve_quantize_backend(MarlinConfig(fp32=False), qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
         assert qcfg.kernel is None
         policy = qcfg.quant_linear_init_kwargs()["kernel"]
         assert policy.marlin_fp32 is False
-        assert policy.max_packers == 2
+        assert policy.cpu_pack_workers == 2
 
 
 @pytest.mark.parametrize(

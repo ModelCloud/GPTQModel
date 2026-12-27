@@ -1179,7 +1179,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         assert q_scales.device == CPU
         assert q_g_idx.device == CPU
 
-        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        packed_layer = model.model.get_submodule(module.full_name)
         # Exact FP32 reconstruction kept by the quantizer when the replay copy
         # cannot round-trip the packing codes (#5721).
         pack_wq = module.state.pop("pack_wq", None)
@@ -1210,11 +1210,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # pack module
         if self.qcfg.activation_mode == "w4a_nvfp4":
             qmodule.activation_global_scale.fill_(module.state.pop("activation_global_scale"))
-        qModules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, (model.qlinear_kernel, TorchQuantEmbeddings))
-            else {}
-        )
+        if not isinstance(qmodule, (model.qlinear_kernel, TorchQuantEmbeddings)):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
         pack_start = time.perf_counter() if timer is not None else None
         with log_time_block(
             "pack",
@@ -1222,7 +1219,6 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             module_name=module_label,
         ):
             with parent_module_lock(parent_key):
-                packed_layer = layers[module.full_name]
                 replay_weight = packed_layer.weight.data
                 if pack_wq is not None:
                     # Pack from the exact reconstruction, not the narrowed
@@ -1230,15 +1226,13 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                     packed_layer.weight.data = pack_wq
                 try:
                     packer_label = pack_module(
+                        module=qmodule,
+                        layer=packed_layer,
                         name=module.full_name,
-                        qModules=qModules,
-                        q_scales=q_scales,
-                        q_zeros=q_zeros,
-                        q_g_idx=q_g_idx,
-                        layers=layers,
-                        quant_linear_cls=model.qlinear_kernel,
-                        lock=self.lock,
-                        quantize_config=self.qcfg,
+                        scales=q_scales,
+                        zeros=q_zeros,
+                        g_idx=q_g_idx,
+                        quant=self.qcfg,
                         device=module.state.get("quant_device"),
                     )
                 finally:

@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 # GPU=-1
-import threading
 from unittest import mock
 
 import torch
@@ -54,40 +53,25 @@ class _DummyQuantModule:
         return getattr(self, "_fmt", 2)
 
 
-def _make_quant_linear_cls(requires_v2: bool):
-    return type(
-        "DummyQuantLinear",
-        (TorchLinear,),
-        {
-            "REQUIRES_FORMAT_V2": requires_v2,
-        },
-    )
+def _run_pack(quant_cfg: QuantizeConfig, requires_v2: bool):
+    class DummyKernel(_DummyQuantModule):
+        PACK_ARGS = TorchLinear.PACK_ARGS
+        REQUIRES_FORMAT_V2 = requires_v2
 
-
-def _run_pack(quant_cfg: QuantizeConfig, requires_v2: bool) -> int:
-    dummy_module = _DummyQuantModule()
-    qmodules = {"layer": dummy_module}
-    layers = {"layer": _DummyLayer()}
+    dummy_module = DummyKernel()
     q_scales = torch.zeros(1, 1)
     q_zeros = torch.zeros(1, 1, dtype=torch.int32)
     q_g_idx = torch.zeros(1, dtype=torch.int32)
-    lock = threading.Lock()
-
-    quant_linear_cls = _make_quant_linear_cls(requires_v2=requires_v2)
-    assert issubclass(quant_linear_cls, TorchLinear)
-    assert getattr(quant_linear_cls, "REQUIRES_FORMAT_V2") is requires_v2
 
     with mock.patch("gptqmodel.utils.model.convert_gptq_v2_to_v1_format_module") as convert_mock:
         pack_module(
+            module=dummy_module,
+            layer=_DummyLayer(),
             name="layer",
-            qModules=qmodules,
-            q_scales=q_scales,
-            q_zeros=q_zeros,
-            q_g_idx=q_g_idx,
-            layers=layers,
-            quant_linear_cls=quant_linear_cls,
-            lock=lock,
-            quantize_config=quant_cfg,
+            scales=q_scales,
+            zeros=q_zeros,
+            g_idx=q_g_idx,
+            quant=quant_cfg,
         )
 
     return convert_mock.call_count, dummy_module

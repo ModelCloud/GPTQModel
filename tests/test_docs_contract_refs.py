@@ -210,7 +210,7 @@ NOT_EXECUTED_BLOCKS = {
         "ebd2a7454267",
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
     ("docs/backend-selection.md", 0): (
-        "acbfd973916f", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
+        "cb51e6599916", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
         "69a6d3a1db1a", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
@@ -256,7 +256,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/jointq.md", 0): (
           "052d285cee5c", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/kernel-config.md", 0): (
-          "bfed421085b9", "downloads placeholder Hub ids (`org/model`)"),
+          "060bd24bd91a", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/kernel-config.md", 1): (
           "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/leapquant.md", 0): (

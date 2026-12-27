@@ -79,7 +79,7 @@ def test_requested_config_is_input_never_execution_state():
         torch_stream_tile=16,
         torch_triton_dequant=False,
         torch_rocm_gemv=False,
-        max_packers=2,
+        cpu_pack_workers=2,
     )
     qcfg = QuantizeConfig(bits=4, kernel=requested)
 
@@ -114,7 +114,7 @@ def test_requested_config_is_input_never_execution_state():
     requested.torch_streaming = False
     requested.torch_rocm_gemv = True
     qcfg.kernel = KernelConfig(torch_stream_tile=1, torch_streaming=False)
-    qcfg.runtime = RuntimeConfig(max_packers=99)
+    qcfg.runtime = RuntimeConfig(cpu_pack_workers=99)
     configure_kernel(KernelConfig(torch_stream_tile=7, torch_streaming=False))
 
     # (1) Execution keeps the resolved snapshot, not the mutated request.
@@ -142,9 +142,9 @@ def test_resolved_snapshot_is_value_keyed():
 
     # (3a) Identical requested values resolve to equal snapshots; a different
     # value resolves to a different snapshot.
-    left = KernelConfig(torch_stream_tile=16, max_packers=2)
-    right = KernelConfig(torch_stream_tile=16, max_packers=2)
-    other = KernelConfig(torch_stream_tile=32, max_packers=2)
+    left = KernelConfig(torch_stream_tile=16, cpu_pack_workers=2)
+    right = KernelConfig(torch_stream_tile=16, cpu_pack_workers=2)
+    other = KernelConfig(torch_stream_tile=32, cpu_pack_workers=2)
 
     qcfg_left = QuantizeConfig(bits=4, kernel=left)
     qcfg_right = QuantizeConfig(bits=4, kernel=right)
@@ -181,14 +181,14 @@ def test_runtime_request_is_resolved_once_and_survives_replacement():
 
     qcfg = QuantizeConfig(
         bits=4,
-        runtime=RuntimeConfig(max_packers=2, gptq_fused_block_update=False),
+        runtime=RuntimeConfig(cpu_pack_workers=2, gptq_fused_block_update=False),
     )
     _, snapshot = resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg)
-    assert snapshot.max_packers == 2
+    assert snapshot.cpu_pack_workers == 2
     assert snapshot.gptq_fused_block_update is False
     assert resolve_kernel_config(qcfg) is snapshot
     assert qcfg.quant_linear_init_kwargs()["kernel"] is snapshot
 
-    qcfg.runtime = RuntimeConfig(max_packers=99)
+    qcfg.runtime = RuntimeConfig(cpu_pack_workers=99)
     assert resolve_kernel_config(qcfg) is snapshot
-    assert resolve_kernel_config(qcfg).max_packers == 2
+    assert resolve_kernel_config(qcfg).cpu_pack_workers == 2

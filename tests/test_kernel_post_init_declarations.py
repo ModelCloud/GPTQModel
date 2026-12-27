@@ -8,7 +8,6 @@ class to the route those checks gave it.
 """
 
 import inspect
-import threading
 
 import pytest
 import torch
@@ -109,14 +108,12 @@ def test_pack_module_packs_allspark_awq_like_the_torch_awq_kernel(monkeypatch):
             dtype=torch.float16, register_buffers=True,
         )
         label = pack_module(
+            module=module,
+            layer=linear,
             name="proj",
-            qModules={"proj": module},
-            q_scales=scales.clone(),
-            q_zeros=zeros.clone(),
-            q_g_idx=None,
-            layers={"proj": linear},
-            quant_linear_cls=kernel,
-            lock=threading.Lock(),
+            scales=scales.clone(),
+            zeros=zeros.clone(),
+            g_idx=None,
         )
         assert label == "module.pack"
         packed[kernel] = module

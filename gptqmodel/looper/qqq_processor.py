@@ -348,7 +348,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
             q_g_idx = module.state.pop("q_g_idx")
             q_scales_extra = module.state.pop("q_scales_extra")
 
-        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        original_layer = model.model.get_submodule(module.full_name)
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         quant_linear_cls, backend = self._quant_linear_kernel(dtype=module.weight.dtype)
 
@@ -359,27 +359,22 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 "quant config but still reached packing."
             )
         # pack module
-        qModules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, quant_linear_cls)
-            else {}
-        )
+        if not isinstance(qmodule, quant_linear_cls):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
         with log_time_block(
             "pack",
             logger=log,
             module_name=module_label,
         ):
             pack_module(
+                module=qmodule,
+                layer=original_layer,
                 name=module.full_name,
-                qModules=qModules,
-                q_scales=q_scales,
-                q_zeros=q_zeros,
-                q_g_idx=q_g_idx,
-                layers=layers,
-                quant_linear_cls=quant_linear_cls,
-                lock=self.lock,
-                q_scales_extra=q_scales_extra,
-                quantize_config=self.qcfg,
+                scales=q_scales,
+                zeros=q_zeros,
+                g_idx=q_g_idx,
+                extra_scales=q_scales_extra,
+                quant=self.qcfg,
                 device=module.state.get("quant_device"),
             )
 

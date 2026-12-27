@@ -21,7 +21,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -93,7 +92,6 @@ from ..weight_loader import (
     retie_parameters,
     safe_open,  # targeted mmaps, never a whole shard
 )
-from . import has_gil_disabled
 from .artifact_security import REMAP_SCRATCH_PREFIX
 from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
@@ -103,7 +101,7 @@ from .hf import get_hf_config_dtype, resolve_checkpoint_subfolder
 from .host import to_cpu, to_cpu_pinned_staged
 from .hub import cached_file, hf_hub_download, model_info
 from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
-from .kernel import resolve_kernel_config, snapshot_kernel_config
+from .kernel import snapshot_kernel_config
 from .logger import log_time_block, setup_logger
 from .model_dequant import (
     _correct_gptq_v1_qzeros,
@@ -1742,62 +1740,38 @@ def resolve_pack_device(
 
 @torch.inference_mode()
 def pack_module(
-    name,
-    qModules,
-    q_scales,
-    q_zeros,
-    q_g_idx,
-    layers,
-    quant_linear_cls,
-    lock: threading.Lock,
-    q_scales_extra=None,
-    quantize_config: Optional[QuantizeConfig] = None,
-    quant_result: Optional[Dict[str, Any]] = None,
+    module,
+    layer,
+    *,
+    name: str,
+    scales,
+    zeros,
+    g_idx,
+    extra_scales=None,
+    quant: Optional[QuantizeConfig] = None,
     device: Optional[Union[str, torch.device]] = None,
-    q_codes: Optional[torch.Tensor] = None,
+    codes: Optional[torch.Tensor] = None,
 ):
-    # Limit pack() thread usage to avoid auto-parallizataion regression
-    # with ctx(tctl.threadpool_limits(limits=1), lock):
-    layer = layers[name]
-    module = qModules[name]
-
+    """Pack a source layer into the selected kernel before publishing it in the model."""
     assert get_device(module) == CPU
     assert get_device(layer) == CPU
-    assert get_device(q_scales) == CPU
-    assert get_device(q_zeros) == CPU
-
-    # module = module.to(CPU)
-    # layer = layer.to(CPU)
-    # q_scales = q_scales.to(CPU)
-    # q_zeros = q_zeros.to(CPU)
-
-    if q_g_idx is not None:
-        assert get_device(q_g_idx) == CPU
-        #q_g_idx = q_g_idx.to(CPU)
+    assert get_device(scales) == CPU
+    assert get_device(zeros) == CPU
+    if g_idx is not None:
+        assert get_device(g_idx) == CPU
 
     pack_impl = "original"
     target_device = None
-    if quantize_config is not None:
-        pack_impl = getattr(quantize_config, "pack_impl", "original") or "original"
-        target_device = resolve_pack_device(quantize_config, device)
+    if quant is not None:
+        pack_impl = getattr(quant, "pack_impl", "original") or "original"
+        target_device = resolve_pack_device(quant, device)
 
     packer_label = None
 
-    if lock is not None:
-        with lock:
-            layers[name] = layer
-            qModules[name] = module
-    else:
-        layers[name] = layer
-        qModules[name] = module
-
-    # Use the module's actual class when it is a real BaseQuantLinear; otherwise
-    # fall back to the caller-supplied representative class (e.g. unit-test mocks).
-    module_cls = type(module) if isinstance(module, BaseQuantLinear) else quant_linear_cls
-
+    module_cls = type(module)
     if module_cls.PACK_ARGS:
-        s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
-        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra, "codes": q_codes}
+        s_extra = extra_scales.to(CPU) if extra_scales is not None else None
+        tensors = {"scales": scales, "zeros": zeros, "g_idx": g_idx, "s_extra": s_extra, "codes": codes}
         pack_args = {arg: tensors[arg] for arg in module_cls.PACK_ARGS}
         awq_pack_gpu = False
         if isinstance(module, AWQuantLinear) and callable(getattr(module, "pack", None)):
@@ -1882,9 +1856,9 @@ def pack_module(
                 ):
                     module.pack_gpu(
                         linear=layer,
-                        scales=q_scales,
-                        zeros=q_zeros,
-                        g_idx=q_g_idx,
+                        scales=scales,
+                        zeros=zeros,
+                        g_idx=g_idx,
                         device=target_device,
                     )
                 packer_label = "module.pack_gpu"
@@ -1906,9 +1880,9 @@ def pack_module(
                         ):
                             module.pack_block(
                                 linear=layer,
-                                scales=q_scales,
-                                zeros=q_zeros,
-                                g_idx=q_g_idx,
+                                scales=scales,
+                                zeros=zeros,
+                                g_idx=g_idx,
                             )
                         packer_label = "module.pack_block"
                     except (ValueError, NotImplementedError):
@@ -1918,7 +1892,7 @@ def pack_module(
                             module_name=name,
                         ):
                             module.pack_original(
-                                linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                                linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                             )
                         packer_label = "module.pack_original"
                 else:
@@ -1928,7 +1902,7 @@ def pack_module(
                         module_name=name,
                     ):
                         module.pack_original(
-                            linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                            linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                         )
                     packer_label = "module.pack_original"
         elif effective_impl == "block":
@@ -1940,9 +1914,9 @@ def pack_module(
                 ):
                     module.pack_block(
                         linear=layer,
-                        scales=q_scales,
-                        zeros=q_zeros,
-                        g_idx=q_g_idx,
+                        scales=scales,
+                        zeros=zeros,
+                        g_idx=g_idx,
                     )
                 packer_label = "module.pack_block"
             except ValueError:
@@ -1952,7 +1926,7 @@ def pack_module(
                     module_name=name,
                 ):
                     module.pack_original(
-                        linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                        linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                     )
                 packer_label = "module.pack_original"
         else:
@@ -1963,17 +1937,17 @@ def pack_module(
                 module_name=name,
             ):
                 module.pack_original(
-                    linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                    linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                 )
 
         target_format = (
-            resolve_quant_format(quantize_config.format, quantize_config.method)
-            if quantize_config is not None
+            resolve_quant_format(quant.format, quant.method)
+            if quant is not None
             else None
         )
         if (
-            quantize_config is not None
-            and quantize_config.export_quant_method() == METHOD.GPTQ
+            quant is not None
+            and quant.export_quant_method() == METHOD.GPTQ
             and target_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
         ):
             with log_time_block(
@@ -1991,100 +1965,7 @@ def pack_module(
                 if getattr(module_cls, "REQUIRES_FORMAT_V2", False):
                     module._checkpoint_format_on_disk = target_format
 
-        # TODO: why move it back to gpu?
-        # start = time.time()
-        # qModules[name].to(layer_device)
-        # log.info(f"Pack: moving module back to `{layer_device}` cost = {time.time()-start} seconds")
-
     return packer_label
-
-def pack_model(
-    model,
-    quant_result: Dict[str, Dict[str, Any]],
-    bits,
-    group_size,
-    backend: BACKEND,
-    format: str | FORMAT,
-    quant_method: str | METHOD,
-    lm_head_name: str,
-    desc_act=False,
-    sym: bool = True,
-    dynamic=None,
-    pack_dtype: torch.dtype = None,
-):
-    qcfg = QuantizeConfig(
-        bits=bits,
-        group_size=group_size,
-        format=format,
-        quant_method=quant_method,
-        desc_act=desc_act,
-        sym=sym,
-        dynamic=dynamic,
-        pack_dtype=pack_dtype,
-    )
-
-    model.to(CPU)
-
-    log.info("Packing model...")
-
-    modules = find_modules(model)
-
-    modules = {n: modules[n] for n in quant_result}
-    quant_linear_cls = make_quant(
-        model,
-        qcfg=qcfg,
-        quant_result=quant_result,
-        backend=backend,
-        lm_head_name=lm_head_name,
-        pack=True,
-        device=DEVICE.CPU,
-    )
-
-    qModules = {
-        name: quant_module
-        for name, quant_module in find_modules(model, [BaseQuantLinear]).items()
-        if name in quant_result
-    }
-
-    assert len(qModules) > 0, "No quantized modules found in the model."
-
-    names = list(qModules.keys())
-    lock = threading.Lock()
-
-    if has_gil_disabled():
-        from device_smi import Device
-        cpu = Device("cpu")
-        default_max_packers = min(8, max(2, cpu.count * cpu.cores))
-    else:
-        default_max_packers = 1 # due to gil, there is no point packing with more than 1 thread
-
-    configured_max_packers = resolve_kernel_config(qcfg).max_packers
-    max_packers = (
-        configured_max_packers
-        if configured_max_packers is not None
-        else default_max_packers
-    )
-
-    with ctx(ThreadPoolExecutor(max_workers=max_packers), log.pb(names).manual()) as (executor, pb):
-        def wrapper(name):
-            # TODO FIX, thread pool executor does not advance iterator
-            pb.next()
-            pb.title(f"Packing {name}").draw()
-            pack_module(
-                name=name,
-                qModules=qModules,
-                quant_result=quant_result,
-                layers=modules,
-                quant_linear_cls=quant_linear_cls,
-                lock=lock,
-                quantize_config=qcfg,
-            )
-
-        for _ in executor.map(wrapper, names):
-            pass
-
-    log.info("Model packed.")
-    return quant_linear_cls
 
 
 def no_placement_module_names(model: nn.Module) -> set[str]:

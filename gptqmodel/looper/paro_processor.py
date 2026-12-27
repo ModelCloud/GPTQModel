@@ -2896,7 +2896,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         resolved_cfg = get_resolved_module_config(module)
         module_qcfg = self._module_qcfg(module)
         quant_linear_cls = self._resolve_qlinear_kernel(module.full_name, resolved_cfg=resolved_cfg)
-        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        original_layer = model.model.get_submodule(module.full_name)
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
         with parent_module_lock(module.full_name):
@@ -2920,11 +2920,8 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                 f"ParoProcessor: module `{module.full_name}` resolved to an excluded "
                 "quant config but still reached packing."
             )
-        qmodules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, quant_linear_cls)
-            else {}
-        )
+        if not isinstance(qmodule, quant_linear_cls):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
         with log_time_block(
             "pack",
             logger=log,
@@ -2936,15 +2933,13 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
             # every sibling module's proxy attribute access (which takes the
             # same lock) for the whole packing window.
             pack_module(
+                module=qmodule,
+                layer=original_layer,
                 name=module.full_name,
-                qModules=qmodules,
-                q_scales=q_scales,
-                q_zeros=q_zeros,
-                q_g_idx=None,
-                layers=layers,
-                quant_linear_cls=quant_linear_cls,
-                lock=self.lock,
-                quantize_config=self._module_qcfg(module),
+                scales=q_scales,
+                zeros=q_zeros,
+                g_idx=None,
+                quant=self._module_qcfg(module),
             )
 
         if not isinstance(qmodule, ParoLinear):

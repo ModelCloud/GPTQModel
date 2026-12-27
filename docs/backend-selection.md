@@ -18,7 +18,7 @@ model = GPTQModel.load(src="org/model", backend=BACKEND.MARLIN)
 model = GPTQModel.load(src="org/model", backend=MarlinConfig(fp32=False))
 
 # Shared run controls live separately from backend-specific execution options.
-qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
+qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
 model = GPTQModel.load(src="org/unquantized-model", quant=qcfg,
                       backend=MarlinConfig(fp32=False))
 # model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
