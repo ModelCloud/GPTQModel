@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Device placement inside lifecycle actions
 
-**Status:** revision 0.15 design proposal, 2026-12-27. These APIs and execution
+**Status:** revision 0.17 design proposal, 2026-12-27. These APIs and execution
 guarantees are proposed, not implemented. See the [public API](quantization-plan-api.md),
 [parallel contract](quantization-parallel-execution.md), and
 [DeepSeek example](quantization-example-deepseek-v4.1-flash.md).
@@ -118,7 +118,7 @@ language_devices = (
         fit=ByLayer({range(0, 20): "cuda:0", range(20, 40): "cuda:1"}),
     )
     .place(
-        DynamicModuleTargeting(component="language").experts(type="routed"),
+        DynamicModuleTargeting(component="language").experts(),
         execute=ByExpert(
             {range(0, 192): "cuda:2", range(192, 384): "cuda:3"},
             per="moe_layer",
@@ -167,7 +167,7 @@ experts are distinct capabilities; one cannot stand in for the other.
 language_devices = (
     language_devices
     .place(
-        DynamicModuleTargeting(component="language").layers([0, 1]).experts(type="routed"),
+        DynamicModuleTargeting(component="language").layers([0, 1]).experts(),
         execute=ByLayer({
             0: ByExpert({range(0, 192): "cuda:2", range(192, 384): "cuda:3"}, per="moe_layer"),
             1: ByExpert({range(0, 192): "cuda:3", range(192, 384): "cuda:2"}, per="moe_layer"),
@@ -175,7 +175,7 @@ language_devices = (
         priority=10,
     )
     .place(
-        DynamicModuleTargeting(component="language", role="attention_projection").layers([14]),
+        DynamicModuleTargeting(component="language").layers([14]).attn(),
         execute=ModuleMap({
             "language.layers.14.attention.qkv": "cuda:0",
             "language.layers.14.attention.output": "cuda:1",

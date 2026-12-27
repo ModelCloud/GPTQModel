@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Component composer: Quantize, Default, MoE, and Run
 
-**Status:** revision 0.16 design proposal, 2026-12-27. This is the preferred
+**Status:** revision 0.17 design proposal, 2026-12-27. This is the preferred
 authoring API, not an implemented interface. The
 [API contract](quantization-plan-api.md), [data contract](quantization-data-contract.md),
 and [placement contract](quantization-device-placement.md) specify its lowering
@@ -102,7 +102,7 @@ first. Automatic refitting requires a separately declared refinement policy.
 establish scope. `Draft` covers MTP and other speculative decoders stored with the
 main model. Their first argument is a method, a composed recipe, or a
 [recipe mix](quantization-recipe-mixes.md) that names recipes for common parts:
-`Language(RecipeMix("exl3:mcg@4", routed_experts="exl3:q4nx@2.5", router="keep"))`. `target` defaults to
+`Language(RecipeMix(MCGFormat(rate=4), experts=Q4NXFormat(rate=2.5), router=KEEP))`. `target` defaults to
 `Target.AUTO`; a `DynamicModuleTargeting` query can narrow it. Mapping version and
 canonical owner IDs are resolved before worker placement, including grouped
 expert selection. Scope names do not fabricate independent weights for models
@@ -118,7 +118,7 @@ defines the difference:
 one_pass = Quantize(
     Language(
         int4,
-        rules=Rules().override(DynamicModuleTargeting(role="attention_projection"), Recipe(int8)),
+        rules=Rules().override(DynamicModuleTargeting.attn(), Recipe(int8)),
     ).Use(textData),
     model=model,
 )

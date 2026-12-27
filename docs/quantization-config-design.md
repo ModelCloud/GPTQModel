@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Typed quantization configuration and representation contracts
 
-**Status:** revision 0.16 design proposal, 2026-12-27. No new API below is implemented by this PR.
+**Status:** revision 0.17 design proposal, 2026-12-27. No new API below is implemented by this PR.
 
 Recommendation: use a small, abstract `BaseQuantizeConfig`, typed weight specifications, shallow method-specific inheritance, and composed solver options. Separate the recipe used to produce weights from the specification required to load them and from the machine-specific execution settings.
 
@@ -178,7 +178,7 @@ NF12Config(weights=NF12Weights(format=NF12Format(), scale_solver=None))
 
 For the common GPTQ case, grouped integer weights can retain useful defaults, so `GPTQConfig()` remains concise. Default values should be centralized in the relevant spec rather than repeated in every leaf class.
 
-A format may be passed in place of `weights` when the method has a default partition for it: `GPTQConfig(IntFormat(bits=4))` and `EXL3Config(MCGFormat(rate=3))`. The constructor wraps it immediately, so there is still one stored form.
+A format may be passed in place of `weights` when the method has a default partition for it: `GPTQConfig(IntFormat(bits=4))` and `EXL3Config(MCGFormat(rate=3))`. The constructor wraps it immediately, so there is still one stored form. `scale_solver=` may be passed beside the format and is stored on the weights.
 
 ### Complete GPTQ pipeline example
 

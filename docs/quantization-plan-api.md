@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Public API proposal: simple operations, composable plans
 
-**Status:** revision 0.16 design sketch, 2026-12-27. None of these new APIs is
+**Status:** revision 0.17 design sketch, 2026-12-27. None of these new APIs is
 implemented by this PR. Names and signatures remain open for discussion.
 The [main proposal](component-quantization-design.md) defines numerical semantics;
 the [parallel contract](quantization-parallel-execution.md) defines legal layouts;
@@ -504,9 +504,9 @@ an ambiguous string syntax.
 ```python
 text_rules = (
     Rules()
-    .preserve(DynamicModuleTargeting(role="router"))
+    .preserve(DynamicModuleTargeting.router())
     .override(
-        DynamicModuleTargeting(role="attention_projection"),
+        DynamicModuleTargeting.attn(),
         Recipe(GPTQConfig(weights=GroupWeights(format=IntFormat(bits=8)))),
     )
 )
@@ -550,8 +550,7 @@ Grouped expert selection uses canonical logical IDs:
 
 ```python
 last_10_experts = (
-    DynamicModuleTargeting()
-    .experts(type="routed")
+    DynamicModuleTargeting.experts()
     .last(10, per="moe_layer", order_by="expert_id")
 )
 ```
@@ -560,10 +559,11 @@ last_10_experts = (
 The query above inherits the enclosing language operation's scope. Optional
 `component=` and `role=` filters further narrow mapped owners and operators;
 an explicit weight-write query cannot escape its operation's scope. Placement
-queries may address preserved dependency owners as described below. `experts(type="routed")`
-selects the routed expert bank; `experts(type="shared")` selects mapped shared
-experts instead. The operation scope separately excludes independently owned
-draft experts. Unknown expert types fail with the mapping's supported choices.
+queries may address preserved dependency owners as described below. `experts()`
+selects the routed expert bank, or the given expert IDs; `shared_experts()` selects
+mapped shared experts instead. The operation scope separately excludes
+independently owned draft experts. Unknown expert IDs fail with the available
+range.
 `last` sorts each selected MoE layer by global logical expert ID and takes its
 final ten experts before partitioning. It expands each group to its declared
 quantizable projections. Fewer than ten experts in any selected layer, missing

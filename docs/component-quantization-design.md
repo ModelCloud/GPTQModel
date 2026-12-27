@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Draft design for component and phased quantization
 
-**Status:** design discussion, revision 0.16, 2026-12-27.
+**Status:** design discussion, revision 0.17, 2026-12-27.
 
 **Related issue:** [#2928](https://github.com/ModelCloud/GPTQModel/issues/2928).
 
@@ -70,6 +70,9 @@ Revision 0.16 gives each EXL3 codebook its own format type and solvers, replacin
 a format that allowed only whole-number depths. It adds
 [recipe mixes](quantization-recipe-mixes.md) so that mixed recipes stay short to
 write.
+
+Revision 0.17 lets a mix target layers, experts and projections. Targets now
+follow the module tree and the [modeling vocabulary](../MODELING_VOCABULARY.md).
 
 ## 1. Problem and current baseline
 
@@ -1206,7 +1209,7 @@ The following are proposed acceptance criteria and experiments.
 | V45 | Composition and targeting | One-pass and multi-pass recipes, state and layer-kind selectors, draft scopes, shared traversals and pass-aware state satisfy CT1-CT14 in the [composition contract](quantization-composition-targeting.md#10-acceptance-criteria). |
 | V46 | Mixed-source component | A component holding FP4, FP8 and dense owners resolves each owner's source separately, preserves unselected payloads, and never re-fuses newly quantized modules into a source container. |
 | V47 | Shipped-name collisions | A redesigned class that reuses a shipped name rejects the shipped arguments with an error that names the replacement. It never accepts them with a new meaning. |
-| V48 | Accessible authoring | Shorthand, recipe mixes and typed forms resolve to the same recipe and satisfy RM1-RM10 in the [recipe-mix contract](quantization-recipe-mixes.md#8-acceptance-criteria). |
+| V48 | Accessible authoring | Shorthand, recipe mixes and typed forms resolve to the same recipe and satisfy RM1-RM14 in the [recipe-mix contract](quantization-recipe-mixes.md#8-acceptance-criteria). |
 
 The inventory is a maintained coverage checklist, not proof that the current
 repository already supports all those combinations. Migrating every kernel at
@@ -1270,7 +1273,7 @@ proposed defaults, not final design approval.
 | D31 | Loops default to all passes, equal weight, and one observation of the loop. | Does `refresh="layer"` improve quality enough to justify its replay cost? |
 | D32 | The redesign replaces shipped names such as `GPTQConfig` in one breaking release; old arguments fail with their replacement. | Should the new API first ship under a separate namespace so both can be compared? |
 | D33 | Each trellis codebook has its own format type, rates and admitted tile solvers. | Which additional beam widths justify new native kernels? |
-| D34 | `RecipeMix` is the end-user form. It lowers to disjoint `Rules` and never merges fields. | Which part names should be standard, and what measurements admit a preset? |
+| D34 | `RecipeMix` is the end-user form. It lowers to disjoint `Rules` and never merges fields. Names come from the modeling vocabulary. | What measurements admit a preset? |
 
 Unresolved research topics include whether interface reconstruction suffices for
 most multimodal error, how to detect a beneficial coupling region, how many replay
@@ -1322,6 +1325,7 @@ These are discussion gates, not an approved execution checklist or timeline.
 | 0.14, 2026-11-13 | Incorporate typed method, weight-format, scale-solver and encoded-artifact descriptors; replace flat `bits`/`group_size` arguments; add a second method/configuration inventory at `35987dfb`. |
 | 0.15, 2026-12-27 | Check against main `582099d1` and released V4.1 Flash, Qwen4 and Inkling 2 checkpoints. Add composition and targeting: one-pass `rules=`, set-based and state-based selectors, `Draft`, looped-layer policy, and pass-aware state. Correct format ownership, mixed-source rejection, fused-expert partial writes, FP8 production, method inventories, and rule-precedence ownership. Add the three-model V4.1 variant, CT1-CT14, V45-V47, D27-D32, QD20-QD21, P19-P20 and DS9-DS11. |
 | 0.16, 2026-12-27 | Correct the EXL3 format, which allowed only whole-number depths: add codebook-specific formats with half rates and typed tile solvers. Add recipe mixes with named parts, shorthand, presets, and exact lowering to `Rules`. Add RM1-RM10, V48, D33 and D34. |
+| 0.17, 2026-12-27 | Add `.layers()`, `.override()` and `defaults=` to recipe mixes, and make typed values the main form. Replace `role=`, `projection=` and `experts(type=...)` with steps in module-tree order: `T.layers([12]).experts([3]).proj("down")`. Take part and step names from the modeling vocabulary. Add RM11-RM14. |
 
 ## Sources
 

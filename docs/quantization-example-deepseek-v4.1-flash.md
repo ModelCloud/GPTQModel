@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # DeepSeek V4.1 Flash: mock config and design target
 
-**Status:** revision 0.16 design example, 2026-12-27. This is a proposed API and
+**Status:** revision 0.17 design example, 2026-12-27. This is a proposed API and
 an acceptance target for the redesign, not an executable current-package example
 or a validated quantization recipe. No model loading or quantization was performed.
 See the [main design](component-quantization-design.md),
@@ -57,7 +57,7 @@ model = GPTQModel.load(checkpoint, revision=revision)
 source = SourceSnapshot(checkpoint, revision=revision)
 
 last_10_experts = (
-    DynamicModuleTargeting().experts(type="routed").last(10, per="moe_layer", order_by="expert_id")
+    DynamicModuleTargeting.experts().last(10, per="moe_layer", order_by="expert_id")
 )
 
 vision_devices = Local(gpus=[0]).place(
@@ -76,7 +76,7 @@ language_devices = (
         execute=ByLayer({range(0, 20): "cuda:0", range(20, 40): "cuda:1"}),
     )
     .place(
-        DynamicModuleTargeting(component="language").experts(type="routed"),
+        DynamicModuleTargeting(component="language").experts(),
         execute=ByExpert(
             {range(0, 192): "cuda:2", range(192, 384): "cuda:3"},
             per="moe_layer",
@@ -184,18 +184,18 @@ three_models = Quantize(
         source=source.dequantized(),
         rules=(
             Rules()
-            .preserve(T(role=("router", "conditional_memory", "hyper_connection")))
+            .preserve(T.router() | T(role=("conditional_memory", "hyper_connection")))
             .preserve(T(produces="attention_index"))
             .override(T(produces="compressed_kv"), Recipe(int8))
-            .override(T().experts(type="routed"), Recipe(trellis3))
+            .override(T.experts(), Recipe(trellis3))
         ),
     ).Use(TextDataSet(text_samples)),
     Draft(
         int4,
         source=source.dequantized(),
         rules=Rules()
-        .preserve(T(role=("router", "hyper_connection", "markov_head", "confidence_head")))
-        .preserve(T().experts(type="routed")),
+        .preserve(T.router() | T(role=("hyper_connection", "markov_head", "confidence_head")))
+        .preserve(T.experts()),
     ).Use(TextDataSet(text_samples)),
     model=model,
 )

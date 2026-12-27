@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Composition and targeting for multi-model checkpoints
 
-**Status:** revision 0.16 design proposal, 2026-12-27. Nothing here is
+**Status:** revision 0.17 design proposal, 2026-12-27. Nothing here is
 implemented by this PR, and no model was quantized for it.
 This document extends the [composer](quantization-composer-api.md) and the
 [targeting contract](quantization-plan-api.md#5-automatic-mapped-targets-and-dynamic-module-selection).
@@ -46,7 +46,7 @@ Each level answers a different question. Only the first two existed in 0.14.
 | Several recipes in one component, **separate passes** | `Quantize(Language(a, target=x, name="attention"), Language(b, target=y, name="experts"))` | The second pass observes the installed result of the first. |
 
 For the third row, a [recipe mix](quantization-recipe-mixes.md) is the short form:
-`Language(RecipeMix(base, routed_experts=...))` names common parts without writing
+`Language(RecipeMix(base, experts=...))` names common parts without writing
 selectors.
 
 The last two are different numerical experiments. In one pass, an expert in
@@ -100,12 +100,35 @@ switch, because it must not change results.
 ## 3. Selectors
 
 `DynamicModuleTargeting` keeps its name and immutability. `T` abbreviates it in
-the examples. It gains these filters:
+the examples. Two kinds of selection combine.
+
+**Steps** follow the module tree from the outside in. Names come from the
+[modeling vocabulary](../MODELING_VOCABULARY.md):
+
+| Step | Selects |
+| --- | --- |
+| `.layers(ids)` | Physical layers by zero-based index, or layers that contain a match for a selector |
+| `.attn()` | Attention blocks. `.self_attn()` and `.cross_attn()` select one kind |
+| `.mlp()` | Feed-forward blocks, including experts below them |
+| `.experts(ids)` | Routed experts: all of them, or the given expert IDs |
+| `.shared_experts()`, `.router()` | The other MoE parts |
+| `.lm_head()`, `.token_embedding()` | Model endpoints |
+| `.proj(name)` | A projection by role: `q`, `k`, `v`, `out`, `gate`, `up`, `down`, or a fused name such as `fused_qkv` |
+
+`T.layers([30, 31]).experts().proj("down")` reads like the path it selects. Steps
+may be skipped but not reversed: `T.proj("down").layers([30])` fails and shows the
+correct order. `attn` and `proj` are the only step names that are not module names.
+`attn` covers `self_attn` and `cross_attn`, which stay separate modules.
+`.proj()` matches the role a model definition declares, so `down` finds `w2` in
+V4.1. V4.1's definition does not yet mark `wo_a` and `wo_b` as `out`.
+
+**Filters** select by properties that have no place in the tree:
 
 | Filter | Selects | Example |
 | --- | --- | --- |
-| `component=`, `role=` | Existing owner and operator-role filters | `T(role="router")` |
-| `projection=` | Semantic projection, independent of the tensor name | `T(projection="o")` matches `wo_a` and `wo_b` in V4.1, `o_proj` in Qwen4 |
+| `component=` | Existing owner filter | `T(component="vision")` |
+| `role=` | Adapter-registered roles that have no step below | `T(role="hyper_connection")` |
+| `path=` | One exact canonical module path | `T(path="layers.14.self_attn.out")` |
 | `layer_kind=` | Layers by behaviour | `T(layer_kind="linear_attention")` |
 | `produces=` | Operators that write a named state resource | `T(produces="compressed_kv")` |
 | `consumes=` | Operators that read a named state resource | `T(consumes="residual_bank")` |
@@ -114,19 +137,17 @@ the examples. It gains these filters:
 | `where=` | Adapter-registered axes, with namespaced keys | `T(where={"vendor/axis": "value"})` |
 
 Filters in one selector intersect. A tuple is a union within that filter:
-`role=("router", "message_gate")`. Selectors combine as sets with `|`, `&` and
-`-`. `.experts()`, `.last()` and `.dense()` apply to the set on their left.
-`.layers()` accepts physical layer indexes or another selector; with a selector
-it keeps every layer that contains a match:
+`role=("message_gate", "hyper_connection")`. Selectors combine as sets with `|`, `&` and
+`-`. Steps, `.last()` and `.dense()` apply to the set on their left:
 
 ```python
 T = DynamicModuleTargeting
 
 # Attention projections of every layer that writes shared KV.
-kv_writer_attention = T(role="attention_projection").layers(T(produces="compressed_kv"))
+kv_writer_attention = T.layers(T(produces="compressed_kv")).attn()
 
 # All dense attention work except the indexers.
-attention = T(role="attention_projection") - T(produces="attention_index")
+attention = T.attn() - T(produces="attention_index")
 ```
 
 `produces=` and `consumes=` use the same `StateResource` edges that order
@@ -343,7 +364,7 @@ job = Quantize(
         int4,
         rules=(
             Rules()
-            .preserve(T(role=("router", "conditional_memory", "hyper_connection")))
+            .preserve(T.router() | T(role=("conditional_memory", "hyper_connection")))
             .preserve(T(produces="attention_index"))
             .override(T(produces="recurrent_state"), Recipe(int8))
         ),
@@ -366,8 +387,8 @@ job = Quantize(
         source=source.dequantized(),
         rules=(
             Rules()
-            .preserve(T(role=("router", "message_gate")) | T(consumes="residual_bank"))
-            .override(T(role="attention_projection", loop="core"), Recipe(int8))
+            .preserve(T.router() | T(role="message_gate") | T(consumes="residual_bank"))
+            .override(T(loop="core").attn(), Recipe(int8))
         ),
     ).Use(texts, InvocationPolicy(passes="all", refresh="core")),
     Draft(int8).Use(texts),
@@ -385,7 +406,7 @@ Language(
     int4,
     source=source.dequantized(),
     rules=Rules().override(
-        T().experts(type="routed"),
+        T.experts(),
         Recipe(EXL3Config(MCGFormat(rate=3))),
     ),
 ).Use(texts)
