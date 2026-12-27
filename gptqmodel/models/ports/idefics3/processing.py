@@ -34,7 +34,7 @@ class Idefics3Processor(ProcessorMixin):
         kwargs = _hub_options(auth, kwargs)
 
         if config is None:
-            config = Idefics3Config.load(src, subfolder=subfolder, **kwargs)
+            config = Idefics3Config.load(src, subfolder=subfolder, **cls._component_options(kwargs))
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(src, model_config=config, subfolder=subfolder, **kwargs)
         settings, options = cls.get_processor_dict(src, subfolder=subfolder, **kwargs)

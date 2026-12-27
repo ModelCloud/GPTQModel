@@ -83,16 +83,19 @@ class JevConfig(ModelingConfig):
         return None
 
     @classmethod
-    def load(cls, src, **kwargs):
-        data, _ = cls.get_config_dict(src, **kwargs)
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
+        hub_options = _hub_options(auth, kwargs)
+        data, _ = cls.get_config_dict(src, **hub_options)
         if data.get("model_type") != cls.model_type:
             from ....utils.hf import get_config_selection_kwargs
 
-            config = legacy_config(src, data, get_config_selection_kwargs(kwargs))
+            config = legacy_config(src, data, get_config_selection_kwargs(hub_options))
             if config is None:
                 raise ValueError("Expected a JEV config or decision-head metadata")
             return config
-        return super().load(src, **kwargs)
+        return super().load(src, auth=auth, **kwargs)
 
 
 @dataclass
@@ -225,9 +228,6 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 class JevProcessor:
     @classmethod
     def load(cls, src, *, config=None, auth: str | None = None, **kwargs):
-        from ..native.auto import _hub_options
-
-        hub_options = _hub_options(auth, kwargs)
         if config is None:
-            config = JevConfig.load(src, **hub_options)
+            config = JevConfig.load(src, auth=auth, **kwargs)
         return NativeProcessor.load(src, auth=auth, config=config.text_config, **kwargs)

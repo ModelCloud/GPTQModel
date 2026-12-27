@@ -54,7 +54,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
             from .tokenization_kimi import TikTokenTokenizer
 
             if config is None:
-                config = Kimi_K25Config.load(src, **kwargs)
+                config = Kimi_K25Config.load(src, **cls._component_options(kwargs))
             tokenizer = TikTokenTokenizer.load(src, **kwargs)
             tokenizer = Tokenicer.load(
                 tokenizer, model_config=config, trust_remote_code=False

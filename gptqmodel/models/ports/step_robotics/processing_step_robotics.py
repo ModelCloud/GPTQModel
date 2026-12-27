@@ -178,7 +178,7 @@ class Step3VLProcessor(ProcessorMixin):
                 **transport,
             ) is not None:
                 config = StepRoboticsConfig.load(
-                    src, **transport
+                    src, **cls._component_options(transport)
                 )
             if config is not None:
                 tokenizer = load_hf_tokenizer(

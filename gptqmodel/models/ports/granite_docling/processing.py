@@ -133,7 +133,7 @@ class GraniteDoclingProcessor(ProcessorMixin):
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None) or GraniteDoclingConfig.load(
-            src, **kwargs
+            src, **cls._component_options(kwargs)
         )
         tokenizer = kwargs.pop("tokenizer", None) or load_hf_tokenizer(
             str(src), model_config=config, trust_remote_code=False, **kwargs

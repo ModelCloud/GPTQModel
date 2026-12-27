@@ -66,7 +66,7 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
         selected = {key: kwargs[key] for key in (
             "cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download",
         ) if key in kwargs}
-        config = config or ZDTaichu5_0_Config.load(src, **selected)
+        config = config or ZDTaichu5_0_Config.load(src, **cls._component_options(selected))
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
             from ...definitions.zdtaichu5 import ZDTaichu5QModel

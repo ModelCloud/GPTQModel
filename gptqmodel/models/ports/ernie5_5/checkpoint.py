@@ -15,7 +15,7 @@ from gptqmodel_torch.ernie5_5.checkpoint import runtime_key as _runtime_key
 
 from ....quantization.config import FORMAT
 from ....utils.artifact_security import validate_safetensors_file, validate_template_files
-from ....utils.checkpoint_paths import assert_source_read_allowed
+from ....utils.checkpoint_paths import assert_source_read_allowed, native_load_options
 from ....utils.hub import cached_file, cached_files, extract_commit_hash
 from ....utils.torch import as_torch_device
 from ....utils.vram import compute_module_sizes
@@ -270,7 +270,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     revision = extract_commit_hash(str(index_path), None)
     if revision is not None:
         selection = {**selection, "revision": revision}
-    config = loader.load_config(checkpoint, **selection)
+    config = loader.load_config(checkpoint, **native_load_options(selection))
     specs = config.gptqmodel_ernie_projections
     _validate_quantization(config, specs)
 

@@ -160,7 +160,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
 
         if tokenizer is None:
             if model_config is None:
-                model_config = PaddleOCRVLConfig.load(src, **transport)
+                model_config = PaddleOCRVLConfig.load(src, **cls._component_options(transport))
             tokenizer = load_hf_tokenizer(
                 str(src),
                 model_config=model_config,

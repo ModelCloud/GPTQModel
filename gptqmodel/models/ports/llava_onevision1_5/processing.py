@@ -12,7 +12,7 @@ class LlavaOnevision15Processor(Qwen2_5_VLProcessor):
         from .configuration import LlavaOnevision15Config
 
         kwargs.pop("trust_remote_code", None)
-        config = kwargs.pop("config", None) or LlavaOnevision15Config.load(path, **kwargs)
+        config = kwargs.pop("config", None) or LlavaOnevision15Config.load(path, **cls._component_options(kwargs))
         image = Qwen2VLImageProcessor.load(path, **cls._component_options(kwargs))
         # The framework also recognizes the original combined preprocessor_config.json.
         video = Qwen2VLVideoProcessor.load(path, **cls._component_options(kwargs))

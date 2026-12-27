@@ -64,7 +64,7 @@ class KimiVLProcessor:
             from .configuration_kimi_vl import KimiVLConfig
 
             config = KimiVLConfig.load(
-                src, **hub_options
+                src, auth=auth, **kwargs
             )
         if image_processor is None:
             image_processor = KimiVLImageProcessor.load(

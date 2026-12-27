@@ -31,6 +31,7 @@ from .checkpoint_paths import (
     CheckpointSelection,
     assert_source_read_allowed,
     get_config_selection_kwargs,
+    native_load_options,
     normalize_checkpoint_subfolder,
     resolve_checkpoint_subfolder,
     validate_relative_checkpoint_path,
@@ -669,7 +670,7 @@ def load_model_config(src, *, trust_remote_code: bool = False, **kwargs):
             return decision
     loader = local_model_loader_for_config(payload)
     if loader is not None:
-        return loader.load_config(src, **kwargs)
+        return loader.load_config(src, **native_load_options(kwargs))
     ensure_qwen_drive_registered(src)
     config_selection_kwargs = get_config_selection_kwargs(kwargs)
     # GGUF metadata is the selected config. The trust preflight must inspect

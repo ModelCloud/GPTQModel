@@ -58,7 +58,7 @@ class Step3p7Processor(ProcessorMixin):
         selection = get_config_selection_kwargs(kwargs)
         if config is None:
             config = Step3p7Config.load(
-                src, **selection
+                src, **cls._component_options(selection)
             )
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(

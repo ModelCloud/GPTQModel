@@ -371,11 +371,10 @@ class NativeConfig:
 
     @classmethod
     def load(cls, src, *, auth: str | None = None, **kwargs):
-        kwargs = _hub_options(auth, kwargs)
-        source_model_type = _checkpoint_model_type(src, **kwargs)
+        source_model_type = _checkpoint_model_type(src, **_hub_options(auth, kwargs))
         model_type = _canonical_model_type(source_model_type)
         config_class = CONFIG_MAPPING[model_type]
-        config = config_class.load(src, **kwargs)
+        config = config_class.load(src, auth=auth, **kwargs)
         if getattr(config, "model_type", None) != model_type:
             config.model_type = model_type
         config.gptqmodel_source_model_type = source_model_type

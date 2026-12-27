@@ -75,7 +75,7 @@ class AgnesProcessor(ProcessorMixin):
                 components[name] = component_class.load(src, **kwargs)
         if tokenizer is None:
             if model_config is None:
-                model_config = AgnesConfig.load(src, **transport)
+                model_config = AgnesConfig.load(src, **cls._component_options(transport))
             tokenizer = load_hf_tokenizer(
                 str(src), model_config=model_config, config=model_config,
                 trust_remote_code=False, **kwargs,

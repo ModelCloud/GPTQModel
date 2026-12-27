@@ -191,7 +191,7 @@ class DeepseekVLV2Processor(ProcessorMixin):
             for key in ("revision", "cache_dir", "token", "local_files_only", "subfolder")
             if key in kwargs
         }
-        config = config or DeepseekVLV2Config.load(src, **hub)
+        config = config or DeepseekVLV2Config.load(src, **cls._component_options(hub))
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
                 str(src),

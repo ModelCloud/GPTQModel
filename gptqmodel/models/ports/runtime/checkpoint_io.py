@@ -1087,7 +1087,7 @@ def load(
                 f"{cls.__name__} does not define `config_class`; pass an explicit config to `load`."
             )
         config, model_kwargs = config_class.load(
-            config_path, return_unused_kwargs=True, **download_kwargs, **kwargs
+            config_path, return_unused_kwargs=True, auth=auth, **download_options, **kwargs
         )
     else:
         config = copy.deepcopy(config)

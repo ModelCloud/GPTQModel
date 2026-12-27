@@ -17,7 +17,7 @@ from ....quantization.config import METHOD
 from ....quantization.dtype import is_fp4_packed_dtype
 from ....utils.artifact_security import validate_safetensors_file, validate_template_files
 from ....utils.backend import BACKEND
-from ....utils.checkpoint_paths import assert_source_read_allowed
+from ....utils.checkpoint_paths import assert_source_read_allowed, native_load_options
 from ....utils.hub import cached_file, cached_files, extract_commit_hash
 from ....utils.macaq_triton import TRITON_AVAILABLE
 from ....utils.marlin import marlin_runtime_available, marlin_runtime_error
@@ -250,7 +250,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     revision = extract_commit_hash(str(index_path), None)
     if revision is not None:
         selection = {**selection, "revision": revision}
-    config = loader.load_config(checkpoint, **selection)
+    config = loader.load_config(checkpoint, **native_load_options(selection))
     specs = config.gptqmodel_v41_projections
     quantization = config.checkpoint_quantization
     method = quantization.get("quant_method")
