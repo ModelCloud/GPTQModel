@@ -90,7 +90,7 @@ def test_decision_config_round_trip_matches_the_framework(tmp_path):
     assert (our_dir / "decision.json").read_text() == (their_dir / "decision.json").read_text()
     assert (our_dir / "decision_template.jinja").read_text() == (their_dir / "decision_template.jinja").read_text()
 
-    loaded = ours.DecisionConfig.load(model_id_or_path=our_dir)
+    loaded = ours.DecisionConfig.load(src=our_dir)
     expected = framework.DecisionConfig.from_pretrained(their_dir)
     assert vars(loaded) == vars(expected)
     with pytest.raises(Exception, match="noul_options"):

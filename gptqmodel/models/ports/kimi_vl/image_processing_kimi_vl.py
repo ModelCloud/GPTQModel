@@ -75,10 +75,10 @@ class KimiVLImageProcessor:
         )
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         from .configuration_kimi_vl import KimiVLConfig
 
-        root = Path(model_id_or_path)
+        root = Path(src)
         data = {}
         if root.is_dir():
             for filename in ("preprocessor_config.json", "processor_config.json"):
@@ -92,7 +92,7 @@ class KimiVLImageProcessor:
                     )
         if "patch_size" not in data:
             config = KimiVLConfig.load(
-                model_id_or_path, **kwargs
+                src, **kwargs
             )
             return cls.build(config)
         return cls(
@@ -101,8 +101,8 @@ class KimiVLImageProcessor:
             max_patches=data.get("max_patches", 4096),
         )
 
-    def save(self, save_directory):
-        root = Path(save_directory)
+    def save(self, dst):
+        root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         (root / "preprocessor_config.json").write_text(
             json.dumps(

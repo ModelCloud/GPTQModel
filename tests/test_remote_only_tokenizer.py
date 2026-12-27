@@ -45,7 +45,7 @@ class RemoteOnlyTokenizer(PreTrainedTokenizer):
     def _convert_id_to_token(self, index):
         return {v: k for k, v in self._vocab.items()}.get(index, "<unk>")
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
+    def save_vocabulary(self, dst, filename_prefix=None):
         return ()
 '''
 

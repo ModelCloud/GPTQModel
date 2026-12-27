@@ -95,7 +95,7 @@ class TestQuantAndEORA(ModelTest):
             )
 
             model = GPTQModel.load(
-                model_id_or_path=self.NATIVE_MODEL_ID,
+                src=self.NATIVE_MODEL_ID,
                 quantize_config=quant_config,
                 # apply_chat_template=True,
             )
@@ -136,7 +136,7 @@ class TestQuantAndEORA(ModelTest):
     def bench(self, path: str, backend: BACKEND, adapter: Optional[Lora]):
         # test post-quant inference
         model = GPTQModel.load(
-            model_id_or_path=path,
+            src=path,
             backend=backend,
             adapter=adapter,
         )

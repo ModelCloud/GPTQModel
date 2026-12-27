@@ -8269,8 +8269,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         return adapter_rank_patterns
 
-    def save(self, save_dir: str, **kwargs):
-        with open(join(save_dir, QUANT_CONFIG_FILENAME), "w", encoding="utf-8") as f:
+    def save(self, dst: str, **kwargs):
+        with open(join(dst, QUANT_CONFIG_FILENAME), "w", encoding="utf-8") as f:
             payload = self.to_dict()
             json_str = json.dumps(payload, indent=2)
             log.info(f"Saved Quantize Config: \n{json_str}")
@@ -8521,13 +8521,13 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return config
 
     @classmethod
-    def load(cls, save_dir: str, *, _checkpoint_quantization_metadata=None, **kwargs):
+    def load(cls, src: str, *, _checkpoint_quantization_metadata=None, **kwargs):
         format = kwargs.pop("format", None)
         subfolder = kwargs.pop("subfolder", None)
         # The quantize config may live in a repo subfolder while the caller
         # passes the repository root, so resolve it the same way the config,
         # the weights, and the adapter manifest are resolved.
-        checkpoint_dir = resolve_checkpoint_subfolder(save_dir, subfolder)
+        checkpoint_dir = resolve_checkpoint_subfolder(src, subfolder)
 
         transformers_config = False
         resolved_config_file = None

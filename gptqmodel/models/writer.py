@@ -879,7 +879,7 @@ def _save_model_configs_without_weights(
         and "auto_map" in saved_config
         and os.path.realpath(source_model_dir) != os.path.realpath(save_dir)
     ):
-        copy_py_files(save_dir, model_id_or_path=source_model_dir)
+        copy_py_files(src=source_model_dir, dst=save_dir)
 
     _save_live_generation_config(model, save_dir, require_can_generate=True)
 
@@ -2465,7 +2465,7 @@ def ModelWriter(cls):
                                   target_modules=list(target_modules),
                                   rank_pattern=rank_pattern,
                                   alpha_pattern=alpha_pattern)
-            lora_cfg.save(save_dir=save_dir)
+            lora_cfg.save(dst=save_dir)
 
             log.info(f"Adapter: Saving EoRA weights to -> `{save_dir}`")
 
@@ -2608,7 +2608,7 @@ def ModelWriter(cls):
         _write_config_json(save_dir, model_config)
 
         if preserve_remote_code:
-            copy_py_files(save_dir, model_id_or_path=self.model_local_path)
+            copy_py_files(src=self.model_local_path, dst=save_dir)
         _save_tokenizer_and_processor(self, save_dir)
         # Generation settings are part of the save contract. The auxiliary-file
         # copy above only reproduces what the source checkpoint already had, so
@@ -2771,7 +2771,7 @@ def ModelWriter(cls):
             # selected checkpoint path instead of requiring that attribute.
             model_for_save = self.get_model_with_quantize(
                 qcfg=quantize_config,
-                model_id_or_path=getattr(
+                src=getattr(
                     self,
                     "_checkpoint_repo_path",
                     getattr(self, "model_local_path", None),
@@ -3152,7 +3152,7 @@ def ModelWriter(cls):
         # metadata: a definition-owned config loads from package code, and its
         # source `auto_map` was dropped above.
         if preserve_remote_code:
-            copy_py_files(save_dir, model_id_or_path=self.model_local_path)
+            copy_py_files(src=self.model_local_path, dst=save_dir)
 
         _save_tokenizer_and_processor(self, save_dir)
 
@@ -3179,7 +3179,7 @@ def ModelWriter(cls):
 
     cls._save_quantized = _save_quantized
 
-    def get_model_with_quantize(self, qcfg, model_id_or_path):
+    def get_model_with_quantize(self, qcfg, src):
 
         # Re-saving a loaded quantized model rebuilds the shell here. transformers'
         # ``from_config`` wraps construction in ``local_torch_dtype``, a
@@ -3193,18 +3193,18 @@ def ModelWriter(cls):
             # materialized directory: a save must not resolve a moving Hub
             # branch again, and a local read cannot drift from the weights.
             if selection.local_path is not None:
-                model_id_or_path = selection.local_path
+                src = selection.local_path
                 config_load_kwargs = dict(selection.local_kwargs)
             else:
-                model_id_or_path = selection.source
+                src = selection.source
                 config_load_kwargs = dict(selection.hub_kwargs)
         else:
             config_load_kwargs = dict(getattr(self, "_config_load_kwargs", {}) or {})
         trust_remote_code = resolve_trust_remote_code(
-            model_id_or_path, trust_remote_code=self.trust_remote_code, **config_load_kwargs
+            src, trust_remote_code=self.trust_remote_code, **config_load_kwargs
         )
         config = load_model_config(
-            model_id_or_path,
+            src,
             trust_remote_code=trust_remote_code,
             **config_load_kwargs,
         )
@@ -3235,7 +3235,7 @@ def ModelWriter(cls):
             if qcfg.method == METHOD.GPTQ:
                 _canonicalize_checkpoint_dynamic(self, model, qcfg, self.checkpoint_file_name)
             modules = _select_export_shell_modules(
-                self, model, qcfg, config, checkpoint_dir=model_id_or_path,
+                self, model, qcfg, config, checkpoint_dir=src,
                 checkpoint=self.checkpoint_file_name,
             )
 

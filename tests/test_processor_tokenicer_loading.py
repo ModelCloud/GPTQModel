@@ -133,7 +133,7 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
         mod.NemotronOmniProcessor, "__init__", lambda self, **kwargs: captured.update(kwargs)
     )
 
-    mod.NemotronOmniProcessor.load(model_id_or_path="checkpoint")
+    mod.NemotronOmniProcessor.load(src="checkpoint")
 
     assert calls == [
         (

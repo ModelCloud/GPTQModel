@@ -147,7 +147,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
     )
 
     model = GPTQModel.load(
-        model_id_or_path=str(source_model),
+        src=str(source_model),
         quantize_config=qconfig,
         trust_remote_code=False,
     )
@@ -179,7 +179,7 @@ def _build_prompt(tokenizer: TokenizerBase, target_tokens: int) -> tuple[str, in
 def _load_gptqmodel(model_dir: Path, *, device: str):
     dtype = torch.float16 if device == "cuda" else torch.float32
     model = GPTQModel.load(
-        model_id_or_path=str(model_dir),
+        src=str(model_dir),
         backend=BACKEND.GGUF_TORCH,
         device="cuda:0" if device == "cuda" else "cpu",
         dtype=dtype,

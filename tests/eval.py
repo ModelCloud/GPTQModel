@@ -80,7 +80,7 @@ _ENGINE_OPTION_KEYS = {
 _DROPPED_MODEL_ARG_KEYS = {
     "backend",
     "gptqmodel",
-    "model_id_or_path",
+    "src",
     "pretrained",
     "tokenizer",
 }

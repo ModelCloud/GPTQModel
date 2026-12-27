@@ -910,7 +910,7 @@ class UdopTokenizer(TokenizersBackend):
             return len(token_ids_0 + sep) * [0]
         return len(token_ids_0 + sep + token_ids_1 + sep) * [0]
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None) -> tuple[str]:
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None) -> tuple[str]:
         """
         Save the tokenizer vocabulary files. For TokenizersBackend, the tokenizer.json file is saved
         by the base class. This method returns an empty tuple since we only use tokenizer.json.

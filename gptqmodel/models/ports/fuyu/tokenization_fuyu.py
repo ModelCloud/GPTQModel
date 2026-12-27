@@ -24,26 +24,26 @@ class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokeni
 
 class FuyuTokenizer(NativeTokenizer):
     @classmethod
-    def load(cls, model_id_or_path, *, model_type=None, **kwargs):
+    def load(cls, src, *, model_type=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
-        provider = cls.tokenizer_class(model_id_or_path, model_type=model_type, config=config, **kwargs)
+        provider = cls.tokenizer_class(src, model_type=model_type, config=config, **kwargs)
         if (
             provider is _RustTokenizersBackend
             and kwargs.get("use_fast") is not False
             and not _EXPLICIT_PIPELINE.intersection(kwargs)
             and (_supports_compact_decode() or saved_graph_supported())
         ):
-            tokenizer = Tokenicer.load_provider(TokenizersBackend, model_id_or_path, **kwargs)
+            tokenizer = Tokenicer.load_provider(TokenizersBackend, src, **kwargs)
             if type(tokenizer) is TokenizersBackend:
                 state = owned_byte_fallback.owned_byte_fallback_decode(tokenizer._tokenizer)
                 if state is not None:
                     tokenizer._owned_decode = state
             return tokenizer
         provider, native_decoder = _select_owned_tokenizer_provider(provider, kwargs, model_type)
-        tokenizer = Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+        tokenizer = Tokenicer.load_provider(provider, src, **kwargs)
         if native_decoder is not None and type(tokenizer) is provider:
             tokenizer._enable_owned_decode(native_decoder)
         return tokenizer

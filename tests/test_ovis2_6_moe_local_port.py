@@ -775,7 +775,7 @@ def test_processor_pixels_patch_order_prompt_save_reload_and_retry(definition, c
 
     model = checkpoint(tmp_path, definition, config_class)
     tokenizer = TokenizersBackend.load(tmp_path)
-    processor = Ovis26Processor.load(model_id_or_path=tmp_path, config=model.config, tokenizer=tokenizer)
+    processor = Ovis26Processor.load(src=tmp_path, config=model.config, tokenizer=tokenizer)
     arrays = [
         np.arange(48, dtype=np.uint8).reshape(4, 4, 3),
         np.arange(48, dtype=np.uint8).reshape(4, 4, 3)[::-1].copy(),
@@ -798,9 +798,9 @@ def test_processor_pixels_patch_order_prompt_save_reload_and_retry(definition, c
     with torch.inference_mode():
         assert model(**result).logits.isfinite().all()
     save = tmp_path / "processor"
-    processor.save(save)
+    processor.save(dst=save)
     second = Ovis26Processor.load(
-        model_id_or_path=save, config=model.config, tokenizer=TokenizersBackend.load(save)
+        src=save, config=model.config, tokenizer=TokenizersBackend.load(save)
     )
     for key, value in result.items():
         torch.testing.assert_close(second(message, min_pixels=16, max_pixels=16)[key], value, atol=0, rtol=0)

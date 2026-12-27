@@ -58,7 +58,7 @@ _PRELUDE = textwrap.dedent(
         assert type(config).__module__.startswith("gptqmodel.models.ports.native.llama")
         source = LlamaQModel.loader.build(config)
         expected_embedding = source.get_input_embeddings().weight.detach().clone()
-        source.save(checkpoint)
+        source.save(dst=checkpoint)
 
         alphabet = list("etaoinshrdlucmfwypvbgkjqxz")
         backend = Tokenizer(models.BPE(unk_token=None))
@@ -163,9 +163,9 @@ _RTN_SAVE_RELOAD_BODY = textwrap.dedent(
     )
     loaded.quantize()
     assert loaded.quantized
-    loaded.save(str(exported))
+    loaded.save(dst=str(exported))
 
-    reloaded = GPTQModel.load(str(exported), device="cpu", backend="torch")
+    reloaded = GPTQModel.load(src=str(exported), device="cpu", backend="torch")
     ids = reloaded.tokenizer("eta", add_special_tokens=False).input_ids
     assert ids
     with torch.inference_mode():

@@ -27,9 +27,9 @@ def _download_kwargs(kwargs):
     return {key: value for key, value in kwargs.items() if key in _DOWNLOAD_KEYS}
 
 
-def _tokenizer_metadata(model_id_or_path, kwargs):
+def _tokenizer_metadata(src, kwargs):
     path = cached_file(
-        model_id_or_path, "tokenizer_config.json", _raise_exceptions_for_missing_entries=False,
+        src, "tokenizer_config.json", _raise_exceptions_for_missing_entries=False,
         **_download_kwargs(kwargs),
     )
     return {} if path is None else json.loads(Path(path).read_text(encoding="utf-8"))
@@ -50,20 +50,20 @@ def _default_tokenizer_class(declared_class):
 
 class DeepseekV3Tokenizer:
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         kwargs.pop("config", None)
-        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
+        payload, _ = ConfigBase.get_config_dict(src, **kwargs)
         if "kimi_k2" in (payload.get("model_type"), payload.get("source_model_type")):
             from .tokenization_kimi import TikTokenTokenizer
 
-            return TikTokenTokenizer.load(model_id_or_path, **kwargs)
+            return TikTokenTokenizer.load(src, **kwargs)
         config = DeepseekV3Config.from_dict(payload)
-        metadata = _tokenizer_metadata(model_id_or_path, kwargs)
+        metadata = _tokenizer_metadata(src, kwargs)
         declared_class = metadata.get("tokenizer_class") or getattr(config, "tokenizer_class", None)
         if declared_class == "TikTokenTokenizer" and cached_file(
-            model_id_or_path, "tiktoken.model", _raise_exceptions_for_missing_entries=False,
+            src, "tiktoken.model", _raise_exceptions_for_missing_entries=False,
             **_download_kwargs(kwargs),
         ) is not None:
             # Moonlight and Kimi-K2 ship the same byte-identical tiktoken.model
@@ -71,25 +71,25 @@ class DeepseekV3Tokenizer:
             # checkpoint's own added_tokens_decoder mapping.
             from .tokenization_kimi import TikTokenTokenizer
 
-            return TikTokenTokenizer.load(model_id_or_path, **kwargs)
+            return TikTokenTokenizer.load(src, **kwargs)
         tokenizer_class = TokenizersBackend
         if declared_class not in _FRAMEWORK_BACKENDS:
             tokenizer_class = _default_tokenizer_class(declared_class)
         if declared_class in {None, "LlamaTokenizer", "LlamaTokenizerFast", "PreTrainedTokenizerFast", "TokenizersBackend"}:
             serialized = kwargs.get("tokenizer_file") or cached_file(
-                model_id_or_path, "tokenizer.json", _raise_exceptions_for_missing_entries=False,
+                src, "tokenizer.json", _raise_exceptions_for_missing_entries=False,
                 **_download_kwargs(kwargs),
             )
             if serialized is not None:
                 specification = json.loads(Path(serialized).read_text(encoding="utf-8"))
-                release = load_release_bytelevel(model_id_or_path, kwargs, metadata=metadata, graph=specification)
+                release = load_release_bytelevel(src, kwargs, metadata=metadata, graph=specification)
                 if release is not None:
                     return release
                 pending = [specification.get("pre_tokenizer") or {}]
                 while pending:
                     component = pending.pop()
                     if component.get("type") == "ByteLevel" and specification.get("model", {}).get("type") == "BPE":
-                        return TokenizersBackend.load(model_id_or_path, **kwargs)
+                        return TokenizersBackend.load(src, **kwargs)
                     if component.get("type") == "Sequence":
                         pending.extend(component.get("pretokenizers", []))
         if metadata.get("auto_map"):
@@ -97,4 +97,4 @@ class DeepseekV3Tokenizer:
                 "Unqualified native DeepSeek tokenizer metadata: checkpoint AutoTokenizer code is disabled; "
                 "only the native serialized ByteLevel BPE layout is qualified with tokenizer auto_map."
             )
-        return Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
+        return Tokenicer.load_provider(tokenizer_class, src, **kwargs)

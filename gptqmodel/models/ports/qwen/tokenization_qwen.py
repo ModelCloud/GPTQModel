@@ -116,9 +116,9 @@ class QWenTokenizer(PythonBackend):
             token_ids = [i for i in token_ids if i < self.eod_id]
         return self.tokenizer.decode(token_ids, errors=errors or self.errors)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None, **kwargs):
+    def save_vocabulary(self, dst, filename_prefix=None, **kwargs):
         name = (filename_prefix + "-" if filename_prefix else "") + "qwen.tiktoken"
-        path = Path(save_directory) / name
+        path = Path(dst) / name
         path.write_bytes(
             b"".join(
                 base64.b64encode(token) + b" " + str(rank).encode() + b"\n"

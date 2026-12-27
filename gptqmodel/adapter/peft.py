@@ -355,15 +355,15 @@ class LoraConfig():
 
         return kv
 
-    def save(self, save_dir: str):
+    def save(self, dst: str):
         """Writes the LoRA config in PEFT-compatible JSON form."""
 
         from ..adapter.adapter import HF_ADAPTER_CONFIG_FILE_NAME
 
-        log.info(f"Adapter: Saving EoRA/Lora config to -> `{save_dir}`")
+        log.info(f"Adapter: Saving EoRA/Lora config to -> `{dst}`")
 
-        os.makedirs(save_dir, exist_ok=True)
-        with open(os.path.join(save_dir, HF_ADAPTER_CONFIG_FILE_NAME), "w", encoding="utf-8") as f:
+        os.makedirs(dst, exist_ok=True)
+        with open(os.path.join(dst, HF_ADAPTER_CONFIG_FILE_NAME), "w", encoding="utf-8") as f:
             d = self.to_dict()
             json_str = json.dumps(d, indent=2)
             log.info(f"Saved Adapter Config: \n{json_str}")
@@ -439,7 +439,7 @@ class LoraConfig():
     @classmethod
     def load(
         cls,
-        path: str,
+        src: str,
         filename: str,
         *,
         allow_remote: bool = False,
@@ -448,7 +448,7 @@ class LoraConfig():
         """Loads a saved LoRA config and filters out unsupported empty fields."""
 
         resolved_path = resolve_path(
-            path=path,
+            path=src,
             filename=filename,
             allow_remote=allow_remote,
             revision=revision,

@@ -38,9 +38,9 @@ class TestIntegration(unittest.TestCase):
         pass
 
     def _test_load_quantized_model_gptq_v1(self, device_map):
-        model_id_or_path = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0"
-        tokenizer = AutoTokenizer.from_pretrained(model_id_or_path)
-        model = AutoModelForCausalLM.from_pretrained(model_id_or_path).to(device_map)
+        src = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0"
+        tokenizer = AutoTokenizer.from_pretrained(src)
+        model = AutoModelForCausalLM.from_pretrained(src).to(device_map)
 
         self.assertInference(model=model, tokenizer=tokenizer)
 
@@ -48,10 +48,10 @@ class TestIntegration(unittest.TestCase):
         torch_empty_cache()
 
     def _test_load_quantized_model_gptq_v2(self, device_map):
-        model_id_or_path = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0"
-        model = AutoModelForCausalLM.from_pretrained(model_id_or_path).to(device_map)
+        src = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0"
+        model = AutoModelForCausalLM.from_pretrained(src).to(device_map)
 
-        tokenizer = AutoTokenizer.from_pretrained(model_id_or_path)
+        tokenizer = AutoTokenizer.from_pretrained(src)
 
         self.assertInference(model=model, tokenizer=tokenizer)
 

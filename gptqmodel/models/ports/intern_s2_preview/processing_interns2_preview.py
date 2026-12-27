@@ -59,7 +59,7 @@ class InternS2PreviewProcessor(ProcessorMixin):
     valid_processor_kwargs = InternS2PreviewProcessorKwargs
 
     @classmethod
-    def load(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         """Load data with package-owned component classes, ignoring remote maps.
 
         Do not delegate to ProcessorMixin's component auto-discovery: processor
@@ -76,7 +76,7 @@ class InternS2PreviewProcessor(ProcessorMixin):
             "cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder",
         ) if name in kwargs}
         processor_path = cached_file(
-            model_id_or_path, "processor_config.json",
+            src, "processor_config.json",
             _raise_exceptions_for_missing_entries=False, **transport,
         )
         data = {}
@@ -90,17 +90,17 @@ class InternS2PreviewProcessor(ProcessorMixin):
             elif isinstance(data.get(name), dict):
                 components[name] = component_class.from_dict(data[name], **kwargs)
             else:
-                components[name] = component_class.load(model_id_or_path, **kwargs)
+                components[name] = component_class.load(src, **kwargs)
         if tokenizer is None:
             if model_config is None:
-                model_config = InternS2PreviewConfig.load(model_id_or_path, **transport)
+                model_config = InternS2PreviewConfig.load(src, **transport)
             tokenizer = load_hf_tokenizer(
-                str(model_id_or_path), model_config=model_config, config=model_config,
+                str(src), model_config=model_config, config=model_config,
                 trust_remote_code=False, **kwargs,
             )
         if chat_template is None:
             template_path = cached_file(
-                model_id_or_path, "chat_template.jinja",
+                src, "chat_template.jinja",
                 _raise_exceptions_for_missing_entries=False, **transport,
             )
             if template_path is not None:

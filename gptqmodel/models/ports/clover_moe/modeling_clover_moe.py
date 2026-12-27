@@ -1405,7 +1405,7 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
     def configure_generation(
         self,
         generation_config,
-        model_id_or_path,
+        src,
         *,
         download_kwargs,
         trust_remote_code=False,
@@ -1416,16 +1416,16 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
                 generation_config.to_dict()
             )
             return
-        if model_id_or_path is None:
+        if src is None:
             return
         try:
             self.generation_config = self.generation_config_class.load(
-                model_id_or_path,
+                src,
                 **download_kwargs,
             )
         except OSError:
             self.generation_config = self.generation_config_class.load(
-                model_id_or_path,
+                src,
                 config_file_name="config.json",
                 _from_model_config=True,
                 **download_kwargs,

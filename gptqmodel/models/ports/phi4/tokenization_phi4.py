@@ -16,6 +16,6 @@ def enable_owned_phi4mm_decode(tokenizer, options):
 
 class Phi4MMTokenizerLoader:
     @staticmethod
-    def load(model_id_or_path, **kwargs):
-        tokenizer = Phi4MMTokenizer.load(model_id_or_path, **kwargs)
+    def load(src, **kwargs):
+        tokenizer = Phi4MMTokenizer.load(src, **kwargs)
         return enable_owned_phi4mm_decode(tokenizer, kwargs)

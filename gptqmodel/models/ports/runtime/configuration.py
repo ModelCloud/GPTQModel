@@ -390,7 +390,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
     Arg:
         name_or_path (`str`, *optional*, defaults to `""`):
-            Store the string that was passed to [`ModelBase.load`] as `model_id_or_path`
+            Store the string that was passed to [`ModelBase.load`] as `src`
             if the configuration was created with such a method.
         output_hidden_states (`bool`, *optional*, defaults to `False`):
             Whether or not the model should return all hidden-states.
@@ -782,23 +782,23 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         if value is not None and getattr(self, "_post_init_done", False):
             self.standardize_rope_params()
 
-    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+    def save(self, dst: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         """
-        Save a configuration object to the directory `save_directory`, so that it can be re-loaded using the
+        Save a configuration object to the directory `dst`, so that it can be re-loaded using the
         [`~ConfigBase.load`] class method.
 
         Args:
-            save_directory (`str` or `os.PathLike`):
+            dst (`str` or `os.PathLike`):
                 Directory where the configuration JSON file will be saved (will be created if it does not exist).
             push_to_hub (`bool`, *optional*, defaults to `False`):
                 Whether or not to push your model to the Hugging Face model hub after saving it. You can specify the
-                repository you want to push to with `repo_id` (will default to the name of `save_directory` in your
+                repository you want to push to with `repo_id` (will default to the name of `dst` in your
                 namespace).
             kwargs (`dict[str, Any]`, *optional*):
                 Additional key word arguments passed along to the [`~utils.PushToHubMixin.push_to_hub`] method.
         """
-        if os.path.isfile(save_directory):
-            raise AssertionError(f"Provided path ({save_directory}) should be a directory, not a file")
+        if os.path.isfile(dst):
+            raise AssertionError(f"Provided path ({dst}) should be a directory, not a file")
 
         generation_parameters = self._get_generation_parameters()
         if len(generation_parameters) > 0:
@@ -807,19 +807,19 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
                 f"as opposed to `model.config`. \nGeneration parameters found: {str(generation_parameters)}",
             )
 
-        os.makedirs(save_directory, exist_ok=True)
+        os.makedirs(dst, exist_ok=True)
 
         if push_to_hub:
             commit_message = kwargs.pop("commit_message", None)
-            repo_id = kwargs.pop("repo_id", save_directory.split(os.path.sep)[-1])
+            repo_id = kwargs.pop("repo_id", dst.split(os.path.sep)[-1])
             repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
-            files_timestamps = self._get_files_timestamps(save_directory)
+            files_timestamps = self._get_files_timestamps(dst)
 
         # This attribute is important to know on load, but should not be serialized on save.
         if "transformers_weights" in self:
             delattr(self, "transformers_weights")
 
-        output_config_file = os.path.join(save_directory, CONFIG_NAME)
+        output_config_file = os.path.join(dst, CONFIG_NAME)
 
         # Strict validation at save-time: prevent bad patterns from propagating
         # Using `strict` decorator guarantees that `self.validate` exists , but not all
@@ -831,7 +831,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
         if push_to_hub:
             self._upload_modified_files(
-                save_directory,
+                dst,
                 repo_id,
                 files_timestamps,
                 commit_message=commit_message,
@@ -841,7 +841,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
     @classmethod
     def load(
         cls: type[ConfigT],
-        model_id_or_path: str | os.PathLike,
+        src: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
@@ -853,7 +853,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         Instantiate a [`ConfigBase`] (or a derived class) from a pretrained model configuration.
 
         Args:
-            model_id_or_path (`str` or `os.PathLike`):
+            src (`str` or `os.PathLike`):
                 This can be either:
 
                 - a string, the *model id* of a pretrained model configuration hosted inside a model repo on
@@ -915,7 +915,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         kwargs["token"] = token
         kwargs["revision"] = revision
 
-        config_dict, kwargs = cls.get_config_dict(model_id_or_path, **kwargs)
+        config_dict, kwargs = cls.get_config_dict(src, **kwargs)
         if cls.base_config_key and cls.base_config_key in config_dict:
             config_dict = config_dict[cls.base_config_key]
 
@@ -940,14 +940,14 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
     @classmethod
     def get_config_dict(
-        cls, model_id_or_path: str | os.PathLike, **kwargs
+        cls, src: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
-        From a `model_id_or_path`, resolve to a dictionary of parameters, to be used for instantiating a
+        From a `src`, resolve to a dictionary of parameters, to be used for instantiating a
         [`ConfigBase`] using `from_dict`.
 
         Parameters:
-            model_id_or_path (`str` or `os.PathLike`):
+            src (`str` or `os.PathLike`):
                 The identifier of the pre-trained checkpoint from which we want the dictionary of parameters.
 
         Returns:
@@ -956,7 +956,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         """
         # Resolve the revision once, so that both config files below are read from the exact same repository state.
         kwargs["revision"] = resolve_revision(
-            model_id_or_path,
+            src,
             kwargs.get("revision"),
             token=kwargs.get("token"),
             local_files_only=kwargs.get("local_files_only", False),
@@ -965,7 +965,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
         original_kwargs = copy.deepcopy(kwargs)
         # Get config dict associated with the base config file
-        config_dict, kwargs = cls._get_config_dict(model_id_or_path, **kwargs)
+        config_dict, kwargs = cls._get_config_dict(src, **kwargs)
         if config_dict is None:
             return {}, kwargs
 
@@ -973,14 +973,14 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         if "configuration_files" in config_dict:
             configuration_file = get_configuration_file(config_dict["configuration_files"])
             config_dict, kwargs = cls._get_config_dict(
-                model_id_or_path, _configuration_file=configuration_file, **original_kwargs
+                src, _configuration_file=configuration_file, **original_kwargs
             )
 
         return config_dict, kwargs
 
     @classmethod
     def _get_config_dict(
-        cls, model_id_or_path: str | os.PathLike, **kwargs
+        cls, src: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         cache_dir = kwargs.pop("cache_dir", None)
         force_download = kwargs.pop("force_download", False)
@@ -1001,12 +1001,12 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
         user_agent = {"file_type": "config"}
 
-        model_id_or_path = str(model_id_or_path)
+        src = str(src)
 
-        is_local = os.path.isdir(model_id_or_path)
-        if os.path.isfile(os.path.join(subfolder, model_id_or_path)):
-            # Special case when model_id_or_path is a local file
-            resolved_config_file = model_id_or_path
+        is_local = os.path.isdir(src)
+        if os.path.isfile(os.path.join(subfolder, src)):
+            # Special case when src is a local file
+            resolved_config_file = src
             is_local = True
         else:
             configuration_file = kwargs.pop("_configuration_file", CONFIG_NAME) if gguf_file is None else gguf_file
@@ -1014,7 +1014,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             try:
                 # Load from local folder or from cache or download from model Hub and cache
                 resolved_config_file = cached_file(
-                    model_id_or_path,
+                    src,
                     configuration_file,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -1034,9 +1034,9 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load the configuration of '{model_id_or_path}'. If you were trying to load it"
+                    f"Can't load the configuration of '{src}'. If you were trying to load it"
                     " from 'https://huggingface.co/models', make sure you don't have a local directory with the same"
-                    f" name. Otherwise, make sure '{model_id_or_path}' is the correct path to a directory"
+                    f" name. Otherwise, make sure '{src}' is the correct path to a directory"
                     f" containing a {configuration_file} file"
                 )
 

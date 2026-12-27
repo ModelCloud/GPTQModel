@@ -3,22 +3,28 @@
 
 # Loading and saving checkpoints
 
-Use `GPTQModel.load(model_id_or_path=path)` for source and packed checkpoints. Supply
-`quantize_config=` to prepare a source for quantization. Packed checkpoints
-supply their own settings. Use `model.save(directory)` for all three output
-layouts. The source and packed loading strategies are private.
+Use `src` to read a checkpoint and `dst` to write one. The same calls work
+for dense and packed models. Pass `quantize_config=` to prepare a model for
+quantization. Packed checkpoints supply their own settings.
 
-For keyword calls, replace `pretrained_model_name_or_path` with
-`model_id_or_path` in native checkpoint loaders, processor base classes,
-feature extractors, and custom generation loaders. Positional calls keep
-the same argument order. The checkpoint format is unchanged.
+```python
+from gptqmodel import GPTQModel
 
-Model-specific `load` methods also take `model_id_or_path=`. Replace
-`path=`, `directory=`, or `model_local_path=` when calling these methods
-directly. For example, a local speech checkpoint can be opened with
-`GraniteSpeechProcessor.load(model_id_or_path=directory)`. The keyword
-identifies the source. A loader that requires local files still needs a
-local directory.
+model = GPTQModel.load(src="./checkpoint")
+model.save(dst="./export")
+```
+
+| Operation | Keyword migration |
+| --- | --- |
+| Model, config, tokenizer, processor and adapter loading | Replace `model_id_or_path=`, `path=`, `directory=` or `model_local_path=` with `src=` |
+| Quantization config loading | Replace `save_dir=` with `src=` |
+| Saving checkpoints and assets | Replace `save_dir=`, `save_directory=`, `path=` or `directory=` with `dst=` |
+| MLX quantization | Use `GPTQModel.quantize_mlx(src=..., dst=...)` |
+| Adapter generation | Use `src=` for the reference model and `quantized_src=` for the checkpoint to compare |
+
+The old keywords have been removed. Positional load and save calls keep
+their argument order. A loader that requires local files still needs a
+local directory. The checkpoint format is unchanged.
 
 ```mermaid
 flowchart TD
@@ -43,9 +49,9 @@ inspection can select the packed strategy inside the model definition.
 An already packed checkpoint rejects a new quantization config or a
 non-default source profile. Remote adapter options require a packed load.
 
-For configuration-only access, call `QuantizeConfig.load(directory)` and
-`config.save(directory)`. Models use `LocalModelLoader.build(config)` for
-an unpopulated shell and `LocalModelLoader.load(path)` for a populated model.
+For configuration-only access, call `QuantizeConfig.load(src=directory)` and
+`config.save(dst=directory)`. Models use `LocalModelLoader.build(config)` for
+an unpopulated shell and `LocalModelLoader.load(src=path)` for a populated model.
 Downstream Transformers callers continue to own their own integration APIs.
 
 Load individual assets from a local directory without constructing the network.
@@ -54,11 +60,11 @@ Use a checkpoint with processor metadata for the processor example.
 ```python
 from gptqmodel import ModelConfig, Processor, Tokenizer
 
-config = ModelConfig.load(directory)
-tokenizer = Tokenizer.load(directory)
-processor = Processor.load(directory, config=config, tokenizer=tokenizer)
-config.save(output)
-processor.save(output)
+config = ModelConfig.load(src=directory)
+tokenizer = Tokenizer.load(src=directory)
+processor = Processor.load(src=directory, config=config, tokenizer=tokenizer)
+config.save(dst=output)
+processor.save(dst=output)
 ```
 
 ### Constructing a model from a configuration
@@ -93,7 +99,7 @@ these selection rules under package control.
 
 ## Saving native assets
 
-Call `asset.save(directory)` on a native config, tokenizer, feature extractor,
+Call `asset.save(dst=directory)` on a native config, tokenizer, feature extractor,
 or processor. These saves write data files without copying Python modules.
 An existing config’s `auto_map` remains checkpoint metadata. It does not
 instruct the asset writer to export code. To distribute a custom class,
@@ -129,7 +135,7 @@ when the generation file is absent. DiffusionGemma keeps its defaults.
 
 Use `from gptqmodel import ModelBase` for type checks and custom model
 implementations. A model's training history and weight format do not determine
-its base class. Use `GPTQModel.load(model_id_or_path=path)` for both dense and packed checkpoints.
+its base class. Use `GPTQModel.load(src=path)` for both dense and packed checkpoints.
 The loader selects the weight reader from checkpoint metadata.
 
 Port authors use `TypedModelBase` for constructor config normalization and
@@ -156,9 +162,9 @@ family’s `from_dict` method when working with external metadata.
 ```python
 from gptqmodel import ConfigBase, ModelConfig
 
-config = ModelConfig.load(model_id_or_path="./checkpoint")
+config = ModelConfig.load(src="./checkpoint")
 assert isinstance(config, ConfigBase)
-config.save("./export")
+config.save(dst="./export")
 ```
 
 ```mermaid
@@ -177,9 +183,9 @@ annotations and runtime checks can use `TokenizerBase` across both backends.
 ```python
 from gptqmodel import Tokenizer, TokenizerBase
 
-tokenizer = Tokenizer.load(model_id_or_path="./checkpoint")
+tokenizer = Tokenizer.load(src="./checkpoint")
 assert isinstance(tokenizer, TokenizerBase)
-tokenizer.save("./export")
+tokenizer.save(dst="./export")
 ```
 
 The standalone and integrated runtimes share the same classes. Import

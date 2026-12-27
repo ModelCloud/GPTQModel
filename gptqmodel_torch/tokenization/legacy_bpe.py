@@ -185,8 +185,8 @@ class CTRLTokenizer(PythonBackend):
     def convert_tokens_to_string(self, tokens):
         return " ".join(tokens).replace("@@ ", "").strip()
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        return copy_assets(self.files, save_directory, filename_prefix)
+    def save_vocabulary(self, dst, filename_prefix=None):
+        return copy_assets(self.files, dst, filename_prefix)
 
 
 class BlenderbotSmallTokenizer(CTRLTokenizer):

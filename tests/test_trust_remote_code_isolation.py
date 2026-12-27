@@ -123,7 +123,7 @@ def test_save_does_not_import_auto_map_config_without_trust(tmp_path):
 
     with pytest.raises(_Stop):
         BaseQModel.get_model_with_quantize(
-            owner, qcfg=None, model_id_or_path=str(checkpoint)
+            owner, qcfg=None, src=str(checkpoint)
         )
 
     assert not marker.exists(), "save imported checkpoint code with trust_remote_code=False"

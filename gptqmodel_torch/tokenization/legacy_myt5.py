@@ -277,18 +277,18 @@ class MyT5Tokenizer(PythonBackend):
         return bstring.decode("utf-8", errors="ignore")
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
-        if os.path.isdir(save_directory):
+        if os.path.isdir(dst):
             vocab_file = os.path.join(
-                save_directory,
+                dst,
                 (filename_prefix + "-" if filename_prefix else "")
                 + VOCAB_FILES_NAMES["vocab_file"],
             )
         else:
             vocab_file = (
                 filename_prefix + "-" if filename_prefix else ""
-            ) + save_directory
+            ) + dst
         with open(vocab_file, "w", encoding="utf-8") as writer:
             writer.write(
                 json.dumps(self.byte_maps, indent=2, ensure_ascii=False)

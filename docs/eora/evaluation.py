@@ -31,7 +31,7 @@ from tests.eval import evaluate, format_eval_result_table  # noqa: E402
 def bench(path: str, backend: BACKEND, adapter: Optional[Lora], task):
     # test post-quant inference
     model = GPTQModel.load(
-        model_id_or_path=path,
+        src=path,
         backend=backend,
         adapter=adapter,
     )

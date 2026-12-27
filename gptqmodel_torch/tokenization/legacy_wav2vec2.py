@@ -503,15 +503,15 @@ class Wav2Vec2CTCTokenizer(PythonBackend):
         )
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
-        if not os.path.isdir(save_directory):
+        if not os.path.isdir(dst):
             logger.error(
-                "Vocabulary path (%s) should be a directory", save_directory
+                "Vocabulary path (%s) should be a directory", dst
             )
             return
         vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["vocab_file"],
         )
@@ -904,15 +904,15 @@ class Wav2Vec2PhonemeCTCTokenizer(PythonBackend):
         return batch_decoded
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
-        if not os.path.isdir(save_directory):
+        if not os.path.isdir(dst):
             logger.error(
-                "Vocabulary path (%s) should be a directory", save_directory
+                "Vocabulary path (%s) should be a directory", dst
             )
             return
         vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["vocab_file"],
         )

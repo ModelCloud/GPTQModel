@@ -625,16 +625,16 @@ class InternS1Tokenizer(PythonBackend):
             **kwargs,
         )
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+    def save_vocabulary(self, dst: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return
         prefix = f"{filename_prefix}-" if filename_prefix else ""
-        vocab_path = os.path.join(save_directory, prefix + VOCAB_FILES_NAMES["vocab_file"])
-        merges_path = os.path.join(save_directory, prefix + VOCAB_FILES_NAMES["merges_file"])
-        smiles_path = os.path.join(save_directory, prefix + VOCAB_FILES_NAMES["sp_model_SMILES"])
-        protein_path = os.path.join(save_directory, prefix + VOCAB_FILES_NAMES["sp_model_protein"])
-        nucleotide_path = os.path.join(save_directory, prefix + VOCAB_FILES_NAMES[
+        vocab_path = os.path.join(dst, prefix + VOCAB_FILES_NAMES["vocab_file"])
+        merges_path = os.path.join(dst, prefix + VOCAB_FILES_NAMES["merges_file"])
+        smiles_path = os.path.join(dst, prefix + VOCAB_FILES_NAMES["sp_model_SMILES"])
+        protein_path = os.path.join(dst, prefix + VOCAB_FILES_NAMES["sp_model_protein"])
+        nucleotide_path = os.path.join(dst, prefix + VOCAB_FILES_NAMES[
             "sp_model_nucleotide"
         ])
         with open(vocab_path, "w", encoding="utf-8") as stream:

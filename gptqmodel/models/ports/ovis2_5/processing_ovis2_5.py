@@ -35,27 +35,27 @@ class Ovis2_5Processor(ProcessorMixin):
         self.chat_template = tokenizer.chat_template
 
     @classmethod
-    def load(cls, model_id_or_path, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, config=None, tokenizer=None, **kwargs):
         selected = {k: kwargs[k] for k in ("cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download")
                     if k in kwargs}
-        config = config or Ovis2_5_Config.load(model_id_or_path, **selected)
+        config = config or Ovis2_5_Config.load(src, **selected)
         if getattr(config, "native_media_inputs", False):
             from ..native.auto import NativeProcessor
-            return NativeProcessor.load(model_id_or_path, config=config, tokenizer=tokenizer, **selected)
+            return NativeProcessor.load(src, config=config, tokenizer=tokenizer, **selected)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
-            tokenizer = load_hf_tokenizer(model_id_or_path, trust_remote_code=False, config=config, **selected)
-        image = SiglipImageProcessorPil.load(model_id_or_path, **selected)
+            tokenizer = load_hf_tokenizer(src, trust_remote_code=False, config=config, **selected)
+        image = SiglipImageProcessorPil.load(src, **selected)
         return cls(image, tokenizer, config)
 
-    def save(self, save_directory, **kwargs):
-        os.makedirs(save_directory, exist_ok=True)
-        self.image_processor.save(save_directory)
-        self.tokenizer.save(save_directory)
+    def save(self, dst, **kwargs):
+        os.makedirs(dst, exist_ok=True)
+        self.image_processor.save(dst)
+        self.tokenizer.save(dst)
         # A standalone processor needs the merge stride and image budgets on reload.
         # Leave a model writer's existing (possibly quantized) config untouched.
-        if not os.path.exists(os.path.join(save_directory, "config.json")):
-            self.config.save(save_directory)
+        if not os.path.exists(os.path.join(dst, "config.json")):
+            self.config.save(dst)
         return []
 
     def __call__(self, messages=None, return_tensors="pt", **kwargs):

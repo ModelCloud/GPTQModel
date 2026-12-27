@@ -108,13 +108,13 @@ def _resolve_chat_template(tekken_file: str | os.PathLike, chat_template: str | 
 
 
 def _probe_file(
-    model_id_or_path: str | os.PathLike,
+    src: str | os.PathLike,
     filename: str,
     **cache_kwargs,
 ) -> str | None:
-    """Return the resolved path for *filename* inside *model_id_or_path*, or `None`."""
+    """Return the resolved path for *filename* inside *src*, or `None`."""
     return cached_file(
-        model_id_or_path,
+        src,
         filename,
         _raise_exceptions_for_missing_entries=False,
         _raise_exceptions_for_connection_errors=False,
@@ -123,7 +123,7 @@ def _probe_file(
 
 
 def resolve_mistral_format(
-    model_id_or_path: str | os.PathLike,
+    src: str | os.PathLike,
     mistral_format: bool | None = None,
     **cache_kwargs,
 ) -> tuple[bool, str | None]:
@@ -147,10 +147,10 @@ def resolve_mistral_format(
             )
         # Hub/directory discovery uses strict equality against TEKKEN_VOCAB_FILE (mirroring
         # mistral-common's own discovery rule).
-        tekken_file = _probe_file(model_id_or_path, TEKKEN_VOCAB_FILE, **cache_kwargs)
+        tekken_file = _probe_file(src, TEKKEN_VOCAB_FILE, **cache_kwargs)
         if tekken_file is None:
             raise OSError(
-                f"Cannot find '{TEKKEN_VOCAB_FILE}' at '{model_id_or_path}'. "
+                f"Cannot find '{TEKKEN_VOCAB_FILE}' at '{src}'. "
                 "Set `mistral_format=False` to use standard HuggingFace files instead."
             )
         return (True, tekken_file)
@@ -159,7 +159,7 @@ def resolve_mistral_format(
     if not is_mistral_common_available():
         return (False, None)
 
-    tekken_file = _probe_file(model_id_or_path, TEKKEN_VOCAB_FILE, **cache_kwargs)
+    tekken_file = _probe_file(src, TEKKEN_VOCAB_FILE, **cache_kwargs)
     return (tekken_file is not None, tekken_file)
 
 
@@ -358,16 +358,16 @@ def _check_tekken_vocab_unchanged(tokenizer: TokenizersBackend, vocab_file: str)
         )
 
 
-def save_tekken_format(tokenizer: TokenizersBackend, save_directory: str | os.PathLike) -> tuple[str, ...]:
+def save_tekken_format(tokenizer: TokenizersBackend, dst: str | os.PathLike) -> tuple[str, ...]:
     """Write a tokenizer back out in native Mistral format by copying its source tekken file."""
     vocab_file = _resolve_tekken_source(tokenizer)
     _check_tekken_vocab_unchanged(tokenizer, vocab_file)
 
-    os.makedirs(save_directory, exist_ok=True)
+    os.makedirs(dst, exist_ok=True)
 
     # The source may carry a non-canonical name (e.g. tekken_240911.json, accepted by
     # is_tekken_vocab_filename), but the output is always written as TEKKEN_VOCAB_FILE.
-    dest = os.path.join(save_directory, TEKKEN_VOCAB_FILE)
+    dest = os.path.join(dst, TEKKEN_VOCAB_FILE)
     if not (os.path.exists(dest) and os.path.samefile(vocab_file, dest)):
         copyfile(vocab_file, dest)
     return (dest,)

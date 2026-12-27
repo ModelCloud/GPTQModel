@@ -55,8 +55,8 @@ def test_load_treats_missing_absolute_path_as_local(monkeypatch):
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda config: False)
     monkeypatch.setattr(auto, "list_repo_files", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("unexpected remote lookup")))
 
-    def fake_source(cls, model_id_or_path, quantize_config, **kwargs):
-        assert model_id_or_path == model_path
+    def fake_source(cls, src, quantize_config, **kwargs):
+        assert src == model_path
         assert quantize_config is None
         return sentinel
 
@@ -196,7 +196,7 @@ def test_copy_py_files_uses_remote_metadata_downloads(monkeypatch, tmp_path):
         lambda **kwargs: downloads.append(kwargs) or str(tmp_path / kwargs["filename"].replace("/", "_")),
     )
 
-    model_utils.copy_py_files(str(tmp_path), model_id_or_path="org/repo")
+    model_utils.copy_py_files(src="org/repo", dst=str(tmp_path))
 
     assert downloads == [
         {"repo_id": "org/repo", "filename": "model.py", "local_dir": str(tmp_path)},
@@ -230,8 +230,8 @@ def test_gptqmodel_source_load_forwards_dtype_kwarg(monkeypatch):
 
     class FakeModelDefinition:
         @classmethod
-        def _load_source(cls, model_id_or_path, quantize_config, **kwargs):
-            captured["path"] = model_id_or_path
+        def _load_source(cls, src, quantize_config, **kwargs):
+            captured["path"] = src
             captured["quantize_config"] = quantize_config
             captured["kwargs"] = kwargs
             return sentinel
@@ -261,8 +261,8 @@ def test_gptqmodel_source_load_forwards_backend_and_profile(monkeypatch):
 
     class FakeModelDefinition:
         @classmethod
-        def _load_source(cls, model_id_or_path, quantize_config, **kwargs):
-            captured["path"] = model_id_or_path
+        def _load_source(cls, src, quantize_config, **kwargs):
+            captured["path"] = src
             captured["quantize_config"] = quantize_config
             captured["kwargs"] = kwargs
             return sentinel
@@ -297,8 +297,8 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
     config_calls = []
     captured = {}
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
-        assert model_id_or_path in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
+    def fake_normalize(src, kwargs, *, api_name):
+        assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
@@ -307,7 +307,7 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
 
     monkeypatch.setattr(auto, "check_and_get_model_definition", lambda *a, **kw: Definition)
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False, **kw: trust_remote_code)
-    monkeypatch.setattr(auto, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(auto, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(auto, "isdir", lambda path: path == "/tmp/fake-model")
     monkeypatch.setattr(
         auto,
@@ -316,8 +316,8 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
     )
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda config: False)
     monkeypatch.setattr(Definition, "_load_source", classmethod(
-        lambda cls, model_id_or_path, quantize_config, **kwargs: captured.update(
-            {"path": model_id_or_path, "kwargs": kwargs}
+        lambda cls, src, quantize_config, **kwargs: captured.update(
+            {"path": src, "kwargs": kwargs}
         ) or sentinel
     ), raising=False)
     monkeypatch.setattr(
@@ -353,8 +353,8 @@ def test_gptqmodel_load_forwards_backend_and_profile_to_source(monkeypatch):
         Definition,
         "_load_source",
         classmethod(
-            lambda cls, model_id_or_path, quantize_config, **kwargs: captured.update(
-                path=model_id_or_path,
+            lambda cls, src, quantize_config, **kwargs: captured.update(
+                path=src,
                 quantize_config=quantize_config,
                 kwargs=kwargs,
             )
@@ -403,8 +403,8 @@ def test_gptqmodel_load_treats_supported_floatx_checkpoint_as_source_with_auto_d
         Definition,
         "_load_source",
         classmethod(
-            lambda cls, model_id_or_path, quantize_config, **kwargs: captured.update(
-                path=model_id_or_path,
+            lambda cls, src, quantize_config, **kwargs: captured.update(
+                path=src,
                 quantize_config=quantize_config,
             )
             or sentinel
@@ -435,8 +435,8 @@ def test_gptqmodel_source_load_allows_supported_floatx_source_with_auto_decoder(
 
     class FakeModelDefinition:
         @classmethod
-        def _load_source(cls, model_id_or_path, quantize_config, **kwargs):
-            assert model_id_or_path == "native-floatx-source"
+        def _load_source(cls, src, quantize_config, **kwargs):
+            assert src == "native-floatx-source"
             assert quantize_config is target_config
             return sentinel
 
@@ -491,8 +491,8 @@ def test_quantized_load_preserves_explicit_load_options(monkeypatch):
         Definition,
         "_load_quantized",
         classmethod(
-            lambda cls, model_id_or_path, **kwargs: captured.update(
-                path=model_id_or_path,
+            lambda cls, src, **kwargs: captured.update(
+                path=src,
                 kwargs=kwargs,
             )
             or sentinel
@@ -558,8 +558,8 @@ def test_gptqmodel_load_forwards_profile_without_explicit_backend(monkeypatch):
         Definition,
         "_load_source",
         classmethod(
-            lambda cls, model_id_or_path, quantize_config, **kwargs: captured.update(
-                path=model_id_or_path,
+            lambda cls, src, quantize_config, **kwargs: captured.update(
+                path=src,
                 quantize_config=quantize_config,
                 kwargs=kwargs,
             )
@@ -594,18 +594,18 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
 
     class FakeModelDefinition:
         @classmethod
-        def _load_source(cls, model_id_or_path, quantize_config, **kwargs):
-            captured["path"] = model_id_or_path
+        def _load_source(cls, src, quantize_config, **kwargs):
+            captured["path"] = src
             captured["kwargs"] = kwargs
             return sentinel
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
-        assert model_id_or_path in {"/tmp/fake-model/bonsai.gguf", str(tmp_path)}
+    def fake_normalize(src, kwargs, *, api_name):
+        assert src in {"/tmp/fake-model/bonsai.gguf", str(tmp_path)}
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return str(tmp_path)
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False, **kw: trust_remote_code)
-    monkeypatch.setattr(auto, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(auto, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(
         auto,
         "load_model_config",
@@ -633,8 +633,8 @@ def test_quantized_load_forwards_dtype_kwarg(monkeypatch):
 
     class FakeModelDefinition:
         @classmethod
-        def _load_quantized(cls, model_id_or_path, **kwargs):
-            captured["path"] = model_id_or_path
+        def _load_quantized(cls, src, **kwargs):
+            captured["path"] = src
             captured["kwargs"] = kwargs
             return sentinel
 
@@ -934,8 +934,8 @@ def test_model_loader_source_normalizes_direct_gguf_path(monkeypatch):
     model_calls = []
     tokenizer_calls = []
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
-        assert model_id_or_path in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
+    def fake_normalize(src, kwargs, *, api_name):
+        assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
@@ -968,7 +968,7 @@ def test_model_loader_source_normalizes_direct_gguf_path(monkeypatch):
 
     _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(loader, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cpu"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
@@ -1025,8 +1025,8 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
         lm_head_quantized=True,
     )
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
-        assert model_id_or_path in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
+    def fake_normalize(src, kwargs, *, api_name):
+        assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
@@ -1061,7 +1061,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
 
     _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(loader, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cpu"))
     monkeypatch.setattr(
@@ -1135,8 +1135,8 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
         lm_head_quantized=True,
     )
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
-        assert model_id_or_path in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
+    def fake_normalize(src, kwargs, *, api_name):
+        assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
@@ -1173,7 +1173,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
 
     _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(loader, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
@@ -1237,7 +1237,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
         lm_head_quantized=True,
     )
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
+    def fake_normalize(src, kwargs, *, api_name):
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
@@ -1274,7 +1274,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
 
     _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(loader, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
@@ -1338,8 +1338,8 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
         lm_head_quantized=True,
     )
 
-    def fake_normalize(model_id_or_path, kwargs, *, api_name):
-        assert model_id_or_path in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
+    def fake_normalize(src, kwargs, *, api_name):
+        assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
@@ -1360,7 +1360,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
             return None
 
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
+    monkeypatch.setattr(loader, "normalize_gguf_src", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cpu"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
@@ -1383,7 +1383,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
     monkeypatch.setattr(
         DummyQModel,
         "_load_quantized",
-        classmethod(lambda cls, model_id_or_path, **kwargs: captured.update(path=model_id_or_path, kwargs=kwargs) or sentinel),
+        classmethod(lambda cls, src, **kwargs: captured.update(path=src, kwargs=kwargs) or sentinel),
     )
 
     result = DummyQModel._load_source(

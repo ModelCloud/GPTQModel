@@ -113,9 +113,9 @@ class EsmTokenizer(PythonBackend):
             mask += [0] * len(token_ids_1) + [1]
         return mask
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
+    def save_vocabulary(self, dst, filename_prefix=None):
         vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "") + "vocab.txt",
         )
         with open(vocab_file, "w", encoding="utf-8") as f:

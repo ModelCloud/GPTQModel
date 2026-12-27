@@ -245,9 +245,9 @@ class Speech2TextTokenizer(PythonBackend):
 
         self.sp_model = load_spm(self.spm_file, self.sp_model_kwargs)
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None) -> tuple[str]:
-        save_dir = Path(save_directory)
-        assert save_dir.is_dir(), f"{save_directory} should be a directory"
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None) -> tuple[str]:
+        save_dir = Path(dst)
+        assert save_dir.is_dir(), f"{dst} should be a directory"
         vocab_save_path = save_dir / (
             (filename_prefix + "-" if filename_prefix else "") + self.vocab_files_names["vocab_file"]
         )

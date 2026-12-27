@@ -128,22 +128,22 @@ class Xing4_0Tokenizer(SentencePieceSpecialTokensMixin, PythonBackend):
         out_string += self.sp_model.decode(current_sub_tokens)
         return out_string
 
-    def save_vocabulary(self, save_directory, filename_prefix: Optional[str] = None) -> Tuple[str]:
+    def save_vocabulary(self, dst, filename_prefix: Optional[str] = None) -> Tuple[str]:
         """
         Save the vocabulary and special tokens file to a directory.
 
         Args:
-            save_directory (`str`):
+            dst (`str`):
                 The directory in which to save the vocabulary.
 
         Returns:
             `Tuple(str)`: Paths to the files saved.
         """
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return
         out_vocab_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
         )
 
         with open(out_vocab_file, "wb") as file:
@@ -151,8 +151,8 @@ class Xing4_0Tokenizer(SentencePieceSpecialTokensMixin, PythonBackend):
 
         return (out_vocab_file,)
 
-    def _save_assets(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
-        files = super()._save_assets(save_directory, file_names, legacy_format, filename_prefix)
+    def _save_assets(self, dst, file_names, legacy_format=None, filename_prefix=None):
+        files = super()._save_assets(dst, file_names, legacy_format, filename_prefix)
         with open(file_names[0], encoding="utf-8") as file:
             config = json.load(file)
         config.update(add_bos_token=self.add_bos_token, add_eos_token=self.add_eos_token)

@@ -27,11 +27,11 @@ class LightOnOcrProcessor(ProcessorMixin):
         self.image_token_id = tokenizer.convert_tokens_to_ids(image_token)
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         image_processor = kwargs.pop("image_processor", None)
         if image_processor is None:
-            image_processor = PixtralImageProcessor.load(model_id_or_path, **kwargs)
-        return super().load(model_id_or_path, image_processor=image_processor, **kwargs)
+            image_processor = PixtralImageProcessor.load(src, **kwargs)
+        return super().load(src, image_processor=image_processor, **kwargs)
 
     @property
     def image_token_ids(self):

@@ -232,11 +232,11 @@
   "status": "verbatim"
  },
  "diffusion_gemma/configuration_diffusion_gemma.py": {
-  "sha256": "79cf9782e18bcad5f9d5b7a9f5782337caf8e7cd9cc67998787a64e5d7a77104",
+  "sha256": "3fa9c0e53589669eed84e1bb58fcfd6b4e5586e8204b100de5fe4b6fa488f748",
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
-  "sha256": "d603e7084fa3d15229b50ce321f78cfd1b6aa219b71ac075b15fec332d0c6382",
+  "sha256": "fa8fe14c0e54889c516a32384b83aec27f086b0131d6a6d1c3da5d96e4df150e",
   "status": "patched"
  },
  "dots1/__init__.py": {
@@ -296,11 +296,11 @@
   "status": "patched"
  },
  "ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py": {
-  "sha256": "8c3b809829a4ae82a522b19a45386d9cf5aec6650fb3294fee2f3c81083dba80",
+  "sha256": "470162e69fc93ee182955da114ca1b7942aeeb1349fd6b13efa3c615a24a2ba8",
   "status": "patched"
  },
  "ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py": {
-  "sha256": "335f6ecf63148ebf33aad4a7cc97811be7bd58f0c59721b367e4d5a4f53ff18a",
+  "sha256": "1f2947eb386a5498f5ae58e9adebe2e75f5d73b1b54785d8302e3567d2253fc0",
   "status": "patched"
  },
  "exaone4/__init__.py": {
@@ -1528,7 +1528,7 @@
   "status": "verbatim"
  },
  "siglip/tokenization_siglip.py": {
-  "sha256": "fc7e6cd0ac934bf0ae302c8b3c6806e74b76a90089e567fdea9fcb918c55f68f",
+  "sha256": "e1437ee43f663784aa8a72981946e3c82a5ef748513d9d4484e1cee3cda2792d",
   "status": "patched"
  },
  "siglip2/__init__.py": {
@@ -1620,7 +1620,7 @@
   "status": "patched"
  },
  "timm_wrapper/image_processing_timm_wrapper.py": {
-  "sha256": "a3307d0c9527ee282497f8ea7ad85670ecbd4d5eab9758922839d0525d2902be",
+  "sha256": "60a5ba9fb9a952c7c838612f533144acc6849baa12a2ff95a77d7e5d7b33f1ca",
   "status": "patched"
  },
  "unlimited_ocr/__init__.py": {
@@ -1680,7 +1680,7 @@
   "status": "verbatim"
  },
  "whisper/tokenization_whisper.py": {
-  "sha256": "2d31f101518888003ebf3c5eecf2da5f16c3d1600a61421ec8cccc8f381b55e7",
+  "sha256": "c82d119ad2973a38caa73021403aacc5ba32fe40b1cbce99d3607507d11db60b",
   "status": "patched"
  },
  "zamba/__init__.py": {

@@ -19,8 +19,8 @@ class UnlimitedOcrConfigLoader:
     """Canonicalize only the published legacy alias before native conversion lookup."""
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        payload, kwargs = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        payload, kwargs = ConfigBase.get_config_dict(src, **kwargs)
         if payload.get("model_type") not in {"unlimited_ocr", "unlimited-ocr"}:
             raise ValueError("Unlimited-OCR requires unlimited_ocr or unlimited-ocr model_type")
         payload["model_type"] = "unlimited_ocr"
@@ -31,13 +31,13 @@ class UnlimitedOcrProcessor:
     """Bind exact native media components without checkpoint processor discovery."""
 
     @classmethod
-    def load(cls, model_id_or_path, *, config, tokenizer, **kwargs):
+    def load(cls, src, *, config, tokenizer, **kwargs):
         # The image processor imports torchvision. Import it only when a
         # processor is requested, keeping config/model imports dependency-light.
         from ..native.unlimited_ocr.image_processing_unlimited_ocr import UnlimitedOcrImageProcessor
 
         image_processor = None
-        directory = Path(model_id_or_path) / (kwargs.get("subfolder") or "")
+        directory = Path(src) / (kwargs.get("subfolder") or "")
         if directory.is_dir() and not (directory / "preprocessor_config.json").is_file():
             # The released checkpoint ships the legacy `processor_config.json`
             # (no `preprocessor_config.json`), which the Transformers image
@@ -60,7 +60,7 @@ class UnlimitedOcrProcessor:
                         image_kwargs["size"] = {"height": int(height), "width": int(width)}
                     image_processor = UnlimitedOcrImageProcessor(**image_kwargs)
         if image_processor is None:
-            image_processor = UnlimitedOcrImageProcessor.load(model_id_or_path, **kwargs)
+            image_processor = UnlimitedOcrImageProcessor.load(src, **kwargs)
 
         return NativeUnlimitedOcrProcessor(
             image_processor=image_processor,
@@ -92,11 +92,11 @@ class UnlimitedOcrForConditionalGeneration:
         return NativeUnlimitedOcrForConditionalGeneration.build(config, **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         if kwargs.get("config") is None:
-            kwargs["config"] = UnlimitedOcrConfigLoader.load(model_id_or_path)
+            kwargs["config"] = UnlimitedOcrConfigLoader.load(src)
         cls._validate_attention(kwargs["config"], kwargs)
-        return NativeUnlimitedOcrForConditionalGeneration.load(model_id_or_path, **kwargs)
+        return NativeUnlimitedOcrForConditionalGeneration.load(src, **kwargs)
 
 
 __all__ = ["UnlimitedOcrConfigLoader", "UnlimitedOcrForConditionalGeneration", "UnlimitedOcrProcessor", "UnlimitedOcrTokenizer"]

@@ -19,20 +19,20 @@ class PaliGemmaProcessor:
         self.image_seq_length = image_seq_length
 
     @classmethod
-    def load(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
+    def load(cls, src, tokenizer=None, config=None, **kwargs):
         if config is None:
             from .modeling import PaliGemmaConfig
 
-            config = PaliGemmaConfig.load(model_id_or_path, **kwargs)
+            config = PaliGemmaConfig.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
+            tokenizer = TokenizersBackend.load(src, **kwargs)
         vision = config.vision_config
-        image_processor = SiglipImageProcessor.load(model_id_or_path, **kwargs)
+        image_processor = SiglipImageProcessor.load(src, **kwargs)
         return cls(image_processor, tokenizer, config, (vision.image_size // vision.patch_size) ** 2)
 
-    def save(self, directory, **kwargs):
-        self.image_processor.save(directory, **kwargs)
-        return self.tokenizer.save(directory, **kwargs)
+    def save(self, dst, **kwargs):
+        self.image_processor.save(dst, **kwargs)
+        return self.tokenizer.save(dst, **kwargs)
 
     def __call__(self, images, text="", suffix=None, *, padding=True, return_tensors="pt"):
         texts = [text] if isinstance(text, str) else list(text)

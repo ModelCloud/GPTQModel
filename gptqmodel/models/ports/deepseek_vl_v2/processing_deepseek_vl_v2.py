@@ -179,7 +179,7 @@ class DeepseekVLV2Processor(ProcessorMixin):
         super().__init__(tokenizer=tokenizer)
 
     @classmethod
-    def load(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         import json
 
         from ....utils.hf import load_hf_tokenizer
@@ -191,16 +191,16 @@ class DeepseekVLV2Processor(ProcessorMixin):
             for key in ("revision", "cache_dir", "token", "local_files_only", "subfolder")
             if key in kwargs
         }
-        config = config or DeepseekVLV2Config.load(model_id_or_path, **hub)
+        config = config or DeepseekVLV2Config.load(src, **hub)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
-                str(model_id_or_path),
+                str(src),
                 model_config=config,
                 config=config,
                 trust_remote_code=False,
                 **hub,
             )
-        path = cached_file(model_id_or_path, "processor_config.json", **hub)
+        path = cached_file(src, "processor_config.json", **hub)
         with open(path, encoding="utf-8") as stream:
             settings = json.load(stream)
         allowed = (

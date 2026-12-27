@@ -194,13 +194,13 @@ class VitsTokenizer(PythonBackend):
         return self.decoder.get(index)
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str] | None:
-        if not os.path.isdir(save_directory):
+        if not os.path.isdir(dst):
             return None
 
         vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["vocab_file"],
         )

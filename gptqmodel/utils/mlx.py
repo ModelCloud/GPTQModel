@@ -854,7 +854,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
 
 
 def _convert_gptq_to_mlx_weights(
-    model_id_or_path: str,
+    src: str,
     model: Union[torch.nn.Module, BaseQModel],
     gptq_config: dict,
     lm_head_name: str,
@@ -876,7 +876,7 @@ def _convert_gptq_to_mlx_weights(
     # Keep conversion on CPU while restoring MLX's GPU default for inference.
     with mx.stream(mx.cpu):
         return _build_mlx_model_from_checkpoint(
-            model_id_or_path,
+            src,
             model,
             gptq_config,
             lm_head_name,
@@ -910,7 +910,7 @@ def _mlx_quant_predicate(dynamic, default_bits, default_group_size):
 
 
 def _build_mlx_model_from_checkpoint(
-    model_id_or_path, model, gptq_config, lm_head_name, *, stock_compatible: bool = False
+    src, model, gptq_config, lm_head_name, *, stock_compatible: bool = False
 ):
 
     quant_format = resolve_quant_format(gptq_config.get("format"), gptq_config.get("method", gptq_config.get("quant_method")))
@@ -936,10 +936,10 @@ def _build_mlx_model_from_checkpoint(
                 if dynamic_bits not in [2, 3, 4, 5, 6, 7, 8]:
                     raise ValueError(f'MLX GPTQ conversion does not support {dynamic_bits} bits in dynamic config')
 
-    model_path = Path(model_id_or_path)
+    model_path = Path(src)
     if not model_path.exists():
         model_path = Path(snapshot_download(
-            model_id_or_path, allow_patterns=["config.json", "generation_config.json"]
+            src, allow_patterns=["config.json", "generation_config.json"]
         ))
     config = load_config(model_path)
 

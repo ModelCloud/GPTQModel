@@ -181,18 +181,18 @@ class CpmAntTokenizer(PythonBackend):
         return self.decoder.get(index, self.unk_token)
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
-        if os.path.isdir(save_directory):
+        if os.path.isdir(dst):
             vocab_file = os.path.join(
-                save_directory,
+                dst,
                 (filename_prefix + "-" if filename_prefix else "")
                 + VOCAB_FILES_NAMES["vocab_file"],
             )
         else:
             vocab_file = (
                 filename_prefix + "-" if filename_prefix else ""
-            ) + save_directory
+            ) + dst
         index = 0
         if " " in self.encoder:
             self.encoder["</_>"] = self.encoder[" "]

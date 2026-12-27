@@ -127,19 +127,19 @@ class GraniteDoclingProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from .configuration import GraniteDoclingConfig
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None) or GraniteDoclingConfig.load(
-            model_id_or_path, **kwargs
+            src, **kwargs
         )
         tokenizer = kwargs.pop("tokenizer", None) or load_hf_tokenizer(
-            str(model_id_or_path), model_config=config, trust_remote_code=False, **kwargs
+            str(src), model_config=config, trust_remote_code=False, **kwargs
         )
         processor_dict.update(
-            image_processor=GraniteDoclingImageProcessor.load(model_id_or_path, **kwargs),
+            image_processor=GraniteDoclingImageProcessor.load(src, **kwargs),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

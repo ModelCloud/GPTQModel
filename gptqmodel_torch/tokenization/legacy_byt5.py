@@ -156,7 +156,7 @@ class ByT5Tokenizer(PythonBackend):
         return bstring.decode("utf-8", errors="ignore")
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
         return ()
 

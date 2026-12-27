@@ -210,7 +210,7 @@ def test_adapter_generate_rejects_a_bare_dataset_and_old_kwargs(tmp_path):
         auto.GPTQModel.adapter.generate(lora, "native", "quantized", ["text"])
     with pytest.raises(TypeError, match="calibration_dataset"):
         auto.GPTQModel.adapter.generate(
-            adapter=lora, model_id_or_path="native", quantized_model_id_or_path="quantized",
+            adapter=lora, src="native", quantized_src="quantized",
             calibration_dataset=["text"],
         )
 

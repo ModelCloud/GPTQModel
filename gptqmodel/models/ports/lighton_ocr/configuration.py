@@ -28,8 +28,8 @@ class LightOnOcrConfig(Mistral3Config):
     image_token_index: int = 151655
 
     @classmethod
-    def _read_config_dict(cls, model_id_or_path, **kwargs):
-        payload, remaining = super()._read_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, src, **kwargs):
+        payload, remaining = super()._read_config_dict(src, **kwargs)
         if is_legacy_lighton_ocr(payload):
             payload = {**payload, "model_type": cls.model_type}
         return payload, remaining

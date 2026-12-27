@@ -49,10 +49,10 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniModelBase, 
         self.speaker_map.update(torch.load(path, map_location="cpu", weights_only=True))
 
     @classmethod
-    def load(cls, model_id_or_path, *args, **kwargs):
-        model = super().load(model_id_or_path, *args, **kwargs)
+    def load(cls, src, *args, **kwargs):
+        model = super().load(src, *args, **kwargs)
         path = cached_file(
-            model_id_or_path,
+            src,
             "spk_dict.pt",
             _raise_exceptions_for_missing_entries=False,
             **{

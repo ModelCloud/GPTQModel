@@ -50,16 +50,16 @@ class FuyuProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         tokenizer = kwargs.pop("tokenizer", None)
         config = kwargs.get("config")
         if tokenizer is None:
-            tokenizer = FuyuTokenizer.load(model_id_or_path, **kwargs)
+            tokenizer = FuyuTokenizer.load(src, **kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         processor_dict.update(
-            image_processor=FuyuImageProcessor.load(model_id_or_path, **kwargs),
+            image_processor=FuyuImageProcessor.load(src, **kwargs),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

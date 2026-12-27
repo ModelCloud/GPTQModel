@@ -131,7 +131,7 @@ def test_awq_is_rejected_and_fusion_is_unqualified():
     config = QuantizeConfig(method=METHOD.AWQ, offload_to_disk=False)
     with pytest.raises(NotImplementedError):
         MistralLarge4QModel._load_source(
-            model_id_or_path="unused",
+            src="unused",
             quantize_config=config,
         )
     fixture = json.loads(

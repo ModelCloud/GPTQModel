@@ -26,7 +26,7 @@ def step3p7_key_for_load(name: str) -> str:
 class Step3p7LocalModelLoader(LocalModelLoader):
     """Validate key collisions while leaving conversion to the registered table."""
 
-    def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
+    def _native_key_mapping(self, src, config, *, subfolder=None):
         import torch
 
         from gptqmodel_torch.runtime.checkpoint_engine import (
@@ -39,7 +39,7 @@ class Step3p7LocalModelLoader(LocalModelLoader):
         from ..local import _checkpoint_keys, _local_class
 
         try:
-            keys = _checkpoint_keys(model_id_or_path, subfolder=subfolder)
+            keys = _checkpoint_keys(src, subfolder=subfolder)
         except Exception:
             return None
         if not keys:

@@ -233,10 +233,10 @@ class BertweetTokenizer(PythonBackend):
         out_string = " ".join(tokens).replace("@@ ", "").strip()
         return out_string
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
+    def save_vocabulary(self, dst, filename_prefix=None):
         """Save the vocabulary and merges files to a directory."""
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return ()
 
         vocab_files_names = getattr(self, "vocab_files_names", {})
@@ -245,7 +245,7 @@ class BertweetTokenizer(PythonBackend):
         # Save vocabulary in the format expected by add_from_file: <token> <id>
         # Exclude special tokens (IDs 0-3) as they are added in __init__ before add_from_file
         vocab_file = os.path.join(
-            save_directory,
+            dst,
             prefix + vocab_files_names.get("vocab_file", "vocab.txt"),
         )
         with open(vocab_file, "w", encoding="utf-8") as f:
@@ -256,7 +256,7 @@ class BertweetTokenizer(PythonBackend):
 
         # Save BPE merges
         merge_file = os.path.join(
-            save_directory,
+            dst,
             prefix + vocab_files_names.get("merges_file", "bpe.codes"),
         )
         with open(merge_file, "w", encoding="utf-8") as writer:

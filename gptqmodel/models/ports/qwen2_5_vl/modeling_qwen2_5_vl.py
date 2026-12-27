@@ -11,14 +11,14 @@ class Qwen2_5_VLConfigLoader:
     """Read declarative metadata without checkpoint Python dispatch."""
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        payload, _ = ConfigBase.get_config_dict(src, **kwargs)
         types = {"qwen2_5_vl": Qwen2_5_VLConfig, "qwen2_5_vl_text": Qwen2_5_VLTextConfig}
         model_type = payload.get("model_type")
         config_type = types.get(model_type) if isinstance(model_type, str) else None
         if config_type is None:
             raise ValueError(f"Unsupported Qwen2.5-VL model_type: {model_type!r}")
-        return config_type.load(model_id_or_path, **kwargs)
+        return config_type.load(src, **kwargs)
 
 
 class Qwen2_5_VLModelLoader:
@@ -37,7 +37,7 @@ class Qwen2_5_VLModelLoader:
         return cls._model_class(config).build(config, **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, config=None, **kwargs):
+    def load(cls, src, config=None, **kwargs):
         if config is None:
-            config = Qwen2_5_VLConfigLoader.load(model_id_or_path, **kwargs)
-        return cls._model_class(config).load(model_id_or_path, config=config, **kwargs)
+            config = Qwen2_5_VLConfigLoader.load(src, **kwargs)
+        return cls._model_class(config).load(src, config=config, **kwargs)

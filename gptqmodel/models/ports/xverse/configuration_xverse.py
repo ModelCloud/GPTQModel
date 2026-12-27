@@ -136,13 +136,13 @@ class XverseConfig(ModelingConfig):
         )
 
     @classmethod
-    def _read_config_dict(cls, model_id_or_path, **kwargs):
-        data, remaining = super()._read_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, src, **kwargs):
+        data, remaining = super()._read_config_dict(src, **kwargs)
         # Checkpoint metadata must not choose an execution backend.
         data.pop("_attn_implementation", None)
         if "xverse_rope_persistent" not in data:
             for name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
-                index = read_optional_checkpoint_metadata(model_id_or_path, name, **kwargs)
+                index = read_optional_checkpoint_metadata(src, name, **kwargs)
                 if index is not None:
                     data["xverse_rope_persistent"] = any(
                         key.endswith(".self_attn.rotary_emb.inv_freq") for key in index["weight_map"]

@@ -228,7 +228,7 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
     with pytest.raises(ValueError, match="Unsupported Qwen2.5-VL"):
         Qwen2_5_VLQModel.loader.load_config(tmp_path / "1")
     broken_path.write_bytes(original)
-    repaired = Qwen2_5_VLQModel.loader.load(model_id_or_path=tmp_path / "1", dtype=dtype, attn_implementation="eager").eval()
+    repaired = Qwen2_5_VLQModel.loader.load(src=tmp_path / "1", dtype=dtype, attn_implementation="eager").eval()
     with torch.inference_mode():
         torch.testing.assert_close(repaired(ids).last_hidden_state, expected, atol=0, rtol=0)
 

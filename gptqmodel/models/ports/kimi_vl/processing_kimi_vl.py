@@ -47,7 +47,7 @@ class KimiVLProcessor:
     @classmethod
     def load(
         cls,
-        model_id_or_path,
+        src,
         *,
         config=None,
         tokenizer=None,
@@ -60,17 +60,17 @@ class KimiVLProcessor:
             from .configuration_kimi_vl import KimiVLConfig
 
             config = KimiVLConfig.load(
-                model_id_or_path, **kwargs
+                src, **kwargs
             )
         if image_processor is None:
             image_processor = KimiVLImageProcessor.load(
-                model_id_or_path, **kwargs
+                src, **kwargs
             )
         if tokenizer is None:
             from .tokenization_kimi_vl import KimiVLTokenizer
 
             tokenizer = KimiVLTokenizer.load(
-                model_id_or_path, **kwargs
+                src, **kwargs
             )
         elif not hasattr(tokenizer, "encode") and hasattr(tokenizer, "tokenizer"):
             tokenizer = tokenizer.tokenizer
@@ -82,8 +82,8 @@ class KimiVLProcessor:
             chat_template=chat_template,
         )
 
-    def save(self, save_directory, **kwargs):
-        root = Path(save_directory)
+    def save(self, dst, **kwargs):
+        root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(root)
         self.tokenizer.save(root, **kwargs)

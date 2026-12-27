@@ -264,13 +264,13 @@ def _by_name(name):
     return resolve_framework_class(name)
 
 
-def _checkpoint_file(model_id_or_path, filename, **kwargs):
+def _checkpoint_file(src, filename, **kwargs):
     """Resolve a checkpoint file without importing checkpoint code."""
     from .....utils.hub import cached_file
 
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only") if key in kwargs}
     return cached_file(
-        model_id_or_path,
+        src,
         filename,
         _raise_exceptions_for_missing_entries=False,
         _raise_exceptions_for_gated_repo=False,
@@ -279,12 +279,12 @@ def _checkpoint_file(model_id_or_path, filename, **kwargs):
     )
 
 
-def _checkpoint_json(model_id_or_path, filename, **kwargs):
+def _checkpoint_json(src, filename, **kwargs):
     """Read a checkpoint JSON file (tokenizer/processor config) without importing checkpoint code."""
 
     import json
 
-    path = _checkpoint_file(model_id_or_path, filename, **kwargs)
+    path = _checkpoint_file(src, filename, **kwargs)
     if path is None:
         return {}
     with open(path, encoding="utf-8") as handle:
@@ -299,10 +299,10 @@ def causal_lm_class_name(model_type):
     return entry[1] if entry is not None else None
 
 
-def get_tokenizer_config(model_id_or_path, **kwargs):
+def get_tokenizer_config(src, **kwargs):
     """Return the checkpoint's ``tokenizer_config.json`` (``{}`` when absent) as plain JSON."""
 
-    return _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs)
+    return _checkpoint_json(src, "tokenizer_config.json", **kwargs)
 
 
 _MODEL_TYPE_ALIASES = {
@@ -318,14 +318,14 @@ def _canonical_model_type(model_type):
     return _MODEL_TYPE_ALIASES.get(model_type, model_type)
 
 
-def _checkpoint_model_type(model_id_or_path, **kwargs):
+def _checkpoint_model_type(src, **kwargs):
     # A GGUF checkpoint carries its config in its metadata, not config.json.
     # Forward the selector so the model_type is read from the same file the
     # loader will read.
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
-    payload = read_model_config_metadata(model_id_or_path, config_format_version=config_format_version(), **kwargs)
+    payload = read_model_config_metadata(src, config_format_version=config_format_version(), **kwargs)
     if payload is None:
-        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **selection)
+        payload, _ = ConfigBase.get_config_dict(src, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
     from ....local import is_legacy_lighton_ocr, is_legacy_ministral
 
@@ -338,7 +338,7 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
         return "pi05"
     model_type = payload.get("model_type")
     if not model_type:
-        raise ValueError(f"{model_id_or_path}: config.json has no model_type")
+        raise ValueError(f"{src}: config.json has no model_type")
     return model_type
 
 
@@ -360,11 +360,11 @@ class NativeConfig:
         return CONFIG_MAPPING[model_type](*args, **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        source_model_type = _checkpoint_model_type(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        source_model_type = _checkpoint_model_type(src, **kwargs)
         model_type = _canonical_model_type(source_model_type)
         config_class = CONFIG_MAPPING[model_type]
-        config = config_class.load(model_id_or_path, **kwargs)
+        config = config_class.load(src, **kwargs)
         if getattr(config, "model_type", None) != model_type:
             config.model_type = model_type
         config.gptqmodel_source_model_type = source_model_type
@@ -408,10 +408,10 @@ class _NativeModel:
         return model_class.build(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, *, config=None, **kwargs):
+    def load(cls, src, *, config=None, **kwargs):
         if config is None:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
-            config = NativeConfig.load(model_id_or_path, **selection)
+            config = NativeConfig.load(src, **selection)
         model_class = cls._model_class(config)
         if cls._table is _local.CAUSAL_LM:
             from ....auto import MODEL_MAP
@@ -423,7 +423,7 @@ class _NativeModel:
                 "NativeForCausalLM", model_class.__name__,
             ):
                 loader.validate_checkpoint(config)
-        return model_class.load(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
+        return model_class.load(src, config=cls._task_config(model_class, config), **kwargs)
 
 
 class NativeModel(_NativeModel):
@@ -627,12 +627,12 @@ def _prefer_fast_tokenizer(tokenizer_class, use_fast):
     return tokenizer_class
 
 
-def _tokenizer_model_type(model_id_or_path, model_type, config, selection):
+def _tokenizer_model_type(src, model_type, config, selection):
     if model_type is None:
         model_type = getattr(config, "model_type", None)
     if model_type is None:
         try:
-            model_type = _checkpoint_model_type(model_id_or_path, **selection)
+            model_type = _checkpoint_model_type(src, **selection)
         except (OSError, ValueError):
             return None
     return _canonical_model_type(model_type) if model_type is not None else None
@@ -642,7 +642,7 @@ class NativeTokenizer:
     """Vendored or framework tokenizer class; checkpoint Python is never imported."""
 
     @classmethod
-    def tokenizer_class(cls, model_id_or_path, *, model_type=None, config=None, **kwargs):
+    def tokenizer_class(cls, src, *, model_type=None, config=None, **kwargs):
         """Resolve checkpoint declarations and model defaults through package registries.
 
         Known metadata overrides and serialized byte-level graphs take precedence
@@ -655,8 +655,8 @@ class NativeTokenizer:
         from ...runtime import TokenizersBackend
 
         selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
-        tokenizer_config = _checkpoint_json(model_id_or_path, "tokenizer_config.json", **selection)
-        model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
+        tokenizer_config = _checkpoint_json(src, "tokenizer_config.json", **selection)
+        model_type = _tokenizer_model_type(src, model_type, config, selection)
         model_name = getattr(config, "model_name", None)
         overridden = model_type in _TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _TOKENIZER_HUB_CLASS_OVERRIDES
         entry = _local.TOKENIZER.get(model_type)
@@ -683,7 +683,7 @@ class NativeTokenizer:
             and hub_class.removesuffix("Fast") == "LlamaTokenizer"
             and (registered_name or "").removesuffix("Fast") != "MistralCommonBackend"
             and not overridden
-            and TokenizersBackend._tokenizer_json_has_byte_level(model_id_or_path, **selection)
+            and TokenizersBackend._tokenizer_json_has_byte_level(src, **selection)
         ):
             # LlamaTokenizer hardcodes Metaspace; a ByteLevel tokenizer.json needs the backend.
             return TokenizersBackend
@@ -699,7 +699,7 @@ class NativeTokenizer:
                 # declared hub class and loads the serialized backend.
                 found = (
                     None
-                    if _checkpoint_file(model_id_or_path, "tokenizer.json", **selection) is not None
+                    if _checkpoint_file(src, "tokenizer.json", **selection) is not None
                     else _tokenizer_by_name(hub_class)
                 )
             if found is not None and found.__name__ not in _GENERIC_TOKENIZER_NAMES:
@@ -722,17 +722,17 @@ class NativeTokenizer:
         return default
 
     @classmethod
-    def load(cls, model_id_or_path, *, model_type=None, **kwargs):
+    def load(cls, src, *, model_type=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
-        tokenizer_class = cls.tokenizer_class(model_id_or_path, model_type=model_type, config=config, **kwargs)
+        tokenizer_class = cls.tokenizer_class(src, model_type=model_type, config=config, **kwargs)
         selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
-        model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
+        model_type = _tokenizer_model_type(src, model_type, config, selection)
         provider, native_decoder = _select_owned_tokenizer_provider(tokenizer_class, kwargs, model_type)
-        tokenizer = Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+        tokenizer = Tokenicer.load_provider(provider, src, **kwargs)
         if native_decoder is not None and type(tokenizer) is provider:
             tokenizer._enable_owned_decode(native_decoder)
         if type(tokenizer) is not provider:
@@ -794,7 +794,7 @@ def _image_processor_by_name(name, backend):
     return _by_name(name) if name.endswith("Fast") else None
 
 
-def _declared_sub_processor_class(attribute, model_id_or_path, config, backend, **kwargs):
+def _declared_sub_processor_class(attribute, src, config, backend, **kwargs):
     """Class named by the checkpoint for one sub-processor, resolved package-locally.
 
     Mirrors Transformers 5.23 ``AutoImageProcessor`` / ``AutoVideoProcessor`` /
@@ -809,7 +809,7 @@ def _declared_sub_processor_class(attribute, model_id_or_path, config, backend, 
     base_class, read_dict, type_key = _sub_processor_framework(attribute)
     selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
     try:
-        payload, _ = read_dict(model_id_or_path, **selection)
+        payload, _ = read_dict(src, **selection)
     except (OSError, ValueError):
         payload = {}
     names = [payload.get(type_key)]
@@ -850,7 +850,7 @@ class NativeProcessor:
     """Assemble the vendored processor from vendored sub-processors."""
 
     @classmethod
-    def sub_processor_class(cls, processor_class, attribute, model_id_or_path, *, model_type, config=None, backend=None, **kwargs):
+    def sub_processor_class(cls, processor_class, attribute, src, *, model_type, config=None, backend=None, **kwargs):
         """Package-local class for one non-tokenizer sub-processor.
 
         Order: the checkpoint's declared type (resolved through ``_by_name``),
@@ -858,7 +858,7 @@ class NativeProcessor:
         ``<attribute>_class`` name. Never a ``transformers.models`` class.
         """
 
-        sub_class = _declared_sub_processor_class(attribute, model_id_or_path, config, _resolve_backend(backend, None), **kwargs)
+        sub_class = _declared_sub_processor_class(attribute, src, config, _resolve_backend(backend, None), **kwargs)
         if sub_class is not None:
             return sub_class
         table, kind = _SUB_PROCESSOR_TABLES[attribute]
@@ -879,17 +879,17 @@ class NativeProcessor:
         return _resolve(table, model_type, kind)
 
     @classmethod
-    def load(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
-        model_type = getattr(config, "model_type", None) or _checkpoint_model_type(model_id_or_path, **kwargs)
+        model_type = getattr(config, "model_type", None) or _checkpoint_model_type(src, **kwargs)
         model_type = _canonical_model_type(model_type)
         if model_type in _local.PROCESSOR_LOADERS:
             processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
-            return processor.load(model_id_or_path, config=config, tokenizer=tokenizer, **kwargs)
+            return processor.load(src, config=config, tokenizer=tokenizer, **kwargs)
         backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
-            declared = _checkpoint_json(model_id_or_path, filename, **kwargs).get("processor_class")
+            declared = _checkpoint_json(src, filename, **kwargs).get("processor_class")
             if isinstance(declared, str) and declared:
                 break
         processor_class = _by_name(declared) if declared else None
@@ -897,20 +897,20 @@ class NativeProcessor:
             if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
                 if model_type in _local.FEATURE_EXTRACTOR:
                     extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
-                    return extractor.load(model_id_or_path, **kwargs)
-                if _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs):
-                    return tokenizer if tokenizer is not None else NativeTokenizer.load(model_id_or_path, **kwargs)
+                    return extractor.load(src, **kwargs)
+                if _checkpoint_json(src, "tokenizer_config.json", **kwargs):
+                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, **kwargs)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
-                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(model_id_or_path, **kwargs))
+                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(src, **kwargs))
                 continue
             sub_class = cls.sub_processor_class(
-                processor_class, attribute, model_id_or_path, model_type=model_type, config=config, backend=backend, **kwargs
+                processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **kwargs
             )
-            arguments.append(sub_class.load(model_id_or_path, **kwargs))
-        processor_dict, extra = processor_class.get_processor_dict(model_id_or_path, **kwargs)
+            arguments.append(sub_class.load(src, **kwargs))
+        processor_dict, extra = processor_class.get_processor_dict(src, **kwargs)
         return processor_class.from_args_and_dict(arguments, processor_dict, **extra)
 
 

@@ -104,7 +104,7 @@ if __name__ == '__main__':
     )
 
     model = GPTQModel.load(
-        model_id_or_path=NATIVE_MODEL_ID,
+        src=NATIVE_MODEL_ID,
         quantize_config=quant_config,
     )
 

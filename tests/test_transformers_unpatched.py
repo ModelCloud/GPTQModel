@@ -312,9 +312,9 @@ _SCRIPT = textwrap.dedent(
 
     # GGUF path resolution is where Transformers' GGUF loader used to be
     # redirected; it must only resolve the file.
-    from gptqmodel.utils.hf import normalize_model_id_or_path_for_hf_gguf
+    from gptqmodel.utils.hf import normalize_gguf_src
 
-    normalize_model_id_or_path_for_hf_gguf(sys.argv[3], {}, api_name="probe")
+    normalize_gguf_src(sys.argv[3], {}, api_name="probe")
 
     after_quantized = snapshot()
 

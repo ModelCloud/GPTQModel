@@ -45,7 +45,7 @@ C4_LOCAL = "/monster/data/model/dataset/c4-train.00000-of-01024.json.gz"
 def bench(path: str, backend: BACKEND, adapter: Optional[Lora]):
     # test post-quant inference
     model = GPTQModel.load(
-        model_id_or_path=path,
+        src=path,
         backend=backend,
         adapter=adapter,
     )
@@ -113,8 +113,8 @@ class TestEoraPostQuant(ModelTest):
             # eora generation and save in one step
             GPTQModel.adapter.generate(
                 adapter=eora,
-                model_id_or_path=self.NATIVE_MODEL_ID,
-                quantized_model_id_or_path=self.QUANTIZED_MODEL_PATH,
+                src=self.NATIVE_MODEL_ID,
+                quantized_src=self.QUANTIZED_MODEL_PATH,
                 calibration=CalibrationConfig(
                     dataset=calibration_dataset,
                     concat_size=calibration_dataset_concat_size,

@@ -127,7 +127,7 @@ def test_processor_mixin_save_load_round_trip(tmp_path):
         chat_template=chat_template,
     )
 
-    files = processor.save(tmp_path)
+    files = processor.save(dst=tmp_path)
     assert files == [str(tmp_path / "processor_config.json")]
     assert (tmp_path / "processor_config.json").is_file()
     assert (tmp_path / "chat_template.jinja").read_text() == chat_template
@@ -159,7 +159,7 @@ def test_processor_save_pretrained_rejects_template_path_traversal(tmp_path):
         chat_template={"default": "default", "../escape": "bad"},
     )
     with pytest.raises(ValueError, match="Invalid chat template name"):
-        processor.save(tmp_path)
+        processor.save(dst=tmp_path)
 
 
 def _uninitialized(processor_cls):
@@ -357,7 +357,7 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
     class TinyConfig:
         model_type = "tiny"
 
-    TinyImageProcessor().save(tmp_path)
+    TinyImageProcessor().save(dst=tmp_path)
     config = TinyConfig()
     captured = {}
 
@@ -375,7 +375,7 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
         return TinyImageProcessor
 
     monkeypatch.setattr(NativeProcessor, "sub_processor_class", classmethod(fake_sub_processor_class))
-    processor = TinyProcessor.load(model_id_or_path=tmp_path, config=config, backend="pil", model_type="tiny")
+    processor = TinyProcessor.load(src=tmp_path, config=config, backend="pil", model_type="tiny")
 
     assert isinstance(processor.image_processor, TinyImageProcessor)
     assert captured["processor_cls"] is TinyProcessor

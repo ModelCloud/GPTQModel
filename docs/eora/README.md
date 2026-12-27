@@ -53,7 +53,7 @@ eora = Lora(
 )
 
 model = GPTQModel.load(
-    model_id_or_path='sliuau/Llama-3.2-3B_4bits_128group_size',
+    src='sliuau/Llama-3.2-3B_4bits_128group_size',
     adapter=eora,
 )
 
