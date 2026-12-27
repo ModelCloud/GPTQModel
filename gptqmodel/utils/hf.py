@@ -1034,8 +1034,19 @@ def _tokenizer_probe_ids(tokenizer, text: str) -> Optional[list[int]]:
     return resolved
 
 
-def _tokenizer_encodes_text(tokenizer) -> bool:
-    """Whether the tokenizer turns ordinary prose into real text tokens."""
+def _tokenizer_has_text_units(tokenizer) -> bool:
+    """Whether the tokenizer has a usable text or phoneme vocabulary."""
+
+    from tokenicer.compat.tokenization.legacy_wav2vec2 import Wav2Vec2PhonemeCTCTokenizer
+
+    if isinstance(tokenizer, Wav2Vec2PhonemeCTCTokenizer):
+        # Phoneme CTC can decode acoustic predictions before an optional
+        # text phonemizer has been installed or initialized.
+        special_ids = set(tokenizer.all_special_ids)
+        return any(
+            token_id not in special_ids and tokenizer.decode([token_id]).strip()
+            for token_id in tokenizer.get_vocab().values()
+        )
 
     for text in _TOKENIZER_TEXT_PROBES:
         ids = _tokenizer_probe_ids(tokenizer, text)
@@ -1090,7 +1101,7 @@ def tokenizer_is_usable(tokenizer, model_config: Any = None) -> bool:
     # a legitimate model whose vocabulary is in the tens stays well above it.
     if tokenizer_size <= 1:
         return False
-    if not _tokenizer_encodes_text(tokenizer):
+    if not _tokenizer_has_text_units(tokenizer):
         return False
     config_vocab_size = _model_config_vocab_size(model_config)
     if (

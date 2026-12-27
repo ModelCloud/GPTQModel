@@ -1,0 +1,145 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+
+import pytest
+import torch
+from tokenicer.compat.tokenization.legacy_wav2vec2 import Wav2Vec2PhonemeCTCTokenizer
+
+from gptqmodel import AWQConfig, BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
+from gptqmodel.models.ports.unispeech.modeling import UniSpeechForCTC
+from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
+from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
+from gptqmodel.utils.hf import tokenizer_is_usable
+
+
+@pytest.mark.parametrize(("vocab", "digest"), [
+    (45, "5eac2b9a33ef297fbf23657fb3572c4a93892dc5326b4a8b807a785455c69f71"),
+    (46, "95074fc8e7f5e3fb44a5fdbee69f6aab6cba675828f9ee81c0f0207a3d76fdae"),
+])
+def test_unispeech_released_inventory_and_encoder_plan(vocab, digest):
+    config = UniSpeechConfig(
+        hidden_size=1024, intermediate_size=4096, num_attention_heads=16, num_hidden_layers=24,
+        feat_extract_norm="layer", do_stable_layer_norm=True, vocab_size=vocab,
+    )
+    with torch.device("meta"):
+        model = UniSpeechForCTC(config)
+    shapes = {name: list(value.shape) for name, value in model.state_dict().items()}
+    assert len(shapes) == 417
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+
+    plan = ModulePlan.from_tree(UniSpeechCTCQModel.module_tree)
+    layer = model.unispeech.encoder.layers[0]
+    owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+    specs = [plan.find(owner) for owner in owners]
+    assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+    assert sum(spec.quantize for spec in specs) == 6
+    assert UniSpeechCTCQModel.awq_fold_declarations(None, layer) == []
+
+
+def _config(**kwargs):
+    return {
+        "architectures": ["UniSpeechForCTC"], "vocab_size": 8, "hidden_size": 32, "intermediate_size": 48,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "conv_dim": (8, 8), "conv_kernel": (5, 3),
+        "conv_stride": (2, 2), "num_conv_pos_embeddings": 8, "num_conv_pos_embedding_groups": 4,
+        "layerdrop": 0.0, "attn_implementation": "eager", "feat_extract_norm": "layer",
+        "do_stable_layer_norm": True, "tokenizer_class": "Wav2Vec2CTCTokenizer", **kwargs,
+    }
+
+
+def _waves():
+    return [torch.linspace(0, 12, 161).sin(), torch.linspace(0, 7, 101).cos()]
+
+
+@torch.no_grad()
+def test_unispeech_dense_oracle():
+    transformers = pytest.importorskip("transformers")
+    options = _config()
+    reference = transformers.UniSpeechForCTC(transformers.UniSpeechConfig(**options)).eval()
+    model = UniSpeechForCTC(UniSpeechConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()}, strict=True)
+    waveforms = [signal.numpy() for signal in _waves()]
+    inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms, sampling_rate=16000)
+    expected_inputs = transformers.Wav2Vec2FeatureExtractor(return_attention_mask=True)(
+        waveforms, sampling_rate=16000, padding=True, return_tensors="pt",
+    )
+    torch.testing.assert_close(dict(inputs), dict(expected_inputs), check_dtype=False)
+    labels = torch.tensor([[4, 7, 5], [4, 5, -100]])
+    actual = model(**inputs, labels=labels, output_attentions=True, output_hidden_states=True)
+    expected = reference(**expected_inputs, labels=labels, output_attentions=True, output_hidden_states=True)
+    for key in ("logits", "loss", "attentions", "hidden_states"):
+        torch.testing.assert_close(actual[key], expected[key])
+    lengths = reference._get_feat_extract_output_lengths(expected_inputs.attention_mask.sum(-1))
+    ids = expected.logits.argmax(-1)
+    expected_ids = ids.masked_fill(torch.arange(ids.size(1)) >= lengths[:, None], 0)
+    assert torch.equal(model.generate(**inputs), expected_ids)
+
+
+def test_phoneme_usability_requires_a_decodable_unit(tmp_path):
+    vocabulary = {token: index for index, token in enumerate(["<pad>", "<s>", "</s>", "<unk>"])}
+    vocab = tmp_path / "vocab.json"
+    vocab.write_text(json.dumps(vocabulary))
+    tokenizer = Wav2Vec2PhonemeCTCTokenizer.load(tmp_path)
+    assert tokenizer.do_phonemize
+    assert not tokenizer_is_usable(tokenizer, UniSpeechConfig())
+    assert tokenizer.do_phonemize
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    vocabulary = {token: index for index, token in enumerate(["<pad>", "<s>", "</s>", "<unk>", "a", "n", "tʃ", "ə"])}
+    (tmp_path / "vocab.json").write_text(json.dumps(vocabulary, ensure_ascii=False))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "Wav2Vec2PhonemeCTCTokenizer", "phonemizer_lang": "fr-fr",
+    }))
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    with torch.random.fork_rng():
+        torch.manual_seed(79)
+        model = UniSpeechForCTC(UniSpeechConfig(**_config())).eval()
+    weights = model.state_dict()
+    weights["unispeech.masked_spec_embed"] = weights.pop("unispeech.mask_embedding.weight")
+    prefix = "unispeech.encoder"
+    for slot, released in (("original0", "weight_g"), ("original1", "weight_v")):
+        weights[f"{prefix}.pos_conv_embed.conv.{released}"] = weights.pop(
+            f"{prefix}.position_embedding.conv.parametrizations.weight.{slot}"
+        )
+    model.save(tmp_path, state_dict=weights)
+    return model
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    if method is AWQConfig:
+        quant.fallback = None
+    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    assert type(model) is UniSpeechCTCQModel
+    tokenizer = model.processor.tokenizer
+    assert isinstance(tokenizer, Wav2Vec2PhonemeCTCTokenizer)
+    assert tokenizer.do_phonemize and tokenizer.phonemizer_lang == "fr-fr"
+    assert tokenizer.decode([4, 4, 0, 6]) == "a tʃ"
+    rows = [model.processor(signal, sampling_rate=16000) for signal in _waves()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    packed_path = tmp_path / "packed"
+    model.save(packed_path)
+    packed = GPTQModel.load(packed_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    assert isinstance(packed.processor.tokenizer, Wav2Vec2PhonemeCTCTokenizer)
+    assert packed.processor.tokenizer.do_phonemize
+    assert packed.processor.tokenizer.phonemizer_lang == "fr-fr"
+    assert packed.processor.tokenizer.encode("a tʃ", do_phonemize=False) == [4, 6]
+    batch = packed.processor(_waves(), sampling_rate=16000)
+    result = packed.generate(**batch, return_dict_in_generate=True)
+    assert result.sequences.shape == (2, 39)
+    assert torch.isfinite(result.logits).all()
+    assert len(packed.processor.batch_decode(result.sequences)) == 2
+    encoder = packed.model.unispeech.encoder
+    assert all(sum(hasattr(module, "qweight") for module in layer.modules()) == 6 for layer in encoder.layers)
+    dense = checkpoint.unispeech.encoder.position_embedding.state_dict()
+    torch.testing.assert_close(encoder.position_embedding.state_dict(), {
+        name: value.to(torch.bfloat16) for name, value in dense.items()
+    })
