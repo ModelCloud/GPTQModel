@@ -2547,13 +2547,13 @@ def ModelWriter(cls):
 
     def _save_module_replacements(
             self,
-            save_dir: str,
-            safetensors_metadata: Optional[Dict[str, str]] = None,
-            max_shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
-            meta_quantizer: Optional[str] = None,
+            dst: Union[str, os.PathLike[str]],
+            *,
+            meta: Optional[Dict[str, str]] = None,
+            quantizer: Optional[str] = None,
     ):
         """Save a module-replacement quantized model as a complete checkpoint."""
-        del max_shard_size
+        save_dir = os.fspath(dst)
         if not self.quantized:
             raise ValueError("Save aborted as model is not quantized. Please call `quantize()` first.")
         prefixes = sorted({
@@ -2591,9 +2591,9 @@ def ModelWriter(cls):
 
         os.makedirs(save_dir, exist_ok=True)
 
-        _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
+        _stamp_quantizer_meta(self.quantize_config, quantizer)
 
-        metadata = {} if safetensors_metadata is None else {str(k): str(v) for k, v in safetensors_metadata.items()}
+        metadata = _normalize_metadata(meta)
         metadata["format"] = "pt"
         rewritten_files, tensor_to_filename, _total_size, removed_names = _save_module_replacement_safetensors(
             self.model,
@@ -2633,7 +2633,7 @@ def ModelWriter(cls):
 
         serialized_config = copy.deepcopy(self.quantize_config)
         # A module-replacement save can pack an endpoint the source checkpoint
-        # declared dense. `requantize(embed_quant_mode=OUTPUT/BOTH)` replaces
+        # declared dense. `requantize(embed=OUTPUT/BOTH)` replaces
         # `lm_head` with a quantized module but leaves the source `lm_head`
         # flag untouched, so the saved checkpoint used to claim a dense head
         # while shipping `lm_head.qweight` (#6244). Derive the flag from the
