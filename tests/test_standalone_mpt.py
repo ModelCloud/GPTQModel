@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -39,7 +40,7 @@ def packed(request, tmp_path_factory):
     with torch.random.fork_rng():
         torch.manual_seed(823)
         model = MptForCausalLM(config).half().eval()
-        model.save(source, shard_size="48KB")
+        model.save(source, shard=ShardConfig(layout="flat", max_shard_size="48KB"))
     if not clipped:
         file = source / "config.json"
         raw = json.loads(file.read_text())

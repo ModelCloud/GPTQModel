@@ -331,9 +331,9 @@ NOT_EXECUTED_BLOCKS = {
         "b0afff1ee645", "downloads the WavTokenizer and PI0.5 checkpoints"),
     ("docs/triangular-solve.md", 0): (
         "49bcd99948fe", "requires caller-supplied system and rhs tensors"),
-    ("docs/weight-loader.md", 0): (
-        "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
     ("docs/weight-loader.md", 1): (
+        "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
+    ("docs/weight-loader.md", 2): (
         "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
 }
 
@@ -518,7 +518,7 @@ def test_doc_python_example_runs(rel, index, block, tmp_path):
     env["PYTHONPATH"] = os.pathsep.join(pythonpath)
 
     cwd = REPO_ROOT
-    if rel == "docs/loader-quantized-redirect.md":
+    if rel == "docs/loader-quantized-redirect.md" or (rel, index) == ("docs/weight-loader.md", 0):
         # Give each example a real, offline checkpoint and isolate its export.
         from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
         from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
@@ -528,7 +528,15 @@ def test_doc_python_example_runs(rel, index, block, tmp_path):
         checkpoint = cwd / "checkpoint"
         config = LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32,
                              num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2)
-        LlamaForCausalLM(config).save(dst=checkpoint)
+        model = LlamaForCausalLM(config)
+        if rel == "docs/weight-loader.md":
+            # Exercise the legacy input converter with a trusted local fixture.
+            import torch
+
+            config.save(dst=checkpoint)
+            torch.save(model.state_dict(), checkpoint / "pytorch_model.bin")
+        else:
+            model.save(dst=checkpoint)
         write_tiny_tokenizer(checkpoint)
 
     try:

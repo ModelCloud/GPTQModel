@@ -199,7 +199,6 @@ from ..weight_loader.source import (
 from ..weight_loader.translate import CheckpointTranslator
 from ._const import (
     CPU,
-    DEFAULT_MAX_SHARD_SIZE,
     DEVICE,
     EXPERT_INDEX_PLACEHOLDER,
     META,
@@ -224,6 +223,7 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
+    from ..reshard import ShardConfig
     from .fusion import FusionPlanner
 
 
@@ -5864,12 +5864,14 @@ class BaseQModel(nn.Module):
             dst: Union[str, os.PathLike[str]],
             *,
             meta: Optional[Dict[str, str]] = None,
-            shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
+            shard: Optional[ShardConfig] = None,
             quantizer: Optional[str] = None,
             eora_dst: Optional[str] = None,
-            split_by: Optional[str] = None,
             **kwargs,
     ):
+        from ..reshard import ShardConfig
+
+        policy = ShardConfig.for_save(shard)
         timer = getattr(self, "quant_region_timer", None)
         start_time = time.perf_counter() if timer else None
 
@@ -5884,10 +5886,9 @@ class BaseQModel(nn.Module):
                     accepted = (
                         "dst",
                         "meta",
-                        "shard_size",
+                        "shard",
                         "quantizer",
                         "eora_dst",
-                        "split_by",
                     )
                     details = []
                     for key in sorted(kwargs):
@@ -5918,7 +5919,7 @@ class BaseQModel(nn.Module):
                     # to drop two of `save()`'s own named parameters (#4686).
                     unsupported = [
                         name
-                        for name, value in (("eora_dst", eora_dst), ("split_by", split_by))
+                        for name, value in (("eora_dst", eora_dst), ("shard", shard))
                         if value is not None
                     ]
                     if unsupported:
@@ -5932,21 +5933,23 @@ class BaseQModel(nn.Module):
                     self._save_module_replacements(
                         save_dir=dst,
                         safetensors_metadata=meta,
-                        max_shard_size=shard_size,
                         meta_quantizer=quantizer,
                     )
                 else:
                     self._save_quantized(
                         save_dir=dst,
                         safetensors_metadata=meta,
-                        max_shard_size=shard_size,
+                        max_shard_size=policy.max_shard_size if policy.per_layer else policy.limit,
                         meta_quantizer=quantizer,
                         eora_path=eora_dst,
-                        split_by=split_by)
+                        split_by="layer" if policy.per_layer else None,
+                        layer_prefixes=policy.layer_prefixes,
+                        single_global=policy.single_global,
+                    )
             else:
                 if meta is not None:
                     kwargs["meta"] = meta
-                return self.model.save(dst, shard_size=shard_size, **kwargs)
+                return self.model.save(dst, shard=policy, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an

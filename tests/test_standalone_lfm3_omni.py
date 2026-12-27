@@ -9,6 +9,8 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import ShardConfig
+
 
 def _create_source(root):
     from gptqmodel.models.ports.lfm3_omni.configuration_liquid_codec import LiquidCodecConfig
@@ -23,7 +25,7 @@ def _create_source(root):
             for weight in native.model.audio_encoder.downsample.parameters():
                 weight.mul_(8)
         native.config.auto_map = {"AutoModelForMultimodalLM": "missing.Model"}
-        native.save(source, shard_size="16KB")
+        native.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
         processor = tiny_processor()
         codec = LiquidCodecConfig(
             encoder_dim=16, encoder_conv_dim=8, stft_n_fft=16, stft_win_length=16,

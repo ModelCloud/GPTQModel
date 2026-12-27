@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.piece_model_fixture import write_test_piece_model
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
@@ -38,7 +39,7 @@ def packed(request, tmp_path_factory):
             # the initial table is generated independently in float32.
             for layer in model.model.layers:
                 layer.self_attn.rotary_emb.inv_freq.mul_(1.25)
-        model.save(dense, shard_size="40KB")
+        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
     if kind == "rope" and not normalize:
         config_path = dense / "config.json"
         raw = json.loads(config_path.read_text())

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
@@ -47,7 +48,7 @@ def packed(request, tmp_path_factory):
                 gate, up = gate_up[j].chunk(2, dim=0)
                 for proj, matrix in (("gate_proj", gate), ("up_proj", up), ("down_proj", down[j])):
                     weights[f"{prefix}.{j}.{proj}.weight"] = matrix.clone()
-    model.save(root / "dense", shard_size="32KB", state_dict=weights, save_original_format=False)
+    model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"), state_dict=weights, save_original_format=False)
     save_tokenizer(root / "dense")
     return convert_sharded(root / "dense", root / "packed", request.param)
 

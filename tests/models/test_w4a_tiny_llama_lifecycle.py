@@ -10,7 +10,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
@@ -296,7 +296,7 @@ def test_calibrated_producers_survive_standard_model_save(tmp_path):
     with torch.inference_mode():
         expected = wrapper.model(input_ids=samples[0][None].cuda(), use_cache=False).logits.cpu()
     original_tensors = load_file(str(source / "model.safetensors"))
-    wrapper.save(str(calibrated), shard_size=None)
+    wrapper.save(str(calibrated), shard=ShardConfig(layout="single"))
     saved_tensors = load_file(str(calibrated / "model.safetensors"))
     assert set(saved_tensors) == set(original_tensors)
     for name in original_tensors:

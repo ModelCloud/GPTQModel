@@ -8,6 +8,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _CALIBRATION_IDS, _worker
 from tests.test_standalone_mixtral import check_packed_moe
 from tests.test_standalone_moe_calibration import _capture_inputs, _column_groups
@@ -37,7 +38,7 @@ def jetmoe_source(tmp_path_factory):
         for layer in model.model.layers:
             layer.mlp.bias.copy_(torch.linspace(-0.05, 0.02, native.hidden_size))
             layer.self_attn.experts.bias.copy_(torch.linspace(0.03, -0.01, native.hidden_size))
-    model.save(source, shard_size="32KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
     save_tokenizer(source)
     return source

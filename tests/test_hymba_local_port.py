@@ -10,6 +10,7 @@ import torch
 from module_tree.looper_doubles import ProcessorDouble
 from torch.nn import functional as F
 
+from gptqmodel import ShardConfig
 from gptqmodel.models.definitions.hymba import HymbaQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.hymba.configuration_hymba import HymbaConfig
@@ -388,7 +389,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, tied):
     expected = model(ids, use_cache=False).logits
     for index in range(2):
         destination = tmp_path / str(index)
-        model.save(destination, shard_size="5KB")
+        model.save(destination, shard=ShardConfig(layout="flat", max_shard_size="5KB"))
         assert list(destination.glob("*.safetensors"))
         assert not list(destination.glob("*.bin")) and not list(destination.glob("*.pt"))
         loaded = HymbaQModel.loader.load(destination)

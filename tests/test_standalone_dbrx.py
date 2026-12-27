@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -55,7 +56,7 @@ def dbrx_sources(tmp_path_factory):
     with torch.no_grad():
         torch.testing.assert_close(original(ids).logits, split(ids).logits)
     for folder, model in (("dbrx", original), ("dbrx_converted", split)):
-        model.save(root / folder, shard_size="64KB")
+        model.save(root / folder, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
         save_tokenizer(root / folder)
     return root
 

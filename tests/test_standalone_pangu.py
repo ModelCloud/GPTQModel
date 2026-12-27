@@ -8,6 +8,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from gptqmodel import ShardConfig
 from tests.piece_model_fixture import write_test_piece_model
 from tests.port_assets import PORTS, read_port_json
 from tests.test_standalone_llama import _CALIBRATION_IDS, compare_decoding, convert_sharded
@@ -37,7 +38,7 @@ def packed_pangu(request, tmp_path_factory):
         model.transformer.final_layernorm.weight.uniform_(0.45, 1.55)
         model.transformer.final_layernorm.bias.uniform_(-0.08, 0.08)
         model.transformer.wqe.weight.mul_(2.0)
-    model.save(dense, shard_size="48KB")
+    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="48KB"))
     vocabulary = write_test_piece_model(dense / "vocab.model")
     GPTPanguTokenizer(vocabulary, eos_token="</s>", pad_token="<unk>").save(dense)
     output = convert_sharded(dense, root / "packed", request.param)

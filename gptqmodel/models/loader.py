@@ -513,7 +513,7 @@ def _quantized_checkpoint_basenames(qcfg) -> List[str]:
 def _checkpoint_uses_per_layer_dirs(index_path: str) -> bool:
     """Whether a shard index stores its shards in sub-directories.
 
-    ``split_by='layer'`` (and the per-layer ``reshard`` layouts) write
+    Per-layer saves and per-layer ``reshard`` layouts write
     ``<layer>/layer.safetensors``; a flat checkpoint stores every shard beside
     the index. Only the nested form needs the SGLang load caveat.
     """
@@ -534,10 +534,10 @@ def _log_per_layer_checkpoint_layout(index_path: str) -> None:
     if not _checkpoint_uses_per_layer_dirs(index_path):
         return
     log.info(
-        "Loader: `%s` uses a per-layer directory layout (`split_by='layer'` or "
+        "Loader: `%s` uses a per-layer directory layout (save or "
         "`reshard` with a per-layer `ShardLayout`). SGLang currently has a loading "
         "bug with this layout and cannot load it directly; bypass it by loading with "
-        "GPT-QModel, or re-save it with split_by=None for SGLang deployments.",
+        "GPT-QModel, or re-save it with shard=None for SGLang deployments.",
         index_path,
     )
 

@@ -162,14 +162,14 @@ class PushToHubMixin:
         token: bool | str | None = None,
         revision: str | None = None,
         create_pr: bool = False,
-        max_shard_size: int | str | None = "50GB",
+        shard=None,
         tags: list[str] | None = None,
     ) -> str:
         repo_id = hf_api().create_repo(repo_id, private=private, token=token, exist_ok=True).repo_id
         model_card = create_and_tag_model_card(repo_id, tags, token=token)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            self.save(tmp_dir, shard_size=max_shard_size)
+            self.save(tmp_dir, shard=shard)
             model_card.save(os.path.join(tmp_dir, "README.md"))
             return self._upload_modified_files(
                 tmp_dir,

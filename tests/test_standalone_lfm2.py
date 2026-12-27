@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
@@ -44,7 +45,7 @@ def packed(request, tmp_path_factory):
                 bias.copy_(torch.linspace(-0.2, 0.15, bias.numel()))
             elif hasattr(layer, "self_attn"):
                 layer.self_attn.k_norm.weight.copy_(torch.linspace(0.5, 1.5, 16))
-    model.save(root / "dense", shard_size="32KB")
+    model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",

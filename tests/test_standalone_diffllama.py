@@ -5,6 +5,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -51,7 +52,7 @@ def packed(request, tmp_path_factory):
                 weight.uniform_(-0.35, 0.35)
             elif name.endswith(".bias"):
                 weight.uniform_(-0.03, 0.03)
-        model.save(path / "dense", shard_size="44KB")
+        model.save(path / "dense", shard=ShardConfig(layout="flat", max_shard_size="44KB"))
     save_tokenizer(path / "dense")
     return convert_sharded(path / "dense", path / "packed", "calibrate_gptq_v2" if released else "convert")
 

@@ -6,6 +6,7 @@ import hashlib
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 from tests.test_telechat2_local_port import _assets
 
@@ -25,7 +26,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(213)
     source = root / "dense"
-    Telechat2ForCausalLM(config).half().eval().save(source, shard_size="32KB")
+    Telechat2ForCausalLM(config).half().eval().save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     _assets(source)
     return convert_sharded(source, root / "packed", request.param)
 

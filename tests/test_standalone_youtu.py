@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -37,7 +38,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(391)
     model = YoutuForCausalLM(config).half().eval()
-    model.save(root / "dense", shard_size="32KB")
+    model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",

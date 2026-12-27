@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 from tests.test_standalone_rwkv import write_tokenizer
 
@@ -26,7 +27,7 @@ def packed(request, tmp_path_factory):
             if "norm" in name or name.endswith("bias"):
                 weight.add_(torch.randn_like(weight) * 0.15)
     source = root / "source"
-    model.save(source, shard_size="32KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     write_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

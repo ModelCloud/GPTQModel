@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
+
 
 _PROMPTS = ((1, 7, 4, 6, 9), (1, 7, 4, 6, 8, 11, 19), (5, 18, 34, 1))
 _NEW_TOKENS = 4
@@ -27,7 +29,7 @@ def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_form
 
     source = tmp_path / "source"
     original = _model(rope_ratio=ratio, fp32_residual_connection=wide, attn_implementation="sdpa").half().eval()
-    original.save(source, shard_size="16KB")
+    original.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
     marker = _poison(source)
     for mode in ("standalone", "reference"):
         subprocess.run([sys.executable, "-m", __name__, mode, str(tmp_path), checkpoint_format, device], check=True, timeout=180)

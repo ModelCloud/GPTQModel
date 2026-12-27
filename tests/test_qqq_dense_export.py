@@ -17,7 +17,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import QQQConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
@@ -178,7 +178,7 @@ def test_qqq_dense_export_preserves_biases_and_dynamic_groups(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), shard_size="2KB")
+    model.save(str(checkpoint), shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
     state = _read_dense(dense)

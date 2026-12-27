@@ -7,6 +7,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import ShardConfig
 from gptqmodel.models.writer import ModelWriter
 from gptqmodel.quantization.config import FORMAT, METHOD
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
@@ -198,7 +199,7 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
         },
     )
 
-    with pytest.raises(CheckpointPathError, match="Unsafe split_by='layer' group"):
+    with pytest.raises(CheckpointPathError, match="Unsafe per-layer group"):
         writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
 
     assert not escaped_dir.exists()
@@ -279,10 +280,10 @@ def test_save_quantized_split_by_layer_warns_once(tmp_path, monkeypatch):
 
     writer._save_quantized(save_dir=str(tmp_path / "save"), split_by="layer", max_shard_size=None)
 
-    warnings = [message for message in recorder.warnings if "split_by='layer'" in message]
+    warnings = [message for message in recorder.warnings if "per-layer" in message]
     assert len(warnings) == 1
     assert "SGLang" in warnings[0]
-    assert "split_by=None" in warnings[0]
+    assert "shard=None" in warnings[0]
 
 
 def test_per_layer_layout_detection_and_load_log(tmp_path, monkeypatch):
@@ -313,7 +314,7 @@ def test_per_layer_layout_detection_and_load_log(tmp_path, monkeypatch):
 
     loader_module._log_per_layer_checkpoint_layout(str(nested / "model.safetensors.index.json"))
     assert len(recorder.infos) == 1
-    assert "split_by='layer'" in recorder.infos[0]
+    assert "per-layer" in recorder.infos[0]
     assert "SGLang" in recorder.infos[0]
     assert "loading bug" in recorder.infos[0]
 
@@ -333,7 +334,8 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
     destination = tmp_path / "checkpoint"
-    model.save(str(destination), split_by="layer", shard_size=None)
+    model.save(str(destination), shard=ShardConfig(max_shard_size="8KB"))
+    assert (destination / "global.safetensors").is_file()
     index = json.loads((destination / "model.safetensors.index.json").read_text())
     old_weights = {destination / name for name in index["weight_map"].values()}
     assert any(path.parent != destination for path in old_weights)
@@ -341,7 +343,7 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
     independent = destination / "keep.txt"
     independent.write_text("independent metadata")
 
-    model.save(str(destination), shard_size=shard_size)
+    model.save(str(destination), shard=ShardConfig(layout="flat", max_shard_size=shard_size))
     assert independent.read_text() == "independent metadata"
     reshaped = tmp_path / "reshard"
     reshard(destination, reshaped, ShardLayout.SINGLE)

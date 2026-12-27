@@ -10,6 +10,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -40,7 +41,7 @@ def checkpoint(request, tmp_path_factory):
         for name, parameter in model.named_parameters():
             if name.endswith(".bias"):
                 parameter.uniform_(-0.08, 0.08)
-    model.save(root / "source", shard_size="48KB")
+    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="48KB"))
     ranks = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/qwen/fixtures/qwen.tiktoken"
     (root / "source" / "qwen.tiktoken").write_bytes(read_port_asset(ranks))
     (root / "source" / "tokenizer_config.json").write_text('{"pad_token":"<|endoftext|>"}')

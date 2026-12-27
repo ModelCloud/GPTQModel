@@ -226,7 +226,7 @@ def _convert_checkpoint_state_dict_keys(state_dict: Dict[str, Any], key_converte
 
 # split_by="layer" is supported, but SGLang currently cannot load the layout
 # (one sub-directory per decoder layer). GPT-QModel loads it; re-save with
-# split_by=None for SGLang deployments.
+# shard=None for SGLang deployments.
 SUPPORTED_SPLIT_BY = {None, "layer"}
 
 
@@ -2230,6 +2230,69 @@ def _publish_staged_checkpoint(staging_dir: str, save_dir: str, index_name: str,
     shutil.rmtree(rollback_dir)
 
 
+def _write_checkpoint_shards(
+    tensors: dict,
+    output_dir: str,
+    max_shard_bytes: Optional[int],
+    safetensors_metadata: "Optional[dict]" = None,
+    *,
+    model=None,
+    layer_prefixes: Optional[list[str]] = None,
+    single_global: bool = False,
+) -> dict:
+    """Write one authoritative safetensors layout and retire superseded weights."""
+
+    header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
+    header_metadata["format"] = "pt"
+    os.makedirs(output_dir, exist_ok=True)
+    previous = _read_safetensors_weight_map(output_dir) or {}
+    state_dict = {
+        name: _tensor_source_from_tensor(name, tensors[name])
+        for name in sorted(tensors)
+    }
+    # Stage every shard and the index before publishing any of them. A write
+    # failure (or a full disk) must leave the previous checkpoint loadable
+    # instead of replacing one shard of an older generation.
+    with tempfile.TemporaryDirectory(prefix=".gptqmodel-shard-stage-", dir=output_dir) as stage:
+        if layer_prefixes is not None:
+            files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
+                state_dict,
+                save_dir=output_dir,
+                model_base_name="layer",
+                metadata=header_metadata,
+                max_shard_size=max_shard_bytes,
+                layer_prefixes=layer_prefixes,
+                model=model,
+                single_global=single_global,
+                retire_old_shards=False,
+                staging_dir=stage,
+            )
+        else:
+            files, weight_map, total_bytes = streaming_state_dict_to_shards(
+                state_dict,
+                save_dir=output_dir,
+                model_base_name="model",
+                single_file_name="model.safetensors",
+                metadata=header_metadata,
+                max_shard_size=max_shard_bytes,
+                staging_dir=stage,
+            )
+
+        index_path = os.path.join(stage, "model.safetensors.index.json")
+        os.makedirs(os.path.dirname(index_path), exist_ok=True)
+        with open(index_path, "w", encoding="utf-8") as handle:
+            json.dump(
+                {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
+                handle,
+                indent=2,
+            )
+        _publish_staged_checkpoint(stage, output_dir, "model.safetensors.index.json", remove_index=False)
+
+    _remove_weight_files(output_dir, "model", keep=[*files, "model.safetensors.index.json"])
+    _retire_superseded_weight_shards(output_dir, previous.values(), files)
+    return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
+
+
 def _stream_state_dict_to_layer_dirs(
     state_dict: Dict[str, Any],
     save_dir: str,
@@ -2239,6 +2302,7 @@ def _stream_state_dict_to_layer_dirs(
     layer_prefixes: List[str],
     model,
     *,
+    single_global: bool = False,
     retire_old_shards: bool = True,
     staging_dir: Optional[str] = None,
     authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
@@ -2247,14 +2311,16 @@ def _stream_state_dict_to_layer_dirs(
     layer_groups: Dict[str, bool] = {}
     for tensor_name, tensor_source in state_dict.items():
         group_name, is_layer_group = _resolve_layer_split_group(tensor_name, layer_prefixes)
+        if single_global and not is_layer_group:
+            group_name = ""
         if group_name:
             try:
                 validate_relative_checkpoint_path(
-                    group_name, kind="split_by='layer' group name"
+                    group_name, kind="per-layer group name"
                 )
             except CheckpointPathError as exc:
                 raise CheckpointPathError(
-                    f"Unsafe split_by='layer' group derived from checkpoint tensor "
+                    f"Unsafe per-layer group derived from checkpoint tensor "
                     f"{tensor_name!r}: {exc}"
                 ) from exc
         group = grouped_state_dict.setdefault(group_name, {})
@@ -2278,6 +2344,12 @@ def _stream_state_dict_to_layer_dirs(
             group_model_save_name = model_save_name
             relative_prefix = f"{group_dir_name}/"
             group_cleanup_base_names = cleanup_base_names
+        elif single_global:
+            group_dir = save_dir
+            group_model_base_name = "global"
+            group_model_save_name = "global.safetensors"
+            relative_prefix = ""
+            group_cleanup_base_names = {"global"}
         elif is_leaf_group and group_dir_name:
             group_dir = save_dir
             group_model_base_name = group_dir_name
@@ -2300,7 +2372,7 @@ def _stream_state_dict_to_layer_dirs(
             staged_group = resolve_checkpoint_path(
                 staging_dir,
                 group_dir_name,
-                kind="split_by='layer' staged group path",
+                kind="per-layer staged group path",
             )
         else:
             staged_group = staging_dir
@@ -2311,7 +2383,7 @@ def _stream_state_dict_to_layer_dirs(
             model_base_name=group_model_base_name,
             single_file_name=group_model_save_name,
             metadata=metadata,
-            max_shard_size=max_shard_size,
+            max_shard_size=None if single_global and not is_layer_group else max_shard_size,
             staging_dir=staged_group,
             authenticated_shards=authenticated_shards,
         )
@@ -2626,6 +2698,8 @@ def ModelWriter(cls):
             meta_quantizer: Optional[str] = None,
             eora_path: Optional[str] = None,
             split_by: Optional[str] = None,
+            layer_prefixes=None,
+            single_global: bool = False,
     ):
         """save quantized model and configs to local disk"""
         if not self.quantized:
@@ -2641,7 +2715,6 @@ def ModelWriter(cls):
             # nothing to pack and would rebuild a dense model it cannot
             # represent. Export the packed state verbatim instead.
             from ..utils.tt_blockfloat_quant import (
-                DEFAULT_MAX_SHARD_BYTES,
                 save_blockfloat_model,
             )
 
@@ -2661,10 +2734,9 @@ def ModelWriter(cls):
                 embed_bits=int(getattr(self.quantize_config, "embed_bits", 8) or 8),
                 tokenizer=tokenizer,
                 safetensors_metadata=header_metadata,
-                layer_prefixes=self.extract_layers_node() if split_by_mode == "layer" else None,
-                max_shard_bytes=(
-                    DEFAULT_MAX_SHARD_BYTES if shard_bytes is None else shard_bytes
-                ),
+                layer_prefixes=(layer_prefixes or self.extract_layers_node()) if split_by_mode == "layer" else None,
+                single_global=single_global,
+                max_shard_bytes=shard_bytes,
             )
             # Generation settings are part of the save contract. This early
             # return would otherwise drop ``generation_config.json`` and change
@@ -2893,10 +2965,10 @@ def ModelWriter(cls):
                 metadata_dict["cptc_layout"] = "yaqa"
         if split_by_mode == "layer":
             log.warn(
-                "Model: split_by='layer' writes one sub-directory per decoder layer. "
+                "Model: per-layer output writes one sub-directory per decoder layer. "
                 "SGLang currently has a loading bug with this layout and cannot load it "
                 "directly; bypass it by loading with GPT-QModel, or re-save with "
-                "split_by=None for SGLang deployments."
+                "shard=None for SGLang deployments."
             )
 
         previous_map = _read_safetensors_weight_map(save_dir)
@@ -2921,7 +2993,8 @@ def ModelWriter(cls):
                     model_base_name="layer",
                     metadata=metadata_dict,
                     max_shard_size=max_shard_size_bytes,
-                    layer_prefixes=self.extract_layers_node(),
+                    layer_prefixes=layer_prefixes or self.extract_layers_node(),
+                    single_global=single_global,
                     model=model_for_save,
                     retire_old_shards=False,
                     staging_dir=stage,

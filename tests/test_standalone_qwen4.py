@@ -7,6 +7,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
@@ -33,7 +34,7 @@ def packed(tmp_path_factory, request):
     )
     torch.manual_seed(932)
     model = Qwen4ForCausalLM(config).half().eval()
-    model.save(root / "source", shard_size="48KB")
+    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="48KB"))
     save_tokenizer(root / "source")
     publish_checkpoint(root, request.param)
     return root / "packed"

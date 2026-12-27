@@ -10,7 +10,7 @@ from awq_neutrality import assert_awq_folds_neutral
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.ouro import OuroConfig, OuroForCausalLM, UniversalTransformerCache
@@ -245,7 +245,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
         assert torch.equal(greedy, manual)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, shard_size="20KB")
+            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="20KB"))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OuroQModel.loader.load(path, dtype=dtype, attn_implementation=backend).eval()
             for key, value in model.state_dict().items():

@@ -5,6 +5,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 from tests.test_standalone_rwkv import write_tokenizer
 
@@ -53,7 +54,7 @@ def packed_checkpoint(request, tmp_path_factory):
             if "norm" in name or name.endswith(".bias") or ".ln_" in name:
                 param.add_(torch.randn_like(param) * 0.035)
     source = tmp_path_factory.mktemp(family)
-    model.save(source, shard_size="64KB", save_original_format=family != "exaone_native")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"), save_original_format=family != "exaone_native")
     write_tokenizer(source)
     if family == "exaone4_5_text":
         path = source / "config.json"

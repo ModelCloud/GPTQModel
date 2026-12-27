@@ -6,6 +6,7 @@ import hashlib
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
@@ -53,7 +54,7 @@ def packed(request, tmp_path_factory):
                     for projection, weight in (("w1", gate), ("w2", down), ("w3", up)):
                         tensors[f"{prefix}{expert}.{projection}.weight"] = weight.clone()
     dense = root / "dense"
-    model.save(dense, state_dict=tensors, shard_size="32KB")
+    model.save(dense, state_dict=tensors, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",

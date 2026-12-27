@@ -17,7 +17,7 @@ from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization import MacaqConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
@@ -143,7 +143,7 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), shard_size="2KB")
+    model.save(str(checkpoint), shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
 

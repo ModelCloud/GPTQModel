@@ -8,6 +8,7 @@ from hashlib import sha256
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from gptqmodel_torch import load_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
@@ -57,7 +58,7 @@ def packed(request, tmp_path_factory):
                 layer.temporal_block.conv_1d.bias.uniform_(-0.1, 0.1)
             else:
                 layer.temporal_block.out.bias.uniform_(-0.1, 0.1)
-    model.save(source, shard_size="12KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="12KB"))
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

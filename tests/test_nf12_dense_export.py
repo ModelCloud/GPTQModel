@@ -17,7 +17,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
 from gptqmodel.quantization import NF12Config
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
@@ -112,7 +112,7 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), shard_size="2KB")
+    model.save(str(checkpoint), shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
 

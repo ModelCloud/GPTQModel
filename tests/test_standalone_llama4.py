@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
 
@@ -47,7 +48,7 @@ def packed_checkpoint(request, tmp_path_factory):
             if name.endswith(".bias") or "layernorm" in name:
                 value.add_(torch.randn_like(value) * 0.05)
     source = tmp_path_factory.mktemp("llama4text")
-    model.save(source, shard_size="64KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
     write_tokenizer(source)
     target = source / "packed"
     _worker(request.param, source, "cpu", target)
@@ -119,7 +120,7 @@ def test_llama4_image_checkpoint(tmp_path, device):
         for fc in (model.vision_model.vision_adapter.mlp.fc1, model.vision_model.vision_adapter.mlp.fc2):
             fc.weight.normal_(std=0.12)
     source = tmp_path / "source"
-    model.save(source, shard_size="64KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
     specials = [
         "<pad>",
         "<s>",

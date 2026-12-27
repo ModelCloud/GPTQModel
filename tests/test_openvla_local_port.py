@@ -13,7 +13,7 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, ShardConfig
 from gptqmodel.models.definitions.openvla import OpenVLAQModel
 from gptqmodel.models.ports.openvla.configuration_prismatic import (
     VISION_BACKBONE_TO_TIMM_ID,
@@ -262,7 +262,7 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
             del target
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, shard_size="1MB")
+            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="1MB"))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OpenVLAQModel.loader.load(path, dtype=dtype, attn_implementation=implementation)
             for key, value in model.state_dict().items():

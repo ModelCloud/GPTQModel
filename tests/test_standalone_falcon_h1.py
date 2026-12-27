@@ -6,6 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, convert_sharded
 
 
@@ -49,7 +50,7 @@ def packed(request, tmp_path_factory):
         time_step_limit=(0.05, 0.2),
     )
     torch.manual_seed(123)
-    FalconH1ForCausalLM(cfg).half().save(root / "dense", shard_size="32KB")
+    FalconH1ForCausalLM(cfg).half().save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",

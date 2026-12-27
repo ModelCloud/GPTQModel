@@ -367,7 +367,7 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
 
     monkeypatch.setattr(writer, "safe_open", track)
     destination = tmp_path / "export"
-    model.save(str(destination), shard_size=None)
+    model.save(str(destination), shard=ShardConfig(layout="single"))
     published = load_file(destination / "model.safetensors")
     torch.testing.assert_close(published[extra_key], expected, rtol=0, atol=0)
     owner = source / weight_map[extra_key]
@@ -375,5 +375,5 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
 
     owner.unlink()
     with pytest.raises(ValueError, match="missing from or unreadable"):
-        model.save(str(tmp_path / "missing"), shard_size=None)
+        model.save(str(tmp_path / "missing"), shard=ShardConfig(layout="single"))
     assert not (tmp_path / "missing").exists()
