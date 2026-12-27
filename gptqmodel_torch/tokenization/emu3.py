@@ -77,9 +77,9 @@ class Emu3Tokenizer(PythonBackend):
             ids = [index for index in ids if index < self.encoding.eot_token]
         return self.encoding.decode(ids, errors=errors or self.errors)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None, **kwargs):
+    def save_vocabulary(self, dst, filename_prefix=None, **kwargs):
         prefix = f"{filename_prefix}-" if filename_prefix else ""
-        text, vision = (Path(save_directory) / (prefix + name) for name in self.vocab_files_names.values())
+        text, vision = (Path(dst) / (prefix + name) for name in self.vocab_files_names.values())
         with text.open("wb") as stream:
             for token, index in self.ranks.items():
                 stream.write(base64.b64encode(token) + b" " + str(index).encode() + b"\n")

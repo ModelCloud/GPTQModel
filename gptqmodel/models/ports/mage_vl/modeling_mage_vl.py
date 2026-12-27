@@ -1197,9 +1197,9 @@ class MageVLForConditionalGeneration(MageVLModelBase, GenerationMixin):
         self.post_init()
 
     @classmethod
-    def load(cls, model_id_or_path, *args, **kwargs):
-        model = super().load(model_id_or_path, *args, **kwargs)
-        model.model._streammind_model_path = str(model_id_or_path)
+    def load(cls, src, *args, **kwargs):
+        model = super().load(src, *args, **kwargs)
+        model.model._streammind_model_path = str(src)
         return model
 
     def get_input_embeddings(self):

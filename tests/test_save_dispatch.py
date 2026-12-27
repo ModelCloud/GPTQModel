@@ -86,7 +86,7 @@ def test_save_dense_delegates_to_transformers_saver(tmp_path):
         "a dense model must not be routed to save_quantized"
     )
 
-    result = model.save(str(tmp_path / "dense"), max_shard_size="1MB")
+    result = model.save(dst=str(tmp_path / "dense"), max_shard_size="1MB")
 
     assert result == "native-result"
     assert calls == {
@@ -106,7 +106,7 @@ def test_save_replacement_uses_module_replacement_writer(tmp_path):
     )
 
     model.save(
-        str(tmp_path / "replacement"), meta_quantizer="test-quantizer:1.0"
+        dst=str(tmp_path / "replacement"), meta_quantizer="test-quantizer:1.0"
     )
 
     assert captured["save_dir"] == str(tmp_path / "replacement")
@@ -123,7 +123,7 @@ def test_save_ordinary_quantized_redirects_to_save_quantized(tmp_path):
         "an ordinary quantized model must not use the module-replacement writer"
     )
 
-    model.save(str(tmp_path / "quantized"), max_shard_size="2MB")
+    model.save(dst=str(tmp_path / "quantized"), max_shard_size="2MB")
 
     assert captured["save_dir"] == str(tmp_path / "quantized")
     assert captured["max_shard_size"] == "2MB"

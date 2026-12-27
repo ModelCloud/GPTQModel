@@ -553,12 +553,12 @@ class TokenizersBackend(TokenizerBase):
         else:
             return True
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None) -> tuple[str]:
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None) -> tuple[str]:
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return
         out_vocab_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
         )
 
         if os.path.abspath(self.vocab_file) != os.path.abspath(out_vocab_file):
@@ -568,7 +568,7 @@ class TokenizersBackend(TokenizerBase):
 
     def save(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         legacy_format: bool | None = None,
         filename_prefix: str | None = None,
         push_to_hub: bool = False,
@@ -602,20 +602,20 @@ class TokenizersBackend(TokenizerBase):
 
         if save_format == "mistral":
             # Snapshot timestamps before writing anything, so the freshly written tekken.json is
-            # correctly detected as modified by `_upload_modified_files` below. `save_directory` may
+            # correctly detected as modified by `_upload_modified_files` below. `dst` may
             # not exist yet at this point (`save_tekken_format` creates it), hence the empty fallback.
             files_timestamps = {}
-            if push_to_hub and os.path.isdir(save_directory):
-                files_timestamps = self._get_files_timestamps(save_directory)
+            if push_to_hub and os.path.isdir(dst):
+                files_timestamps = self._get_files_timestamps(dst)
 
-            save_files = save_tekken_format(self, save_directory)
+            save_files = save_tekken_format(self, dst)
 
             if push_to_hub:
                 commit_message = kwargs.pop("commit_message", None)
-                repo_id = kwargs.pop("repo_id", str(save_directory).split(os.path.sep)[-1])
+                repo_id = kwargs.pop("repo_id", str(dst).split(os.path.sep)[-1])
                 repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
                 self._upload_modified_files(
-                    working_dir=save_directory,
+                    working_dir=dst,
                     repo_id=repo_id,
                     files_timestamps=files_timestamps,
                     commit_message=commit_message,
@@ -625,7 +625,7 @@ class TokenizersBackend(TokenizerBase):
             return save_files
 
         return super().save(
-            save_directory,
+            dst,
             legacy_format=legacy_format,
             filename_prefix=filename_prefix,
             push_to_hub=push_to_hub,
@@ -1199,15 +1199,15 @@ class TokenizersBackend(TokenizerBase):
 
     def _save_assets(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         file_names: tuple[str, ...],
         legacy_format: bool | None = None,
         filename_prefix: str | None = None,
     ) -> tuple[str, ...]:
-        save_directory = str(save_directory)
+        dst = str(dst)
 
         tokenizer_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + TOKENIZER_FILE
+            dst, (filename_prefix + "-" if filename_prefix else "") + TOKENIZER_FILE
         )
         self.backend_tokenizer.save(tokenizer_file)
         file_names = file_names + (tokenizer_file,)
@@ -1413,7 +1413,7 @@ class TokenizersBackend(TokenizerBase):
 
     @staticmethod
     def _tokenizer_json_has_byte_level(
-        model_id_or_path: str | os.PathLike[str],
+        src: str | os.PathLike[str],
         cache_dir: str | os.PathLike[str] | None = None,
         force_download: bool = False,
         proxies: dict[str, str] | None = None,
@@ -1429,7 +1429,7 @@ class TokenizersBackend(TokenizerBase):
         byte-level, so AutoTokenizer loads with `TokenizersBackend` instead.
         """
         resolved_file = cached_file(
-            model_id_or_path,
+            src,
             TOKENIZER_FILE,
             cache_dir=cache_dir,
             force_download=force_download,
@@ -1453,7 +1453,7 @@ class TokenizersBackend(TokenizerBase):
     def _patch_mistral_regex(
         cls,
         tokenizer,
-        model_id_or_path,
+        src,
         token=None,
         cache_dir=None,
         local_files_only=False,
@@ -1487,11 +1487,11 @@ class TokenizersBackend(TokenizerBase):
         if local_files_only or is_offline_mode():
             is_local = True
 
-        if model_id_or_path is not None and (
-            is_local or (not is_local and is_base_mistral(model_id_or_path))
+        if src is not None and (
+            is_local or (not is_local and is_base_mistral(src))
         ):
             _config_file = cached_file(
-                model_id_or_path,
+                src,
                 "config.json",
                 cache_dir=cache_dir,
                 token=token,
@@ -1531,7 +1531,7 @@ class TokenizersBackend(TokenizerBase):
 
                 mistral_config_detected = True
 
-            if mistral_config_detected or (not is_local and is_base_mistral(model_id_or_path)):
+            if mistral_config_detected or (not is_local and is_base_mistral(src)):
                 # Expose the `fix_mistral_regex` flag on the tokenizer when provided, even if no correction is applied.
                 if init_kwargs and "fix_mistral_regex" in init_kwargs:
                     setattr(tokenizer, "fix_mistral_regex", init_kwargs["fix_mistral_regex"])
@@ -1540,7 +1540,7 @@ class TokenizersBackend(TokenizerBase):
                 if fix_mistral_regex is None and not getattr(tokenizer, "fix_mistral_regex", False):
                     setattr(tokenizer, "fix_mistral_regex", False)
                     logger.warning(
-                        f"The tokenizer you are loading from '{model_id_or_path}'"
+                        f"The tokenizer you are loading from '{src}'"
                         f" with an incorrect regex pattern: https://huggingface.co/mistralai/Mistral-Small-3.1-24B-Instruct-2503/discussions/84#69121093e8b480e709447d5e."
                         " This will lead to incorrect tokenization. You should set the `fix_mistral_regex=True` flag when loading this tokenizer to fix this issue."
                     )

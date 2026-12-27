@@ -33,8 +33,8 @@ def read_output_rows(config, root, shards):
 
 class InklingCheckpointVocabulary:
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        loaded = super().load(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        loaded = super().load(src, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
-        read_output_rows(config.get_text_config(), *inkling_shards(model_id_or_path, kwargs.get("subfolder")))
+        read_output_rows(config.get_text_config(), *inkling_shards(src, kwargs.get("subfolder")))
         return loaded

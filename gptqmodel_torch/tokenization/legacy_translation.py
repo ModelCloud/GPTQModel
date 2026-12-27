@@ -34,8 +34,8 @@ class _TranslationTokenizer(PythonBackend):
     def _switch_to_target_mode(self):
         self._target.set(True)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        return copy_assets(self.files, save_directory, filename_prefix)
+    def save_vocabulary(self, dst, filename_prefix=None):
+        return copy_assets(self.files, dst, filename_prefix)
 
     def _decode(
         self,
@@ -500,11 +500,11 @@ class M2M100Tokenizer(PythonBackend):
         self.sp_model = _load_m2m100_spm(self.spm_file, self.sp_model_kwargs)
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
-        save_dir = Path(save_directory)
+        save_dir = Path(dst)
         if not save_dir.is_dir():
-            raise OSError(f"{save_directory} should be a directory")
+            raise OSError(f"{dst} should be a directory")
         prefix = (filename_prefix + "-") if filename_prefix else ""
         vocab_save_path = save_dir / (
             prefix + self.vocab_files_names["vocab_file"]

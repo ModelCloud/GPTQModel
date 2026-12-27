@@ -21,13 +21,13 @@ def _run_adapter_generate(tmp_path, monkeypatch, *, device):
     quantized_model = SimpleNamespace(quantize_config="qcfg", model="quantized-model")
     native_model = _FakeNativeModel()
 
-    def fake_load(cls, model_id_or_path, *args, **kwargs):
-        load_calls.append((model_id_or_path, kwargs.copy()))
-        if model_id_or_path == "quantized":
+    def fake_load(cls, src, *args, **kwargs):
+        load_calls.append((src, kwargs.copy()))
+        if src == "quantized":
             return quantized_model
-        if model_id_or_path == "native":
+        if src == "native":
             return native_model
-        raise AssertionError(f"unexpected load target: {model_id_or_path}")
+        raise AssertionError(f"unexpected load target: {src}")
 
     monkeypatch.setattr(auto.GPTQModel, "load", classmethod(fake_load))
     monkeypatch.setattr(
@@ -40,8 +40,8 @@ def _run_adapter_generate(tmp_path, monkeypatch, *, device):
     adapter = Lora(path=str(tmp_path / "adapter"), rank=8)
     kwargs = {
         "adapter": adapter,
-        "model_id_or_path": "native",
-        "quantized_model_id_or_path": "quantized",
+        "src": "native",
+        "quantized_src": "quantized",
         "calibration": CalibrationConfig(dataset=["sample"]),
     }
     if device is not None:

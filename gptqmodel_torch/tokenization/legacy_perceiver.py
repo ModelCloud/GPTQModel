@@ -150,7 +150,7 @@ class PerceiverTokenizer(PythonBackend):
 
     # PerceiverTokenizer has no vocab file.
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: str | None = None
+        self, dst: str, filename_prefix: str | None = None
     ) -> tuple[str]:
         return ()
 

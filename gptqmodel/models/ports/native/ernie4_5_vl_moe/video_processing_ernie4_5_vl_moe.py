@@ -121,7 +121,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
 
     @classmethod
     def get_video_processor_dict(
-        cls, model_id_or_path: str | os.PathLike, **kwargs
+        cls, src: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Overridden to additionally load the font for drawing on frames."""
         cache_dir = kwargs.pop("cache_dir", None)
@@ -134,7 +134,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
 
         # Resolve the revision once, so that all the files below come from the same repository state.
         revision = resolve_revision(
-            model_id_or_path,
+            src,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -147,10 +147,10 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
             logger.info("Offline mode: forcing local_files_only=True")
             local_files_only = True
 
-        model_id_or_path = str(model_id_or_path)
-        is_local = os.path.isdir(model_id_or_path)
-        if os.path.isfile(model_id_or_path):
-            resolved_video_processor_file = model_id_or_path
+        src = str(src)
+        is_local = os.path.isdir(src)
+        if os.path.isfile(src):
+            resolved_video_processor_file = src
             resolved_processor_file = None
             is_local = True
         else:
@@ -159,7 +159,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
                 # Try to load with a new config name first and if not successful try with the old file name
                 # NOTE: we save all processor configs as nested dict in PROCESSOR_NAME from v5, which is the standard
                 resolved_processor_file = cached_file(
-                    model_id_or_path,
+                    src,
                     filename=PROCESSOR_NAME,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -176,7 +176,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
                     for filename in [video_processor_file, IMAGE_PROCESSOR_NAME]
                     if (
                         resolved_file := cached_file(
-                            model_id_or_path,
+                            src,
                             filename=filename,
                             cache_dir=cache_dir,
                             force_download=force_download,
@@ -201,9 +201,9 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load video processor for '{model_id_or_path}'. If you were trying to load"
+                    f"Can't load video processor for '{src}'. If you were trying to load"
                     " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                    f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
+                    f" same name. Otherwise, make sure '{src}' is the correct path to a"
                     f" directory containing a {video_processor_file} file"
                 )
 
@@ -221,9 +221,9 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
 
         if video_processor_dict is None:
             raise OSError(
-                f"Can't load video processor for '{model_id_or_path}'. If you were trying to load"
+                f"Can't load video processor for '{src}'. If you were trying to load"
                 " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
+                f" same name. Otherwise, make sure '{src}' is the correct path to a"
                 f" directory containing a {video_processor_file} file"
             )
 
@@ -235,7 +235,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
             )
         if font_name is not None and draws_on_frames:
             video_processor_dict["font"] = cached_file(
-                model_id_or_path,
+                src,
                 filename=font_name,
                 cache_dir=cache_dir,
                 force_download=force_download,
@@ -278,17 +278,17 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
 
         return output
 
-    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
-        """We additionally save a copy of the font to the `save_directory` (if we found a file there)"""
-        os.makedirs(save_directory, exist_ok=True)
+    def save(self, dst: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+        """We additionally save a copy of the font to the `dst` (if we found a file there)"""
+        os.makedirs(dst, exist_ok=True)
 
         if os.path.isfile(self.font):
             try:
-                copyfile(self.font, Path(save_directory, Path(self.font).name))
+                copyfile(self.font, Path(dst, Path(self.font).name))
             except SameFileError:  # already exists which we allow (copy if needed)
                 pass
 
-        return super().save(save_directory, push_to_hub, **kwargs)
+        return super().save(dst, push_to_hub, **kwargs)
 
     def _standardize_kwargs(
         self,

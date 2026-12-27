@@ -108,7 +108,7 @@ class TestTransformers(ModelTest):
             )
 
             model = GPTQModel.load(
-                model_id_or_path=self.NATIVE_MODEL_ID,
+                src=self.NATIVE_MODEL_ID,
                 quantize_config=quant_config,
             )
 

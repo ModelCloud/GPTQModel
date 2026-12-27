@@ -134,10 +134,10 @@ class Zonos3Small(nn.Module):
         return value
 
     @classmethod
-    def load(cls, directory, *, device="cpu", dtype=None):
+    def load(cls, src, *, device="cpu", dtype=None):
         from gptqmodel.weight_loader import safe_open
 
-        root = Path(directory)
+        root = Path(src)
         config = Zonos3SmallConfig.load(root)
         with torch.device("meta"):
             model = cls(config)

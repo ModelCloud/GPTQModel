@@ -287,8 +287,8 @@ class KimiK3Config(ModelingConfig):
 
 class KimiConfigFactory:
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        values, kwargs = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        values, kwargs = ConfigBase.get_config_dict(src, **kwargs)
         return cls.from_dict(values, **kwargs)
 
     @classmethod

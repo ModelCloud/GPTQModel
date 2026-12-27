@@ -102,7 +102,7 @@ from ..utils.hf import (
     has_native_model_port_support,
     load_hf_tokenizer,
     load_model_config,
-    normalize_model_id_or_path_for_hf_gguf,
+    normalize_gguf_src,
     normalize_torch_dtype_kwarg,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
@@ -2615,7 +2615,7 @@ def _accepted_quantized_load_kwargs(cls, consumed):
         # contribute parameters; the recorded pops still describe the set.
         parameters = {}
     accepted = {
-        name for name in parameters if name not in {"cls", "kwargs", "model_id_or_path"}
+        name for name in parameters if name not in {"cls", "kwargs", "src"}
     }
     accepted.update(consumed)
     try:
@@ -2940,19 +2940,19 @@ def _partial_snapshot_has_load_inputs(
     return False
 
 
-def get_model_local_path(pretrained_model_id_or_path, *, checkpoint_selection=None, **kwargs):
+def get_model_local_path(src, *, checkpoint_selection=None, **kwargs):
     if checkpoint_selection is None:
-        return _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+        return _resolve_model_local_path(src, **kwargs)
     kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = checkpoint_selection.selection_kwargs.get("gguf_file")
-    root = _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    root = _resolve_model_local_path(src, **kwargs)
     validate_checkpoint_artifacts(resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder), kwargs)
     return root
 
 
-def _resolve_model_local_path(pretrained_model_id_or_path, **kwargs):
-    is_local = os.path.isdir(pretrained_model_id_or_path)
-    if is_local or os.path.isabs(pretrained_model_id_or_path):
-        return os.path.normpath(pretrained_model_id_or_path)
+def _resolve_model_local_path(src, **kwargs):
+    is_local = os.path.isdir(src)
+    if is_local or os.path.isabs(src):
+        return os.path.normpath(src)
     gguf_file = kwargs.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
 
     def _log_removed(removed: list[str]):
@@ -2961,7 +2961,7 @@ def _resolve_model_local_path(pretrained_model_id_or_path, **kwargs):
     try:
         return safe_kwargs_call(
             snapshot_download,
-            pretrained_model_id_or_path,
+            src,
             kwargs=kwargs,
             on_removed=_log_removed,
         )
@@ -2983,7 +2983,7 @@ def _resolve_model_local_path(pretrained_model_id_or_path, **kwargs):
             "Loader: using partial cached snapshot `%s` for `%s`; "
             "the missing files are not load inputs",
             snapshot_path,
-            pretrained_model_id_or_path,
+            src,
         )
         return snapshot_path
 
@@ -3344,7 +3344,7 @@ def ModelLoader(cls):
     @classmethod
     def _load_source(
             cls,
-            model_id_or_path: str,
+            src: str,
             quantize_config: BaseQuantizeConfig,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
@@ -3375,8 +3375,8 @@ def ModelLoader(cls):
 
         default_dtype_before = _default_dtype_outside_construction()
 
-        model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-            model_id_or_path,
+        src = normalize_gguf_src(
+            src,
             model_init_kwargs,
             api_name=f"{cls.__name__}._load_source",
         )
@@ -3400,10 +3400,10 @@ def ModelLoader(cls):
         # materialized selected directory without a second `subfolder`.
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
-                model_id_or_path, config_load_kwargs
+                src, config_load_kwargs
             )
         model_local_path = get_model_local_path(
-            model_id_or_path, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
+            src, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
         )
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
@@ -3529,7 +3529,7 @@ def ModelLoader(cls):
                         effective_profile.name,
                     )
                     return cls._load_quantized(
-                        model_id_or_path=model_id_or_path,
+                        src=src,
                         placement=placement,
                         device=device,
                         backend=backend,
@@ -3636,7 +3636,7 @@ def ModelLoader(cls):
         )
         if cls.require_trust_remote_code and not trust_remote_code and not native_support:
             raise ValueError(
-                f"{model_id_or_path} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
+                f"{src} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
             )
 
         check_versions(cls, cls.require_pkgs)
@@ -3776,7 +3776,7 @@ def ModelLoader(cls):
 
         timer = getattr(instance, "quant_region_timer", None)
         if timer is not None:
-            source_label = getattr(instance, "model_local_path", None) or str(model_id_or_path)
+            source_label = getattr(instance, "model_local_path", None) or str(src)
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
         # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
@@ -3804,7 +3804,7 @@ def ModelLoader(cls):
     @classmethod
     def _load_quantized(
             cls,
-            model_id_or_path: Optional[str],
+            src: Optional[str],
             placement=None,
             device: Optional[Union[str, int, torch.device, Sequence[Union[str, int, torch.device]]]] = None,
             backend: Backend = BACKEND.AUTO,
@@ -3856,8 +3856,8 @@ def ModelLoader(cls):
         # reclaims the trace cycles that keep a dropped model alive (#5020), so a
         # load does not need a process-wide reset for them.
         default_dtype_before = _default_dtype_outside_construction()
-        model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-            model_id_or_path,
+        src = normalize_gguf_src(
+            src,
             kwargs,
             api_name=f"{cls.__name__}._load_quantized",
         )
@@ -3930,10 +3930,10 @@ def ModelLoader(cls):
         config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
-                model_id_or_path, config_load_kwargs
+                src, config_load_kwargs
             )
         model_local_path = get_model_local_path(
-            model_id_or_path, checkpoint_selection=checkpoint_selection, **kwargs_without_internal
+            src, checkpoint_selection=checkpoint_selection, **kwargs_without_internal
         )
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
@@ -3951,7 +3951,7 @@ def ModelLoader(cls):
             and not has_native_model_port_support(model_local_path, cls.loader, **config_load_kwargs)
         ):
             raise ValueError(
-                f"{model_id_or_path} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
+                f"{src} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
             )
 
         check_versions(cls, cls.require_pkgs)
@@ -4200,7 +4200,7 @@ def ModelLoader(cls):
                 )
 
                 model.config = get_vllm_model_config(model)
-                model.config.name_or_path = str(model_id_or_path)
+                model.config.name_or_path = str(src)
                 runtime_device = get_vllm_device(model)
                 if runtime_device is not None:
                     model.device = runtime_device
@@ -4222,7 +4222,7 @@ def ModelLoader(cls):
                     **sglang_kwargs,
                 )
                 model.config = hf_config
-                model.config.name_or_path = str(model_id_or_path)
+                model.config.name_or_path = str(src)
                 runtime_generate = sglang_generate
             instance = cls(
                 model,
@@ -4270,7 +4270,7 @@ def ModelLoader(cls):
 
             # Retrieve (and if necessary download) the quantized checkpoint(s).
             is_sharded, resolved_archive_file, true_model_basename = get_checkpoints(
-                model_id_or_path=checkpoint_dir,
+                src=checkpoint_dir,
                 extensions=extensions,
                 possible_model_basenames=possible_model_basenames,
                 **checkpoint_selection.local_kwargs,
@@ -4313,8 +4313,8 @@ def ModelLoader(cls):
         # (and the model); ``from_config`` does not, so a quantized load
         # otherwise reports "" or the quantizer's stale ``_name_or_path``
         # through ``config.name_or_path`` (#6189).
-        model.config.name_or_path = str(model_id_or_path)
-        model.name_or_path = str(model_id_or_path)
+        model.config.name_or_path = str(src)
+        model.name_or_path = str(src)
         # This path replaces the fused experts with quantized kernels and
         # fills them from the checkpoint, so keep Defuser's per-expert
         # copies off the host (issue #4400).

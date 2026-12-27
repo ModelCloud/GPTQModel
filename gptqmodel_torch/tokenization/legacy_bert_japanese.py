@@ -285,24 +285,24 @@ class BertJapaneseTokenizer(PythonBackend):
         out_string = " ".join(tokens).replace(" ##", "").strip()
         return out_string
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        if os.path.isdir(save_directory):
+    def save_vocabulary(self, dst, filename_prefix=None):
+        if os.path.isdir(dst):
             if self.subword_tokenizer_type == "sentencepiece":
                 vocab_file = os.path.join(
-                    save_directory,
+                    dst,
                     (filename_prefix + "-" if filename_prefix else "")
                     + VOCAB_FILES_NAMES["spm_file"],
                 )
             else:
                 vocab_file = os.path.join(
-                    save_directory,
+                    dst,
                     (filename_prefix + "-" if filename_prefix else "")
                     + VOCAB_FILES_NAMES["vocab_file"],
                 )
         else:
             vocab_file = (
                 filename_prefix + "-" if filename_prefix else ""
-            ) + save_directory
+            ) + dst
 
         if self.subword_tokenizer_type == "sentencepiece":
             with open(vocab_file, "wb") as writer:

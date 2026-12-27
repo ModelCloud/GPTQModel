@@ -5874,7 +5874,7 @@ class BaseQModel(nn.Module):
 
     def save(
             self,
-            save_dir: str,
+            dst: Union[str, os.PathLike[str]],
             safetensors_metadata: Optional[Dict[str, str]] = None,
             max_shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
             meta_quantizer: Optional[str] = None,
@@ -5894,7 +5894,7 @@ class BaseQModel(nn.Module):
                 # This is the save-side counterpart of #4052/#4057.
                 if kwargs:
                     accepted = (
-                        "save_dir",
+                        "dst",
                         "safetensors_metadata",
                         "max_shard_size",
                         "meta_quantizer",
@@ -5938,25 +5938,25 @@ class BaseQModel(nn.Module):
                             "GPTQModel.save: "
                             + ", ".join(f"`{name}`" for name in unsupported)
                             + " is not supported when saving a weight-only replacement "
-                            "(module-replacement) checkpoint; only `save_dir`, "
+                            "(module-replacement) checkpoint; only `dst`, "
                             "`safetensors_metadata` and `meta_quantizer` apply."
                         )
                     self._save_module_replacements(
-                        save_dir=save_dir,
+                        save_dir=dst,
                         safetensors_metadata=safetensors_metadata,
                         max_shard_size=max_shard_size,
                         meta_quantizer=meta_quantizer,
                     )
                 else:
                     self._save_quantized(
-                        save_dir=save_dir,
+                        save_dir=dst,
                         safetensors_metadata=safetensors_metadata,
                         max_shard_size=max_shard_size,
                         meta_quantizer=meta_quantizer,
                         eora_path=eora_path,
                         split_by=split_by)
             else:
-                return self.model.save(save_dir, max_shard_size=max_shard_size, **kwargs)
+                return self.model.save(dst, max_shard_size=max_shard_size, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an
@@ -5964,9 +5964,9 @@ class BaseQModel(nn.Module):
             # failed run, or rebinding releases the directory (#4368).
             if timer is not None and start_time is not None:
                 try:
-                    target = os.path.abspath(save_dir)
+                    target = os.path.abspath(dst)
                 except (TypeError, ValueError, OSError):
-                    target = str(save_dir)
+                    target = str(dst)
                 timer.record(
                     "model_save",
                     time.perf_counter() - start_time,

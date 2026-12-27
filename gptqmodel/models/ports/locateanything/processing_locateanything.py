@@ -280,16 +280,16 @@ class LocateAnythingProcessor(ProcessorMixin):
 
     # -- serialization ------------------------------------------------------------------------
 
-    def save(self, save_directory, **kwargs):
-        if os.path.isfile(save_directory):
-            raise ValueError(f"Provided path ({save_directory}) should be a directory, not a file")
-        os.makedirs(save_directory, exist_ok=True)
-        files = super().save(save_directory, **kwargs)
-        self.image_processor.save(save_directory)
+    def save(self, dst, **kwargs):
+        if os.path.isfile(dst):
+            raise ValueError(f"Provided path ({dst}) should be a directory, not a file")
+        os.makedirs(dst, exist_ok=True)
+        files = super().save(dst, **kwargs)
+        self.image_processor.save(dst)
         return files
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
 
@@ -301,17 +301,17 @@ class LocateAnythingProcessor(ProcessorMixin):
             if config is None:
                 from .configuration_locateanything import LocateAnythingConfig
 
-                config = LocateAnythingConfig.load(model_id_or_path)
+                config = LocateAnythingConfig.load(src)
             tokenizer = load_hf_tokenizer(
-                model_id_or_path,
+                src,
                 model_config=config,
                 trust_remote_code=False,
             )
-        image_processor = LocateAnythingImageProcessor.load(model_id_or_path)
+        image_processor = LocateAnythingImageProcessor.load(src)
 
         processor_dict = {}
         processor_file = cached_file(
-            model_id_or_path,
+            src,
             "processor_config.json",
             _raise_exceptions_for_missing_entries=False,
         )
@@ -320,7 +320,7 @@ class LocateAnythingProcessor(ProcessorMixin):
                 processor_dict = json.load(handle)
         if processor_dict.get("chat_template") is None:
             template_file = cached_file(
-                model_id_or_path,
+                src,
                 "chat_template.jinja",
                 _raise_exceptions_for_missing_entries=False,
             )

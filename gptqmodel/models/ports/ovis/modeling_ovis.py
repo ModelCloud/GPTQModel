@@ -307,12 +307,12 @@ class Ovis(TypedModelBase, GenerationMixin):
             kwargs["cache_implementation"] = None
         return self.llm.generate(inputs_embeds=embeds, attention_mask=mask, generation_config=generation_config, **kwargs)
 
-    def save(self, path, **kwargs):
+    def save(self, dst, **kwargs):
         if kwargs.pop("safe_serialization", True) is False:
             raise ValueError("Ovis publishes safetensors payloads only")
-        result = super().save(path, **kwargs)
-        self.visual_tokenizer.image_processor.save(path)
+        result = super().save(dst, **kwargs)
+        self.visual_tokenizer.image_processor.save(dst)
         tokenizer = self.get_text_tokenizer()
         if tokenizer is not None:
-            tokenizer.save(path)
+            tokenizer.save(dst)
         return result

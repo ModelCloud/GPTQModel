@@ -375,7 +375,7 @@ class Phi4MMProcessor(ProcessorMixin):
         self.tokenizer = tokenizer
 
     @classmethod
-    def load(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
+    def load(cls, src, tokenizer=None, config=None, **kwargs):
         from ....utils.hub import cached_file
 
         kwargs.pop("trust_remote_code", None)
@@ -385,13 +385,13 @@ class Phi4MMProcessor(ProcessorMixin):
             for key in ("cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder")
             if key in kwargs
         }
-        path = cached_file(model_id_or_path, "preprocessor_config.json", **asset_kwargs)
+        path = cached_file(src, "preprocessor_config.json", **asset_kwargs)
         with open(path, encoding="utf-8") as handle:
             settings = json.load(handle)
         if tokenizer is None:
             from gptqmodel_torch.tokenization import Tokenicer
 
-            tokenizer = Phi4MMTokenizer.load(model_id_or_path, **asset_kwargs)
+            tokenizer = Phi4MMTokenizer.load(src, **asset_kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
             tokenizer = enable_owned_phi4mm_decode(tokenizer, kwargs)
         return cls(
@@ -404,8 +404,8 @@ class Phi4MMProcessor(ProcessorMixin):
             tokenizer,
         )
 
-    def save(self, save_directory, **kwargs):
-        path = Path(save_directory)
+    def save(self, dst, **kwargs):
+        path = Path(dst)
         path.mkdir(parents=True, exist_ok=True)
         settings = {
             "processor_class": "Phi4MMProcessor",

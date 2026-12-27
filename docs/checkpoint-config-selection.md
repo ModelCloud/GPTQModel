@@ -37,7 +37,7 @@ and remains valid.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load"] --> B["normalize_model_id_or_path_for_hf_gguf"]
+    A["GPTQModel.load"] --> B["normalize_gguf_src"]
     B --> C["get_config_selection_kwargs + get_hf_gguf_load_kwargs"]
     C --> D["get_model_local_path: local source or resolved snapshot"]
     D --> E["source or packed checkpoint: normal policy and model loading"]

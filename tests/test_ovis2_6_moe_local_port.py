@@ -11,12 +11,14 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import GenerationConfig, LogitsProcessor, PreTrainedTokenizerFast, SiglipImageProcessor
+from transformers import GenerationConfig, LogitsProcessor
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.ovis2_6_moe import Ovis2_6_MoeQModel, Ovis2_6_NextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.siglip.image_processing_siglip import SiglipImageProcessor
 from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Ovis2_6_Moe_Config, Ovis2_6_Next_Config
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel_torch import defusing as defuser
 from tests.port_assets import read_port_asset
 
@@ -110,7 +112,7 @@ def checkpoint(path, definition, config_class, *, generation_config=None):
         )
     )
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend,
         pad_token="[PAD]",
         bos_token="[BOS]",
@@ -118,8 +120,8 @@ def checkpoint(path, definition, config_class, *, generation_config=None):
         unk_token="[UNK]",
         chat_template="{% for m in messages %}{% if m.content is string %}{{ m.content }}{% else %}{% for i in m.content %}{% if i.type == 'image' %}<image>{% elif i.type == 'video' %}<video>{% else %}{{ i.text }}{% endif %}{% endfor %}{% endif %}{% endfor %}",
     )
-    tokenizer.save_pretrained(path)
-    SiglipImageProcessor().save_pretrained(path)
+    tokenizer.save(path)
+    SiglipImageProcessor().save(path)
     return model
 
 
@@ -772,8 +774,8 @@ def test_processor_pixels_patch_order_prompt_save_reload_and_retry(definition, c
     from gptqmodel.models.ports.ovis2_6_moe.processing_ovis2_6 import Ovis26Processor
 
     model = checkpoint(tmp_path, definition, config_class)
-    tokenizer = PreTrainedTokenizerFast.from_pretrained(tmp_path)
-    processor = Ovis26Processor.load(tmp_path, config=model.config, tokenizer=tokenizer)
+    tokenizer = TokenizersBackend.load(tmp_path)
+    processor = Ovis26Processor.load(src=tmp_path, config=model.config, tokenizer=tokenizer)
     arrays = [
         np.arange(48, dtype=np.uint8).reshape(4, 4, 3),
         np.arange(48, dtype=np.uint8).reshape(4, 4, 3)[::-1].copy(),
@@ -796,9 +798,9 @@ def test_processor_pixels_patch_order_prompt_save_reload_and_retry(definition, c
     with torch.inference_mode():
         assert model(**result).logits.isfinite().all()
     save = tmp_path / "processor"
-    processor.save(save)
+    processor.save(dst=save)
     second = Ovis26Processor.load(
-        save, config=model.config, tokenizer=PreTrainedTokenizerFast.from_pretrained(save)
+        src=save, config=model.config, tokenizer=TokenizersBackend.load(save)
     )
     for key, value in result.items():
         torch.testing.assert_close(second(message, min_pixels=16, max_pixels=16)[key], value, atol=0, rtol=0)

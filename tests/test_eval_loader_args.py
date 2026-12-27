@@ -38,7 +38,7 @@ def test_eval_string_model_load_filters_eval_only_keys(monkeypatch):
         "backend": BACKEND.EXLLAMA_V3,
         "device": "cuda:0",
         "gptqmodel": True,
-        "model_id_or_path": "/tmp/stale-model",
+        "src": "/tmp/stale-model",
         "pretrained": "/tmp/stale-pretrained",
         "tokenizer": object(),
         "trust_remote_code": False,

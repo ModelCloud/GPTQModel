@@ -389,18 +389,18 @@ class GenerationMixin(ContinuousMixin):
     def configure_generation(
         self: "ModelBase",
         generation_config,
-        model_id_or_path,
+        src,
         *,
         download_kwargs,
         trust_remote_code=False,
     ):
         if self.can_generate() and generation_config is not None:
             self.generation_config = self.generation_config.from_dict(generation_config.to_dict())
-        elif self.can_generate() and model_id_or_path is not None:
+        elif self.can_generate() and src is not None:
             # Load generation config
             try:
                 self.generation_config = GenerationConfig.load(
-                    model_id_or_path,
+                    src,
                     **download_kwargs,
                 )
             except OSError:
@@ -411,17 +411,17 @@ class GenerationMixin(ContinuousMixin):
                     "Generation config file not found, using a generation config created from the model config."
                 )
                 self.generation_config = GenerationConfig.load(
-                    model_id_or_path,
+                    src,
                     config_file_name="config.json",
                     _from_model_config=True,
                     **download_kwargs,
                 )
 
-            # Load custom generate function if `model_id_or_path` defines it (and override `generate`)
+            # Load custom generate function if `src` defines it (and override `generate`)
             if hasattr(self, "load_custom_generate") and trust_remote_code:
                 try:
                     custom_generate = self.load_custom_generate(
-                        model_id_or_path, trust_remote_code=trust_remote_code, **download_kwargs
+                        src, trust_remote_code=trust_remote_code, **download_kwargs
                     )
                     self.generate = functools.partial(custom_generate, model=self)
                 except OSError:  # there is no custom generate function
@@ -429,7 +429,7 @@ class GenerationMixin(ContinuousMixin):
 
     def load_custom_generate(
         self,
-        model_id_or_path: str | os.PathLike | None = None,
+        src: str | os.PathLike | None = None,
         trust_remote_code: bool | None = None,
         **kwargs,
     ) -> Callable:
@@ -437,7 +437,7 @@ class GenerationMixin(ContinuousMixin):
         Loads and returns a custom generate function, given a model repo.
 
         Args:
-            model_id_or_path (`str` or `os.PathLike`):
+            src (`str` or `os.PathLike`):
                  Can be either:
                     - A string, the *model id* of a pretrained model hosted inside a model repo on huggingface.co.
                     - A path to a *directory* containing model weights saved using
@@ -450,7 +450,7 @@ class GenerationMixin(ContinuousMixin):
                 Additional keyword arguments for remote code loading.
 
         Raises:
-            OSError: If `model_id_or_path` does not contain a `custom_generate` subdirectory.
+            OSError: If `src` does not contain a `custom_generate` subdirectory.
 
         Returns:
             A callable that can be used to generate text.
@@ -461,12 +461,12 @@ class GenerationMixin(ContinuousMixin):
         # Check for the existence of the file without actually downloading it
         # (preventing unwanted downloads of files, even if not executed)
         if not has_file(
-            model_id_or_path,
+            src,
             custom_generate_file,
             **kwargs,
         ):
             raise OSError(
-                f"`{model_id_or_path}` does not contain a `custom_generate` subdirectory with a "
+                f"`{src}` does not contain a `custom_generate` subdirectory with a "
                 "`generate.py` file, can't load the custom generate function."
             )
 
@@ -476,7 +476,7 @@ class GenerationMixin(ContinuousMixin):
         # likewise requires `trust_remote_code` for custom modeling code that lives in a local repo;
         # treating a local path as trusted here previously let `custom_generate/generate.py` run with
         # no opt-in.
-        resolve_custom_generate_trust(trust_remote_code, model_id_or_path)
+        resolve_custom_generate_trust(trust_remote_code, src)
 
         loading_kwargs = {
             key: value
@@ -494,13 +494,13 @@ class GenerationMixin(ContinuousMixin):
             }
         }
         check_python_requirements(
-            model_id_or_path,
+            src,
             requirements_file=custom_generate_requirements,
             **loading_kwargs,
         )
         return get_class_from_dynamic_module(
             "custom_generate/generate.generate",
-            model_id_or_path,
+            src,
             **loading_kwargs,
         )
 

@@ -97,7 +97,7 @@ def test_save_shell_build_enters_model_load_lock(tmp_path, monkeypatch):
 
     with pytest.raises(_Stop):
         BaseQModel.get_model_with_quantize(
-            owner, qcfg=None, model_id_or_path=str(checkpoint)
+            owner, qcfg=None, src=str(checkpoint)
         )
 
     assert lock.enter_count == 1
@@ -198,7 +198,7 @@ def test_concurrent_from_config_cannot_change_default_dtype(tmp_path):
     def _save_side_shell():
         try:
             BaseQModel.get_model_with_quantize(
-                owner, qcfg=None, model_id_or_path=str(checkpoint)
+                owner, qcfg=None, src=str(checkpoint)
             )
         except _Stop:
             pass

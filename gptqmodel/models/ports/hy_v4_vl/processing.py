@@ -107,7 +107,7 @@ class HYV4VLProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template)
 
     @classmethod
-    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
         kwargs.pop("config", None)
         for key, loader in (
             ("image_processor", HYV4VLImageProcessor),
@@ -116,7 +116,7 @@ class HYV4VLProcessor(ProcessorMixin):
         ):
             supplied = kwargs.pop(key, None)
             processor_dict[key] = (
-                supplied if supplied is not None else loader.load(model_id_or_path, **kwargs)
+                supplied if supplied is not None else loader.load(src, **kwargs)
             )
         return processor_dict, kwargs
 

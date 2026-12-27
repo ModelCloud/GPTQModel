@@ -766,15 +766,15 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         return build(cls, config, **kwargs)
 
     @classmethod
-    def load(cls, *args, **kwargs):
+    def load(cls, src, *args, **kwargs):
         from .checkpoint_io import load
 
-        return load(cls, *args, **kwargs)
+        return load(cls, src, *args, **kwargs)
 
-    def save(self, *args, **kwargs):
+    def save(self, dst, *args, **kwargs):
         from .checkpoint_io import save
 
-        return save(self, *args, **kwargs)
+        return save(self, dst, *args, **kwargs)
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):

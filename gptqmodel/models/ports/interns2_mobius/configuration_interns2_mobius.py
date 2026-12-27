@@ -165,13 +165,13 @@ class InternS2MobiusConfig(ModelingConfig):
         super().__post_init__(**kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        config_dict, _ = cls.get_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        config_dict, _ = cls.get_config_dict(src, **kwargs)
         if config_dict.get("model_type") == "interns2_mobius_text":
             return InternS2MobiusTextConfig.load(
-                model_id_or_path, **kwargs
+                src, **kwargs
             )
-        return super().load(model_id_or_path, **kwargs)
+        return super().load(src, **kwargs)
 
 
 __all__ = [

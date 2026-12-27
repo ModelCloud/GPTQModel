@@ -63,16 +63,16 @@ class Phi3VProcessor(ProcessorMixin):
     def __init__(self, image_processor, tokenizer):
         super().__init__(image_processor=image_processor, tokenizer=tokenizer, chat_template=tokenizer.chat_template)
 
-    def save(self, save_directory, **kwargs):
-        files = super().save(save_directory, **kwargs)
-        self.image_processor.save(save_directory)
+    def save(self, dst, **kwargs):
+        files = super().save(dst, **kwargs)
+        self.image_processor.save(dst)
         return files
 
     @classmethod
-    def load(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
+    def load(cls, src, tokenizer=None, config=None, **kwargs):
         if tokenizer is None:
-            tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
-        image_processor = Phi3VImageProcessor.load(model_id_or_path, **kwargs)
+            tokenizer = TokenizersBackend.load(src, **kwargs)
+        image_processor = Phi3VImageProcessor.load(src, **kwargs)
         return cls(image_processor, tokenizer)
 
     def __call__(self, text, images=None, return_tensors="pt", **kwargs):

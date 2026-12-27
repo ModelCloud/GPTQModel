@@ -105,8 +105,8 @@ class InternVisionConfig(ModelingConfig):
         self.use_flash_attn = use_flash_attn
 
     @classmethod
-    def load(cls, model_id_or_path: Union[str, os.PathLike], **kwargs) -> 'ModelingConfig':
-        config_dict, kwargs = cls.get_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src: Union[str, os.PathLike], **kwargs) -> 'ModelingConfig':
+        config_dict, kwargs = cls.get_config_dict(src, **kwargs)
 
         if 'vision_config' in config_dict:
             config_dict = config_dict['vision_config']

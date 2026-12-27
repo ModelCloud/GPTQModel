@@ -15,7 +15,7 @@ NemotronOmniTokenizer = TokenizersBackend
 
 class NemotronOmniProcessor(NativeProcessor):
     @classmethod
-    def load(cls, path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         # The media components import torchvision. Keep the tokenizer/config
         # importable in a base install by resolving them only for processor loads.
         from ..native.nemotron_h_omni.image_processing_nemotron_h_omni import (
@@ -28,16 +28,16 @@ class NemotronOmniProcessor(NativeProcessor):
 
         for name in ("trust_remote_code", "code_revision"):
             kwargs.pop(name, None)
-        config = config or NemotronOmniConfig.load(path, **kwargs)
+        config = config or NemotronOmniConfig.load(src, **kwargs)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
 
             tokenizer = load_hf_tokenizer(
-                path, model_config=config, trust_remote_code=False, **kwargs
+                src, model_config=config, trust_remote_code=False, **kwargs
             )
-        image = NemotronH_Omni_Reasoning_V3ImageProcessor.load(path, **kwargs)
+        image = NemotronH_Omni_Reasoning_V3ImageProcessor.load(src, **kwargs)
         video = NemotronH_Omni_Reasoning_V3VideoProcessor.load(
-            path, norm_mean=image.image_mean, norm_std=image.image_std,
+            src, norm_mean=image.image_mean, norm_std=image.image_std,
             patch_size=image.patch_size, downsample_ratio=config.downsample_ratio,
             video_target_num_patches=getattr(config.vision_config, "video_target_num_patches", 1024),
             **kwargs,

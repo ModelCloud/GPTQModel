@@ -14,11 +14,11 @@ class LlavaImageVideoProcessor(LlavaNextProcessor):
     video_token = "<video>"
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
         if config is None:
-            config = cls.config_class.load(directory, subfolder=subfolder, **kwargs)
-        processor = super().load(directory, tokenizer=tokenizer, config=config, subfolder=subfolder, **kwargs)
-        root = Path(directory) / subfolder
+            config = cls.config_class.load(src, subfolder=subfolder, **kwargs)
+        processor = super().load(src, tokenizer=tokenizer, config=config, subfolder=subfolder, **kwargs)
+        root = Path(src) / subfolder
         path = root / "processor_config.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         processor.video_token = settings.get("video_token", "<video>")
@@ -27,14 +27,14 @@ class LlavaImageVideoProcessor(LlavaNextProcessor):
         processor.video_processor = BaseVideoProcessor.from_dict(processor._video_defaults() | media)
         return processor
 
-    def save(self, directory, **kwargs):
-        result = super().save(directory, **kwargs)
-        root = Path(directory)
+    def save(self, dst, **kwargs):
+        result = super().save(dst, **kwargs)
+        root = Path(dst)
         path = root / "processor_config.json"
         settings = json.loads(path.read_text())
         settings["video_token"] = self.video_token
         path.write_text(json.dumps(settings, indent=2) + "\n")
-        self.video_processor.save(directory)
+        self.video_processor.save(dst)
         return result
 
     def __call__(self, text, images=None, videos=None, audio=None, return_tensors="pt", **kwargs):

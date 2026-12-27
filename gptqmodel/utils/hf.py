@@ -54,7 +54,7 @@ __all__ = [
     "CheckpointSelection",
     "INTERNAL_CHECKPOINT_SELECTION_KWARG",
     "normalize_checkpoint_subfolder",
-    "normalize_model_id_or_path_for_hf_gguf",
+    "normalize_gguf_src",
     "ensure_qwen_drive_registered",
     "resolve_trust_remote_code",
     "set_hf_config_dtype",
@@ -81,13 +81,13 @@ _QWEN_DRIVE_INSTALL_HINT = (
 )
 
 
-def _local_config_model_type(model_id_or_path: Optional[str]) -> Optional[str]:
+def _local_config_model_type(src: Optional[str]) -> Optional[str]:
     """Read a local model type without invoking Transformers' AutoConfig."""
 
-    if not model_id_or_path or not os.path.isdir(model_id_or_path):
+    if not src or not os.path.isdir(src):
         return None
 
-    config_path = os.path.join(model_id_or_path, "config.json")
+    config_path = os.path.join(src, "config.json")
     if not os.path.isfile(config_path):
         return None
 
@@ -101,7 +101,7 @@ def _local_config_model_type(model_id_or_path: Optional[str]) -> Optional[str]:
     return str(model_type).lower() if model_type is not None else None
 
 
-def ensure_qwen_drive_registered(model_id_or_path: Optional[str] = None) -> bool:
+def ensure_qwen_drive_registered(src: Optional[str] = None) -> bool:
     """Register legacy Qwen-Drive only when no package-owned loader exists.
 
     Package ownership must bypass the optional official package in every
@@ -117,7 +117,7 @@ def ensure_qwen_drive_registered(model_id_or_path: Optional[str] = None) -> bool
     if local_model_loader(_QWEN_DRIVE_MODEL_TYPE) is not None:
         return False
 
-    local_model_type = _local_config_model_type(model_id_or_path)
+    local_model_type = _local_config_model_type(src)
     if local_model_type != _QWEN_DRIVE_MODEL_TYPE:
         return False
 
@@ -399,7 +399,7 @@ def assert_loaded_model_state(
 
 def _raise_public_gguf_file_arg_error(api_name: str) -> None:
     raise TypeError(
-        f"{api_name} does not accept `gguf_file`. Pass the GGUF checkpoint as `model_id_or_path`, "
+        f"{api_name} does not accept `gguf_file`. Pass the GGUF checkpoint as `src`, "
         "or pass a model directory / repo containing a single GGUF file."
     )
 
@@ -441,16 +441,16 @@ def _iter_local_repo_files(root_dir: str) -> list[str]:
     return repo_files
 
 
-def _resolve_hf_gguf_artifact(model_id_or_path: str, selection: dict) -> Optional[tuple[str, str]]:
-    if os.path.isfile(model_id_or_path) and model_id_or_path.lower().endswith(".gguf"):
-        model_root = os.path.dirname(os.path.abspath(model_id_or_path))
-        return model_root, os.path.basename(model_id_or_path)
+def _resolve_hf_gguf_artifact(src: str, selection: dict) -> Optional[tuple[str, str]]:
+    if os.path.isfile(src) and src.lower().endswith(".gguf"):
+        model_root = os.path.dirname(os.path.abspath(src))
+        return model_root, os.path.basename(src)
 
-    if os.path.isabs(model_id_or_path) and not os.path.isdir(model_id_or_path):
+    if os.path.isabs(src) and not os.path.isdir(src):
         return None
     subfolder = selection.get("subfolder", "")
-    if os.path.isdir(model_id_or_path):
-        root = resolve_checkpoint_subfolder(model_id_or_path, subfolder)
+    if os.path.isdir(src):
+        root = resolve_checkpoint_subfolder(src, subfolder)
         if os.path.isfile(os.path.join(root, "model.safetensors")):
             return None
         files = _iter_local_repo_files(root)
@@ -467,14 +467,14 @@ def _resolve_hf_gguf_artifact(model_id_or_path: str, selection: dict) -> Optiona
 
                 try:
                     snapshot = hub.snapshot_download(
-                        model_id_or_path, revision=revision, token=token, cache_dir=selection.get("cache_dir"),
+                        src, revision=revision, token=token, cache_dir=selection.get("cache_dir"),
                         local_files_only=True,
                     )
                 except IncompleteSnapshotError as exc:
                     snapshot = exc.snapshot_path
                 files = _iter_local_repo_files(resolve_checkpoint_subfolder(snapshot, subfolder))
             else:
-                files = hub.list_repo_files(repo_id=model_id_or_path, revision=revision, token=token)
+                files = hub.list_repo_files(repo_id=src, revision=revision, token=token)
                 if subfolder:
                     prefix = subfolder + "/"
                     files = [name[len(prefix):] for name in files if name.startswith(prefix)]
@@ -486,62 +486,62 @@ def _resolve_hf_gguf_artifact(model_id_or_path: str, selection: dict) -> Optiona
     filename = _infer_single_gguf_file(files)
     if filename is None:
         return None
-    return os.path.normpath(model_id_or_path), filename
+    return os.path.normpath(src), filename
 
 
-def normalize_model_id_or_path_for_hf_gguf(
-    model_id_or_path: Optional[str],
+def normalize_gguf_src(
+    src: Optional[str],
     kwargs: dict[str, Any],
     *,
     api_name: str,
 ) -> Optional[str]:
     if INTERNAL_HF_GGUF_FILE_KWARG in kwargs:
-        return model_id_or_path
+        return src
 
     if kwargs.pop("gguf_file", None) is not None:
         _raise_public_gguf_file_arg_error(api_name)
 
-    if model_id_or_path is None:
+    if src is None:
         return None
 
-    resolved = _resolve_hf_gguf_artifact(str(model_id_or_path), get_config_selection_kwargs(kwargs))
+    resolved = _resolve_hf_gguf_artifact(str(src), get_config_selection_kwargs(kwargs))
     if resolved is None:
-        return model_id_or_path
+        return src
 
-    normalized_model_id_or_path, gguf_file = resolved
+    normalized_src, gguf_file = resolved
     kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = gguf_file
-    return normalized_model_id_or_path
+    return normalized_src
 
 
-def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+def _detect_native_model_port_causallm_support(src: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
     """Probe whether a checkpoint config maps to a package-owned causal LM port."""
 
     from ..models.ports.native.auto import NativeConfig, _by_name, causal_lm_class_name
 
     # Qwen-Drive's legacy top-level config may be registered by the optional
     # official package when no package-owned loader exists.
-    ensure_qwen_drive_registered(model_id_or_path)
+    ensure_qwen_drive_registered(src)
     config_load_kwargs: dict[str, Any] = dict(config_selection_kwargs)
     gguf_file = config_load_kwargs.pop("gguf_file", None)
     if gguf_file is not None:
         config_load_kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = gguf_file
-    normalized_model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
-        model_id_or_path,
+    normalized_src = normalize_gguf_src(
+        src,
         config_load_kwargs,
         api_name="_detect_native_model_port_causallm_support",
     )
     selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
-    _validate_selected_gguf(normalized_model_id_or_path, selected)
+    _validate_selected_gguf(normalized_src, selected)
     try:
         config = NativeConfig.load(
-            normalized_model_id_or_path,
+            normalized_src,
             trust_remote_code=False,
             **selected,
         )
     except Exception as exc:
-        log.debug("HF: package config support check failed for `%s`: %s", normalized_model_id_or_path, exc)
+        log.debug("HF: package config support check failed for `%s`: %s", normalized_src, exc)
         try:
-            payload = _model_config_payload(model_id_or_path, **config_selection_kwargs)
+            payload = _model_config_payload(src, **config_selection_kwargs)
         except Exception:
             payload = None
         model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
@@ -553,7 +553,7 @@ def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_s
         log.debug(
             "HF: config `%s` for `%s` has no package-owned causal LM mapping",
             type(config).__name__,
-            normalized_model_id_or_path,
+            normalized_src,
         )
         return False, model_type, None
     try:
@@ -570,14 +570,14 @@ def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_s
         log.debug(
             "HF: package causal LM class `%s` for `%s` is unavailable",
             model_cls_name,
-            normalized_model_id_or_path,
+            normalized_src,
         )
         return False, model_type, None
 
     return True, model_type, getattr(model_cls, "__name__", model_cls_name)
 
 
-def _validate_selected_gguf(model_id_or_path, kwargs):
+def _validate_selected_gguf(src, kwargs):
     filename = kwargs.get("gguf_file")
     if filename is None:
         return
@@ -585,14 +585,14 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
 
     validate_relative_checkpoint_path(filename, kind="GGUF filename")
     selection = get_config_selection_kwargs(kwargs)
-    if os.path.isdir(model_id_or_path):
-        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+    if os.path.isdir(src):
+        root = resolve_checkpoint_subfolder(src, selection.get("subfolder"))
         path = os.path.join(root, filename)
         assert_source_read_allowed(root, path, kind="GGUF checkpoint")
     else:
         if "use_auth_token" in selection:
             selection.setdefault("token", selection.pop("use_auth_token"))
-        path = cached_file(model_id_or_path, filename, **selection)
+        path = cached_file(src, filename, **selection)
         # All later reads from this Hub source must see the inspected revision.
         from .hub import extract_commit_hash
 
@@ -602,14 +602,14 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
     validate_gguf_file(path)
 
 
-def _model_config_payload(model_id_or_path, **kwargs):
+def _model_config_payload(src, **kwargs):
     """Read standard checkpoint metadata without constructing a framework config."""
     from ..models.ports.runtime import config_format_version
 
-    payload = read_model_config_metadata(model_id_or_path, config_format_version=config_format_version(), **kwargs)
+    payload = read_model_config_metadata(src, config_format_version=config_format_version(), **kwargs)
     if payload is not None:
         return payload
-    payload, _ = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
+    payload, _ = ConfigBase.get_config_dict(src, **kwargs)
     return payload
 
 
@@ -617,10 +617,10 @@ class _UnsupportedModelPortError(ImportError, ValueError):
     """No package-owned model port and no permitted checkpoint config code."""
 
 
-def _unsupported_model_port_error(model_id_or_path, payload):
+def _unsupported_model_port_error(src, payload):
     model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
     return _UnsupportedModelPortError(
-        f"Cannot load config for `{model_id_or_path}`: model_type `{model_type}` has no "
+        f"Cannot load config for `{src}`: model_type `{model_type}` has no "
         "package-owned model port. Transformers AutoConfig fallback is not supported."
     )
 
@@ -637,11 +637,11 @@ def _remote_config_class_reference(payload) -> Optional[str]:
     return reference if isinstance(reference, str) and reference else None
 
 
-def _load_remote_model_config(model_id_or_path, payload, **kwargs):
+def _load_remote_model_config(src, payload, **kwargs):
     """Load checkpoint-provided config Python after trust has been approved."""
     reference = _remote_config_class_reference(payload)
     if reference is None:
-        raise _unsupported_model_port_error(model_id_or_path, payload)
+        raise _unsupported_model_port_error(src, payload)
 
     from .remote_code import get_class_from_dynamic_module
 
@@ -655,18 +655,18 @@ def _load_remote_model_config(model_id_or_path, payload, **kwargs):
         dynamic_kwargs["token"] = selection["use_auth_token"]
     config_class = get_class_from_dynamic_module(
         reference,
-        model_id_or_path,
+        src,
         code_revision=kwargs.get("code_revision"),
         **dynamic_kwargs,
     )
     load_kwargs = dict(kwargs)
     load_kwargs.pop("trust_remote_code", None)
     load_kwargs.pop("code_revision", None)
-    load_kwargs.setdefault("name_or_path", model_id_or_path)
-    return config_class.load(model_id_or_path, **load_kwargs)
+    load_kwargs.setdefault("name_or_path", src)
+    return config_class.load(src, **load_kwargs)
 
 
-def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kwargs):
+def load_model_config(src, *, trust_remote_code: bool = False, **kwargs):
     """Read config data first, then select package-owned config code.
 
     Preserve revision/subfolder/auth kwargs for both the data probe and final
@@ -675,8 +675,8 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     """
     from ..models.local import local_model_loader_for_config
 
-    _validate_selected_gguf(model_id_or_path, kwargs)
-    payload = _model_config_payload(model_id_or_path, **kwargs)
+    _validate_selected_gguf(src, kwargs)
+    payload = _model_config_payload(src, **kwargs)
     # Historical decision checkpoints declare the backbone in config.json. Only their
     # task metadata distinguishes them from ordinary text or multimodal checkpoints.
     if kwargs.get("gguf_file") is None and payload.get("model_type") in {
@@ -684,33 +684,33 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     }:
         from ..models.ports.jev import legacy_config
 
-        decision = legacy_config(model_id_or_path, payload, get_config_selection_kwargs(kwargs))
+        decision = legacy_config(src, payload, get_config_selection_kwargs(kwargs))
         if decision is not None:
             return decision
     loader = local_model_loader_for_config(payload)
     if loader is not None:
-        return loader.load_config(model_id_or_path, **kwargs)
-    ensure_qwen_drive_registered(model_id_or_path)
+        return loader.load_config(src, **kwargs)
+    ensure_qwen_drive_registered(src)
     config_selection_kwargs = get_config_selection_kwargs(kwargs)
     # GGUF metadata is the selected config. The trust preflight must inspect
     # the same file, including when an unrelated config.json is also present.
     if kwargs.get("gguf_file") is not None:
         config_selection_kwargs["gguf_file"] = kwargs["gguf_file"]
     trust_remote_code = resolve_trust_remote_code(
-        model_id_or_path, trust_remote_code=trust_remote_code, **config_selection_kwargs
+        src, trust_remote_code=trust_remote_code, **config_selection_kwargs
     )
     if trust_remote_code:
-        return _load_remote_model_config(model_id_or_path, payload, **kwargs)
+        return _load_remote_model_config(src, payload, **kwargs)
     if _remote_config_class_reference(payload) is not None:
         raise ValueError(
-            f"Checkpoint `{model_id_or_path}` requires checkpoint Python for its config "
+            f"Checkpoint `{src}` requires checkpoint Python for its config "
             "(`auto_map` AutoConfig); pass trust_remote_code=True and set "
             "GPTQ_BYPASS_SAFETY_CHECKS=1 to load it."
         )
-    raise _unsupported_model_port_error(model_id_or_path, payload)
+    raise _unsupported_model_port_error(src, payload)
 
 
-def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_code: bool, **config_load_kwargs) -> bool:
+def resolve_trust_remote_code(src: Optional[str], *, trust_remote_code: bool, **config_load_kwargs) -> bool:
     # Disabling Python requires no metadata, network access or registration.
     # The config loader owns malformed/missing asset diagnostics and retries.
     if not trust_remote_code:
@@ -718,31 +718,31 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
 
     from ..models.local import local_model_loader_for_config
 
-    if model_id_or_path:
-        _validate_selected_gguf(model_id_or_path, config_load_kwargs)
-        payload = _model_config_payload(model_id_or_path, **config_load_kwargs)
+    if src:
+        _validate_selected_gguf(src, config_load_kwargs)
+        payload = _model_config_payload(src, **config_load_kwargs)
         if local_model_loader_for_config(payload) is not None:
             return False
-    if not model_id_or_path:
+    if not src:
         return require_remote_code_permission(trust_remote_code)
 
-    ensure_qwen_drive_registered(model_id_or_path)
-    native_supported, model_type, model_cls_name = _detect_native_model_port_causallm_support(str(model_id_or_path), **config_load_kwargs)
+    ensure_qwen_drive_registered(src)
+    native_supported, model_type, model_cls_name = _detect_native_model_port_causallm_support(str(src), **config_load_kwargs)
     if not native_supported:
         # Multimodal definitions use auto classes other than causal LM. Inspect
         # their declared loader before considering any checkpoint Python.
         from ..models.auto import MODEL_MAP_CASEFOLD
 
         definition = MODEL_MAP_CASEFOLD.get(str(payload.get("model_type", "")).lower()) if isinstance(payload, Mapping) else None
-        if has_native_model_port_support(model_id_or_path, getattr(definition, "loader", None), **config_load_kwargs):
+        if has_native_model_port_support(src, getattr(definition, "loader", None), **config_load_kwargs):
             return False
         return require_remote_code_permission(trust_remote_code)
 
-    warning_key = (str(model_id_or_path), model_type or "unknown", model_cls_name or "unknown")
+    warning_key = (str(src), model_type or "unknown", model_cls_name or "unknown")
     if warning_key not in _TRUST_REMOTE_CODE_OVERRIDE_WARNED:
         log.warning(
             "HF: overriding trust_remote_code=True to False for `%s` because model_type `%s` is owned by the package as `%s`.",
-            model_id_or_path,
+            src,
             model_type or "unknown",
             model_cls_name or "unknown",
         )
@@ -751,7 +751,7 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
     return False
 
 
-def has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs) -> bool:
+def has_native_model_port_support(src, loader, **config_load_kwargs) -> bool:
     """Probe the definition's declared package-owned model port, including multimodal models."""
     from ..models.local import LocalModelLoader, local_model_loader_for_config
 
@@ -762,19 +762,19 @@ def has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs
     from ..models.ports.native.auto import NativeConfig
 
     try:
-        config = NativeConfig.load(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
+        config = NativeConfig.load(src, trust_remote_code=False, **config_load_kwargs)
         return local_model_loader_for_config(config.to_dict()) is not None
     except (AttributeError, KeyError, TypeError, ValueError, OSError, ImportError):
         return False
 
 
-def has_native_model_port_causallm_support(model_id_or_path: Optional[str]) -> bool:
+def has_native_model_port_causallm_support(src: Optional[str]) -> bool:
     """Whether the checkpoint resolves to a package-owned causal LM port."""
 
-    if not model_id_or_path:
+    if not src:
         return False
 
-    native_supported, _, _ = _detect_native_model_port_causallm_support(str(model_id_or_path))
+    native_supported, _, _ = _detect_native_model_port_causallm_support(str(src))
     return native_supported
 
 
@@ -797,7 +797,7 @@ def is_package_native_config_type(model_type: Optional[str]) -> bool:
     return str(model_type) in CONFIG_MAPPING
 
 
-def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+def _detect_native_transformers_causallm_support(src: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
     """Deprecated alias for :func:`_detect_native_model_port_causallm_support`."""
 
     warnings.warn(
@@ -806,10 +806,10 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
         DeprecationWarning,
         stacklevel=2,
     )
-    return _detect_native_model_port_causallm_support(model_id_or_path, **config_selection_kwargs)
+    return _detect_native_model_port_causallm_support(src, **config_selection_kwargs)
 
 
-def has_native_transformers_model_support(model_id_or_path, loader, **config_load_kwargs) -> bool:
+def has_native_transformers_model_support(src, loader, **config_load_kwargs) -> bool:
     """Deprecated alias for :func:`has_native_model_port_support`."""
 
     warnings.warn(
@@ -818,10 +818,10 @@ def has_native_transformers_model_support(model_id_or_path, loader, **config_loa
         DeprecationWarning,
         stacklevel=2,
     )
-    return has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs)
+    return has_native_model_port_support(src, loader, **config_load_kwargs)
 
 
-def has_native_transformers_causallm_support(model_id_or_path: Optional[str]) -> bool:
+def has_native_transformers_causallm_support(src: Optional[str]) -> bool:
     """Deprecated alias for :func:`has_native_model_port_causallm_support`."""
 
     warnings.warn(
@@ -830,7 +830,7 @@ def has_native_transformers_causallm_support(model_id_or_path: Optional[str]) ->
         DeprecationWarning,
         stacklevel=2,
     )
-    return has_native_model_port_causallm_support(model_id_or_path)
+    return has_native_model_port_causallm_support(src)
 
 
 def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
@@ -845,14 +845,14 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     return is_package_native_config_type(model_type)
 
 
-def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
+def load_tokenizer(src, *, model_config: Any = None, **kwargs):
     warnings.warn(
         "gptqmodel.utils.hf.load_tokenizer() is deprecated. "
         "Use gptqmodel_torch.tokenization.Tokenicer.load(..., model_config=...).",
         DeprecationWarning,
         stacklevel=2,
     )
-    return load_hf_tokenizer(tokenizer_or_path, model_config=model_config, return_tokenicer=True, **kwargs)
+    return load_hf_tokenizer(src, model_config=model_config, return_tokenicer=True, **kwargs)
 
 
 _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()
@@ -1159,15 +1159,15 @@ def _align_config_pad_token(model_config: Any, pad_token_id: Optional[int]) -> N
 
 
 def _missing_tokenizer_message(
-        tokenizer_or_path,
+        src,
         model_config: Any = None,
         *,
         tokenizer: Any = None,
 ) -> str:
     """Actionable error for an unusable (usually missing) tokenizer."""
 
-    is_path = isinstance(tokenizer_or_path, (str, os.PathLike))
-    source = os.fspath(tokenizer_or_path) if is_path else type(tokenizer_or_path).__name__
+    is_path = isinstance(src, (str, os.PathLike))
+    source = os.fspath(src) if is_path else type(src).__name__
     tokenizer_files_present = False
     if is_path and os.path.isdir(source):
         location = os.path.abspath(source)
@@ -1188,7 +1188,7 @@ def _missing_tokenizer_message(
         )
     else:
         problem = (
-            f"The tokenizer supplied via `tokenizer=` (a `{type(tokenizer_or_path).__name__}`) "
+            f"The tokenizer supplied via `tokenizer=` (a `{type(src).__name__}`) "
             "is unusable"
         )
     details = []
@@ -1292,7 +1292,7 @@ def load_explicit_tokenizer(
 
 
 def load_hf_tokenizer(
-        tokenizer_or_path,
+        src,
         *,
         model_config: Any = None,
         trust_remote_code: bool = False,
@@ -1303,10 +1303,10 @@ def load_hf_tokenizer(
 
     from ..models.local import local_model_loader
 
-    source = tokenizer_or_path
+    source = src
     model_type = str(getattr(model_config, "model_type", None) or "").lower()
     loader = local_model_loader(model_type)
-    checkpoint_path = isinstance(tokenizer_or_path, (str, os.PathLike))
+    checkpoint_path = isinstance(src, (str, os.PathLike))
     # Some package-owned models were released with a tokenizer that exists only
     # as checkpoint Python. The model stays package-owned; the tokenizer alone
     # may use checkpoint code under the same two-flag consent as any other.
@@ -1314,7 +1314,7 @@ def load_hf_tokenizer(
         loader is not None and checkpoint_path and model_type in loader.remote_tokenizer_model_types
     )
     if remote_tokenizer:
-        _warn_remote_only_tokenizer(model_type, tokenizer_or_path)
+        _warn_remote_only_tokenizer(model_type, src)
     # Native tokenizers can load even if a caller supplied the trust flag.
     # Keep the request separate from permission so a remote-only tokenizer
     # can report the missing consent without enabling Python to detect it.
@@ -1326,10 +1326,10 @@ def load_hf_tokenizer(
             kwargs.setdefault(key, value)
             tokenicer_option_names.add(key)
     if checkpoint_path:
-        tokenizer_or_path = os.fspath(tokenizer_or_path)
-        _validate_selected_gguf(tokenizer_or_path, kwargs)
-        if os.path.isdir(tokenizer_or_path):
-            validate_template_files(resolve_checkpoint_subfolder(tokenizer_or_path, kwargs.get("subfolder")))
+        src = os.fspath(src)
+        _validate_selected_gguf(src, kwargs)
+        if os.path.isdir(src):
+            validate_template_files(resolve_checkpoint_subfolder(src, kwargs.get("subfolder")))
         # Class selection belongs to the package for every definition, including
         # when two checkpoints declare the same tokenizer class name. Tokenicer
         # receives the owned instance and remains the normalization owner.
@@ -1339,19 +1339,19 @@ def load_hf_tokenizer(
             and key not in tokenicer_option_names
         }
         if loader is not None and loader.tokenizer_class is not None:
-            tokenizer_or_path = loader.load_tokenizer(tokenizer_or_path, **tokenizer_kwargs)
+            src = loader.load_tokenizer(src, **tokenizer_kwargs)
             if getattr(model_config, "model_type", None) == "xverse":
                 from ..models.ports.xverse.tokenization_xverse import enable_xverse_decode
 
-                tokenizer_or_path = enable_xverse_decode(tokenizer_or_path, tokenizer_kwargs)
+                src = enable_xverse_decode(src, tokenizer_kwargs)
         elif loader is not None and not remote_tokenizer:
-            tokenizer_or_path = _load_package_tokenizer(
-                tokenizer_or_path,
+            src = _load_package_tokenizer(
+                src,
                 model_config,
                 prefer_serialized_tokenizer=kwargs.get("prefer_serialized_tokenizer", True),
                 **tokenizer_kwargs,
             )
-    _register_vendored_tokenizer(tokenizer_or_path)
+    _register_vendored_tokenizer(src)
     if isinstance(model_config, ConfigBase):
         # Tokenicer's model_config controls normalization; AutoTokenizer uses
         # the separate `config` argument for class selection. Reuse the config
@@ -1360,19 +1360,19 @@ def load_hf_tokenizer(
         kwargs["config"] = model_config
     config_snapshot = _snapshot_config_special_tokens(model_config)
     try:
-        if not checkpoint_path and isinstance(tokenizer_or_path, TokenizerBase):
+        if not checkpoint_path and isinstance(src, TokenizerBase):
             # An explicit tokenizer must repair the model's pad token from its
             # own metadata: the config may still carry the stale id an earlier
             # unusable tokenizer wrote (#6361).
             tokenicer = load_explicit_tokenizer(
-                tokenizer_or_path,
+                src,
                 model_config=model_config,
                 trust_remote_code=trust_remote_code,
                 **kwargs,
             )
         else:
             tokenicer = Tokenicer.load(
-                tokenizer_or_path,
+                src,
                 model_config=model_config,
                 trust_remote_code=trust_remote_code,
                 **kwargs,
@@ -1479,12 +1479,12 @@ def _load_sanitized_generation_config(path: str) -> Optional[GenerationConfig]:
         if declared is None:
             # No readable payload, so there is no declared `do_sample` to
             # preserve. Let transformers resolve the defaults.
-            cfg = GenerationConfig.load(model_id_or_path=path)
+            cfg = GenerationConfig.load(src=path)
         else:
             # Load with `do_sample=True` so transformers does not warn that the
             # file's sampling fields are invalid, then restore the declared
             # value. The file remains authoritative.
-            cfg = GenerationConfig.load(model_id_or_path=path, do_sample=True)
+            cfg = GenerationConfig.load(src=path, do_sample=True)
             cfg.do_sample = declared.get("do_sample") if "do_sample" in declared else None
     except Exception:
         log.debug("generation config %s could not be loaded; falling back to defaults", path, exc_info=True)
@@ -1558,7 +1558,7 @@ def autofix_hf_model_config(model: ModelBase, path: str = None):
             try:
                 cfg = _load_sanitized_generation_config(path)
                 if cfg is None:
-                    cfg = GenerationConfig.load(model_id_or_path=path)
+                    cfg = GenerationConfig.load(src=path)
                     _sanitize_generation_config(cfg, drop_sampling_fields=False)
                 if cfg != model.generation_config:
                     # ``generation_config.json`` is the checkpoint's own
@@ -1724,7 +1724,8 @@ def build_shell_model(
     Preserves the full module topology (Linear/MLP/Attention/etc.).
 
     Args:
-        model_id_or_path: Hugging Face model ID or local path.
+        loader: Model factory for the selected architecture.
+        config: Model configuration used to construct the shell.
         trust_remote_code: Allow loading custom model classes.
     """
     init_kwargs = model_init_kwargs.copy()

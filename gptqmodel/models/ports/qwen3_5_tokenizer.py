@@ -37,13 +37,13 @@ def select_owned_provider(provider, options):
 
 class Qwen3_5TokenizerLoader:
     @classmethod
-    def load(cls, path, *, model_type=None, config=None, **kwargs):
+    def load(cls, src, *, model_type=None, config=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         provider = NativeTokenizer.tokenizer_class(
-            path, model_type=model_type, config=config, **kwargs
+            src, model_type=model_type, config=config, **kwargs
         )
         provider, builder = select_owned_provider(provider, kwargs)
-        tokenizer = Tokenicer.load_provider(provider, path, **kwargs)
+        tokenizer = Tokenicer.load_provider(provider, src, **kwargs)
         if builder is not None and type(tokenizer) is provider:
             tokenizer._enable_owned_decode(builder)
         return tokenizer

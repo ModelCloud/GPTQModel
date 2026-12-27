@@ -292,8 +292,8 @@ def test_post_quant_eora_generation_survives_auto_nf12_and_dynamic(
     adapter_dir = tmp_path / "adapter"
     GPTQModel.adapter.generate(
         adapter=Lora(path=str(adapter_dir), rank=4),
-        model_id_or_path=str(native_llama),
-        quantized_model_id_or_path=str(checkpoint),
+        src=str(native_llama),
+        quantized_src=str(checkpoint),
         calibration=CalibrationConfig(dataset=_CALIBRATION_TEXTS, concat_size=None, batch_size=1),
     )
     assert (adapter_dir / "adapter_model.safetensors").is_file()

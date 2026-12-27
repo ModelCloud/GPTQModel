@@ -15,8 +15,8 @@ class Exaone4TextConfig:
     """Load standalone text configs using the exact native architecture."""
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        payload, kwargs = Exaone4Config.get_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        payload, kwargs = Exaone4Config.get_config_dict(src, **kwargs)
         if payload.get("model_type") not in {"exaone4", "exaone4_5_text"}:
             raise ValueError("EXAONE text loading requires exaone4 or exaone4_5_text")
         payload = dict(payload, model_type="exaone4")

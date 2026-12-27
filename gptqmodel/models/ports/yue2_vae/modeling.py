@@ -72,9 +72,9 @@ class YuE2VAE(nn.Module):
         )
 
     @classmethod
-    def load(cls, directory):
+    def load(cls, src):
         """Load the original local release, folding weight normalization once."""
-        path = Path(directory)
+        path = Path(src)
         config = json.loads((path / "config.json").read_text())
         if config["model_type"] != "yue2_vae" or config.get("release_variant", "standard") != "standard":
             raise ValueError("Expected the standard YuE2 VAE checkpoint")

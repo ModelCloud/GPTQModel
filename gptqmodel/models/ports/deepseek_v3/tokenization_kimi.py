@@ -116,10 +116,10 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     def clean_up_tokenization(out_string: str) -> str:  # pyright: ignore[reportIncompatibleMethodOverride]
         return out_string
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None):
-        if not os.path.isdir(save_directory):
-            raise ValueError(f"vocabulary path ({save_directory}) should be a directory")
-        target = os.path.join(save_directory, (filename_prefix + "-" if filename_prefix else "") + "tiktoken.model")
+    def save_vocabulary(self, dst: str, filename_prefix: str | None = None):
+        if not os.path.isdir(dst):
+            raise ValueError(f"vocabulary path ({dst}) should be a directory")
+        target = os.path.join(dst, (filename_prefix + "-" if filename_prefix else "") + "tiktoken.model")
         if os.path.abspath(self.vocab_file) != os.path.abspath(target) and os.path.isfile(self.vocab_file):
             copyfile(self.vocab_file, target)
         return (target,)

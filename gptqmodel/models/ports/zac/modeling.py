@@ -199,10 +199,10 @@ class ZacComponent(nn.Module):
         return name
 
     @classmethod
-    def load(cls, directory):
+    def load(cls, src):
         from gptqmodel.weight_loader import safe_open
 
-        path = Path(directory)
+        path = Path(src)
         with torch.device("meta"):
             model = cls(json.loads((path / "config.json").read_text()))
         expected = model.state_dict()

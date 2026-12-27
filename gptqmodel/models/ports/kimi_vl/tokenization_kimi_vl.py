@@ -198,12 +198,12 @@ class KimiVLTokenizer(KimiNativeDecodeMixin, PythonBackend):
         return out_string
 
     def save_vocabulary(
-        self, save_directory: str, filename_prefix: Optional[str] = None
+        self, dst: str, filename_prefix: Optional[str] = None
     ) -> Tuple[str]:
-        if not os.path.isdir(save_directory):
-            raise ValueError(f"Vocabulary path ({save_directory}) should be a directory")
+        if not os.path.isdir(dst):
+            raise ValueError(f"Vocabulary path ({dst}) should be a directory")
         out_vocab_file = os.path.join(
-            save_directory,
+            dst,
             (filename_prefix + "-" if filename_prefix else "")
             + VOCAB_FILES_NAMES["vocab_file"],
         )

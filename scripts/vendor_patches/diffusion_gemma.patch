@@ -119,18 +119,18 @@
 +        self.self_conditioning_intermediate_size = self_conditioning_size(self)
 +
 +    @classmethod
-+    def _read_config_dict(cls, model_id_or_path, **kwargs):
-+        data, remaining = super()._read_config_dict(model_id_or_path, **kwargs)
++    def _read_config_dict(cls, src, **kwargs):
++        data, remaining = super()._read_config_dict(src, **kwargs)
 +        width = remaining.get(
 +            "self_conditioning_intermediate_size",
 +            data.get("self_conditioning_intermediate_size"),
 +        )
-+        if width is None and Path(model_id_or_path).is_dir():
++        if width is None and Path(src).is_dir():
 +            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
 +            from gptqmodel_torch.checkpoint import _checkpoint_index
 +            from gptqmodel_torch.checkpoint_metadata import source_file
 +
-+            directory = resolve_checkpoint_subfolder(model_id_or_path, kwargs.get("subfolder"))
++            directory = resolve_checkpoint_subfolder(src, kwargs.get("subfolder"))
 +            if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
 +                # Older GPT-QModel exports used a square self-conditioning MLP.
 +                index = _checkpoint_index(directory, model_type=cls.model_type)
@@ -138,15 +138,15 @@
 +        return data, remaining
 +
 +    @classmethod
-+    def get_config_dict(cls, model_id_or_path, **kwargs):
-+        data, unused = super().get_config_dict(model_id_or_path, **kwargs)
++    def get_config_dict(cls, src, **kwargs):
++        data, unused = super().get_config_dict(src, **kwargs)
 +        width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
-+        if width is None and Path(model_id_or_path).is_dir():
++        if width is None and Path(src).is_dir():
 +            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
 +            from gptqmodel_torch.checkpoint import _checkpoint_index
 +            from gptqmodel_torch.checkpoint_metadata import source_file
 +
-+            directory = resolve_checkpoint_subfolder(model_id_or_path, kwargs.get("subfolder"))
++            directory = resolve_checkpoint_subfolder(src, kwargs.get("subfolder"))
 +            if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
 +                # Older GPT-QModel exports used a square self-conditioning MLP.
 +                index = _checkpoint_index(directory, model_type=cls.model_type)
@@ -242,7 +242,7 @@
          generation_config,
 -        from_auto_class,
 -        from_pipeline,
--        model_id_or_path,
+-        src,
 -        cache_dir,
 -        force_download,
 -        proxies,
@@ -252,7 +252,7 @@
 -        subfolder,
 -        trust_remote_code,
 -        **kwargs,
-+        model_id_or_path,
++        src,
 +        *,
 +        download_kwargs,
 +        trust_remote_code=False,
@@ -269,7 +269,7 @@
  
          if self.can_generate() and generation_config is not None:
              self.generation_config = self.generation_config.from_dict(generation_config.to_dict())
--        elif self.can_generate() and model_id_or_path is not None:
+-        elif self.can_generate() and src is not None:
 -            repo_loading_kwargs = {
 -                "cache_dir": cache_dir,
 -                "force_download": force_download,
@@ -280,16 +280,16 @@
 -                "subfolder": subfolder,
 -                **kwargs,
 -            }
-+        elif self.can_generate() and model_id_or_path is not None:
++        elif self.can_generate() and src is not None:
              # Load generation config
              try:
 -                self.generation_config = self.generation_config_class.from_pretrained(
--                    model_id_or_path,
+-                    src,
 -                    _from_auto=from_auto_class,
 -                    _from_pipeline=from_pipeline,
 -                    **repo_loading_kwargs,
 +                self.generation_config = self.generation_config_class.load(
-+                    model_id_or_path,
++                    src,
 +                    **download_kwargs,
                  )
              except OSError:

@@ -149,22 +149,22 @@ class BaichuanTokenizer(SentencePieceSpecialTokensMixin, PythonBackend):
         out_string += self.sp_model.decode(current_sub_tokens)
         return out_string
 
-    def save_vocabulary(self, save_directory, filename_prefix: Optional[str] = None) -> Tuple[str]:
+    def save_vocabulary(self, dst, filename_prefix: Optional[str] = None) -> Tuple[str]:
         """
         Save the vocabulary and special tokens file to a directory.
 
         Args:
-            save_directory (`str`):
+            dst (`str`):
                 The directory in which to save the vocabulary.
 
         Returns:
             `Tuple(str)`: Paths to the files saved.
         """
-        if not os.path.isdir(save_directory):
-            logger.error(f"Vocabulary path ({save_directory}) should be a directory")
+        if not os.path.isdir(dst):
+            logger.error(f"Vocabulary path ({dst}) should be a directory")
             return
         out_vocab_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
         )
 
         if os.path.abspath(self.vocab_file) != os.path.abspath(out_vocab_file) and os.path.isfile(self.vocab_file):
@@ -176,12 +176,12 @@ class BaichuanTokenizer(SentencePieceSpecialTokensMixin, PythonBackend):
 
         return (out_vocab_file,)
 
-    def save(self, save_directory, *args, **kwargs):
+    def save(self, dst, *args, **kwargs):
         # Transformers 5 removes legacy BOS/EOS flags from its generic saved
         # config. This Python backend still owns their source semantics in
         # build_inputs_with_special_tokens, so persist the live values rather
         # than changing them to a fast-backend post-processor convention.
-        files = super().save(save_directory, *args, **kwargs)
+        files = super().save(dst, *args, **kwargs)
         config_file = files[0]
         with open(config_file, encoding="utf-8") as handle:
             config = json.load(handle)

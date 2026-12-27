@@ -10,7 +10,7 @@ from gptqmodel.utils.hf import (
     get_hf_config_dtype,
     get_hf_gguf_load_kwargs,
     is_package_native_config_type,
-    normalize_model_id_or_path_for_hf_gguf,
+    normalize_gguf_src,
     normalize_torch_dtype_kwarg,
     resolve_trust_remote_code,
 )
@@ -90,19 +90,19 @@ def test_normalize_torch_dtype_kwarg_rejects_conflicting_values():
         normalize_torch_dtype_kwarg(kwargs, api_name="test")
 
 
-def test_normalize_model_id_or_path_for_hf_gguf_rejects_public_kwarg():
+def test_normalize_gguf_src_rejects_public_kwarg():
     kwargs = {"gguf_file": "bonsai.gguf"}
 
     with pytest.raises(TypeError, match="does not accept `gguf_file`"):
-        normalize_model_id_or_path_for_hf_gguf("/tmp/fake-model", kwargs, api_name="test")
+        normalize_gguf_src("/tmp/fake-model", kwargs, api_name="test")
 
 
-def test_normalize_model_id_or_path_for_hf_gguf_normalizes_local_file(tmp_path):
+def test_normalize_gguf_src_normalizes_local_file(tmp_path):
     gguf_path = tmp_path / "bonsai.gguf"
     gguf_path.write_bytes(b"GGUF")
 
     kwargs = {}
-    model_root = normalize_model_id_or_path_for_hf_gguf(str(gguf_path), kwargs, api_name="test")
+    model_root = normalize_gguf_src(str(gguf_path), kwargs, api_name="test")
 
     assert model_root == str(tmp_path)
     assert kwargs[INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
@@ -127,12 +127,12 @@ def test_deprecated_transformers_named_aliases_delegate(monkeypatch):
     monkeypatch.setattr(
         hf_utils,
         "_detect_native_model_port_causallm_support",
-        lambda model_id_or_path, **kwargs: (True, "fixture", "FixtureForCausalLM"),
+        lambda src, **kwargs: (True, "fixture", "FixtureForCausalLM"),
     )
     monkeypatch.setattr(
         hf_utils,
         "has_native_model_port_support",
-        lambda model_id_or_path, loader, **kwargs: True,
+        lambda src, loader, **kwargs: True,
     )
 
     with pytest.warns(DeprecationWarning):
@@ -182,7 +182,7 @@ def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypa
     monkeypatch.setattr(
         hf_utils,
         "_detect_native_model_port_causallm_support",
-        lambda model_id_or_path: (True, "biogpt", "BioGptForCausalLM"),
+        lambda src: (True, "biogpt", "BioGptForCausalLM"),
     )
 
     # The warning is emitted through the library logger, which routes messages
@@ -202,7 +202,7 @@ def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch
     monkeypatch.setattr(
         hf_utils,
         "_detect_native_model_port_causallm_support",
-        lambda model_id_or_path: (False, None, None),
+        lambda src: (False, None, None),
     )
 
     # ``caplog`` only observes the ``logging``-backed ``log.warning`` path; a

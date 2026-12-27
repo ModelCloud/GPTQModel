@@ -42,21 +42,21 @@ class RagTokenizer:
         self.generator = generator
         self.current_tokenizer = self.question_encoder
 
-    def save(self, save_directory):
-        if os.path.isfile(save_directory):
+    def save(self, dst):
+        if os.path.isfile(dst):
             raise ValueError(
-                f"Provided path ({save_directory}) should be a directory, not a file"
+                f"Provided path ({dst}) should be a directory, not a file"
             )
-        os.makedirs(save_directory, exist_ok=True)
+        os.makedirs(dst, exist_ok=True)
         question_encoder_path = os.path.join(
-            save_directory, "question_encoder_tokenizer"
+            dst, "question_encoder_tokenizer"
         )
-        generator_path = os.path.join(save_directory, "generator_tokenizer")
+        generator_path = os.path.join(dst, "generator_tokenizer")
         self.question_encoder.save(question_encoder_path)
         self.generator.save(generator_path)
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         config = kwargs.pop("config", None)
         selection = {
             key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs
@@ -68,37 +68,37 @@ class RagTokenizer:
             if root_subfolder is not None:
                 config_selection["subfolder"] = root_subfolder
             payload = _tokenizer_metadata(
-                model_id_or_path, "config.json", **config_selection
+                src, "config.json", **config_selection
             )
             question_encoder_config = _sub_config(
                 payload.get("question_encoder"),
                 "dpr",
-                model_id_or_path,
+                src,
             )
             generator_config = _sub_config(
-                payload.get("generator"), "bart", model_id_or_path
+                payload.get("generator"), "bart", src
             )
         else:
             question_encoder_config = _sub_config(
                 _config_field(config, "question_encoder"),
                 "dpr",
-                model_id_or_path,
+                src,
             )
             generator_config = _sub_config(
                 _config_field(config, "generator"),
                 "bart",
-                model_id_or_path,
+                src,
             )
 
         prefix = f"{root_subfolder.strip('/')}/" if root_subfolder else ""
         question_encoder = load_tokenizer(
-            model_id_or_path,
+            src,
             config=question_encoder_config,
             subfolder=f"{prefix}question_encoder_tokenizer",
             **selection,
         )
         generator = load_tokenizer(
-            model_id_or_path,
+            src,
             config=generator_config,
             subfolder=f"{prefix}generator_tokenizer",
             **selection,

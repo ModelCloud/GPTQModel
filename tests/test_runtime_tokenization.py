@@ -118,7 +118,7 @@ def _slow_tokenizer_class(base):
         def _convert_id_to_token(self, index):
             return {value: key for key, value in self._vocab.items()}.get(index, "<unk>")
 
-        def save_vocabulary(self, save_directory, filename_prefix=None):
+        def save_vocabulary(self, dst, filename_prefix=None):
             return ()
 
     return SlowTokenizer

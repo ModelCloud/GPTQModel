@@ -135,7 +135,7 @@ def test_save_shell_asks_for_the_layout_device(tmp_path, monkeypatch, fmt):
 
     with pytest.raises(_Stop):
         BaseQModel.get_model_with_quantize(
-            owner, qcfg=qcfg, model_id_or_path=str(checkpoint)
+            owner, qcfg=qcfg, src=str(checkpoint)
         )
 
     assert observed["quant_result"], "the shell must have collected its modules"

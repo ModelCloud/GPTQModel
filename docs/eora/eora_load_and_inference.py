@@ -54,7 +54,7 @@ if __name__ == '__main__':
 
 
     model = GPTQModel.load(
-        model_id_or_path=args.quantized_model,
+        src=args.quantized_model,
         backend=BACKEND.TORCH,
         adapter=eora,
     )

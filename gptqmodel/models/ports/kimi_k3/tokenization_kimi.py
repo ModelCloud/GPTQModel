@@ -304,11 +304,11 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     def clean_up_tokenization(out_string: str) -> str:
         return out_string
 
-    def save_vocabulary(self, save_directory: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
-        if not os.path.isdir(save_directory):
-            raise ValueError(f"vocabulary path ({save_directory}) should be a directory")
+    def save_vocabulary(self, dst: str, filename_prefix: Optional[str] = None) -> Tuple[str]:
+        if not os.path.isdir(dst):
+            raise ValueError(f"vocabulary path ({dst}) should be a directory")
         out_vocab_file = os.path.join(
-            save_directory, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
+            dst, (filename_prefix + "-" if filename_prefix else "") + VOCAB_FILES_NAMES["vocab_file"]
         )
 
         if os.path.abspath(self.vocab_file) != os.path.abspath(out_vocab_file) and os.path.isfile(self.vocab_file):
@@ -396,7 +396,7 @@ def _deep_sort_dict(value):
 
 class KimiTokenizerFactory:
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, src, **kwargs):
         from .configuration_kimi_k3 import KimiConfigFactory, KimiLinearConfig
 
         kwargs.pop("trust_remote_code", None)
@@ -414,7 +414,7 @@ class KimiTokenizerFactory:
                 "force_download",
             }
         }
-        config = KimiConfigFactory.load(path, **config_kwargs)
+        config = KimiConfigFactory.load(src, **config_kwargs)
         if isinstance(config, KimiLinearConfig):
-            return TikTokenTokenizer.load(path, **kwargs)
-        return KimiLinearTokenizer.load(path, **kwargs)
+            return TikTokenTokenizer.load(src, **kwargs)
+        return KimiLinearTokenizer.load(src, **kwargs)

@@ -12,11 +12,11 @@ from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..runtime import TokenizersBackend
 
 
-def _tokenizer_config(model_id_or_path, **kwargs):
+def _tokenizer_config(src, **kwargs):
     """Read ``tokenizer_config.json`` (or ``{}``) the way Transformers' ``get_tokenizer_config`` does."""
 
     resolved = cached_file(
-        model_id_or_path,
+        src,
         "tokenizer_config.json",
         _raise_exceptions_for_gated_repo=False,
         _raise_exceptions_for_missing_entries=False,
@@ -38,8 +38,8 @@ class NativeQwen3Config:
     """
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
-        payload, kwargs = read_config_dict(model_id_or_path, **kwargs)
+    def load(cls, src, **kwargs):
+        payload, kwargs = read_config_dict(src, **kwargs)
         if payload.get("model_type") != "qwen3":
             raise ValueError(
                 "The supported Marin-32B checkpoint declares model_type=qwen3; "
@@ -59,21 +59,21 @@ class Qwen3Tokenizer:
     """
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
         from ....utils.hf import get_config_selection_kwargs
 
-        declared = _tokenizer_config(model_id_or_path, **get_config_selection_kwargs(kwargs)).get("tokenizer_class")
+        declared = _tokenizer_config(src, **get_config_selection_kwargs(kwargs)).get("tokenizer_class")
         if declared is None or declared.removesuffix("Fast") == "Qwen2Tokenizer":
             from ..qwen.tokenization_qwen2 import select_owned_provider
 
             provider, native_decoder = select_owned_provider(Qwen2Tokenizer, kwargs)
-            tokenizer = provider.load(model_id_or_path, **kwargs)
+            tokenizer = provider.load(src, **kwargs)
             if native_decoder is not None and type(tokenizer) is provider:
                 tokenizer._enable_owned_decode(native_decoder)
             return tokenizer
-        tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
+        tokenizer = TokenizersBackend.load(src, **kwargs)
         return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
 
 

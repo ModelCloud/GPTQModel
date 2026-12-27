@@ -70,8 +70,8 @@ def test_package_image_processor_serialization_round_trip(tmp_path):
             return runtime.BatchFeature(data={"pixel_values": images})
 
     processor = TinyImageProcessor()
-    processor.save(tmp_path)
-    loaded = TinyImageProcessor.load(model_id_or_path=tmp_path)
+    processor.save(dst=tmp_path)
+    loaded = TinyImageProcessor.load(src=tmp_path)
     assert loaded.size == processor.size
     assert loaded.to_dict()["image_processor_type"] == "TinyImageProcessor"
 

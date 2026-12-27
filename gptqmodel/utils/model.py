@@ -3789,7 +3789,7 @@ def _warn_about_qzeros_format_labels(model) -> None:
     )
 
 
-def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model_basenames: List[str], **cached_file_kwargs):
+def get_checkpoints(src: str, extensions: List[str], possible_model_basenames: List[str], **cached_file_kwargs):
     """
     Retrives (and if necessary downloads from Hugging Face Hub) the model checkpoint. Sharding is supported. All the `possible_model_basenames` (e.g. `["model", "model-4bit-gptq"]`) will be explored over all `extensions` (e.g. `[".bin", ".safetensors"]`).
     """
@@ -3797,24 +3797,24 @@ def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model
     resolved_archive_file = None
     true_model_basename = None
 
-    if os.path.isdir(model_id_or_path):
+    if os.path.isdir(src):
         # A downloaded snapshot is a local directory, so the Hub branch below
         # never sees `subfolder`. Apply it here or a nested checkpoint would be
         # searched at the repository root.
-        model_id_or_path = resolve_checkpoint_subfolder(
-            model_id_or_path, cached_file_kwargs.get("subfolder")
+        src = resolve_checkpoint_subfolder(
+            src, cached_file_kwargs.get("subfolder")
         )
         for ext in extensions:
             for possible_model_basename in possible_model_basenames:
                 shard_index_name = possible_model_basename + ext + ".index.json"
                 searched_files.append(shard_index_name)
-                possible_index_file = os.path.join(model_id_or_path, shard_index_name)
+                possible_index_file = os.path.join(src, shard_index_name)
                 if os.path.isfile(possible_index_file):
                     # The model is sharded over several checkpoints.
                     possible_model_basename = possible_index_file.replace(ext + ".index.json", "")
                     return True, possible_index_file, possible_model_basename
                 else:
-                    model_save_name = os.path.join(model_id_or_path, possible_model_basename)
+                    model_save_name = os.path.join(src, possible_model_basename)
                     searched_files.append(possible_model_basename + ext)
                     if os.path.isfile(model_save_name + ext):
                         resolved_archive_file = model_save_name + ext
@@ -3825,7 +3825,7 @@ def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model
             for possible_model_basename in possible_model_basenames:
                 shard_index_name = possible_model_basename + ext + ".index.json"
                 shard_index = cached_file(
-                    model_id_or_path,
+                    src,
                     shard_index_name,
                     **cached_file_kwargs,
                 )
@@ -3838,14 +3838,14 @@ def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model
                         shards = list(set(index_json["weight_map"].values()))
                         for shard in shards:
                             resolved_archive_file = cached_file(
-                                model_id_or_path,
+                                src,
                                 shard,
                                 **cached_file_kwargs,
                             )
                         return True, shard_index, possible_model_basename
                 else:
                     resolved_archive_file = cached_file(
-                        model_id_or_path,
+                        src,
                         possible_model_basename + ext,
                         **cached_file_kwargs,
                     )
@@ -3858,7 +3858,7 @@ def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model
 
     if resolved_archive_file is None:
         raise FileNotFoundError(
-            f"Could not find a model in {model_id_or_path} with a name in {', '.join(searched_files)}. Please specify the argument model_basename to use a custom file name."
+            f"Could not find a model in {src} with a name in {', '.join(searched_files)}. Please specify the argument model_basename to use a custom file name."
         )
 
     return False, resolved_archive_file, true_model_basename
@@ -4193,25 +4193,25 @@ def check_to_quantized(config):
         return True
 
 
-def copy_py_files(save_dir, file_extension=".py", model_id_or_path=""):
-    os.makedirs(save_dir, exist_ok=True)
+def copy_py_files(src, dst, file_extension=".py"):
+    os.makedirs(dst, exist_ok=True)
 
-    if os.path.isdir(model_id_or_path):
-        py_files = [f for f in os.listdir(model_id_or_path) if f.endswith('.py')]
+    if os.path.isdir(src):
+        py_files = [f for f in os.listdir(src) if f.endswith('.py')]
         for file in py_files:
-            source_path = os.path.join(model_id_or_path, file)
+            source_path = os.path.join(src, file)
             # `copy2` follows symlinks; a cloned repository must not smuggle a
             # file from outside its own tree into an output directory.
-            assert_auxiliary_copy_allowed(model_id_or_path, source_path, kind="custom Python file")
-            shutil.copy2(source_path, save_dir)
+            assert_auxiliary_copy_allowed(src, source_path, kind="custom Python file")
+            shutil.copy2(source_path, dst)
     else:
-        remote_model_info = model_info(model_id_or_path)
+        remote_model_info = model_info(src)
         for file in remote_model_info.siblings:
             if file.rfilename.endswith(file_extension):
                 _ = hf_hub_download(
-                    repo_id=model_id_or_path,
+                    repo_id=src,
                     filename=file.rfilename,
-                    local_dir=save_dir,
+                    local_dir=dst,
                 )
 
 

@@ -14,14 +14,14 @@ from ..runtime import AddedToken, PythonBackend
 
 class TelechatTokenizerFactory:
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, src, **kwargs):
         import json
 
         options = {key: kwargs[key] for key in ("subfolder", "revision", "cache_dir", "local_files_only", "token") if key in kwargs}
-        sentencepiece = cached_file(path, "tokenizer.model", _raise_exceptions_for_missing_entries=False, **options)
+        sentencepiece = cached_file(src, "tokenizer.model", _raise_exceptions_for_missing_entries=False, **options)
         if sentencepiece is not None:
-            return Telechat2Tokenizer.load(path, **kwargs)
-        serialized = cached_file(path, "tokenizer.json", _raise_exceptions_for_missing_entries=False, **options)
+            return Telechat2Tokenizer.load(src, **kwargs)
+        serialized = cached_file(src, "tokenizer.json", _raise_exceptions_for_missing_entries=False, **options)
         if serialized is None:
             raise RuntimeError("TeleChat requires tokenizer.model or the released serialized BPE tokenizer.json")
         payload = json.loads(Path(serialized).read_text())
@@ -33,7 +33,7 @@ class TelechatTokenizerFactory:
         )
         if payload.get("model", {}).get("type") != "BPE" or not bytelevel:
             raise ValueError("Unqualified TeleChat serialized tokenizer backend")
-        return TokenizersBackend.load(path, **kwargs)
+        return TokenizersBackend.load(src, **kwargs)
 
 
 class Telechat2Tokenizer(PythonBackend):
@@ -106,14 +106,14 @@ class Telechat2Tokenizer(PythonBackend):
                 pieces.append(token)
         return output + self.sp_model.DecodePieces(pieces)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        target = Path(save_directory) / ((filename_prefix + "-" if filename_prefix else "") + "tokenizer.model")
+    def save_vocabulary(self, dst, filename_prefix=None):
+        target = Path(dst) / ((filename_prefix + "-" if filename_prefix else "") + "tokenizer.model")
         target.write_bytes(self._source_proto)
         return (str(target),)
 
-    def _save_assets(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
-        files = super()._save_assets(save_directory, file_names, legacy_format, filename_prefix)
-        path = Path(save_directory) / ((filename_prefix + "-" if filename_prefix else "") + "tokenizer_config.json")
+    def _save_assets(self, dst, file_names, legacy_format=None, filename_prefix=None):
+        files = super()._save_assets(dst, file_names, legacy_format, filename_prefix)
+        path = Path(dst) / ((filename_prefix + "-" if filename_prefix else "") + "tokenizer_config.json")
         config = json.loads(path.read_text())
         config.update(add_bos_token=self.add_bos_token, add_eos_token=self.add_eos_token)
         path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")

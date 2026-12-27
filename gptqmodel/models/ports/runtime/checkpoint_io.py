@@ -68,7 +68,7 @@ class CheckpointSidecar:
 class LoadStateDictConfig:
     """Arguments for one state-dict conversion and load pass."""
 
-    model_id_or_path: str | None = None
+    src: str | None = None
     download_kwargs: dict | None = field(default_factory=dict)
     use_safetensors: bool | None = None
     ignore_mismatched_sizes: bool = False
@@ -175,7 +175,7 @@ def _read_shard_index(index_file: str, base_dir: str) -> tuple[list[str], dict]:
 
 
 def _resolve_checkpoint_files(
-    model_id_or_path,
+    src,
     *,
     variant: str | None = None,
     gguf_file: str | None = None,
@@ -187,16 +187,16 @@ def _resolve_checkpoint_files(
     if gguf_file is not None:
         if os.path.isfile(gguf_file):
             return [gguf_file], None
-        if model_id_or_path is not None:
-            candidate = os.path.join(str(model_id_or_path), subfolder, gguf_file)
+        if src is not None:
+            candidate = os.path.join(str(src), subfolder, gguf_file)
             if os.path.isfile(candidate):
                 return [candidate], None
-            resolved = _cached_file(model_id_or_path, gguf_file, download_kwargs)
+            resolved = _cached_file(src, gguf_file, download_kwargs)
             if resolved is not None:
                 return [resolved], None
-        raise OSError(f"Could not find GGUF file {gguf_file!r} for {model_id_or_path!r}.")
+        raise OSError(f"Could not find GGUF file {gguf_file!r} for {src!r}.")
 
-    if model_id_or_path is None:
+    if src is None:
         return None, None
 
     single_names = []
@@ -209,7 +209,7 @@ def _resolve_checkpoint_files(
         single_names.append(_add_variant("pytorch_model.bin", variant))
         index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
 
-    path = os.fspath(model_id_or_path)
+    path = os.fspath(src)
     if os.path.isdir(path):
         base = os.path.join(path, subfolder) if subfolder else path
         for name in single_names:
@@ -229,26 +229,26 @@ def _resolve_checkpoint_files(
         return [path], None
 
     for name in single_names:
-        resolved = _cached_file(model_id_or_path, name, download_kwargs)
+        resolved = _cached_file(src, name, download_kwargs)
         if resolved is not None:
             return [resolved], None
     for name in index_names:
-        index_file = _cached_file(model_id_or_path, name, download_kwargs)
+        index_file = _cached_file(src, name, download_kwargs)
         if index_file is not None:
             with open(index_file, encoding="utf-8") as handle:
                 weight_map = json.load(handle)["weight_map"]
             shard_files = []
             for shard in sorted(set(weight_map.values())):
-                resolved = _cached_file(model_id_or_path, shard, download_kwargs)
+                resolved = _cached_file(src, shard, download_kwargs)
                 if resolved is None:
-                    raise OSError(f"Checkpoint shard {shard!r} is missing for {model_id_or_path!r}.")
+                    raise OSError(f"Checkpoint shard {shard!r} is missing for {src!r}.")
                 shard_files.append(resolved)
             metadata = dict(json.load(open(index_file, encoding="utf-8")).get("metadata") or {})
             metadata["all_checkpoint_keys"] = list(weight_map.keys())
             metadata["weight_map"] = dict(weight_map)
             return shard_files, metadata
     raise OSError(
-        f"{model_id_or_path} does not appear to have a file named "
+        f"{src} does not appear to have a file named "
         f"{', '.join(single_names)} or a shard index."
     )
 
@@ -765,7 +765,7 @@ def _fill_checkpoint_sidecar(model, state_dict, load_config) -> None:
 
     from ....weight_loader import safe_open
 
-    path = load_config.model_id_or_path
+    path = load_config.src
     resolved = _cached_file(path, sidecar.filename, load_config.download_kwargs)
     if resolved is None:
         raise OSError(f"{path} is missing the required decision head file {sidecar.filename}.")
@@ -915,7 +915,7 @@ def _adjust_missing_and_unexpected_keys(model, loading_info) -> None:
         }
 
 
-def _log_loading_report(model, model_id_or_path, ignore_mismatched_sizes, loading_info) -> None:
+def _log_loading_report(model, src, ignore_mismatched_sizes, loading_info) -> None:
     """Log a compact load report and raise on unconvertible or mismatched weights."""
 
     if loading_info.error_msgs:
@@ -945,7 +945,7 @@ def _log_loading_report(model, model_id_or_path, ignore_mismatched_sizes, loadin
         logger.warning(
             "%s LOAD REPORT from: %s\n%s",
             model.__class__.__name__,
-            model_id_or_path,
+            src,
             "\n".join(lines),
         )
 
@@ -970,7 +970,7 @@ def _finalize_model_loading(model, load_config, loading_info):
     finally:
         _log_loading_report(
             model,
-            load_config.model_id_or_path,
+            load_config.src,
             load_config.ignore_mismatched_sizes,
             loading_info,
         )
@@ -979,7 +979,7 @@ def _finalize_model_loading(model, load_config, loading_info):
 
 def load(
     cls,
-    model_id_or_path,
+    src,
     *model_args,
     config=None,
     cache_dir=None,
@@ -1073,7 +1073,7 @@ def load(
     from .configuration import ConfigBase
 
     if not isinstance(config, ConfigBase):
-        config_path = config if config is not None else model_id_or_path
+        config_path = config if config is not None else src
         config_class = cls.config_class
         if config_class is None:
             raise ValueError(
@@ -1092,7 +1092,7 @@ def load(
         config._experts_implementation = kwargs.pop("experts_implementation")
 
     checkpoint_files, sharded_metadata = _resolve_checkpoint_files(
-        model_id_or_path,
+        src,
         variant=variant,
         gguf_file=gguf_file,
         use_safetensors=use_safetensors,
@@ -1108,7 +1108,7 @@ def load(
     config, dtype = _resolve_dtype(
         dtype, checkpoint_files, config, sharded_metadata, state_dict, weights_only
     )
-    config.name_or_path = str(model_id_or_path) if model_id_or_path is not None else ""
+    config.name_or_path = str(src) if src is not None else ""
     if fusion_config is not None:
         config.fusion_config = copy.deepcopy(fusion_config)
 
@@ -1132,7 +1132,7 @@ def load(
     dtype_plan = _get_dtype_plan(model, dtype)
     weight_conversions = get_model_conversion_mapping(model, key_mapping, hf_quantizer)
     load_config = LoadStateDictConfig(
-        model_id_or_path=str(model_id_or_path) if model_id_or_path is not None else None,
+        src=str(src) if src is not None else None,
         download_kwargs=download_kwargs,
         ignore_mismatched_sizes=ignore_mismatched_sizes,
         sharded_metadata=sharded_metadata,
@@ -1155,7 +1155,7 @@ def load(
     if model.can_generate() and hasattr(model, "configure_generation") and gguf_file is None:
         model.configure_generation(
             generation_config,
-            model_id_or_path,
+            src,
             download_kwargs=download_kwargs,
         )
 
@@ -1369,7 +1369,7 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
 
 def save(
     model,
-    save_directory,
+    dst,
     is_main_process=True,
     state_dict=None,
     push_to_hub=False,
@@ -1387,16 +1387,16 @@ def save(
         raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:
         raise NotImplementedError("GPT-QModel does not write distributed checkpoints from `save`.")
-    save_directory = os.fspath(save_directory)
-    if os.path.isfile(save_directory):
-        raise ValueError(f"Provided path ({save_directory}) should be a directory, not a file")
-    os.makedirs(save_directory, exist_ok=True)
+    dst = os.fspath(dst)
+    if os.path.isfile(dst):
+        raise ValueError(f"Provided path ({dst}) should be a directory, not a file")
+    os.makedirs(dst, exist_ok=True)
 
     model.config.dtype = str(model.dtype).split(".")[1]
     model.config.architectures = [model.__class__.__name__]
-    model.config.save(save_directory)
+    model.config.save(dst)
     if model.can_generate():
-        model.generation_config.save(save_directory)
+        model.generation_config.save(dst)
 
     if state_dict is None:
         state_dict = model.state_dict()
@@ -1420,8 +1420,8 @@ def save(
 
     weights_no_suffix = weights_name.replace(".safetensors", "")
     shard_pattern = pcre.compile(r"(.*?)-\d{5}-of-\d{5}")
-    for filename in os.listdir(save_directory):
-        full_filename = os.path.join(save_directory, filename)
+    for filename in os.listdir(dst):
+        full_filename = os.path.join(dst, filename)
         filename_no_suffix = filename.replace(".safetensors", "")
         if (
             filename.startswith(weights_no_suffix)
@@ -1437,7 +1437,7 @@ def save(
         for tensor_name in tensor_names:
             tensor = state_dict.pop(tensor_name)
             shard_state_dict[tensor_name] = tensor.detach().contiguous()
-        _save_safetensors(shard_state_dict, os.path.join(save_directory, shard_file), metadata=metadata)
+        _save_safetensors(shard_state_dict, os.path.join(dst, shard_file), metadata=metadata)
 
     if state_dict_split.is_sharded:
         index = {
@@ -1447,7 +1447,7 @@ def save(
             },
             "weight_map": state_dict_split.tensor_to_filename,
         }
-        save_index_file = os.path.join(save_directory, _add_variant("model.safetensors.index.json", variant))
+        save_index_file = os.path.join(dst, _add_variant("model.safetensors.index.json", variant))
         with open(save_index_file, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
 

@@ -358,7 +358,7 @@ class FeatureExtractionMixin(PushToHubMixin):
     @classmethod
     def load(
         cls: type[SpecificFeatureExtractorType],
-        model_id_or_path: str | os.PathLike,
+        src: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
@@ -370,7 +370,7 @@ class FeatureExtractionMixin(PushToHubMixin):
         kwargs["force_download"] = force_download
         kwargs["local_files_only"] = local_files_only
         kwargs["revision"] = resolve_revision(
-            model_id_or_path,
+            src,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -380,30 +380,30 @@ class FeatureExtractionMixin(PushToHubMixin):
         if token is not None:
             kwargs["token"] = token
 
-        feature_extractor_dict, kwargs = cls.get_feature_extractor_dict(model_id_or_path, **kwargs)
+        feature_extractor_dict, kwargs = cls.get_feature_extractor_dict(src, **kwargs)
 
         return cls.from_dict(feature_extractor_dict, **kwargs)
 
-    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
-        if os.path.isfile(save_directory):
-            raise AssertionError(f"Provided path ({save_directory}) should be a directory, not a file")
+    def save(self, dst: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+        if os.path.isfile(dst):
+            raise AssertionError(f"Provided path ({dst}) should be a directory, not a file")
 
-        os.makedirs(save_directory, exist_ok=True)
+        os.makedirs(dst, exist_ok=True)
 
         if push_to_hub:
             commit_message = kwargs.pop("commit_message", None)
-            repo_id = kwargs.pop("repo_id", save_directory.split(os.path.sep)[-1])
+            repo_id = kwargs.pop("repo_id", dst.split(os.path.sep)[-1])
             repo_id = _hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
-            files_timestamps = self._get_files_timestamps(save_directory)
+            files_timestamps = self._get_files_timestamps(dst)
 
-        output_feature_extractor_file = os.path.join(save_directory, FEATURE_EXTRACTOR_NAME)
+        output_feature_extractor_file = os.path.join(dst, FEATURE_EXTRACTOR_NAME)
 
         self.to_json_file(output_feature_extractor_file)
         logger.info(f"Feature extractor saved in {output_feature_extractor_file}")
 
         if push_to_hub:
             self._upload_modified_files(
-                save_directory,
+                dst,
                 repo_id,
                 files_timestamps,
                 commit_message=commit_message,
@@ -414,7 +414,7 @@ class FeatureExtractionMixin(PushToHubMixin):
 
     @classmethod
     def get_feature_extractor_dict(
-        cls, model_id_or_path: str | os.PathLike, **kwargs
+        cls, src: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         cache_dir = kwargs.pop("cache_dir", None)
         force_download = kwargs.pop("force_download", False)
@@ -425,7 +425,7 @@ class FeatureExtractionMixin(PushToHubMixin):
         revision = kwargs.pop("revision", None)
 
         revision = resolve_revision(
-            model_id_or_path,
+            src,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -438,19 +438,19 @@ class FeatureExtractionMixin(PushToHubMixin):
             logger.info("Offline mode: forcing local_files_only=True")
             local_files_only = True
 
-        model_id_or_path = str(model_id_or_path)
-        is_local = os.path.isdir(model_id_or_path)
-        if os.path.isdir(model_id_or_path):
-            feature_extractor_file = os.path.join(model_id_or_path, FEATURE_EXTRACTOR_NAME)
-        if os.path.isfile(model_id_or_path):
-            resolved_feature_extractor_file = model_id_or_path
+        src = str(src)
+        is_local = os.path.isdir(src)
+        if os.path.isdir(src):
+            feature_extractor_file = os.path.join(src, FEATURE_EXTRACTOR_NAME)
+        if os.path.isfile(src):
+            resolved_feature_extractor_file = src
             resolved_processor_file = None
             is_local = True
         else:
             feature_extractor_file = FEATURE_EXTRACTOR_NAME
             try:
                 resolved_processor_file = cached_file(
-                    model_id_or_path,
+                    src,
                     filename=PROCESSOR_NAME,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -463,7 +463,7 @@ class FeatureExtractionMixin(PushToHubMixin):
                     _raise_exceptions_for_missing_entries=False,
                 )
                 resolved_feature_extractor_file = cached_file(
-                    model_id_or_path,
+                    src,
                     filename=feature_extractor_file,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -479,9 +479,9 @@ class FeatureExtractionMixin(PushToHubMixin):
                 raise
             except Exception:
                 raise OSError(
-                    f"Can't load feature extractor for '{model_id_or_path}'. If you were trying to load"
+                    f"Can't load feature extractor for '{src}'. If you were trying to load"
                     " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                    f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
+                    f" same name. Otherwise, make sure '{src}' is the correct path to a"
                     f" directory containing a {FEATURE_EXTRACTOR_NAME} file"
                 )
 
@@ -496,9 +496,9 @@ class FeatureExtractionMixin(PushToHubMixin):
 
         if feature_extractor_dict is None:
             raise OSError(
-                f"Can't load feature extractor for '{model_id_or_path}'. If you were trying to load"
+                f"Can't load feature extractor for '{src}'. If you were trying to load"
                 " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
+                f" same name. Otherwise, make sure '{src}' is the correct path to a"
                 f" directory containing a {feature_extractor_file} file"
             )
 

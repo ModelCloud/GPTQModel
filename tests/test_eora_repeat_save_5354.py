@@ -67,7 +67,7 @@ def _adapter_base(directory) -> str:
 def _load_and_forward(save_dir, adapter_dir):
     adapter = Lora(rank=4, path=str(adapter_dir))
     loaded = GPTQModel.load(
-        model_id_or_path=str(save_dir),
+        src=str(save_dir),
         adapter=adapter,
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",

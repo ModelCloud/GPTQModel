@@ -97,11 +97,11 @@ class InternLMTokenizer(PythonBackend):
         # string tokens. Preserve its result, including special-token spacing.
         return self.clean_up_tokenization(out_string)
 
-    def save_vocabulary(self, save_directory, filename_prefix=None):
-        if not os.path.isdir(save_directory):
-            raise ValueError(f"Vocabulary path must be a directory: {save_directory}")
+    def save_vocabulary(self, dst, filename_prefix=None):
+        if not os.path.isdir(dst):
+            raise ValueError(f"Vocabulary path must be a directory: {dst}")
         name = (filename_prefix + "-" if filename_prefix else "") + self.vocab_files_names["vocab_file"]
-        out_vocab_file = os.path.join(save_directory, name)
+        out_vocab_file = os.path.join(dst, name)
         if os.path.isfile(self.vocab_file):
             if os.path.abspath(self.vocab_file) != os.path.abspath(out_vocab_file):
                 copyfile(self.vocab_file, out_vocab_file)
@@ -111,8 +111,8 @@ class InternLMTokenizer(PythonBackend):
                 file.write(self._vocab_bytes)
         return (out_vocab_file,)
 
-    def _save_assets(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
-        files = super()._save_assets(save_directory, file_names, legacy_format, filename_prefix)
+    def _save_assets(self, dst, file_names, legacy_format=None, filename_prefix=None):
+        files = super()._save_assets(dst, file_names, legacy_format, filename_prefix)
         # HF5 drops these flags for native tokenizer.json post-processors; this
         # SentencePiece implementation still owns their input construction.
         with open(file_names[0], encoding="utf-8") as file:

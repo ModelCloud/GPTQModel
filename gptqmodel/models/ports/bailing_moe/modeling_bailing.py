@@ -590,9 +590,9 @@ class BailingForCausalLM(BailingModelBase, GenerationMixin):
         return super().build(config, **kwargs)
 
     @classmethod
-    def load(cls, model_id_or_path, *args, config=None, **kwargs):
+    def load(cls, src, *args, config=None, **kwargs):
         if config is None:
-            config = BailingConfig.load(model_id_or_path, **kwargs)
+            config = BailingConfig.load(src, **kwargs)
         if not isinstance(config, BailingConfig):
             from ..native.bailing_hybrid.configuration_bailing_hybrid import BailingHybridConfig
             from ..native.bailing_hybrid.modeling_bailing_hybrid import BailingHybridForCausalLM
@@ -601,9 +601,9 @@ class BailingForCausalLM(BailingModelBase, GenerationMixin):
                 raise TypeError("Bailing loader requires a Bailing config, not another architecture")
             if not is_native_hybrid(config.to_dict()):
                 config = BailingConfig.from_dict(config.to_dict())
-                return super().load(model_id_or_path, *args, config=config, **kwargs)
-            return BailingHybridForCausalLM.load(model_id_or_path, *args, config=config, **kwargs)
-        return super().load(model_id_or_path, *args, config=config, **kwargs)
+                return super().load(src, *args, config=config, **kwargs)
+            return BailingHybridForCausalLM.load(src, *args, config=config, **kwargs)
+        return super().load(src, *args, config=config, **kwargs)
 
     def __init__(self, config):
         super().__init__(config)

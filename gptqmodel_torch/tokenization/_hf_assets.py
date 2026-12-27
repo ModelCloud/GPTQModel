@@ -149,7 +149,7 @@ def _adopt_owned_provider(tokenizer):
     return tokenizer
 
 
-def get_tokenizer_config(model_id_or_path, **kwargs):
+def get_tokenizer_config(src, **kwargs):
     """Return the checkpoint's ``tokenizer_config.json`` (``{}`` when absent)."""
 
     import json
@@ -161,7 +161,7 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
         for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only")
         if key in kwargs
     }
-    path = _tokenizer_file(model_id_or_path, "tokenizer_config.json", **selection)
+    path = _tokenizer_file(src, "tokenizer_config.json", **selection)
     if path is None:
         return {}
     with open(path, encoding="utf-8") as handle:

@@ -129,11 +129,11 @@ def test_checkpoint_hook_maps_weights_and_returns_loading_report():
 
 def test_load_restores_init_owned_non_persistent_buffers(tmp_path):
     config = _BufferConfig()
-    config.save(tmp_path)
+    config.save(dst=tmp_path)
     loaded_weight = torch.full((config.hidden_size, config.hidden_size), 0.5)
     save_file({"loaded.weight": loaded_weight}, tmp_path / "model.safetensors")
 
-    model = _NonPersistentBufferModel.load(model_id_or_path=tmp_path)
+    model = _NonPersistentBufferModel.load(src=tmp_path)
 
     expected_ids = torch.arange(config.num_positions)[None]
     assert torch.equal(model.holder.position_ids, expected_ids)
@@ -183,11 +183,11 @@ class _AliasedBufferModel(ModelBase):
 
 def test_load_preserves_shared_non_persistent_aliases(tmp_path):
     config = _BufferConfig(num_positions=8)
-    config.save(tmp_path)
+    config.save(dst=tmp_path)
     loaded = torch.full((config.num_positions,), 9.0)
     save_file({"holder.persistent_source": loaded}, tmp_path / "model.safetensors")
 
-    model = _AliasedBufferModel.load(model_id_or_path=tmp_path)
+    model = _AliasedBufferModel.load(src=tmp_path)
 
     expected = torch.arange(config.num_positions, dtype=torch.float32)
     assert torch.equal(model.holder.position_ids, expected)

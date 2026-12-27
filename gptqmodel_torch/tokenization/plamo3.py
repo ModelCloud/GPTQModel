@@ -536,10 +536,10 @@ class Plamo3Tokenizer(PythonBackend):
 
     def save_vocabulary(
         self,
-        save_directory: str,
+        dst: str,
         filename_prefix: str | None = None,
     ) -> tuple[str, ...]:
-        directory = Path(save_directory)
+        directory = Path(dst)
         directory.mkdir(parents=True, exist_ok=True)
         prefix = f"{filename_prefix}-" if filename_prefix else ""
         path = directory / f"{prefix}tokenizer.jsonl"
@@ -554,7 +554,7 @@ class Plamo3Tokenizer(PythonBackend):
     @classmethod
     def load(
         cls,
-        model_id_or_path: str | os.PathLike,
+        src: str | os.PathLike,
         *inputs,
         cache_dir=None,
         force_download=False,
@@ -566,7 +566,7 @@ class Plamo3Tokenizer(PythonBackend):
     ):
         if inputs:
             raise ValueError("Plamo3Tokenizer.load accepts keyword arguments only")
-        path = Path(model_id_or_path)
+        path = Path(src)
         subfolder = kwargs.pop("subfolder", None)
         if not path.exists() and not path.is_absolute() and kwargs.get("vocab_file") is None:
             filenames = [
@@ -580,7 +580,7 @@ class Plamo3Tokenizer(PythonBackend):
                 "chat_templates/*.jinja",
             ]
             path = Path(snapshot_download(
-                str(model_id_or_path),
+                str(src),
                 revision=revision,
                 cache_dir=cache_dir,
                 force_download=force_download,
@@ -669,20 +669,20 @@ class Plamo3Tokenizer(PythonBackend):
 
     def save(
         self,
-        save_directory: str | os.PathLike,
+        dst: str | os.PathLike,
         legacy_format: bool | None = None,
         filename_prefix: str | None = None,
         push_to_hub: bool = False,
         **kwargs,
     ):
         files = super().save(
-            save_directory,
+            dst,
             legacy_format=legacy_format,
             filename_prefix=filename_prefix,
             push_to_hub=push_to_hub,
             **kwargs,
         )
-        directory = Path(save_directory)
+        directory = Path(dst)
         prefix = f"{filename_prefix}-" if filename_prefix else ""
         config_path = directory / f"{prefix}tokenizer_config.json"
         if config_path.is_file():

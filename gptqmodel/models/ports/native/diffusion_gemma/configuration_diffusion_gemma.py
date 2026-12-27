@@ -224,18 +224,18 @@ class DiffusionGemmaConfig(ModelingConfig):
         self.self_conditioning_intermediate_size = self_conditioning_size(self)
 
     @classmethod
-    def _read_config_dict(cls, model_id_or_path, **kwargs):
-        data, remaining = super()._read_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, src, **kwargs):
+        data, remaining = super()._read_config_dict(src, **kwargs)
         width = remaining.get(
             "self_conditioning_intermediate_size",
             data.get("self_conditioning_intermediate_size"),
         )
-        if width is None and Path(model_id_or_path).is_dir():
+        if width is None and Path(src).is_dir():
             from gptqmodel.utils.hf import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 
-            directory = resolve_checkpoint_subfolder(model_id_or_path, kwargs.get("subfolder"))
+            directory = resolve_checkpoint_subfolder(src, kwargs.get("subfolder"))
             if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
                 # Older GPT-QModel exports used a square self-conditioning MLP.
                 index = _checkpoint_index(directory, model_type=cls.model_type)
@@ -243,15 +243,15 @@ class DiffusionGemmaConfig(ModelingConfig):
         return data, remaining
 
     @classmethod
-    def get_config_dict(cls, model_id_or_path, **kwargs):
-        data, unused = super().get_config_dict(model_id_or_path, **kwargs)
+    def get_config_dict(cls, src, **kwargs):
+        data, unused = super().get_config_dict(src, **kwargs)
         width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
-        if width is None and Path(model_id_or_path).is_dir():
+        if width is None and Path(src).is_dir():
             from gptqmodel.utils.hf import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 
-            directory = resolve_checkpoint_subfolder(model_id_or_path, kwargs.get("subfolder"))
+            directory = resolve_checkpoint_subfolder(src, kwargs.get("subfolder"))
             if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
                 # Older GPT-QModel exports used a square self-conditioning MLP.
                 index = _checkpoint_index(directory, model_type=cls.model_type)

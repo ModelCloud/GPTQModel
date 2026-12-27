@@ -20,14 +20,14 @@ class HunYuanVLPilProcessor:
     """
 
     @classmethod
-    def load(cls, model_id_or_path, **kwargs):
+    def load(cls, src, **kwargs):
         from ..ports.native.auto import NativeProcessor
         from ..ports.native.hunyuan_vl.image_processing_pil_hunyuan_vl import HunYuanVLImageProcessorPil
 
-        processor = NativeProcessor.load(model_id_or_path, **kwargs)
+        processor = NativeProcessor.load(src, **kwargs)
         kwargs.pop("config", None)
         kwargs.pop("tokenizer", None)
-        processor.image_processor = HunYuanVLImageProcessorPil.load(model_id_or_path, **kwargs)
+        processor.image_processor = HunYuanVLImageProcessorPil.load(src, **kwargs)
         return processor
 
 

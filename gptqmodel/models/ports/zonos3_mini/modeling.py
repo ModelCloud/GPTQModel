@@ -198,13 +198,13 @@ class Zonos3Mini(nn.Module):
         return key
 
     @classmethod
-    def load(cls, directory):
+    def load(cls, src):
         from gptqmodel.weight_loader import safe_open
 
-        cfg = Zonos3MiniConfig.load(directory)
+        cfg = Zonos3MiniConfig.load(src)
         with torch.device("meta"):
             model = cls(cfg)
-        with safe_open(str(Path(directory) / "model.safetensors"), device="cpu") as archive:
+        with safe_open(str(Path(src) / "model.safetensors"), device="cpu") as archive:
             state = {cls.checkpoint_key(k): archive.get_tensor(k).float() for k in archive.keys()
                      if not k.startswith("speaker_encoder.")}
         model.load_state_dict(state, assign=True, strict=True)

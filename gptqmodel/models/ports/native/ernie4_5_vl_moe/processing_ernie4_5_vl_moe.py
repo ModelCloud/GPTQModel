@@ -55,17 +55,17 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
 
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template)
 
-    def save(self, save_directory, push_to_hub: bool = False, **kwargs):
-        """We additionally save a copy of the font to the `save_directory` (if we found a file there)"""
-        os.makedirs(save_directory, exist_ok=True)
+    def save(self, dst, push_to_hub: bool = False, **kwargs):
+        """We additionally save a copy of the font to the `dst` (if we found a file there)"""
+        os.makedirs(dst, exist_ok=True)
 
         if os.path.isfile(self.video_processor.font):
             try:
-                copyfile(self.video_processor.font, Path(save_directory, Path(self.video_processor.font).name))
+                copyfile(self.video_processor.font, Path(dst, Path(self.video_processor.font).name))
             except SameFileError:  # already exists which we allow (copy if needed)
                 pass
 
-        return super().save(save_directory, push_to_hub, **kwargs)
+        return super().save(dst, push_to_hub, **kwargs)
 
     @auto_docstring
     def __call__(
@@ -175,7 +175,7 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
     @classmethod
     def load(
         cls,
-        model_id_or_path: str | os.PathLike,
+        src: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
@@ -188,7 +188,7 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
         kwargs["local_files_only"] = local_files_only
         # Resolve the revision once, so the processor config and all its sub-processors come from the same repo state.
         kwargs["revision"] = resolve_revision(
-            model_id_or_path,
+            src,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -201,15 +201,15 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
         original_kwargs = kwargs.copy()
 
         # Get processor_dict first so we can use it to instantiate non-tokenizer sub-processors
-        processor_dict, kwargs = cls.get_processor_dict(model_id_or_path, **kwargs)
+        processor_dict, kwargs = cls.get_processor_dict(src, **kwargs)
         if "video_processor" not in original_kwargs:
             # `VideoProcessor.from_dict()`` doesn't work for this model
             # so load it `from_pretrained` unless user passes their own video-processor
             processor_dict["video_processor"] = Ernie4_5_VLMoeVideoProcessor.load(
-                model_id_or_path, **original_kwargs
+                src, **original_kwargs
             )
         processor_dict, kwargs = cls._resolve_subprocessors(
-            model_id_or_path, processor_dict, **original_kwargs
+            src, processor_dict, **original_kwargs
         )
         return cls.from_dict(processor_dict, **kwargs)
 
