@@ -193,6 +193,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen3 ASR | `qwen3_asr` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
+| mT5 | `mt5` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -817,7 +818,7 @@ floating point. Use representative processor batches containing
 `input_features` and `attention_mask` for calibration. Each row carries its
 own batch dimension, and transcripts are optional.
 
-### T5 and FLAN-T5
+### T5, FLAN-T5, and mT5
 
 Load conditional generation checkpoints such as `google-t5/t5-small` and
 `google/flan-t5-base` through `GPTQModel.load`. The local tokenizer handles
@@ -834,12 +835,24 @@ print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
 ```
 
 GPTQ and plain AWQ pack the decoder's self-attention, cross-attention, and
-feed-forward projections. T5 packs ten linears per block and FLAN-T5 packs
-eleven. The encoder, shared token embedding, learned relative attention bias,
-and output head stay in floating point by default.
+feed-forward projections. T5 packs ten linears per block. FLAN-T5 and mT5
+pack eleven. The encoder, shared token embedding, learned relative attention
+bias, and output head stay in floating point by default.
 
 For calibration, use paired source and target tensors with `input_ids`,
 `attention_mask`, and `labels` in each batch. The tokenizer accepts
 `text_target` when preparing the pair. Use `-100` for padding positions in
 `labels`, and pass `decoder_attention_mask` when supplying a padded decoder
 sequence explicitly.
+
+For `google/mt5-small` and `google/mt5-base`, pass the safetensors revision to
+`GPTQModel.load`. The default branches carry legacy ZIP archives with tensor
+layouts outside the current converter's row-major support.
+
+| Checkpoint | Safetensors revision |
+| --- | --- |
+| `google/mt5-small` | [`ac245b7b0958fe4b841d4a8d606664045eaee9a8`](https://huggingface.co/google/mt5-small/tree/ac245b7b0958fe4b841d4a8d606664045eaee9a8) |
+| `google/mt5-base` | [`cd38c4262b2b5b92de8c0443cb1e4f0a497f324c`](https://huggingface.co/google/mt5-base/tree/cd38c4262b2b5b92de8c0443cb1e4f0a497f324c) |
+
+For `csebuetnlp/mT5_multilingual_XLSum`, pass `auto_bin_to_safetensor=True`
+on the first load to convert and cache its original weights.

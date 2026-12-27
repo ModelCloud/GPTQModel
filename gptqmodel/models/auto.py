@@ -311,7 +311,7 @@ from .definitions.step3p5 import Step3p5QModel  # noqa: E402
 from .definitions.step3p7 import Step3p7QModel  # noqa: E402
 from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
-from .definitions.t5 import T5QModel  # noqa: E402
+from .definitions.t5 import MT5QModel, T5QModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
@@ -526,6 +526,7 @@ MODEL_MAP = {
     "roformer": RoFormerDecoderQModel,
     "rwkv": RwkvQModel,
     "t5": T5QModel,
+    "mt5": MT5QModel,
     "trocr": TrOCRQModel,
     "vaultgemma": VaultGemmaQModel,
     "whisper": WhisperDecoderQModel,

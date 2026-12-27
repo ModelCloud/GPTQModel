@@ -8,39 +8,52 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
-from gptqmodel.models.definitions.t5 import T5QModel
+from gptqmodel.models.definitions.t5 import MT5QModel, T5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
-from gptqmodel.models.ports.t5.configuration import T5Config, T5StackConfig
-from gptqmodel.models.ports.t5.modeling import T5ForConditionalGeneration, T5Layer, T5RelativeAttentionBias
+from gptqmodel.models.ports.t5.configuration import MT5Config, T5Config, T5StackConfig
+from gptqmodel.models.ports.t5.modeling import (
+    MT5ForConditionalGeneration,
+    T5ForConditionalGeneration,
+    T5Layer,
+    T5RelativeAttentionBias,
+)
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
 
-# T5 and FLAN-T5 Small/Base safetensors, excluding T5's historical unused cross-attention bias.
-@pytest.mark.parametrize(("geometry", "count", "digest"), [
-    ({}, 131, "d5f743dd68e7ba69fbf76918123a6997202ce336d13b8925a46ec8064ff5feb7"),
-    ({
+# Released Small/Base checkpoint shapes after consolidating shared embeddings.
+@pytest.mark.parametrize(("model_type", "geometry", "count", "digest"), [
+    ("t5", {}, 131, "d5f743dd68e7ba69fbf76918123a6997202ce336d13b8925a46ec8064ff5feb7"),
+    ("t5", {
         "d_model": 768, "d_ff": 3072, "num_heads": 12, "num_layers": 12,
     }, 257, "8c22047f742cbe9ab2cc265cbcb5d480837a0836aa4afda47ad699ac6e0feea8"),
-    ({
+    ("t5", {
         "d_ff": 1024, "num_heads": 6, "num_layers": 8, "feed_forward_proj": "gated-gelu",
         "tie_word_embeddings": False,
     }, 190, "b56373a980b52164e43a9db6e9ea6df7f81d33fdde5b6a0c825d28ec92adfb52"),
-    ({
+    ("t5", {
         "d_model": 768, "d_ff": 2048, "num_heads": 12, "num_layers": 12, "feed_forward_proj": "gated-gelu",
         "tie_word_embeddings": False,
     }, 282, "0a6699b641cd897805ae33995eb88070fd6287ec75e0347244556f2f232971ea"),
+    ("mt5", {"tie_word_embeddings": False}, 190,
+     "7964a6c5e8f7944b1e507ecb60889fee966ec94294b32d12dd246e304384a5db"),
+    ("mt5", {
+        "d_model": 768, "d_ff": 2048, "num_heads": 12, "num_layers": 12, "tie_word_embeddings": False,
+    }, 282, "e9bdcf8e5b0bb178db00e1cbd7cef8fca36da4394987838114dfe8fb1f5ef281"),
 ])
-def test_released_t5_inventory_and_plan(geometry, count, digest):
-    config = ModelConfig.build("t5", **geometry)
+def test_released_t5_inventory_and_plan(model_type, geometry, count, digest):
+    definition, model_class = (MT5QModel, MT5ForConditionalGeneration) if model_type == "mt5" else (
+        T5QModel, T5ForConditionalGeneration,
+    )
+    config = ModelConfig.build(model_type, **geometry)
     with torch.device("meta"):
-        model = T5ForConditionalGeneration(config)
+        model = model_class(config)
     shapes = {name: list(value.shape) for name, value in model.state_dict().items()}
     if config.tie_word_embeddings:
         assert shapes.pop("lm_head.weight") == shapes["encoder.token_embedding.weight"]
     assert len(shapes) == count
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
-    tree = T5QModel._resolve_effective_module_tree(model, None)
+    tree = definition._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
     expected = {f"{branch}.{projection}" for branch in ("self_attn", "cross_attn")
                 for projection in ("q", "k", "v", "out")} | {"mlp.up", "mlp.down"}
@@ -50,7 +63,8 @@ def test_released_t5_inventory_and_plan(geometry, count, digest):
         owner = name.rsplit(".", 1)[0]
         spec = plan.find(owner)
         assert spec is not None and spec.quantize == (owner in expected)
-    assert {name for group in T5QModel.build_layer_modules(tree) for name in group if not name.endswith(":!")} == expected
+    blocks = definition.build_layer_modules(tree)
+    assert {name for group in blocks for name in group if not name.endswith(":!")} == expected
 
 
 def test_relative_bias_buckets_are_directional_and_logarithmic():
@@ -101,12 +115,16 @@ def tiny_settings(gated):
     }
 
 
-def checkpoint(tmp_path, gated):
+def checkpoint(tmp_path, gated, model_type="t5"):
     pieces = ["<pad>", "</s>", "<unk>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(tmp_path)
     with torch.random.fork_rng():
         torch.manual_seed(37)
-        model = T5ForConditionalGeneration(T5Config(**tiny_settings(gated))).eval()
+        settings = tiny_settings(gated)
+        model = (
+            MT5ForConditionalGeneration(MT5Config(**settings)) if model_type == "mt5"
+            else T5ForConditionalGeneration(T5Config(**settings))
+        ).eval()
     state = model.state_dict()
     for source, runtime in (
         ("shared.weight", "encoder.token_embedding.weight"),
@@ -116,7 +134,12 @@ def checkpoint(tmp_path, gated):
         ("decoder.block.0.layer.2.DenseReluDense.wo.weight", "decoder.layers.0.mlp.down.weight"),
     ):
         state[source] = state.pop(runtime)
-    state["decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight"] = torch.full((8, 3), 9.0)
+    if model_type == "t5":
+        state["decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight"] = torch.full((8, 3), 9.0)
+    else:
+        # XLSum serializes all three paths for its shared input embedding.
+        state["encoder.embed_tokens.weight"] = state["shared.weight"].clone()
+        state["decoder.embed_tokens.weight"] = state["shared.weight"].clone()
     model.save(tmp_path, state_dict=state)
     return model
 
@@ -153,44 +176,61 @@ def test_local_t5_cached_decoder_and_embedding_ownership(tmp_path, gated):
     torch.testing.assert_close(wrapped.generate(**kwargs), wrapped.generate(**kwargs, use_cache=False))
 
 
-@pytest.mark.parametrize(("gated", "method"), [
-    (False, GPTQConfig), (False, AWQConfig), (True, GPTQConfig), (True, AWQConfig),
+@pytest.mark.parametrize(("model_type", "gated", "method"), [
+    ("t5", False, GPTQConfig), ("t5", False, AWQConfig),
+    ("t5", True, GPTQConfig), ("t5", True, AWQConfig),
+    ("mt5", True, GPTQConfig), ("mt5", True, AWQConfig),
 ])
-def test_t5_quantizes_paired_batches_and_reloads(tmp_path, gated, method):
-    original = checkpoint(tmp_path, gated)
+def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, method):
+    original = checkpoint(tmp_path, gated, model_type)
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
+        source, *_ = wrapped.checkpoint_source.resolve_tensor_source("encoder.token_embedding", "weight")
+        assert source == "shared.weight"
     row = example()
     wrapped.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
     loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
     model = loaded.model
+    assert model.config.model_type == model_type
     assert sum(hasattr(module, "qweight") for module in model.decoder.modules()) == 3 * (11 if gated else 10)
     assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == (not gated)
     for name, value in model.encoder.state_dict().items():
         torch.testing.assert_close(value, original.encoder.state_dict()[name].to(value.dtype))
+    head = model.get_output_embeddings().weight
+    torch.testing.assert_close(head, original.get_output_embeddings().weight.to(head.dtype))
     with torch.no_grad():
         assert torch.isfinite(model(**row, use_cache=False).logits).all()
         output_ids = loaded.generate(input_ids=row["input_ids"], attention_mask=row["attention_mask"], max_new_tokens=3)
     assert output_ids.shape[0] == 2 and output_ids.shape[-1] > 1
 
 
-@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize(("model_type", "gated"), [("t5", False), ("t5", True), ("mt5", True)])
 @torch.no_grad()
-def test_independent_t5_reference(gated):
+def test_independent_t5_reference(model_type, gated):
     reference_framework = pytest.importorskip("transformers")
     settings = tiny_settings(gated)
-    reference_config = reference_framework.T5Config(**settings)
+    if model_type == "mt5":
+        # Shared-head mT5 still projects without T5's inverse-width scaling.
+        settings["tie_word_embeddings"] = True
+        reference_config = reference_framework.MT5Config(**settings)
+        reference_class = reference_framework.MT5ForConditionalGeneration
+        native_config = MT5Config(**settings)
+        native_class = MT5ForConditionalGeneration
+    else:
+        reference_config = reference_framework.T5Config(**settings)
+        reference_class = reference_framework.T5ForConditionalGeneration
+        native_config = T5Config(**settings)
+        native_class = T5ForConditionalGeneration
     reference_config._attn_implementation = "eager"
-    torch_reference = reference_framework.T5ForConditionalGeneration(reference_config).eval()
-    native_config = T5Config(**settings)
+    torch_reference = reference_class(reference_config).eval()
     native_config._attn_implementation = "eager"
-    native = T5ForConditionalGeneration(native_config).eval()
+    native = native_class(native_config).eval()
     state = {checkpoint_key(name): tensor for name, tensor in torch_reference.state_dict().items()}
     native.load_state_dict(state, strict=True)
     row = example()

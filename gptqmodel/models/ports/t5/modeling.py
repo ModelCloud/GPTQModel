@@ -33,7 +33,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.attention import create_position_bias_mask
-from .configuration import T5Config, T5StackConfig
+from .configuration import MT5Config, T5Config, T5StackConfig
 
 
 class T5RelativeAttentionBias(nn.Embedding):
@@ -253,6 +253,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
     config_class = T5Config
     supports_gradient_checkpointing = True
     _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
+    _rescale_tied_head = True
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
     _keys_to_ignore_on_load_unexpected = [
         r"^decoder\.(?:block\.0\.layer\.1\.EncDecAttention|layers\.0\.cross_attn)\.relative_attention_bias\.weight$",
@@ -298,7 +299,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
             memory_attention_mask=attention_mask, cache=cache, use_cache=use_cache, **kwargs,
         )
         hidden = decoded.last_hidden_state
-        if self.config.tie_word_embeddings:
+        if self._rescale_tied_head and self.config.tie_word_embeddings:
             hidden = hidden * self.config.hidden_size ** -0.5
         logits = self.lm_head(slice_logits_to_keep(hidden, logits_to_keep if labels is None else 0))
         loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
@@ -308,3 +309,8 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
             encoder_last_hidden_state=encoder_outputs.last_hidden_state, encoder_hidden_states=encoder_outputs.hidden_states,
             encoder_attentions=encoder_outputs.attentions,
         )
+
+
+class MT5ForConditionalGeneration(T5ForConditionalGeneration):
+    config_class = MT5Config
+    _rescale_tied_head = False

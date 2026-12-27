@@ -2539,6 +2539,15 @@
       }
     }
   },
+  "mt5": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
   "muse_glimmer": {
     "default": {
       "layers": {

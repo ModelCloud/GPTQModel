@@ -112,6 +112,7 @@ CONFIG = vendored.CONFIG | _entries({
     "idefics3_vision": "idefics3.configuration.Idefics3VisionConfig",
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "t5": "t5.configuration.T5Config",
+    "mt5": "t5.configuration.MT5Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",

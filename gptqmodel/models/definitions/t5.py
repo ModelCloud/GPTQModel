@@ -4,7 +4,7 @@
 
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
-from ..ports.t5.checkpoint import checkpoint_key
+from ..ports.t5.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
 
 
 class T5QModel(BaseQModel):
@@ -14,7 +14,8 @@ class T5QModel(BaseQModel):
         checkpoint_key_for_load=checkpoint_key,
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
-    checkpoint_key_for_lazy_load = checkpoint_key
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key_for_lazy_load)
+    lazy_checkpoint_aliases = LAZY_CHECKPOINT_ALIASES
     calibration_inputs = "tensor_kwargs"
     CAPTURE_DERIVE_POSITION_IDS = False
     pre_lm_head_norm_module = "decoder.norm"
@@ -26,13 +27,14 @@ class T5QModel(BaseQModel):
         "pre_mlp_layernorm:!": (),
         "mlp": ("up:5", "down:6"),
     }]
+    _gated_module_tree = [*module_tree[:-1], {**module_tree[-1], "mlp": ("gate:5", "up:5", "down:6")}]
 
     @classmethod
     def _model_module_tree(cls, model, quantize_config, detector=None):
         config = getattr(model, "config", None)
-        if config is not None and config.decoder.gated_mlp:
-            return [*cls.module_tree[:-1], {**cls.module_tree[-1], "mlp": ("gate:5", "up:5", "down:6")}]
-        return cls.module_tree
+        if config is None:
+            return cls.module_tree
+        return cls._gated_module_tree if config.decoder.gated_mlp else T5QModel.module_tree
 
     @classmethod
     def get_base_modules(cls, model):
@@ -40,3 +42,12 @@ class T5QModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class MT5QModel(T5QModel):
+    loader = DecoderCheckpointLoader(
+        config_class="gptqmodel.models.ports.t5.configuration.MT5Config",
+        model_class="gptqmodel.models.ports.t5.modeling.MT5ForConditionalGeneration",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    module_tree = T5QModel._gated_module_tree

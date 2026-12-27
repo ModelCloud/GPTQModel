@@ -85,3 +85,12 @@ class T5Config(ModelingConfig):
         serialized.pop("encoder", None)
         serialized.pop("decoder", None)
         return serialized
+
+
+class MT5Config(T5Config):
+    model_type = "mt5"
+    vocab_size: int = 250112
+    d_ff: int = 1024
+    num_heads: int = 6
+    num_layers: int = 8
+    feed_forward_proj: str = "gated-gelu"
