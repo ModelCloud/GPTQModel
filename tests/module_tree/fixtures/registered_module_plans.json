@@ -257,6 +257,7 @@
     "moonshine": "MoonshineQModel",
     "moonshine_streaming": "MoonshineStreamingQModel",
     "speech_to_text": "Speech2TextQModel",
+    "wav2vec2": "Wav2Vec2CTCQModel",
     "paligemma": "PaliGemmaQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
@@ -4754,6 +4755,17 @@
         ["cross_attn.out"],
         ["pre_mlp_layernorm:!"],
         ["mlp.fused_gate_up"],
+        ["mlp.down"]
+      ]
+    },
+    "Wav2Vec2CTCQModel/gptq": {
+      "layers": ["wav2vec2.encoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["mlp.up"],
         ["mlp.down"]
       ]
     },

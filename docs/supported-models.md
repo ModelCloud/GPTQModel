@@ -138,6 +138,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
+| Wav2Vec2 CTC | `wav2vec2` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -771,6 +772,28 @@ waveform and target transcript or translation per calibration row.
 The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
+
+### Wav2Vec2 CTC
+
+Load `facebook/wav2vec2-base-960h` or
+`facebook/wav2vec2-large-robust-ft-libri-960h` with `GPTQModel.load`.
+The processor reads 16 kHz mono waveforms and applies the checkpoint's
+normalization and attention-mask settings. Tokenicer collapses repeated
+frame predictions and removes CTC blanks.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wav2vec2-base-960h")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+frames = model.generate(**inputs)
+print(model.processor.batch_decode(frames))
+```
+
+GPTQ and plain AWQ pack six linears per acoustic encoder block. The
+waveform frontend, position convolution, and CTC head stay in floating
+point by default. Calibrate with one processed waveform per row.
+Processor calls also accept `text` to prepare labels for CTC loss.
 
 ### Whisper
 

@@ -384,6 +384,7 @@ from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
+from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
     MusicgenCompositeQModel,
@@ -506,6 +507,7 @@ MODEL_MAP = {
     "moonshine": MoonshineQModel,
     "moonshine_streaming": MoonshineStreamingQModel,
     "speech_to_text": Speech2TextQModel,
+    "wav2vec2": Wav2Vec2CTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,
     "musicgen_melody": MusicgenMelodyCompositeQModel,
