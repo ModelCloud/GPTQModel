@@ -394,7 +394,7 @@ The output reloads with `AutoModelForCausalLM.from_pretrained()`.
 
 ```mermaid
 flowchart TD
-    A["dequantize_model(source, target)"] --> B["resolve local snapshot / read config"]
+    A["dequantize_model(src, dst)"] --> B["resolve local snapshot / read config"]
     B --> C["detect_format + resolve_dense_target_dtype"]
     C --> D["config.json without quantization_config"]
     D --> E["dense safetensors + copied aux files"]
@@ -408,7 +408,10 @@ The decoder replaced the older runtime-backed path that called
 (shape error on forward), and hard-coded fp16. The checkpoint-level path never
 selects a runtime kernel.
 
-The dense dtype is the checkpoint's own: with no explicit `target_dtype`,
+Use `dequantize_model(src=source, dst=destination, dtype=torch.float32)`
+or `python scripts/dequantize_model.py --src SOURCE --dst DESTINATION --dtype float32`
+to choose the output dtype. Both entry points infer it when omitted.
+Without an explicit `dtype`,
 `dequantize_model()` calls `resolve_dense_target_dtype(config)`, which reads
 `dtype`, legacy `torch_dtype`, or `text_config` and accepts float16, bfloat16
 and float32. Only a checkpoint that declares none of them falls back to
@@ -439,7 +442,7 @@ export rebuilds shards written under the previous one-to-one layout.
 
 ```mermaid
 flowchart TD
-    A["dequantize_model(source, target)"] --> P{"_resolve_dense_export_fusion_hook"}
+    A["dequantize_model(src, dst)"] --> P{"_resolve_dense_export_fusion_hook"}
     P -- no hook --> E
     P -- hook --> B["_collect_source_file_keys<br/>normalize source keys"]
     B --> C["_resolve_dense_export_fusions<br/>call model dense_export_fusions"]
@@ -473,7 +476,7 @@ decoder that does not understand the stored layout.
 
 | Need | Replacement |
 | --- | --- |
-| Dense Transformers checkpoint | `gptqmodel.utils.model_dequant.dequantize_model(source, target, target_dtype=None, device=None, resume=False, trust_remote_code=False)` |
+| Dense Transformers checkpoint | `gptqmodel.utils.model_dequant.dequantize_model(src, dst, *, dtype=None, device=None, resume=False, trust_remote_code=False)` |
 | MLX-LM weights and config | No public replacement. MLX inference is `GPTQModel.load(source, backend=BACKEND.MLX)`; the conversion is an internal step of that backend (`gptqmodel.utils.mlx._convert_gptq_to_mlx_weights`). Producing stock MLX-LM weights for `mlx_lm.utils.save_model` is not a supported public operation. |
 | Hugging Face repo id instead of a local path | `gptqmodel.utils.hub.snapshot_download(repo_id=...)` first |
 
@@ -495,7 +498,7 @@ flowchart TD
 flowchart TD
     S["caller"] --> Q{"destination"}
     Q -- "dense Transformers" --> R["snapshot_download for repo ids"]
-    R --> T["dequantize_model(source, target)"]
+    R --> T["dequantize_model(src, dst)"]
     T --> U["dense safetensors + config<br/>without quantization_config"]
     Q -- "MLX-LM" --> V["GPTQModel.load(source, backend=BACKEND.MLX)"]
     V --> W["internal conversion<br/>(no public entry point)"]

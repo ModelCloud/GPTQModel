@@ -177,7 +177,7 @@ def test_dequantize_model_dispatches_on_the_saved_layout(
     }
     (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
-    dequantize_model(source, tmp_path / "out", target_dtype=torch.float32)
+    dequantize_model(src=source, dst=tmp_path / "out", dtype=torch.float32)
 
     with safe_open(str(tmp_path / "out" / "model.safetensors"), framework="pt") as reader:
         weight = reader.get_tensor(f"{_PREFIX}.weight")

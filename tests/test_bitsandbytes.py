@@ -1412,7 +1412,7 @@ def test_detect_and_dequantize_bitsandbytes_checkpoint(tmp_path, bits: int):
     assert detected == "bitsandbytes"
 
     output_dir = tmp_path / f"bnb_{bits}bit_dequantized"
-    dequantize_model(model_dir, output_dir, target_dtype=torch.float16)
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.float16)
 
     with safe_open(output_dir / "model.safetensors", framework="pt", device="cpu") as reader:
         weight = reader.get_tensor(f"{prefix}.weight")

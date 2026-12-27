@@ -160,7 +160,7 @@ def test_dequantize_does_not_import_auto_map_config_without_trust(
     )
 
     with pytest.raises(_Stop):
-        model_dequant.dequantize_model(checkpoint, tmp_path / "out")
+        model_dequant.dequantize_model(src=checkpoint, dst=tmp_path / "out")
 
     assert not marker.exists(), "dequantize imported checkpoint code with trust_remote_code=False"
 
@@ -180,7 +180,7 @@ def test_native_dequantize_ignores_remote_opt_in(tmp_path, monkeypatch, bypass):
 
     with pytest.raises((_Stop, RuntimeError, ValueError)):
         model_dequant.dequantize_model(
-            checkpoint, tmp_path / "out", trust_remote_code=True
+            src=checkpoint, dst=tmp_path / "out", trust_remote_code=True
         )
 
     assert not marker.exists(), "native model selection must ignore checkpoint Python"
@@ -206,6 +206,6 @@ def test_dequantize_uses_local_model_implementation(tmp_path, monkeypatch):
     deps["map_module_to_scheme"] = lambda model: seen.append(type(model).__module__) or {}
     monkeypatch.setattr(model_dequant, "_get_compressed_tensors_dependencies", lambda: deps)
     with pytest.raises(_Stop):
-        model_dequant.dequantize_model(checkpoint, tmp_path / "out", trust_remote_code=True)
+        model_dequant.dequantize_model(src=checkpoint, dst=tmp_path / "out", trust_remote_code=True)
     assert seen and seen[0].startswith("gptqmodel.")
     assert not marker.exists()

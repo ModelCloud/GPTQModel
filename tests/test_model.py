@@ -139,7 +139,7 @@ def test_dequantize_model_fp8_infers_block_size(tmp_path, format_name: str):
     )
     write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         weight_out = reader.get_tensor("linear.weight")
@@ -178,7 +178,7 @@ def test_dequantize_model_fp8(tmp_path, format_name: str):
     )
     write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert "linear.weight" in reader.keys()
@@ -228,7 +228,7 @@ def test_dequantize_model_nvfp4_float4_storage(tmp_path):
     )
     write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert "linear.weight" in reader.keys()
@@ -281,7 +281,7 @@ def test_dequantize_model_awq(tmp_path):
         ["layer.qweight", "layer.qzeros", "layer.scales", "layer.bias"],
     )
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         keys = list(reader.keys())
@@ -414,7 +414,7 @@ def test_dequantize_model_compressed_tensors_pack(tmp_path):
     )
     assert detected == "compressed-pack"
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.float32, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         keys = set(reader.keys())

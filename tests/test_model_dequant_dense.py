@@ -233,7 +233,7 @@ def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family, leg
     _write_sharded_checkpoint(source, config, shards)
 
     out = tmp_path / f"{family}_dense"
-    dequantize_model(source, out, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
     dense = {}
     for shard in sorted(out.glob("*.safetensors")):
         dense.update(load_file(str(shard)))
@@ -264,7 +264,7 @@ def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family, leg
         reference = stock(torch.tensor([[1, 3, 5, 7]])).logits
     torch.testing.assert_close(logits, reference)
 
-    dequantize_model(source, out, target_dtype=torch.float32, device="cpu", resume=True)
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu", resume=True)
     resumed = {}
     for shard in sorted(out.glob("*.safetensors")):
         resumed.update(load_file(str(shard)))
@@ -293,7 +293,7 @@ def test_dequantize_model_rejects_a_fusion_with_no_decoded_members(tmp_path):
     _write_sharded_checkpoint(source, config, [gate, up, {f"{parent}.down.weight": torch.eye(32)}])
 
     with pytest.raises(ValueError, match=r"Incomplete dense export fusion.*fused_gate_up"):
-        dequantize_model(source, out, device="cpu")
+        dequantize_model(src=source, dst=out, device="cpu")
 
     assert not (out / "model.safetensors.index.json").exists()
     assert not (out / "config.json").exists()
@@ -376,7 +376,7 @@ def test_dequantize_model_quantized_embeddings_and_dynamic_bits(tmp_path, bits, 
     )
 
     out = tmp_path / "out"
-    dequantize_model(source, out)
+    dequantize_model(src=source, dst=out)
 
     saved_config = json.loads((out / "config.json").read_text(encoding="utf-8"))
     assert "quantization_config" not in saved_config
@@ -443,7 +443,7 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     packed = tmp_path / "packed"
     model.save(str(packed))
     dense = tmp_path / "dense"
-    dequantize_model(packed, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=packed, dst=dense, dtype=torch.float32, device="cpu")
 
     loaded, info = AutoModelForCausalLM.from_pretrained(
         str(dense), dtype=torch.float32, output_loading_info=True
@@ -510,7 +510,7 @@ def test_dense_export_preserves_dense_neighbors_and_cross_attention(tmp_path, fa
     save_file(packed_tensors, source / "model.safetensors")
 
     dense = tmp_path / "dense"
-    dequantize_model(source, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=dense, dtype=torch.float32, device="cpu")
     loaded, info = AutoModelForCausalLM.from_pretrained(dense, output_loading_info=True)
     assert not info["missing_keys"], info["missing_keys"]
     assert not info["unexpected_keys"], info["unexpected_keys"]
@@ -525,7 +525,7 @@ def test_dequantize_model_accepts_legacy_quantize_config_only(tmp_path):
     )
 
     out = tmp_path / "out"
-    dequantize_model(source, out)
+    dequantize_model(src=source, dst=out)
 
     assert (out / "model.safetensors").is_file()
     model, loading_info = AutoModelForCausalLM.from_pretrained(str(out), output_loading_info=True)
@@ -545,7 +545,7 @@ def test_dequantize_model_accepts_legacy_quantize_config_only(tmp_path):
 @pytest.mark.skipif(not Path(_LOCAL_AWQ).is_dir(), reason="local AWQ checkpoint not present")
 def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
     out = tmp_path / "out"
-    dequantize_model(_LOCAL_AWQ, out)
+    dequantize_model(src=_LOCAL_AWQ, dst=out)
 
     saved_config = json.loads((out / "config.json").read_text(encoding="utf-8"))
     assert "quantization_config" not in saved_config
@@ -588,7 +588,7 @@ def test_dequantize_model_refuses_a_method_without_a_dense_decoder(tmp_path, met
 
     output_dir = tmp_path / "dense"
     with pytest.raises(NotImplementedError, match=method):
-        dequantize_model(model_dir, output_dir)
+        dequantize_model(src=model_dir, dst=output_dir)
     # The refusal happens before the output directory is created, so a failed
     # export leaves nothing behind for the next run to mistake for a result.
     assert not output_dir.exists()
@@ -608,7 +608,7 @@ def test_dequantize_model_drops_quantization_metadata(tmp_path):
     (source / "quant_log.csv").write_text("layer,bits\n", encoding="utf-8")
 
     out = tmp_path / "out"
-    dequantize_model(source, out)
+    dequantize_model(src=source, dst=out)
 
     assert (out / "model.safetensors").is_file()
     for name in _QUANT_METADATA_FILES:
@@ -691,7 +691,7 @@ def test_dequantize_model_maps_canonical_runtime_keys_to_published_hf_names(tmp_
     save_file({k: v.contiguous() for k, v in tensors.items()}, str(source / "model.safetensors"))
 
     out = tmp_path / "dense"
-    dequantize_model(source, out)
+    dequantize_model(src=source, dst=out)
 
     index = json.loads((out / "model.safetensors.index.json").read_text(encoding="utf-8"))
     assert "model.embed_tokens.weight" in index["weight_map"]
@@ -925,7 +925,7 @@ def test_dequantize_gpt_oss_preserves_router_on_stock_reload(tmp_path):
     save_file(state, str(source / "model.safetensors"))
 
     out = tmp_path / "gpt_oss_dense"
-    dequantize_model(source, out, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
     exported = load_file(str(out / "model.safetensors"))
     for layer_idx in range(cfg.num_hidden_layers):
         assert f"model.layers.{layer_idx}.mlp.router.weight" in exported
@@ -997,7 +997,7 @@ def test_dequantize_qwen3_moe_publishes_gate_and_rebuilds_stale_resume(tmp_path)
     old_identity["export_key_vocabulary"] = "published"
     _write_resume_manifest(out, old_identity, ["model.safetensors"])
 
-    dequantize_model(source, out, target_dtype=torch.float32, device="cpu", resume=True)
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu", resume=True)
 
     exported = load_file(str(out / "model.safetensors"))
     assert "model.layers.0.mlp.gate.weight" in exported
@@ -1101,7 +1101,7 @@ def test_dequantize_glm4v_preserves_vision_norm_and_qkv_on_stock_reload(tmp_path
     save_file(state, str(source / "model.safetensors"))
 
     out = tmp_path / "glm4v_dense"
-    dequantize_model(source, out, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
     exported = load_file(str(out / "model.safetensors"))
     assert "model.visual.post_layernorm.weight" in exported
     assert "model.visual.final_layernorm.weight" not in exported

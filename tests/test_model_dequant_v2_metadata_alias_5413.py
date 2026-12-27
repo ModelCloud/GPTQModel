@@ -42,7 +42,7 @@ def _variant(tmp_path, name, *, sidecar="quantize_config.json", patch=None, drop
     (source / "quantize_config.json").unlink()
     (source / sidecar).write_text(json.dumps(payload), encoding="utf-8")
     out_dir = tmp_path / f"{name}-out"
-    dequantize_model(source, out_dir)
+    dequantize_model(src=source, dst=out_dir)
     return _dequantized(out_dir), expected
 
 
@@ -91,7 +91,7 @@ def test_declared_v1_still_gets_the_zero_correction(tmp_path):
     save_file({key: value.contiguous() for key, value in tensors.items()}, str(source / "model.safetensors"))
 
     out_dir = tmp_path / "v1-out"
-    dequantize_model(source, out_dir)
+    dequantize_model(src=source, dst=out_dir)
     actual = _dequantized(out_dir)
     _assert_same_weights(actual, reference)
 

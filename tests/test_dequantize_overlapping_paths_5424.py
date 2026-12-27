@@ -43,7 +43,7 @@ def _snapshot(source):
 def _assert_rejected(source, output):
     before = _snapshot(source)
     with pytest.raises(ValueError, match="separate directory"):
-        dequantize_model(source, output, target_dtype=torch.float32, resume=True)
+        dequantize_model(src=source, dst=output, dtype=torch.float32, resume=True)
     # No write may happen before the overlap is rejected.
     assert _snapshot(source) == before
 
@@ -91,14 +91,14 @@ def test_resume_into_a_separate_directory_still_reuses_completed_shards(tmp_path
     source = _source(tmp_path)
     output = tmp_path / "source-dense"
 
-    dequantize_model(source, output, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=source, dst=output, dtype=torch.float32, resume=True)
     assert "quantization_config" not in json.loads(
         (output / "config.json").read_text(encoding="utf-8")
     )
     assert (output / "model.safetensors").exists()
 
     # A second resume run reuses the completed shard instead of re-converting it.
-    dequantize_model(source, output, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=source, dst=output, dtype=torch.float32, resume=True)
     assert "quantization_config" not in json.loads(
         (output / "config.json").read_text(encoding="utf-8")
     )

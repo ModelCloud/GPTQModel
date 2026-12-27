@@ -98,12 +98,12 @@ def test_qqq_dense_export_matches_the_kernel_weight(
     expected, _ = _kernel_state(model)
 
     checkpoint = tmp_path / "checkpoint"
-    save_kwargs = {"max_shard_size": "2KB"} if sharded else {}
-    model.save(str(checkpoint), **save_kwargs)
+    shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
+    model.save(dst=checkpoint, shard=shard)
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "qqq"
 
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
 
     state = {}
     for shard in sorted(dense.glob("*.safetensors")):
@@ -118,10 +118,10 @@ def test_qqq_dense_export_matches_the_kernel_weight(
 def test_qqq_dense_export_loads_as_a_transformers_model(source, tmp_path):
     model = _quantize(source, 128)
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint))
+    model.save(dst=checkpoint)
 
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float16, device="cpu")
 
     loaded, loading_info = AutoModelForCausalLM.from_pretrained(
         str(dense), dtype=torch.float16, output_loading_info=True
@@ -178,9 +178,9 @@ def test_qqq_dense_export_preserves_biases_and_dynamic_groups(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     state = _read_dense(dense)
 
     for name, weight in expected.items():
@@ -192,13 +192,13 @@ def test_qqq_dense_export_preserves_biases_and_dynamic_groups(tmp_path):
 def test_qqq_dense_export_resume_keeps_the_same_tensors(source, tmp_path):
     model = _quantize(source, 128)
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint))
+    model.save(dst=checkpoint)
     dense = tmp_path / "dense"
 
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     first = _read_dense(dense)
     dequantize_model(
-        checkpoint, dense, target_dtype=torch.float32, device="cpu", resume=True
+        src=checkpoint, dst=dense, dtype=torch.float32, device="cpu", resume=True
     )
     second = _read_dense(dense)
 

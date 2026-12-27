@@ -96,9 +96,9 @@ def test_fp8_weight_scale_inv_defaults_to_multiplier(tmp_path):
         target_dtype=torch.float32,
     )
     dequantize_model(
-        model_dir,
-        output_dir,
-        target_dtype=torch.float32,
+        src=model_dir,
+        dst=output_dir,
+        dtype=torch.float32,
         device="cpu",
     )
     with safe_open(output_dir / path.name, framework="pt", device="cpu") as reader:
@@ -137,9 +137,9 @@ def test_fp8_weight_scale_inv_defaults_to_multiplier(tmp_path):
         encoding="utf-8",
     )
     dequantize_model(
-        inverse_dir,
-        inverse_output,
-        target_dtype=torch.float32,
+        src=inverse_dir,
+        dst=inverse_output,
+        dtype=torch.float32,
         device="cpu",
     )
     with safe_open(
@@ -383,7 +383,7 @@ def test_auto_dequantizes_mixed_mx_with_cross_shard_scales(tmp_path):
     }}), encoding="utf-8")
 
     assert detect_format(model_dir, json.loads((model_dir / "config.json").read_text())) == "mixed-mx"
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / weight_shard, framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {"fp4.weight", "fp8.weight"}
@@ -413,7 +413,7 @@ def test_auto_dequantizes_direct_scale_fp8_labels(tmp_path, format_label, scale,
     weight = torch.full((1, 32), 2.0, dtype=torch.float32).to(torch.float8_e5m2)
     save_file({"linear.weight": weight, "linear.weight_scale": scale}, str(model_dir / "model.safetensors"))
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / "model.safetensors", framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {"linear.weight"}
@@ -445,7 +445,7 @@ def test_quark_metadata_auto_detects_mxfp4_with_plain_fp8_override(tmp_path):
     }, str(model_dir / "model.safetensors"))
 
     assert detect_format(model_dir, config) == "mxfp4"
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
     with safe_open(output_dir / "model.safetensors", framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {"mlp.weight", "attn.weight"}
         torch.testing.assert_close(
@@ -471,7 +471,7 @@ def test_auto_detects_e8m0_scale_before_weight_shard_without_config(tmp_path):
     }}), encoding="utf-8")
 
     assert detect_format(model_dir, {}) == "mxfp4"
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
     assert not (output_dir / first).exists()
     with safe_open(output_dir / second, framework="pt", device="cpu") as reader:
         torch.testing.assert_close(
@@ -597,7 +597,7 @@ def test_dequantize_model_fp8_resolves_scale_inv_from_other_shard(tmp_path):
         encoding="utf-8",
     )
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / weight_shard, framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {"linear.weight"}
@@ -648,11 +648,11 @@ def test_dequantize_model_fp8_allows_partial_edge_blocks(tmp_path):
     aux_dir.mkdir()
     (aux_dir / "metadata.json").write_text("{}", encoding="utf-8")
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
     dequantize_model(
-        model_dir,
-        output_dir,
-        target_dtype=torch.bfloat16,
+        src=model_dir,
+        dst=output_dir,
+        dtype=torch.bfloat16,
         device="cpu",
         resume=True,
     )
@@ -703,7 +703,7 @@ def test_dequantize_model_fp8_crops_overpadded_block_scale_grid(tmp_path):
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         weight_out = reader.get_tensor("linear.weight")
@@ -755,7 +755,7 @@ def test_dequantize_model_fp8_honors_ignored_layers(tmp_path):
         ["quant.weight", "quant.weight_scale_inv", "ignored.weight", "ignored.weight_scale_inv"],
     )
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert "quant.weight" in reader.keys()
@@ -825,7 +825,7 @@ def test_dequantize_model_nvfp4_keeps_finite_two_scale_product(
     }
     (source / "model.safetensors.index.json").write_text(json.dumps(index), encoding="utf-8")
 
-    dequantize_model(source, output, target_dtype=dtype, device=device)
+    dequantize_model(src=source, dst=output, dtype=dtype, device=device)
 
     # Decode the literal nibbles and scale code independently in FP64.
     magnitude = nibble_value * scale_value * global_value
@@ -909,7 +909,7 @@ def test_dequantize_model_nvfp4_rejects_non_finite_scales(tmp_path, encoding, co
     )
 
     with pytest.raises(ValueError, match="proj.weight"):
-        dequantize_model(source, output, target_dtype=torch.bfloat16, device=device)
+        dequantize_model(src=source, dst=output, dtype=torch.bfloat16, device=device)
     assert not list(output.glob("*.safetensors"))
 
 
@@ -928,7 +928,7 @@ def test_dequantize_model_reads_gptqmodel_nvfp4_e4m3_code_bytes(tmp_path):
         source / "model.safetensors",
     )
 
-    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=output, dtype=torch.float32, device="cpu")
 
     # An export made before the E4M3 decoding fix could have the same source
     # and dtype in its manifest. Resume must rebuild that shard.
@@ -937,7 +937,7 @@ def test_dequantize_model_reads_gptqmodel_nvfp4_e4m3_code_bytes(tmp_path):
     manifest["source"].pop("nvfp4_scale_encoding", None)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     save_file({"linear.weight": torch.zeros(1, 32)}, output / "model.safetensors")
-    dequantize_model(source, output, target_dtype=torch.float32, device="cpu", resume=True)
+    dequantize_model(src=source, dst=output, dtype=torch.float32, device="cpu", resume=True)
 
     with safe_open(output / "model.safetensors", framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {"linear.weight"}
@@ -990,7 +990,7 @@ def test_dequantize_model_modelopt_nvfp4_resolves_scales_from_other_shard(tmp_pa
         encoding="utf-8",
     )
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / weight_shard, framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {"linear.weight", "linear.bias"}
@@ -1052,7 +1052,7 @@ def test_dequantize_model_fp8_dequantizes_deepseek_v4_packed_experts(tmp_path):
     save_file({weight_key: weight, scale_key: scale}, str(model_dir / shard_name))
     _write_index(model_dir, shard_name, [weight_key, scale_key])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {weight_key}
@@ -1113,7 +1113,7 @@ def test_dequantize_model_fp8_does_not_treat_other_models_as_deepseek_v4(tmp_pat
     save_file({weight_key: weight, scale_key: scale}, str(model_dir / shard_name))
     _write_index(model_dir, shard_name, [weight_key, scale_key])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert set(reader.keys()) == {weight_key, scale_key}
@@ -1242,7 +1242,7 @@ def test_dequantize_model_awq_8bit_uses_config_bits(tmp_path):
         encoding="utf-8",
     )
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.float32)
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.float32)
 
     with safe_open(output_dir / "model.safetensors", framework="pt", device="cpu") as reader:
         weight = reader.get_tensor("model.layers.0.weight")
