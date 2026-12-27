@@ -34,6 +34,8 @@ from .cache import (
     ALL_COMPRESSED_CACHES,
     Cache,
     CacheLayerMixin,
+    CacheLayerStorageSnapshot,
+    CacheStorageSnapshot,
     DummyLayer,
     DynamicCache,
     DynamicCompressedLayer,
@@ -52,6 +54,7 @@ from .cache import (
     cache_layer_kind,
     cache_layers_restorable,
     is_exact_cache_class,
+    snapshot_cache_storage,
 )
 from .chat_templates import _get_template_variables
 from .checkpoint import (
@@ -672,8 +675,11 @@ __all__ = [
     "BaseStreamer",
     "Cache",
     "CacheLayerMixin",
+    "CacheLayerStorageSnapshot",
+    "CacheStorageSnapshot",
     "cache_layer_kind",
     "cache_layers_restorable",
+    "snapshot_cache_storage",
     "ClassifierFreeGuidanceLogitsProcessor",
     "CompileConfig",
     "ConfidenceCriteria",
