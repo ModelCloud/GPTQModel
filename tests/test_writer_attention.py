@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
@@ -18,7 +19,6 @@ from gptqmodel.models.writer import (
     QUANT_LOG_LOSS,
     QUANT_LOG_LOSS_KIND,
     QUANT_LOG_NSAMPLES,
-    ModelWriter,
     _quantization_config_for_model_config,
     _save_model_configs_without_weights,
 )
@@ -105,11 +105,11 @@ class _DummyModel(torch.nn.Module):
 
 
 def _build_dummy_model_writer():
-    class _Base:
+    class _Base(BaseQModel):
         pass
 
-    DummyWriter = ModelWriter(_Base)
-    instance = DummyWriter()
+    instance = _Base.__new__(_Base)
+    torch.nn.Module.__init__(instance)
     instance.quantized = True
     instance.quantize_config = _DummyQuantizeConfig()
     instance.quant_log = []
@@ -142,7 +142,7 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer._save_quantized(save_dir=str(tmp_path))
+        writer.save(dst=tmp_path)
 
     config_snapshot = tracker["config_snapshot"]
     generation_snapshot = tracker["generation_snapshot"]
@@ -187,7 +187,7 @@ def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer._save_quantized(save_dir=str(tmp_path))
+        writer.save(dst=tmp_path)
 
     saved = tracker["generation_snapshot"]
     assert saved["do_sample"] is True
@@ -230,7 +230,7 @@ def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monk
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer._save_quantized(save_dir=str(tmp_path))
+        writer.save(dst=tmp_path)
 
     # The removed EXL3 error ledger and its manifest are no longer written.
     assert staged["names"] == ["quant_log.csv"]

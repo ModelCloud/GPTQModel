@@ -346,7 +346,7 @@ def test_published_non_decoder_mtp_tensors_survive_safetensors_writer(tmp_path, 
     _patch_basic_env(monkeypatch, state)
     _patch_streaming(monkeypatch)
     saved = tmp_path / "saved"
-    writer._save_quantized(save_dir=str(saved))
+    writer.save(dst=saved)
     with safe_open(saved / "model.safetensors", framework="pt", device="cpu") as handle:
         assert set(handle.keys()) == {*expected, packed_name}
         for name, value in expected.items():

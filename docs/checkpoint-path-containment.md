@@ -4,7 +4,7 @@ Checkpoint indexes, safetensors headers, and model configuration files are
 untrusted input. Two kinds of values in them are used as filesystem paths:
 
 1. **Tensor names** drive the per-layer directory names that `reshard()` and
-   `_save_quantized(split_by="layer")` create.
+   `model.save(dst=dst, shard=ShardConfig(layout="per_layer"))` create.
 2. **`weight_map` shard names** drive the files that a module-replacement
    `save()` reads and rewrites.
 
@@ -58,7 +58,7 @@ a partial publication or escape the staging tree.
 
 ```mermaid
 flowchart TD
-    A["_save_quantized(split_by='layer')"] --> B["_stream_state_dict_to_layer_dirs"]
+    A["model.save with per_layer layout"] --> B["_stream_state_dict_to_layer_dirs"]
     B --> C["_resolve_layer_split_group(tensor name)"]
     C --> D["validate_relative_checkpoint_path(group)"]
     D -- invalid --> X["CheckpointPathError before first shard write"]

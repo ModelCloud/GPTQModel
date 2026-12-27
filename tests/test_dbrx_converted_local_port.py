@@ -486,7 +486,7 @@ def test_awq_public_quantization_and_packed_reload(tmp_path):
         expected = wrapped.model(**calibration[0], use_cache=False).logits
         generated = wrapped.generate(**calibration[0], max_new_tokens=3, do_sample=False)
     saved = tmp_path / "quantized"
-    wrapped._save_quantized(str(saved))
+    wrapped.save(dst=saved)
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

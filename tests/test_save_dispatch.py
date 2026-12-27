@@ -125,8 +125,8 @@ def test_save_ordinary_quantized_redirects_to_save_quantized(tmp_path):
 
     model.save(dst=str(tmp_path / "quantized"), shard=ShardConfig(layout="flat", max_shard_size="2MB"))
 
-    assert captured["save_dir"] == str(tmp_path / "quantized")
-    assert captured["max_shard_size"] == 2_000_000
+    assert captured["dst"] == str(tmp_path / "quantized")
+    assert captured["shard"] == ShardConfig(layout="flat", max_shard_size="2MB")
 
 
 def test_dense_save_matches_native_writer(

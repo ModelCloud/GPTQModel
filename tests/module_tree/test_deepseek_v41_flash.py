@@ -12,12 +12,12 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 from gptqmodel.weight_loader import Placement
@@ -166,9 +166,9 @@ def v41_checkpoint(tmp_path, request):
     vocab = {"<s>": 0, "</s>": 1, "<pad>": 2, "<unk>": 3}
     vocab.update({f"t{i}": i for i in range(4, 32)})
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, bos_token="<s>", eos_token="</s>", pad_token="<pad>", unk_token="<unk>",
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     return tmp_path
 
 
@@ -198,10 +198,10 @@ def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
     read, so the ``tokenizer=`` override added by #6361 has to be popped before
     that check. A supplied tokenizer replaces the checkpoint's own.
     """
-    checkpoint_tokenizer = AutoTokenizer.from_pretrained(v41_checkpoint)
+    checkpoint_tokenizer = TokenizersBackend.load(str(v41_checkpoint))
     assert checkpoint_tokenizer.pad_token_id == 2
 
-    explicit = AutoTokenizer.from_pretrained(v41_checkpoint)
+    explicit = TokenizersBackend.load(str(v41_checkpoint))
     explicit.pad_token = "t20"
     assert explicit.pad_token_id == 20
 

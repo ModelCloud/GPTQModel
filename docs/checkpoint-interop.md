@@ -951,8 +951,8 @@ keeps the #5131 trigger visible so the guard cannot silently become untested.
 
 ### Save option validation
 
-The generic quantized writer parses `split_by`, resolves the effective
-`max_shard_size`, and normalizes safetensors metadata before opening the
+The generic quantized writer uses the validated `ShardConfig` to determine the
+file size limit and normalizes `meta` before opening the
 destination. A rejected option leaves the previous configuration, generation
 settings, and weight files available for a corrected retry.
 
@@ -963,7 +963,7 @@ settings, and weight files available for a corrected retry.
 
 ```mermaid
 flowchart TD
-    S["_save_quantized"] --> P["Parse split_by and effective max_shard_size; normalize metadata"]
+    S["_save_quantized"] --> P["Apply ShardConfig and normalize meta"]
     P --> V{"Valid options?"}
     V -->|No| E["Raise before writing destination"]
     V -->|Yes| W["Save configuration and stream safetensors"]
