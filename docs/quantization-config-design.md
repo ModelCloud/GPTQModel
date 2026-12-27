@@ -177,21 +177,22 @@ For the common GPTQ case, grouped integer weights can retain useful defaults, so
 Use the existing composer/data/run contracts. This example requests symmetric INT4, groups of 128, no column reordering and optional weight-MSE scale search. All new imports and signatures below are proposed, not runnable against the current release.
 
 ```python
-from gptqmodel import GPTQModel
-from gptqmodel.quantization import (
-    CalibrationDataSet,
-    ExportConfig,
-    GPTQConfig,
-    GPTQSolverConfig,
-    GroupWeights,
-    IntFormat,
-    Language,
-    Local,
-    LpScaleSolverConfig,
-    MinMaxScaleSolverConfig,
-    Quantize,
-    TextDataSet,
-)
+# Proposed API: these names are not exported yet, so the imports stay commented.
+# from gptqmodel import GPTQModel
+# from gptqmodel.quantization import (
+#     CalibrationDataSet,
+#     ExportConfig,
+#     GPTQConfig,
+#     GPTQSolverConfig,
+#     GroupWeights,
+#     IntFormat,
+#     Language,
+#     Local,
+#     LpScaleSolverConfig,
+#     MinMaxScaleSolverConfig,
+#     Quantize,
+#     TextDataSet,
+# )
 
 model = GPTQModel.load("Qwen/Qwen2.5-0.5B")
 

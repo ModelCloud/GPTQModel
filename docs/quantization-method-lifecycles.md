@@ -103,11 +103,11 @@ Primary implementation evidence:
 - [Weight-only processor](../gptqmodel/looper/weight_only_processor.py),
   [weight-only looper](../gptqmodel/looper/weight_only_looper.py), and
   [RTN task](../gptqmodel/quantization/rtn.py) for RTN, GGUF, FP8, and bitsandbytes.
-- [Calibrated FP8 processor](../gptqmodel/looper/fp8_gsq_processor.py) and
-  [FP8 GSQ task](../gptqmodel/quantization/gsq_fp8_task.py).
+- [Calibrated FP8 processor](https://github.com/ModelCloud/GPTQModel/blob/536b7f9b6af3c1e39f1e7a1b2e58a50d8793af4e/gptqmodel/looper/fp8_gsq_processor.py) and
+  [FP8 GSQ task](https://github.com/ModelCloud/GPTQModel/blob/536b7f9b6af3c1e39f1e7a1b2e58a50d8793af4e/gptqmodel/quantization/gsq_fp8_task.py).
 - [AWQ processor](../gptqmodel/looper/awq_processor.py), especially deferred
   `_AWQLayerState` completion and `_quantize_layer`.
-- [ParoQuant processor](../gptqmodel/looper/paroquant_processor.py).
+- [ParoQuant processor](https://github.com/ModelCloud/GPTQModel/blob/536b7f9b6af3c1e39f1e7a1b2e58a50d8793af4e/gptqmodel/looper/paroquant_processor.py).
 - [QQQ processor](../gptqmodel/looper/qqq_processor.py).
 - [VPTQ processor](../gptqmodel/looper/vptq_processor.py),
   [VPTQ task](../gptqmodel/quantization/vptq.py), and [VPTQ notes](vptq.md).
@@ -157,7 +157,7 @@ Evidence:
 [scalar GSQ](../gptqmodel/quantization/gsq_scalar.py),
 [ParoQuant GSQ](../gptqmodel/quantization/gsq_paro.py),
 [QQQ GSQ](../gptqmodel/quantization/gsq_qqq.py),
-[FP8 GSQ](../gptqmodel/quantization/gsq_fp8.py),
+[FP8 GSQ](https://github.com/ModelCloud/GPTQModel/blob/536b7f9b6af3c1e39f1e7a1b2e58a50d8793af4e/gptqmodel/quantization/gsq_fp8.py),
 [staged GSQ model driver](../gptqmodel/looper/gsq_training_model.py),
 [staged GSQ capture](../gptqmodel/looper/gsq_training_capture.py),
 [staged GSQ training](../gptqmodel/quantization/gsq_training.py),
