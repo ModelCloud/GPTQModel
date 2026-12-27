@@ -74,11 +74,11 @@ def test_dequantize_per_layer_checkpoint_writes_nested_shards(tmp_path):
     source, per_layer = _per_layer_checkpoint(tmp_path)
 
     flat_out = tmp_path / "flat_out"
-    dequantize_model(source, flat_out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=flat_out, dtype=torch.float32)
     expected, _ = _exported_tensors(flat_out)
 
     out = tmp_path / "out"
-    dequantize_model(per_layer, out, target_dtype=torch.float32)
+    dequantize_model(src=per_layer, dst=out, dtype=torch.float32)
     actual, owners = _exported_tensors(out)
 
     _assert_dense(actual, owners)
@@ -94,12 +94,12 @@ def test_resumed_per_layer_export_keeps_the_dense_weights(tmp_path):
     _source, per_layer = _per_layer_checkpoint(tmp_path)
     out = tmp_path / "out"
 
-    dequantize_model(per_layer, out, target_dtype=torch.float32)
+    dequantize_model(src=per_layer, dst=out, dtype=torch.float32)
     first, _ = _exported_tensors(out)
 
     # A second run reuses the completed shards; the auxiliary copy must not
     # overwrite them with the packed source files.
-    dequantize_model(per_layer, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=per_layer, dst=out, dtype=torch.float32, resume=True)
     second, owners = _exported_tensors(out)
 
     _assert_dense(second, owners)
@@ -119,7 +119,7 @@ def test_per_layer_aux_files_still_reach_the_export(tmp_path):
     )
 
     out = tmp_path / "out"
-    dequantize_model(per_layer, out, target_dtype=torch.float32)
+    dequantize_model(src=per_layer, dst=out, dtype=torch.float32)
 
     assert (out / "tokenizer_config.json").is_file()
     assert (out / "nested_assets" / "chat_template.jinja").is_file()

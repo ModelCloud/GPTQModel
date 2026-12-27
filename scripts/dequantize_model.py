@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+
 # The OpenMP/MKL/OpenBLAS runtimes read their thread counts when they load, so
 # this has to run before the first torch (or gptqmodel) import. The package
 # helper cannot be used here: importing gptqmodel.utils.threads imports the
@@ -48,34 +49,35 @@ def _resolve_dtype(name: str) -> torch.dtype:
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "model_path",
+        "src",
         type=Path,
         nargs="?",
         help="Path to the quantized model directory",
     )
     parser.add_argument(
-        "output_path",
+        "dst",
         type=Path,
         nargs="?",
         help="Path where the dequantized model will be written",
     )
     parser.add_argument(
-        "--model-path",
-        dest="model_path_flag",
+        "--src",
+        dest="src_flag",
+        metavar="SRC",
         type=Path,
         help="Explicit model path (overrides positional argument)",
     )
     parser.add_argument(
-        "--output-path",
-        dest="output_path_flag",
+        "--dst",
+        dest="dst_flag",
+        metavar="DST",
         type=Path,
         help="Explicit output path (overrides positional argument)",
     )
     parser.add_argument(
         "--dtype",
         choices=("bfloat16", "float16", "float32"),
-        default="bfloat16",
-        help="Target floating point dtype (default: bfloat16)",
+        help="Output dtype (default: infer from the checkpoint)",
     )
     parser.add_argument(
         "--device",
@@ -122,29 +124,28 @@ def main() -> None:
     # explicit --env OMP_NUM_THREADS still wins.
     cap_torch_threads()
 
-    model_path = args.model_path_flag or args.model_path
-    output_path = args.output_path_flag or args.output_path
+    src = args.src_flag or args.src
+    dst = args.dst_flag or args.dst
 
-    if model_path is None or output_path is None:
-        raise SystemExit("model_path and output_path must be provided (positionally or via flags)")
+    if src is None or dst is None:
+        raise SystemExit("src and dst must be provided (positionally or via flags)")
 
-    dtype = _resolve_dtype(args.dtype)
-    device = args.device if args.device is not None else "cpu"
+    dtype = _resolve_dtype(args.dtype) if args.dtype else None
 
     debug_payload = {
-        "model_path": str(Path(model_path)),
-        "output_path": str(Path(output_path)),
+        "src": str(src),
+        "dst": str(dst),
         "dtype": dtype,
-        "device": device,
+        "device": args.device,
         "trust_remote_code": args.trust_remote_code,
     }
     print(f"[dequantize_model] parsed args: {debug_payload}")
 
     dequantize_model(
-        model_path,
-        output_path,
-        target_dtype=dtype,
-        device=device,
+        src=src,
+        dst=dst,
+        dtype=dtype,
+        device=args.device,
         resume=args.resume,
         trust_remote_code=args.trust_remote_code,
     )

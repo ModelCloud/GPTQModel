@@ -293,7 +293,7 @@ def test_gptq_with_preserved_mtp_offline_dequantization(tmp_path: Path) -> None:
     }
     (source / "config.json").write_text(json.dumps(config))
     assert detect_format(source, config) == "gptq"
-    dequantize_model(source, output)
+    dequantize_model(src=source, dst=output)
     with safe_open(output / "model.safetensors", framework="pt") as reader:
         assert name + ".qweight" not in reader.keys()
         torch.testing.assert_close(
@@ -475,7 +475,7 @@ def test_offline_decoder_preserves_mtp_and_non_targets(
     (source / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": mapping})
     )
-    dequantize_model(source, output, target_dtype=target_dtype)
+    dequantize_model(src=source, dst=output, dtype=target_dtype)
     with safe_open(output / "weights.safetensors", framework="pt") as reader:
         expected = torch.tensor([1.0, 4.0] * 32).repeat(2, 1).to(target_dtype)
         torch.testing.assert_close(reader.get_tensor(name), expected, atol=0, rtol=0)

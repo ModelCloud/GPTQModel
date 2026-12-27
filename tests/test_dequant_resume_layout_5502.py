@@ -65,10 +65,10 @@ def test_rebuild_removes_a_stale_single_file_export(tmp_path):
     sharded = _sharded(_source(tmp_path / "sharded_src", bits=8), tmp_path / "sharded", _packed_only)
 
     out = tmp_path / "out"
-    dequantize_model(single, out, target_dtype=torch.float32)
+    dequantize_model(src=single, dst=out, dtype=torch.float32)
     assert (out / "model.safetensors").is_file()
 
-    dequantize_model(sharded, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32, resume=True)
 
     assert not (out / "model.safetensors").exists(), (
         "a stale single-file export wins over the new sharded index in from_pretrained"
@@ -79,7 +79,7 @@ def test_rebuild_removes_a_stale_single_file_export(tmp_path):
     ]
 
     control = tmp_path / "control"
-    dequantize_model(sharded, control, target_dtype=torch.float32)
+    dequantize_model(src=sharded, dst=control, dtype=torch.float32)
     _assert_close(_exported(out), _exported(control))
 
 
@@ -90,16 +90,16 @@ def test_rebuild_removes_orphan_shards_from_the_previous_layout(tmp_path):
     single = _source(tmp_path / "single", bits=4)
 
     out = tmp_path / "out"
-    dequantize_model(sharded, out, target_dtype=torch.float32)
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32)
     stale_shards = sorted(p.name for p in out.glob("model-*.safetensors"))
     assert len(stale_shards) == 2
 
-    dequantize_model(single, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=single, dst=out, dtype=torch.float32, resume=True)
 
     assert sorted(p.name for p in out.glob("*.safetensors")) == ["model.safetensors"]
 
     control = tmp_path / "control"
-    dequantize_model(single, control, target_dtype=torch.float32)
+    dequantize_model(src=single, dst=control, dtype=torch.float32)
     _assert_close(_exported(out), _exported(control))
 
 
@@ -110,12 +110,12 @@ def test_rebuild_keeps_files_the_manifest_does_not_list(tmp_path):
     sharded = _sharded(_source(tmp_path / "sharded_src", bits=8), tmp_path / "sharded", _packed_only)
 
     out = tmp_path / "out"
-    dequantize_model(single, out, target_dtype=torch.float32)
+    dequantize_model(src=single, dst=out, dtype=torch.float32)
 
     unrelated = out / "user-extra.safetensors"
     save_file({"user": torch.zeros(1)}, str(unrelated))
 
-    dequantize_model(sharded, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32, resume=True)
 
     assert unrelated.is_file(), "a file the resume manifest never listed must not be deleted"
     assert not (out / "model.safetensors").exists()

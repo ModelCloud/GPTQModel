@@ -1618,6 +1618,9 @@ def convert_nvfp4_shard(
             bounded_e4m3 = code_bytes or scale.dtype == getattr(torch, "float8_e4m3fn", None)
             if code_bytes:
                 scale = decode_e4m3_codes(scale)
+            elif bounded_e4m3:
+                # FP32 represents every E4M3 value exactly and supports finite checks on CPU and CUDA.
+                scale = scale.float()
             if not bool(torch.isfinite(scale).all()):
                 raise ValueError(f"Non-finite NVFP4 block scale for {key}")
 
@@ -3343,22 +3346,23 @@ def _remap_export_tensors(
 
 
 def dequantize_model(
-    model_path: Path | str,
-    output_path: Path | str,
+    src: Path | str,
+    dst: Path | str,
     *,
-    target_dtype: Optional[torch.dtype] = None,
+    dtype: Optional[torch.dtype] = None,
     device: Optional[str] = None,
     resume: bool = False,
     trust_remote_code: bool = False,
 ) -> None:
-    model_path = Path(model_path)
-    output_path = Path(output_path)
-    _reject_overlapping_directories(model_path, output_path)
+    """Export a local checkpoint to a separate dense directory, inferring dtype when omitted."""
+    src = Path(src)
+    dst = Path(dst)
+    _reject_overlapping_directories(src, dst)
 
-    if output_path.exists() and not resume:
-        raise FileExistsError(f"Output path {output_path} already exists")
+    if dst.exists() and not resume:
+        raise FileExistsError(f"Output path {dst} already exists")
 
-    config = load_json(model_path / "config.json")
+    config = load_json(src / "config.json")
     quant_cfg = config.get("quantization_config", {}) or {}
     # Legacy GPTQModel checkpoints persist the quantization payload only in a
     # sidecar. The loader accepts `quantize_config.json` and its
@@ -3370,7 +3374,7 @@ def dequantize_model(
     for sidecar_name in QUANT_CONFIG_FILENAME_COMPAT:
         if sidecar_name == "config.json":
             continue
-        legacy_quant_cfg = load_json(model_path / sidecar_name)
+        legacy_quant_cfg = load_json(src / sidecar_name)
         if legacy_quant_cfg:
             break
     if legacy_quant_cfg:
@@ -3379,8 +3383,8 @@ def dequantize_model(
         else:
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
-    fmt = detect_format(model_path, config)
-    vptq_shapes = read_vptq_weight_shapes(model_path) if fmt == FORMAT.VPTQ.value else None
+    fmt = detect_format(src, config)
+    vptq_shapes = read_vptq_weight_shapes(src) if fmt == FORMAT.VPTQ.value else None
     macaq_config = QuantizeConfig.from_quant_config(quant_cfg) if fmt == METHOD.MACAQ.value else None
     raw_e4m3_scales = (
         str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
@@ -3395,11 +3399,11 @@ def dequantize_model(
             "FP8, NVFP4/MXFP4, MACaQ, BitsAndBytes, compressed-tensors)."
         )
     # Only mutate the filesystem once the checkpoint is known to be convertible.
-    output_path.mkdir(parents=True, exist_ok=resume)
-    if target_dtype is None:
-        target_dtype = resolve_dense_target_dtype(config)
+    dst.mkdir(parents=True, exist_ok=resume)
+    if dtype is None:
+        dtype = resolve_dense_target_dtype(config)
 
-    files, index = list_safetensor_files(model_path)
+    files, index = list_safetensor_files(src)
     if not files:
         raise RuntimeError("No safetensor files to convert")
     export_key_fn = _resolve_dense_export_key_fn(config)
@@ -3407,7 +3411,7 @@ def dequantize_model(
     source_file_keys = {}
     export_fusions = ()
     if fusion_hook is not None:
-        source_file_keys = _collect_source_file_keys(model_path, files, export_key_fn)
+        source_file_keys = _collect_source_file_keys(src, files, export_key_fn)
         export_fusions = _resolve_dense_export_fusions(
             fusion_hook, config, set().union(*source_file_keys.values())
         )
@@ -3438,7 +3442,7 @@ def dequantize_model(
                 "compressed-tensors model requires a populated 'quantization_config' entry."
             )
         _, compressed_module_to_scheme, compressed_compressor = _prepare_compressed_tensors_context(
-            model_path, quant_cfg, trust_remote_code=trust_remote_code
+            src, quant_cfg, trust_remote_code=trust_remote_code
         )
         LOG.debug(
             "Prepared compressed-tensors context with %d modules",
@@ -3447,10 +3451,10 @@ def dequantize_model(
 
     log = setup_logger()
     LOG.debug(
-        "Starting dequantization for model '%s' (format=%s, target_dtype=%s, device=%s)",
-        model_path,
+        "Starting dequantization for model '%s' (format=%s, dtype=%s, device=%s)",
+        src,
         fmt,
-        target_dtype,
+        dtype,
         open_device,
     )
     pb = log.pb(range(len(files))).manual().set(show_left_steps=False).title(f"Dequantizing ({fmt})")
@@ -3460,7 +3464,7 @@ def dequantize_model(
     total_size = 0
     tensor_lookup = (
         _ShardTensorLookup(
-            model_path=model_path,
+            model_path=src,
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
@@ -3483,7 +3487,7 @@ def dequantize_model(
     # manifest binds it to the source checkpoint, the shard layout and the
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
-    resume_identity = _resume_identity(model_path, files, target_dtype)
+    resume_identity = _resume_identity(src, files, dtype)
     if fmt == "nvfp4":
         resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:
@@ -3499,7 +3503,7 @@ def dequantize_model(
         metadata = json.dumps([vptq_shapes, quant_cfg, index], sort_keys=True).encode("utf-8")
         resume_identity["source"]["vptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
     resume_shards = (
-        _reusable_resume_shards(output_path, resume_identity) if resume else set()
+        _reusable_resume_shards(dst, resume_identity) if resume else set()
     )
     if export_fusions:
         # Fused targets depend on fragments from every contributing shard, so
@@ -3509,7 +3513,7 @@ def dequantize_model(
     # index names only the new files, but `from_pretrained` prefers a bare
     # `model.safetensors` over an index, so a stale single-file export would
     # win over the new sharded one (#5502).
-    previous_resume_files = _previous_resume_files(output_path) if resume else set()
+    previous_resume_files = _previous_resume_files(dst) if resume else set()
     completed_shards: list = []
     fusion_collector: Optional[_DenseExportFusionCollector] = None
 
@@ -3518,12 +3522,12 @@ def dequantize_model(
             fusion_collector = _DenseExportFusionCollector(
                 export_fusions,
                 export_key_fn=export_key_fn,
-                output_path=output_path,
-                target_dtype=target_dtype,
+                output_path=dst,
+                target_dtype=dtype,
             )
         for idx, filename in enumerate(files):
-            path = model_path / filename
-            output_file = output_path / filename
+            path = src / filename
+            output_file = dst / filename
             # A per-layer layout keeps its shards in `model.layers.N/`
             # subdirectories, so the parent has to exist before the write.
             output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -3562,7 +3566,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_fp8_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         block_shape=block_shape,
                         model_type=config.get("model_type"),
                         scale_semantics=fp8_scale_semantics,
@@ -3575,7 +3579,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_bitsandbytes_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         quant_cfg=quant_cfg,
                         ignored_layers=ignored_layers,
                         transpose_weight=transpose_weight,
@@ -3584,7 +3588,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_nvfp4_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                         transpose_weight=transpose_weight,
@@ -3594,7 +3598,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_mx_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                         transpose_weight=transpose_weight,
@@ -3602,7 +3606,7 @@ def dequantize_model(
             elif fmt == "vptq":
                 tensors = convert_vptq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3612,7 +3616,7 @@ def dequantize_model(
             elif fmt == "qqq":
                 tensors = convert_qqq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3622,7 +3626,7 @@ def dequantize_model(
             elif fmt == METHOD.MACAQ.value:
                 tensors = convert_macaq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     macaq_config,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3632,7 +3636,7 @@ def dequantize_model(
             elif fmt == "nf12":
                 tensors = convert_nf12_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3642,7 +3646,7 @@ def dequantize_model(
             elif fmt == "paro":
                 tensors = convert_paro_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3652,7 +3656,7 @@ def dequantize_model(
             elif fmt == "awq":
                 tensors = convert_awq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     open_device,
                     config=quant_cfg,
                     ignored_layers=ignored_layers,
@@ -3662,7 +3666,7 @@ def dequantize_model(
             elif fmt in {"gptq", "sinq"}:
                 tensors = convert_gptq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3679,7 +3683,7 @@ def dequantize_model(
                     raise RuntimeError("Compressed-tensors compressor was not initialized")
                 tensors = convert_compressed_pack_file(
                     path,
-                    target_dtype,
+                    dtype,
                     device=open_device,
                     module_to_scheme=compressed_module_to_scheme,
                     compressor=compressed_compressor,
@@ -3697,7 +3701,7 @@ def dequantize_model(
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())
                 completed_shards.append(filename)
-                _write_resume_manifest(output_path, resume_identity, completed_shards)
+                _write_resume_manifest(dst, resume_identity, completed_shards)
             else:
                 # Auxiliary-only shards disappear once dense weights are emitted elsewhere.
                 LOG.debug("Skipping empty output shard '%s' after dequantization", filename)
@@ -3712,7 +3716,7 @@ def dequantize_model(
         pb.close()
 
     # Publish the final set even when every shard was auxiliary-only.
-    _write_resume_manifest(output_path, resume_identity, completed_shards)
+    _write_resume_manifest(dst, resume_identity, completed_shards)
 
     if index is not None:
         new_index = dict(index)
@@ -3722,12 +3726,12 @@ def dequantize_model(
     metadata["total_size"] = total_size
     new_index["metadata"] = metadata
     new_index["weight_map"] = weight_map
-    write_json(output_path / "model.safetensors.index.json", new_index)
+    write_json(dst / "model.safetensors.index.json", new_index)
 
     # Publish the new layout first, then drop the files only the previous one
     # used. Deleting after the index exists means an interrupted rebuild keeps
     # the old files instead of losing them before the new export is complete.
-    output_root = output_path.resolve()
+    output_root = dst.resolve()
     for stale_name in sorted(previous_resume_files - set(completed_shards)):
         stale_path = output_root / stale_name
         if stale_path.resolve().is_relative_to(output_root) and stale_path.is_file():
@@ -3743,12 +3747,12 @@ def dequantize_model(
         new_config["mimo_mtp_source_quantization_config"] = quant_cfg
     new_config.pop("quantization_config", None)
     new_config.pop("torch_dtype", None)
-    new_config["dtype"] = str(target_dtype).split(".")[-1]
-    write_json(output_path / "config.json", new_config)
+    new_config["dtype"] = str(dtype).split(".")[-1]
+    write_json(dst / "config.json", new_config)
 
     skip_files = (
         set(files)
         | {"config.json", "model.safetensors.index.json"}
         | _DENSE_OUTPUT_EXCLUDED_FILES
     )
-    copy_aux_files(model_path, output_path, skip_files, dirs_exist_ok=resume)
+    copy_aux_files(src, dst, skip_files, dirs_exist_ok=resume)
