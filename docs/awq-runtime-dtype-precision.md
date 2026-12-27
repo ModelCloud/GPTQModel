@@ -26,7 +26,7 @@ change). That permanently rounded the stored value. Two failures followed:
 
 ```mermaid
 flowchart TD
-    L["load_checkpoint_in_model_then_tie_weights"] --> M["WeightLoader model-dtype cast"]
+    L["load_weights"] --> M["WeightLoader model-dtype cast"]
     M --> N["_restore_checkpoint_buffers: restore Torch AWQ source dtype"]
     N -- "source present and shape matches" --> A["AwqTorchLinear.forward"]
     N -- "missing or mismatched source" --> X["RuntimeError"]
@@ -67,7 +67,7 @@ intermediate. The dequantized weight is temporary in both paths.
 | Path | Previous mechanism | Current mechanism |
 | --- | --- | --- |
 | `post_init` | Cast non-half `scales`/`bias` to FP16 at `torch_awq.py:89-94` | Keep the loaded dtype; `post_init` only clears derived caches and initializes the adapter |
-| Checkpoint load | The checkpoint loader cast AWQ floating buffers to the requested model dtype in `utils/model.py:2805` | `load_checkpoint_in_model_then_tie_weights` restores source scales and bias dtypes |
+| Checkpoint load | The checkpoint loader cast AWQ floating buffers to the requested model dtype in `utils/model.py:2805` | `load_weights` restores source scales and bias dtypes |
 | Dense pack | `torch_awq.py:122-126` cast FP32 scales and bias to a half dtype | `pack` retains both source dtypes |
 | Runtime dtype | `_ensure_runtime_dtype` replaced `scales`/`bias` in place at `torch_awq.py:145-150` | `_scales_for_compute`/`_bias_for_compute` return temporary operands |
 | Dequantize | `dequantize_gemm` read the mutated `self.scales` | Reads temporary compute-dtype scales; `self.scales` is unchanged |

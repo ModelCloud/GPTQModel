@@ -422,10 +422,13 @@ def _allspark_state(k: int, n: int, dtype: torch.dtype):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_bias_survives_checkpoint_reload_at_fp32_width(tmp_path, dtype):
     """A loader cast must not narrow the bias the FP32 epilogue depends on."""
+    if not _kernel_supported():
+        pytest.skip("AllSpark is unavailable on this GPU architecture")
+
     from safetensors.torch import save_file
 
     from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
-    from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+    from gptqmodel.utils.model import load_weights
 
     k, n = 32, 128
     state = _allspark_state(k, n, dtype)
@@ -446,9 +449,9 @@ def test_bias_survives_checkpoint_reload_at_fp32_width(tmp_path, dtype):
               metadata={"format": "pt"})
     restored = Wrapper()
     restored.proj.bias.zero_()
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         restored,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         placement=Placement.single("cpu"),
         dtype=dtype,
         keep_in_fp32_modules=["proj.bias"],

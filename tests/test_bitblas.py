@@ -644,8 +644,6 @@ def test_convert_to_bitblas_preserves_name_and_dtype(monkeypatch):
         model,
         _SourceQuantLinear,
         qcfg,
-        sym=True,
-        desc_act=False,
         repack=False,
         dtype=torch.bfloat16,
     )

@@ -11,7 +11,7 @@ from safetensors.torch import save_file
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.utils.model import (
     _restore_fp32_checkpoint_buffers,
-    load_checkpoint_in_model_then_tie_weights,
+    load_weights,
 )
 from gptqmodel.weight_loader import Placement
 
@@ -114,9 +114,9 @@ def test_gguf_bias_survives_checkpoint_reload(tmp_path, dtype, checkpoint_kind):
     restored = _CheckpointModel(dtype)
     restored.proj.bias.zero_()
     restored.proj.qweight.zero_()
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         restored,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         placement=Placement.single("cpu"),
         dtype=dtype,
         keep_in_fp32_modules=["proj.bias"],
@@ -141,9 +141,9 @@ def test_gguf_bias_survives_checkpoint_key_remap(tmp_path):
     restored.proj.bias.zero_()
     restored.proj.qweight.zero_()
 
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         restored,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         placement=Placement.single("cpu"),
         dtype=torch.bfloat16,
         keep_in_fp32_modules=["proj.bias"],
@@ -176,8 +176,8 @@ def test_pickle_checkpoint_reload_is_refused(tmp_path):
     torch.save(source.state_dict(), tmp_path / "pytorch_model.bin")
     restored = _CheckpointModel(torch.bfloat16)
     with pytest.raises(UnsafeCheckpointError, match="pickle"):
-        load_checkpoint_in_model_then_tie_weights(
-            restored, checkpoint=str(tmp_path), placement=Placement.single("cpu"), dtype=torch.bfloat16,
+        load_weights(
+            restored, src=str(tmp_path), placement=Placement.single("cpu"), dtype=torch.bfloat16,
         )
 
 

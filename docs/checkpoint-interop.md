@@ -777,14 +777,14 @@ A GPT-QModel writer stores *runtime* names (`model.norm.weight`,
 Transformers `save_pretrained()` stores the *source* layout instead
 (`model.layers.N.attn.norm.weight`, `head.weight`,
 `model.layers.N.ffn.gate.bias`). `_checkpoint_key_converter`
-(`gptqmodel/models/loader.py:173`) bridges the two layouts for families that
+(`gptqmodel/models/loader.py::_checkpoint_key_converter`) bridges the two layouts for families that
 declare no explicit `checkpoint_key_for_load` / `checkpoint_key_for_save` by
 inverting the Transformers checkpoint conversion map and applying the declared
 renames. `to_runtime=True` maps checkpoint keys onto the shell for
-`load_checkpoint_in_model_then_tie_weights`
-(`gptqmodel/models/loader.py:3622`); `to_runtime=False` maps a runtime module
+`load_weights(model, src=path)`
+(`gptqmodel/utils/model.py::load_weights`). `to_runtime=False` maps a runtime module
 name back to its checkpoint alias for `validate_checkpoint_qweights`
-(`gptqmodel/models/loader.py:3317`).
+(`gptqmodel/utils/model.py::validate_checkpoint_qweights`).
 
 Introduced by [PR #5162](https://github.com/ModelCloud/GPTQModel/pull/5162),
 which fixes #5131.

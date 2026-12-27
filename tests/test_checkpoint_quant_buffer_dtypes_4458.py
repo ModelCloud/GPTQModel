@@ -27,7 +27,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
 
@@ -310,9 +310,9 @@ def test_quant_buffers_load_at_checkpoint_dtype(tmp_path, kind):
     )
 
     target = _Model(factory)
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         target,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=LOAD_DTYPE,
         placement=Placement.single("cpu"),
     )

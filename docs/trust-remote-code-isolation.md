@@ -209,7 +209,7 @@ flowchart TD
     A["validate_checkpoint_qweights"] --> B["packed_checkpoint_key maps packed names"]
     B --> C{"Required runtime keys present?"}
     C -->|No| X["Raise missing-weight error"]
-    C -->|Yes| D["load_checkpoint_in_model_then_tie_weights"]
+    C -->|Yes| D["load_weights"]
     D --> E{"Converter yields multiple names?"}
     E -->|No| F["Lazy key conversion when supported"]
     E -->|Yes| G["_remap_safetensors_checkpoint_keys"]

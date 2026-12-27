@@ -4,7 +4,7 @@
 
 #4890 (#4866) makes the explicit CPU-offload maps place a really-tied group on
 one device, but it runs in ``simple_dispatch_model``, after the checkpoint load.
-``load_checkpoint_in_model_then_tie_weights`` calls
+``load_weights`` calls
 ``tie_weights(missing_keys=...)`` first, and when the checkpoint stores *both*
 ``lm_head.weight`` and ``model.token_embedding.weight`` (AutoAWQ, GPTQModel <= 1.x)
 transformers compares the two with ``torch.equal``. A map that puts one on CPU

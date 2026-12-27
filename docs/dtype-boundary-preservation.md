@@ -12,7 +12,7 @@ string dtype requests, and FP8 block-scale semantics.
 
 `_save_quantized` rebuilds a loaded quantized shell through
 `get_model_with_quantize`. `get_hf_config_dtype` now supplies one dtype to both
-`loader.build` and `load_checkpoint_in_model_then_tie_weights`, so
+`loader.build` and `load_weights`, so
 non-quantized embeddings, norms, biases, and output heads retain the checkpoint
 dtype.
 
@@ -23,7 +23,7 @@ flowchart TD
     C --> D["get_hf_config_dtype(config)"]
     D --> E["loader.build(dtype=model_dtype)"]
     E --> F["make_quant(pack=True)"]
-    F --> G["load_checkpoint_in_model_then_tie_weights(dtype=model_dtype)"]
+    F --> G["load_weights(dtype=model_dtype)"]
     G --> H["safetensors checkpoint"]
     X["Old path forced torch.float16"] --> Y["BF16 70144 became inf"]
     style X fill:#fee,stroke:#c00

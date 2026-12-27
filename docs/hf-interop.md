@@ -90,8 +90,8 @@ converter is used in three places:
 | Call site | Direction | Purpose |
 | --- | --- | --- |
 | `validate_checkpoint_qweights` | runtime to checkpoint | Accept the legacy spelling of a serialized module |
-| v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Remap legacy keys before the checkpoint loader assigns tensors |
-| non-v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Same, for AWQ/GPTQ_V2 and other formats |
+| v1 `load_weights` | checkpoint to runtime | Remap legacy keys before the checkpoint loader assigns tensors |
+| non-v1 `load_weights` | checkpoint to runtime | Same, for AWQ/GPTQ_V2 and other formats |
 
 The map is idempotent: a checkpoint already written with runtime keys does not
 match the checkpoint-side patterns and passes through unchanged.

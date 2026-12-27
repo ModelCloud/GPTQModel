@@ -140,7 +140,7 @@ class _Model(torch.nn.Module):
 def test_accelerate_load_keeps_the_bias_width(tmp_path):
     from safetensors.torch import save_file
 
-    from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+    from gptqmodel.utils.model import load_weights
 
     module = _packed(QQQTorchLinear, _source(torch.bfloat16))
     checkpoint = tmp_path / "model.safetensors"
@@ -151,9 +151,9 @@ def test_accelerate_load_keeps_the_bias_width(tmp_path):
     )
 
     model = _Model(_module(QQQTorchLinear))
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
     )

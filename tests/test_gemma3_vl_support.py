@@ -25,7 +25,7 @@ from gptqmodel.utils.model import (
     TensorSource,
     _cleanup_remapped_checkpoint,
     _remap_safetensors_checkpoint_keys,
-    load_checkpoint_in_model_then_tie_weights,
+    load_weights,
 )
 from gptqmodel.weight_loader import Placement
 
@@ -273,9 +273,9 @@ def test_gemma3_sharded_checkpoint_load_restores_vision_weights(tmp_path):
 
     for checkpoint in (shard, index):
         model = Fixture()
-        load_checkpoint_in_model_then_tie_weights(
+        load_weights(
             model,
-            checkpoint=str(checkpoint),
+            src=str(checkpoint),
             placement=Placement.single("cpu"),
             key_converter=Gemma3ForConditionalGenerationGPTQ.checkpoint_key_for_load,
         )
@@ -342,9 +342,9 @@ def test_gemma3_tiny_checkpoint_roundtrip_restores_language_and_vision(tmp_path)
         target = Gemma3ForConditionalGeneration(config)
         for parameter in target.parameters():
             parameter.data.fill_(0)
-        load_checkpoint_in_model_then_tie_weights(
+        load_weights(
             target,
-            checkpoint=str(checkpoint),
+            src=str(checkpoint),
             placement=Placement.single("cpu"),
             key_converter=Gemma3ForConditionalGenerationGPTQ.checkpoint_key_for_load,
         )
