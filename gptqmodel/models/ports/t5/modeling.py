@@ -43,7 +43,10 @@ class T5RelativeAttentionBias(nn.Embedding):
         self.bidirectional = not config.is_causal
 
     def forward(self, query_indices, key_indices):
-        distance = query_indices[:, None] - key_indices[None, :]
+        distances = query_indices[:, None] - key_indices[None, :]
+        return self.embed_distances(distances).permute(2, 0, 1).unsqueeze(0)
+
+    def embed_distances(self, distance):
         bins = self.num_embeddings
         if self.bidirectional:
             bins //= 2
@@ -57,7 +60,7 @@ class T5RelativeAttentionBias(nn.Embedding):
         scaled = (logarithmic / math.log(self.max_distance / exact) * (bins - exact)).long()
         large = (exact + scaled).clamp_max(bins - 1)
         bucket = sign_offset + torch.where(distance < exact, distance, large)
-        return super().forward(bucket).permute(2, 0, 1).unsqueeze(0)
+        return super().forward(bucket)
 
 
 class T5Attention(nn.Module):
@@ -129,9 +132,11 @@ class T5MLP(nn.Module):
 
 
 class T5Layer(GradientCheckpointingLayer):
+    _self_attention_class = T5Attention
+
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = T5Attention(config, index, relative=index == 0)
+        self.self_attn = self._self_attention_class(config, index, relative=index == 0)
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.cross_attn = None
         if config.is_causal:
@@ -186,6 +191,7 @@ class T5ModelBase(TypedModelBase):
 class T5Stack(T5ModelBase):
     config_class = T5StackConfig
     supports_gradient_checkpointing = True
+    _layer_class = T5Layer
     _can_record_outputs = {
         "hidden_states": T5Layer,
         "attentions": OutputRecorder(T5Attention, index=1, layer_name="self_attn"),
@@ -194,7 +200,7 @@ class T5Stack(T5ModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList(T5Layer(config, index) for index in range(config.layers_hidden))
+        self.layers = nn.ModuleList(self._layer_class(config, index) for index in range(config.layers_hidden))
         self.norm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.dropout = nn.Dropout(config.dropout)
 
@@ -224,8 +230,11 @@ class T5Encoder(T5Stack):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply one T5 encoder input representation")
         hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
-        mask = create_bidirectional_mask(self.config, hidden, attention_mask)
+        mask = self._prepare_attention_mask(hidden, attention_mask)
         return BaseModelOutput(last_hidden_state=self.run_layers(hidden, mask, **kwargs))
+
+    def _prepare_attention_mask(self, hidden, attention_mask):
+        return create_bidirectional_mask(self.config, hidden, attention_mask)
 
 
 class T5Decoder(T5Stack):
@@ -254,6 +263,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
     supports_gradient_checkpointing = True
     _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
     _rescale_tied_head = True
+    _encoder_class = T5Encoder
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
     _keys_to_ignore_on_load_unexpected = [
         r"^decoder\.(?:block\.0\.layer\.1\.EncDecAttention|layers\.0\.cross_attn)\.relative_attention_bias\.weight$",
@@ -263,7 +273,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
         super().__init__(config)
         config.encoder._attn_implementation = config._attn_implementation
         config.decoder._attn_implementation = config._attn_implementation
-        self.encoder = T5Encoder(config.encoder)
+        self.encoder = self._encoder_class(config.encoder)
         self.decoder = T5Decoder(config.decoder)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
@@ -276,6 +286,9 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
 
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
+
+    def _use_scaled_head(self):
+        return self._rescale_tied_head and self.config.tie_word_embeddings
 
     @can_return_tuple
     @merge_with_config_defaults
@@ -299,7 +312,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
             memory_attention_mask=attention_mask, cache=cache, use_cache=use_cache, **kwargs,
         )
         hidden = decoded.last_hidden_state
-        if self._rescale_tied_head and self.config.tie_word_embeddings:
+        if self._use_scaled_head():
             hidden = hidden * self.config.hidden_size ** -0.5
         logits = self.lm_head(slice_logits_to_keep(hidden, logits_to_keep if labels is None else 0))
         loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())

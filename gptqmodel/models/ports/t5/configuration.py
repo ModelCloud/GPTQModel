@@ -77,8 +77,11 @@ class T5Config(ModelingConfig):
             "dropout": self.dropout_rate, "activation_function": activation,
             "gated_mlp": gated, "pad_token_id": self.pad_token_id, "use_cache": self.use_cache,
         }
-        self.encoder = T5StackConfig(**common, num_hidden_layers=self.layers_hidden)
+        self.encoder = self._build_encoder_config(common)
         self.decoder = T5StackConfig(**common, num_hidden_layers=self.decoder_layers, is_causal=True)
+
+    def _build_encoder_config(self, fields):
+        return T5StackConfig(**fields, num_hidden_layers=self.layers_hidden)
 
     def to_dict(self):
         serialized = super().to_dict()

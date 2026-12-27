@@ -590,6 +590,7 @@ external spelling.
 | `attention_mask`, `scores`, `weights`, `context` | Attention visibility or additive bias, pre-softmax scores, normalized attention weights, and the weighted sum of V. Document boolean mask polarity and tensor axis order at each operator boundary. |
 | `attend`, `project_output` | Calculate attention context and apply the attention output projection, respectively. |
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
+| `local_radius`, `global_block_size` | For LongT5, the maximum token distance in local attention and the number of tokens in each transient-global encoder block. |
 | `block_sparse_attention` | Phi-3-small visibility pattern. `blocksparse_block_size` counts tokens per block, `blocksparse_num_local_blocks` counts nearby causal blocks including the current one, and `blocksparse_vert_stride` is the period in key blocks. `blocksparse_homo_head_pattern` selects a shared phase across heads. |
 | `short_mscale`, `long_mscale` | LongRoPE multipliers for both cosine and sine tables within and beyond the original context limit, respectively. |
 | `softmax_scaling` | Per-head query scaling applied before attention or indexer scoring. The module owns `scale` and `bias` of shape `(heads,)`; each query head is multiplied by `scale[h] * log(position + 1) + bias[h]`. `head_dim_first` selects the tensor layout. |

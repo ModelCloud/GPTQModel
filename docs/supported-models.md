@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
+| LongT5 Local and Transient-Global | `longt5` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -856,3 +857,24 @@ layouts outside the current converter's row-major support.
 
 For `csebuetnlp/mT5_multilingual_XLSum`, pass `auto_bin_to_safetensor=True`
 on the first load to convert and cache its original weights.
+
+### LongT5
+
+LongT5 uses the checkpoint's `encoder_attention_type` to select local or
+transient-global attention. Both use the native T5 decoder and the same paired
+source and target calibration as T5. GPTQ and plain AWQ pack the decoder's
+attention and feed-forward linears. The encoder stays in floating point.
+
+```mermaid
+flowchart LR
+    A["Encoder tokens"] --> B["Local attention windows"]
+    A -->|Transient-global| C["Pool tokens into global blocks"]
+    C --> D["Encoder attention"]
+    B --> D
+    D --> E["T5 decoder cross-attention"]
+```
+
+Load `google/long-t5-local-base` and `google/long-t5-tglobal-large` directly from
+their safetensors. For `google/long-t5-tglobal-base`, set
+`auto_bin_to_safetensor=True` on the first load to convert and cache its legacy
+ZIP weights.

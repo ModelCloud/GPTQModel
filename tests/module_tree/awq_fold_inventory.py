@@ -100,6 +100,12 @@ _STEP5_VL_OVERRIDES = {
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "t5": {"gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}}},
+    "longt5": {
+        "local_gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}},
+        "transient_global_gated": {"overrides": {
+            "encoder_attention_type": "transient-global", "feed_forward_proj": "gated-gelu", "tie_word_embeddings": False,
+        }},
+    },
     "xlnet": {"default": {"overrides": {"attn_type": "uni"}}},
     "reformer": {"default": {"overrides": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}}},
     "xlm": {"default": {"overrides": {"causal": True}}},

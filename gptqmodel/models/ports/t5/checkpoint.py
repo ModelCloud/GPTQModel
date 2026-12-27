@@ -5,7 +5,11 @@
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
-_ATTENTION = {"SelfAttention": "self_attn", "EncDecAttention": "cross_attn"}
+_ATTENTION = {
+    "SelfAttention": "self_attn", "EncDecAttention": "cross_attn",
+    "LocalSelfAttention": "self_attn", "TransientGlobalSelfAttention": "self_attn",
+}
+_ATTENTION_LEAVES = {"o": "out", "global_input_layer_norm": "global_input_layernorm"}
 _MLP = {"wi": "up", "wi_0": "gate", "wi_1": "up", "wo": "down"}
 _EMBEDDING_FALLBACKS = ("encoder.embed_tokens.weight", "decoder.embed_tokens.weight")
 LAZY_CHECKPOINT_ALIASES = tuple(
@@ -25,7 +29,7 @@ def checkpoint_key(name):
     prefix = f"{stack}.layers.{block}"
     if module in _ATTENTION:
         leaf, *state = tail
-        return ".".join((prefix, _ATTENTION[module], "out" if leaf == "o" else leaf, *state))
+        return ".".join((prefix, _ATTENTION[module], _ATTENTION_LEAVES.get(leaf, leaf), *state))
     if module == "DenseReluDense" and tail[0] in _MLP:
         return ".".join((prefix, "mlp", _MLP[tail[0]], *tail[1:]))
     if module == "layer_norm":
