@@ -44,12 +44,12 @@ def test_owned_tokenizer_reads_binary_models_and_byte_ranks(tmp_path):
         r"""
         from gptqmodel_torch import load_tokenizer
 
-        piece = load_tokenizer(sys.argv[1], asset_format="sentencepiece", add_bos=True, add_eos=True)
+        piece = load_tokenizer(src=sys.argv[1], format="sentencepiece", add_bos=True, add_eos=True)
         assert piece.encode("CCO") == [1, 7, 7, 14, 2]
         assert piece.decode([1, 7, 23, 2]) == "CN"
 
         bpe = load_tokenizer(
-            sys.argv[2], asset_format="tiktoken", pattern=r"\S+|\s+", special_tokens={"<eos>": 257},
+            src=sys.argv[2], format="tiktoken", pattern=r"\S+|\s+", special_tokens={"<eos>": 257},
         )
         assert bpe.encode("hello<eos>", allowed_special={"<eos>"}) == [256, 108, 108, 111, 257]
         assert bpe.decode([256, 108, 108, 111, 257]) == "hello<eos>"

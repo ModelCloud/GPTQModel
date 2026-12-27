@@ -14,9 +14,9 @@ def _load_qwen_marker_tokenizer(directory, marker, token_id):
             return tokenizer
     # Original Qwen2 media releases declare their markers in a separate tokenizer config.
     tokenizer = load_tokenizer(
-        source_file(directory, "vocab.json"), asset_format="qwen_bpe",
-        merges_file=source_file(directory, "merges.txt"),
-        tokenizer_config_file=source_file(directory, "tokenizer_config.json"),
+        src=source_file(directory, "vocab.json"), format="qwen_bpe",
+        merges=source_file(directory, "merges.txt"),
+        config=source_file(directory, "tokenizer_config.json"),
     )
     if tokenizer.encode(marker, add_special_tokens=False) != [token_id]:
         raise ValueError(f"Qwen tokenizer and checkpoint disagree on {marker}")

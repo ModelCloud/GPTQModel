@@ -19,11 +19,11 @@ from tokenicer.local_asset import (
 __all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
 
 
-def load_chat_template(*args, **kwargs):
+def load_chat_template(src):
     """Render a local chat template, importing the Tokenicer engine on demand."""
     from .chat_asset import load_chat_template as _load_chat_template
 
-    return _load_chat_template(*args, **kwargs)
+    return _load_chat_template(src)
 
 
 class _SerializedTokenizer:
@@ -50,9 +50,9 @@ class _NativeSerializedTokenizer:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
 
-def load_serialized(tokenizer_file):
+def load_serialized(src):
     """Load an explicit tokenizer.json, preferring TokeNicer's native BPE."""
-    path = Path(tokenizer_file)
+    path = Path(src)
     if path.name != "tokenizer.json" or not path.is_file():
         raise ValueError("Tokenicer: expected an explicit local tokenizer.json file")
     content = path.read_bytes()
@@ -88,11 +88,11 @@ def _local_file(filename):
     return path
 
 
-def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
+def load_qwen_bpe(src, *, merges, config):
     """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
-    vocab = _local_file(vocab_file)
-    merges = _local_file(merges_file)
-    config_file = _local_file(tokenizer_config_file)
+    vocab = _local_file(src)
+    merges = _local_file(merges)
+    config_file = _local_file(config)
     config = json.loads(config_file.read_bytes())
     if (
         not isinstance(config, dict)
@@ -164,9 +164,9 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     return _SerializedTokenizer(backend)
 
 
-def load_sentencepiece(model_file, *, add_bos=False, add_eos=False, engine_config=None):
+def load_sentencepiece(src, *, add_bos=False, add_eos=False, engine_config=None):
     """Load a local SentencePiece BPE or unigram model using the native engine."""
-    path = _local_file(model_file)
+    path = _local_file(src)
     from .engines.config import EngineConfig
     from .engines.sentencepiece import SentencePieceProcessor
 
@@ -178,9 +178,9 @@ def load_sentencepiece(model_file, *, add_bos=False, add_eos=False, engine_confi
     )
 
 
-def load_tiktoken(rank_file, *, pattern, special_tokens, expected_hash=None, engine_config=None):
+def load_tiktoken(src, *, pattern, special_tokens, expected_hash=None, engine_config=None):
     """Load a local BPE rank file using an explicit pattern and special-token map."""
-    path = _local_file(rank_file)
+    path = _local_file(src)
     from .engines.config import EngineConfig
     from .engines.tiktoken import Encoding, load_tiktoken_bpe
 
