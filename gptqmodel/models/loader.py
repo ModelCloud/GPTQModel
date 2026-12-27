@@ -2940,12 +2940,17 @@ def _partial_snapshot_has_load_inputs(
     return False
 
 
-def get_model_local_path(src, *, checkpoint_selection=None, **kwargs):
+def get_model_local_path(src, *, checkpoint_selection=None, auto_bin_to_safetensor=False, **kwargs):
     if checkpoint_selection is None:
         return _resolve_model_local_path(src, **kwargs)
-    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = checkpoint_selection.selection_kwargs.get("gguf_file")
+    gguf_file = checkpoint_selection.selection_kwargs.get("gguf_file")
+    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = gguf_file
     root = _resolve_model_local_path(src, **kwargs)
-    validate_checkpoint_artifacts(resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder), kwargs)
+    validate_checkpoint_artifacts(
+        resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder),
+        kwargs,
+        auto_bin_to_safetensor=auto_bin_to_safetensor and not gguf_file,
+    )
     return root
 
 
@@ -3357,6 +3362,8 @@ def ModelLoader(cls):
             kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
+            *,
+            auto_bin_to_safetensor: bool = False,
             **model_init_kwargs,
     ):
         checkpoint_selection = model_init_kwargs.pop(
@@ -3403,7 +3410,8 @@ def ModelLoader(cls):
                 src, config_load_kwargs
             )
         model_local_path = get_model_local_path(
-            src, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
+            src, checkpoint_selection=checkpoint_selection,
+            auto_bin_to_safetensor=auto_bin_to_safetensor, **model_init_kwargs_without_internal
         )
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
@@ -3819,6 +3827,8 @@ def ModelLoader(cls):
             kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
+            *,
+            auto_bin_to_safetensor: bool = False,
             **kwargs,
     ):
         kwargs = _TrackedKwargs(kwargs)
@@ -3933,7 +3943,8 @@ def ModelLoader(cls):
                 src, config_load_kwargs
             )
         model_local_path = get_model_local_path(
-            src, checkpoint_selection=checkpoint_selection, **kwargs_without_internal
+            src, checkpoint_selection=checkpoint_selection,
+            auto_bin_to_safetensor=auto_bin_to_safetensor, **kwargs_without_internal
         )
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.

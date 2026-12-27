@@ -38,23 +38,19 @@ def _checkpoint_keys(src, subfolder=None) -> list[str]:
 
     from pathlib import Path
 
-    from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
+    from ..utils.checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_subfolder
+    from ..weight_loader.session import CheckpointSession
 
     path = Path(resolve_checkpoint_subfolder(src, subfolder))
     if not path.is_dir():
         return []
-    keys: list[str] = []
-    for file in sorted(path.glob("*.safetensors")):
-        from gptqmodel.weight_loader import safe_open
-
-        with safe_open(file, framework="pt") as handle:
-            keys.extend(handle.keys())
-    for file in sorted(path.glob("*.bin")):
-        import torch
-
-        state = torch.load(file, map_location="meta", weights_only=True)
-        keys.extend(state.keys())
-    return keys
+    keys = {}
+    candidates = sorted((*path.glob("*.safetensors"), *path.glob("*.safetensors.index.json")))
+    for file in candidates:
+        assert_source_read_allowed(str(path), str(file), kind="safetensors checkpoint")
+        session = CheckpointSession(str(path), checkpoint_file=str(file))
+        keys.update(session.weight_map)
+    return list(keys)
 
 
 @dataclass(frozen=True)
@@ -142,6 +138,7 @@ class LocalModelLoader:
             self.validate_checkpoint(kwargs["config"])
         # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
         kwargs.setdefault("use_kernels", False)
+        kwargs["use_safetensors"] = True
         if kwargs.get("key_mapping") is None:
             key_mapping = self._native_key_mapping(
                 src,

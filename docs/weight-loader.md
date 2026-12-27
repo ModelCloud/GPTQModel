@@ -8,11 +8,10 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
 
 ## Breaking changes
 
-- **Pickle checkpoints are not loaded.** A checkpoint whose weights are only
-  `.bin` / `.pt` / `.pth` / `.ckpt` files (or a pickle shard index) is refused
-  with "convert the checkpoint to safetensors first"; the checkpoint source does
-  not convert such sources. A pickle file next to safetensors weights is ignored and
-  never unpickled. The legacy Tenstorrent `blockfloat.pt` payload is refused too.
+- **Pickle checkpoints are refused by default.** Opt in to [legacy ZIP
+  conversion](#convert-legacy-bin-weights) for supported `.bin` state
+  dictionaries. `WeightLoader` receives the resulting safetensors. The
+  legacy Tenstorrent `blockfloat.pt` payload is refused.
 - **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
   `GPTQModel.load` raises `TypeError` for
   `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
@@ -21,6 +20,52 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
   `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
 - **External callers** own Accelerate dispatch when they load a checkpoint
   through Transformers or Optimum. See [Accelerate scope](#accelerate-scope).
+
+## Convert legacy bin weights
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/s2t-large-librispeech-asr", auto_bin_to_safetensor=True)
+```
+
+`auto_bin_to_safetensor` defaults to `False`. Set it on a source load for
+inference or before quantization, or when loading an older packed checkpoint.
+It recognizes `pytorch_model.bin` and `pytorch_model.bin.index.json` in the
+selected directory or Hub snapshot. The directory must be writable and have
+room for the additional weights. Existing safetensors take precedence.
+
+DataShoal reads the tensor names, dtypes and shapes from a bounded metadata
+grammar without unpickling objects or executing checkpoint code. Supported
+archives contain a flat state dictionary of contiguous, little-endian tensors
+in a PyTorch ZIP file. The converter rejects unsupported layouts, custom
+objects, non-ZIP pickle and invalid shards. See the [DataShoal conversion
+guide](https://github.com/ModelCloud/DataShoal/wiki/SafeTensors#convert-a-legacy-pytorch-zip-shard)
+for supported dtypes and resource limits.
+
+Successful conversion leaves `model.safetensors` or an index and its
+safetensors shards beside the original weights. Later loads use that copy
+even when the flag is omitted. If a local source changes, use a fresh
+directory or remove the generated safetensors entry point and its converted
+shards before converting again.
+
+| Checkpoint | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Safetensors present | Load existing weights. | Load existing weights. |
+| Supported ZIP weights only | Refuse the load. | Convert when explicitly enabled. |
+| Invalid or unsupported legacy weights | Refuse the load. | Refuse the load without publishing converted weights. |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load resolves the selected directory"] --> B{"Safetensors present?"}
+    B -->|Yes| V["Validate and load through the safetensors path"]
+    B -->|No| C{"Legacy ZIP conversion enabled?"}
+    C -->|No| E["Report unsupported checkpoint"]
+    C -->|Yes| D["DataShoal validates and streams each shard"]
+    D -->|Complete| P["Publish the safetensors file or shard index"]
+    D -->|Invalid| E
+    P --> V
+```
 
 ## Placement
 
@@ -416,9 +461,9 @@ flowchart TD
 `WeightLoader` reads a file only when every byte is accounted for
 (`gptqmodel.weight_loader.safety`). A violation raises `UnsafeCheckpointError`.
 
-- **Pickle is refused.** `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` and `.pickle`
-  files are never loaded, because unpickling can execute code. Convert the
-  checkpoint to safetensors.
+- **Pickle is refused by `WeightLoader`.** For supported `.bin` state
+  dictionaries, [opt in to ZIP conversion](#convert-legacy-bin-weights) in
+  `GPTQModel.load` before the weight loader opens the checkpoint.
 - **safetensors** rules:
   - Header: a valid header length (at most 100 MB), a UTF-8 header holding one
     JSON object with no duplicate keys and only trailing space padding.

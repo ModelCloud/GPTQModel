@@ -281,10 +281,10 @@ def _read_metadata(path, root, limit):
         raise UnsafeModelArtifactError(f"Unsafe checkpoint metadata in {str(path)!r}: invalid UTF-8") from None
 
 
-def _read_json(path, root):
+def _read_json(path, root, *, object_pairs_hook=None):
     text = _read_metadata(path, root, _MAX_CONFIG_BYTES)
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=object_pairs_hook)
     except (ValueError, RecursionError):
         raise UnsafeModelArtifactError(f"Unsafe checkpoint metadata in {str(path)!r}: invalid JSON") from None
 
@@ -306,7 +306,7 @@ def validate_template_files(directory):
             validate_chat_template(settings.get("chat_template"), str(path))
 
 
-def validate_tensor_files(directory):
+def validate_tensor_files(directory, *, auto_bin_to_safetensor=False):
     """Check index references before any loader can dispatch on a shard's suffix.
 
     The Rust safetensors parser verifies shapes, contiguous ranges and the end
@@ -315,10 +315,8 @@ def validate_tensor_files(directory):
     root = Path(directory)
     files = set()
     legacy = {".bin", ".pt", ".pth", ".ckpt"}
-    # Pickle weights are never read: a checkpoint whose only tensor source is
-    # pickle is refused (convert it to safetensors first). Pickle files next to
-    # safetensors weights are ignored, because every GPT-QModel reader and
-    # Transformers' default load the safetensors files.
+    # Pickle is never executed. The opt-in converter reads supported ZIP
+    # state dictionaries as data. The weight loader always uses safetensors.
     pickle_sources = []
     for path in root.iterdir():
         if path.suffix == ".safetensors" and not path.name.startswith(REMAP_SCRATCH_PREFIX):
@@ -345,6 +343,12 @@ def validate_tensor_files(directory):
                 pickle_sources.append(target)
             assert_source_read_allowed(str(root), str(target), kind="checkpoint shard")
     if pickle_sources and not files:
+        if auto_bin_to_safetensor:
+            from .bin_conversion import convert_legacy_bin
+
+            if convert_legacy_bin(root):
+                validate_tensor_files(root)
+                return
         raise UnsafeModelArtifactError(
             f"Unsafe checkpoint {str(root)!r}: its weights are pickle files "
             f"({', '.join(sorted({p.name for p in pickle_sources})[:4])}). GPT-QModel does not load pickle "
@@ -373,7 +377,7 @@ def require_weights_only(kwargs):
         raise UnsafeModelArtifactError("Unsafe checkpoint load: weights_only=True is required")
 
 
-def validate_checkpoint_artifacts(directory, kwargs):
+def validate_checkpoint_artifacts(directory, kwargs, *, auto_bin_to_safetensor=False):
     require_weights_only(kwargs)
     validate_template_files(directory)
-    validate_tensor_files(directory)
+    validate_tensor_files(directory, auto_bin_to_safetensor=auto_bin_to_safetensor)
