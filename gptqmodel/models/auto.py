@@ -255,6 +255,7 @@ from .definitions.nemotron_h_puzzle import NemotronHPuzzleQModel  # noqa: E402
 from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
 from .definitions.cohere_asr_v2 import CohereAsrV2QModel  # noqa: E402
 from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
+from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
 from .definitions.olmo2 import Olmo2QModel  # noqa: E402
@@ -778,6 +779,9 @@ MODEL_MAP = {
     "nemotron_labs_diffusion": NemotronLabsDiffusionQModel,
     "cohere_asr_v2": CohereAsrV2QModel,
     "paligemma": PaliGemmaQModel,
+    "parakeet_ctc": ParakeetCTCQModel,
+    "parakeet_rnnt": ParakeetRNNTQModel,
+    "parakeet_tdt": ParakeetTDTQModel,
     "qwen3_asr": Qwen3ASRQModel,
     "nemotron_parse": NemotronParseQModel,
     "nemotronh_nano_omni_reasoning_v3": NemotronOmniQModel,

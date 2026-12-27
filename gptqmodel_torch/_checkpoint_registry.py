@@ -586,6 +586,15 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetCTCConfig": [
+        "parakeet_ctc"
+    ],
+    "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetRNNTConfig": [
+        "parakeet_rnnt"
+    ],
+    "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetTDTConfig": [
+        "parakeet_tdt"
+    ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
     ],

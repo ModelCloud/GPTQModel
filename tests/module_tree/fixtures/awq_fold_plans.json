@@ -2943,6 +2943,33 @@
       }
     }
   },
+  "parakeet_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "parakeet_rnnt": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "parakeet_tdt": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "param2moe": {
     "default": {
       "layers": {

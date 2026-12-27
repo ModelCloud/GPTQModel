@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
+| Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
@@ -790,3 +791,27 @@ decoder block. The acoustic encoder and decoder cross-attention stay in
 floating point. Use one processor batch per calibration row with
 `batch_size=1`. Pass the transcript as `text` when preparing the row or
 provide `decoder_input_ids` alongside the acoustic features.
+
+### Parakeet
+
+Load the safetensors releases of NVIDIA Parakeet CTC 0.6B and 1.1B, RNN-T
+0.6B and 1.1B, or TDT 0.6B v3 with `GPTQModel.load`. Pass 16 kHz mono
+waveforms to the processor. The RNN-T and TDT generation outputs include
+token durations for timestamp decoding.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("nvidia/parakeet-tdt-0.6b-v3")
+inputs = model.processor(audio=waveform, sampling_rate=16_000, return_tensors="pt")
+output = model.generate(**inputs.to(model.model.device), return_dict_in_generate=True)
+text, timestamps = model.processor.decode(
+    output.sequences, durations=output.durations, skip_special_tokens=True,
+)
+```
+
+GPTQ and plain AWQ pack eight linears in each FastConformer block. The
+relative-position projection, convolutions, and prediction heads stay in
+floating point. Use representative processor batches containing
+`input_features` and `attention_mask` for calibration. Each row carries its
+own batch dimension, and transcripts are optional.
