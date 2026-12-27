@@ -3397,6 +3397,10 @@
       "definition": "HubertCTCQModel",
       "reason": "HuBERT CTC keeps split projections in its acoustic encoder."
     },
+    "unispeech": {
+      "definition": "UniSpeechCTCQModel",
+      "reason": "UniSpeech CTC keeps split projections in its acoustic encoder."
+    },
     "wav2vec2": {
       "definition": "Wav2Vec2CTCQModel",
       "reason": "Wav2Vec2 CTC keeps split projections in its acoustic encoder."

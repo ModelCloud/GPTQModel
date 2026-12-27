@@ -260,6 +260,7 @@
     "data2vec-audio": "Data2VecAudioCTCQModel",
     "unispeech-sat": "UniSpeechSatCTCQModel",
     "hubert": "HubertCTCQModel",
+    "unispeech": "UniSpeechCTCQModel",
     "wav2vec2": "Wav2Vec2CTCQModel",
     "paligemma": "PaliGemmaQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
@@ -4785,6 +4786,17 @@
     },
     "HubertCTCQModel/gptq": {
       "layers": ["hubert.encoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "UniSpeechCTCQModel/gptq": {
+      "layers": ["unispeech.encoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
