@@ -187,7 +187,7 @@ def test_new_load_options_are_accepted_from_the_signature_and_pops():
 @pytest.mark.parametrize(
     "option",
     [
-        {"auth": False},
+        {"auth": "fixture-credential"},
         {"max_workers": 4},
         {"etag_timeout": 10},
         {"repo_type": "model"},
@@ -237,4 +237,4 @@ def test_config_selection_forwards_the_hub_token():
 
     assert get_config_selection_kwargs({"token": "hf_private"}) == {"token": "hf_private"}
     # An unset option must not be forced into the HF call.
-    assert "token" not in get_config_selection_kwargs({"auth": False})
+    assert "token" not in get_config_selection_kwargs({"token": None})

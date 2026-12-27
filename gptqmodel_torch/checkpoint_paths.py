@@ -185,6 +185,16 @@ def assert_auxiliary_copy_allowed(source_root: str, source_path: str, *, kind: s
     _assert_real_target_allowed(source_root, source_path, kind=kind)
 
 
+def validate_checkpoint_auth(auth: str | None) -> None:
+    """Validate explicit credentials without echoing them in errors."""
+    if auth is None:
+        return
+    if not isinstance(auth, str):
+        raise TypeError("auth must be a credential string or None")
+    if not auth.strip():
+        raise ValueError("auth must be a non-empty credential string")
+
+
 # Internal hand-off between the public entry points and the model definitions:
 # the public loader resolves the selection once and the definition reuses it.
 INTERNAL_CHECKPOINT_SELECTION_KWARG = "_gptqmodel_checkpoint_selection"

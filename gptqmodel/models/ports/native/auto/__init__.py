@@ -16,6 +16,7 @@ from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
 from gptqmodel_torch.tokenization._framework import register_asset_loaders as _register_asset_loaders
 from gptqmodel_torch.tokenization._hf_assets import (
     register_owned_providers as _register_owned_providers,
@@ -354,6 +355,7 @@ def _require_vendored_config(config):
 
 def _hub_options(auth, kwargs):
     """Keep credential names local to the Hub transport."""
+    validate_checkpoint_auth(auth)
     for key in ("token", "use_auth_token", "torch_dtype"):
         if key in kwargs:
             raise TypeError(f"Unexpected load option `{key}`")
@@ -369,7 +371,7 @@ class NativeConfig:
         return CONFIG_MAPPING[model_type](*args, **kwargs)
 
     @classmethod
-    def load(cls, src, *, auth=None, **kwargs):
+    def load(cls, src, *, auth: str | None = None, **kwargs):
         _hub_options(auth, kwargs)
         source_model_type = _checkpoint_model_type(src, **kwargs)
         model_type = _canonical_model_type(source_model_type)
@@ -418,7 +420,8 @@ class _NativeModel:
         return model_class.build(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def load(cls, src, *, config=None, dtype=None, auth=None, **kwargs):
+    def load(cls, src, *, config=None, dtype=None, auth: str | None = None, **kwargs):
+        validate_checkpoint_auth(auth)
         if dtype is not None:
             kwargs["dtype"] = dtype
         if config is None:
@@ -735,7 +738,7 @@ class NativeTokenizer:
         return default
 
     @classmethod
-    def load(cls, src, *, model_type=None, auth=None, **kwargs):
+    def load(cls, src, *, model_type=None, auth: str | None = None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
@@ -893,7 +896,7 @@ class NativeProcessor:
         return _resolve(table, model_type, kind)
 
     @classmethod
-    def load(cls, src, *, config=None, tokenizer=None, auth=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, auth: str | None = None, **kwargs):
         _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(src, **kwargs)

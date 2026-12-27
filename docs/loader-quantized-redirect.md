@@ -7,8 +7,8 @@ Use `src` to read a checkpoint and `dst` to write one. The same calls work
 for dense and packed models. Pass `quant=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
 Options after `src` and `dst` are keyword-only. For a gated repository, pass
-`auth=True` to use the configured Hub credential, `auth=False` to disable it,
-or `auth=os.environ["HF_TOKEN"]` to provide a credential explicitly.
+`auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
+to use the Hub client’s default credential handling.
 Use `dtype=` for the load precision and `shard_size=` to limit output shard size.
 
 

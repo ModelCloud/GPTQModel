@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
 from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth  # noqa: E402
 from .ports.runtime import ConfigBase, TokenizerBase  # noqa: E402
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
@@ -1298,7 +1299,7 @@ class GPTQModel:
             *,
             quant: Optional[QuantizeConfig | Dict] = None,
             dtype: Optional[Union[str, torch.dtype]] = None,
-            auth: Optional[Union[str, bool]] = None,
+            auth: Optional[str] = None,
             placement=None,
             device: Optional[Union[str, torch.device]] = None,
             backend: Backend = BACKEND.AUTO,
@@ -1319,6 +1320,7 @@ class GPTQModel:
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in ("token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant"):
             if key in kwargs:

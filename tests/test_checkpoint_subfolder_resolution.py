@@ -681,7 +681,7 @@ def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     _write_gemma3_processor(tmp_path, image_seq_length=8)
 
     # Check that the native processor loader resolves the nested processor.
-    assert Processor.load(src=tmp_path, auth=False, subfolder="nested").image_seq_length == 4
+    assert Processor.load(src=tmp_path, auth="fixture-credential", subfolder="nested").image_seq_length == 4
 
     direct = GPTQModel.load(str(nested), device="cpu")
     assert direct.processor.image_seq_length == 4
