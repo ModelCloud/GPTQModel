@@ -376,17 +376,19 @@ def test_transformers_is_not_a_runtime_requirement():
     assert not [line for line in lines if pcre.match(r"transformers\b", line.strip())]
 
 
-def test_transformers_requirement_starts_at_the_vendored_release():
-    """Use the vendored source release as the minimum supported framework version."""
+def test_transformers_requirement_covers_only_the_vendored_minor():
+    """Accept the vendored source release and its patches, but no later minor."""
 
     from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
     header = (PORTS / "native" / "auto" / "_registry.py").read_text(encoding="utf-8").splitlines()[0]
     vendored = Version(pcre.search(r"transformers v(\d+\.\d+\.\d+)", header).group(1))
     lines = (PACKAGE.parent / "requirements" / "test.txt").read_text(encoding="utf-8").splitlines()
     (requirement,) = [Requirement(line) for line in lines if pcre.match(r"transformers\b", line.strip())]
-    assert str(requirement.specifier) == f">={vendored}", requirement
+    expected = SpecifierSet(f">={vendored},<{vendored.major}.{vendored.minor + 1}")
+    assert requirement.specifier == expected, requirement
     assert Version(transformers.__version__) in requirement.specifier, transformers.__version__
 
 
