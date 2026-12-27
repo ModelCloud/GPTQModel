@@ -724,7 +724,7 @@ def test_native_tokenizer_rejects_foreign_global_registration(tmp_path, monkeypa
     assert not marker.exists()
 
 
-def test_vendored_tokenizer_class_resolves_backend_without_transformers():
+def test_default_tokenizer_class_resolves_backend_without_transformers():
     script = """
 import importlib.abc
 import sys
@@ -737,10 +737,10 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockTransformers())
 
-from gptqmodel.models.ports.deepseek_v3.tokenization_deepseek_v3 import _vendored_tokenizer_class
+from gptqmodel.models.ports.deepseek_v3.tokenization_deepseek_v3 import _default_tokenizer_class
 from gptqmodel.models.ports.runtime import TokenizersBackend
 
-assert _vendored_tokenizer_class("TokenizersBackend") is TokenizersBackend
+assert _default_tokenizer_class("TokenizersBackend") is TokenizersBackend
 assert "transformers" not in sys.modules
 print("TOKENIZER_BACKEND_WITHOUT_TRANSFORMERS_OK")
 """

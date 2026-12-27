@@ -642,16 +642,11 @@ class NativeTokenizer:
 
     @classmethod
     def tokenizer_class(cls, model_id_or_path, *, model_type=None, config=None, **kwargs):
-        """Mirror Transformers 5.23 ``AutoTokenizer`` class selection, package-locally.
+        """Resolve checkpoint declarations and model defaults through package registries.
 
-        The checkpoint's declared ``tokenizer_class`` (``tokenizer_config.json``,
-        then ``config.tokenizer_class``) resolves through ``_by_name`` only, so it
-        can select a vendored or framework class but never a
-        ``transformers.models`` one; an unresolvable name falls back to the
-        vendored ``model_type`` table, then to ``TokenizersBackend`` (the file's
-        own ``tokenizer.json``), as AutoTokenizer does for unknown names. The
-        5.23 special cases (forced-backend model ids, byte-level ``LlamaTokenizer``
-        checkpoints, known-wrong hub classes) are kept so ids do not change.
+        Known metadata overrides and serialized byte-level graphs take precedence
+        where the declared provider would change token IDs. Resolution never
+        imports checkpoint Python.
         """
 
         import fnmatch

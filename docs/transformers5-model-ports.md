@@ -105,8 +105,8 @@ Use the task-specific class for continuous actions, audio codes, decisions or CT
 from gptqmodel.models.ports.pi05 import PI05ForConditionalGeneration
 from gptqmodel.models.ports.wavtokenizer import WavTokenizerModel
 
-codec = WavTokenizerModel.from_pretrained("swiss-ai/wavtokenizer-small-speech-40token")
-policy = PI05ForConditionalGeneration.from_pretrained("lerobot/pi05_base")
+codec = WavTokenizerModel.load("swiss-ai/wavtokenizer-small-speech-40token")
+policy = PI05ForConditionalGeneration.load("lerobot/pi05_base")
 ```
 
 The GPTQ/AWQ entry point for supported decoder models is `GPTQModel.load`. The available task heads and quantization coverage are listed in [Supported models](supported-models.md).
@@ -153,7 +153,7 @@ flowchart TD
 
 Published JEV checkpoints can keep the decision head in `head.safetensors`
 (`proj.weight`/`proj.bias`) or `readout.safetensors` (`weight`) beside the
-backbone `model.safetensors`. `JevForDecision.from_pretrained` selects the
+backbone `model.safetensors`. `JevForDecision.load` selects the
 package-defined sidecar for the legacy decision settings. The port loader
 checks the primary checkpoint's paths after key mapping, then opens the
 selected sidecar only if it needs one of its declared tensors. A readout
@@ -165,8 +165,8 @@ the sidecar in `JevQModel.after_model_load` when `proj.weight` is meta.
 
 ```mermaid
 flowchart TD
-    A["JevForDecision.from_pretrained"] --> D["Select sidecar from legacy decision settings"]
-    D --> B["checkpoint_io.from_pretrained"]
+    A["JevForDecision.load"] --> D["Select sidecar from legacy decision settings"]
+    D --> B["checkpoint_io.load"]
     B --> C["_resolve_checkpoint_files reads primary weights"]
     C --> E["Read and normalize primary state dict"]
     E --> G{"Sidecar tensor missing after key mapping?"}
@@ -185,7 +185,7 @@ flowchart TD
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Direct `JevForDecision.from_pretrained` or `LocalModelLoader._load_source` with a legacy sidecar | The port loader left `proj` randomly initialized | `_fill_checkpoint_sidecar` restores missing `proj` tensors from the selected file |
+| Direct `JevForDecision.load` or `LocalModelLoader.load` with a legacy sidecar | The port loader left `proj` randomly initialized | `_fill_checkpoint_sidecar` restores missing `proj` tensors from the selected file |
 | Materialized `GPTQModel.load` with a legacy sidecar | `JevQModel.after_model_load` read the file only when `proj.weight.is_meta` | The port loader restores the materialized head before `after_model_load` |
 | Both legacy filenames are present | The first eager implementation merged the sidecar dictionaries | The legacy decision settings select one filename and its tensor paths |
 | Primary checkpoint provides the head | The first eager implementation opened stale sidecars before checking keys | The resolved primary paths satisfy the load without opening a sidecar |
@@ -269,6 +269,27 @@ its usual fold assumes the dense targets execute their module forwards.
 
 Independent ports record their behavioral references in `NOTICE` files.
 The existing generated bundle retains its upstream notices and licenses.
+
+## Tokenizer selection
+
+The standalone tokenizer registry owns model defaults. The port generator
+indexes the tokenizer implementations in the source tree. It no longer reads
+the Transformers tokenizer mapping or generates a second table of defaults.
+
+```mermaid
+flowchart LR
+    A[Model type] --> B[Package tokenizer mapping]
+    B --> C{Provider location}
+    C -->|Standalone| D[Shared tokenizer class]
+    C -->|Model port| E[Generated class index]
+    D --> F[Native tokenizer loader]
+    E --> F
+    G[Checkpoint metadata and model overrides] --> F
+```
+
+GPT-2, Gemma, Llama and RoBERTa use the same provider classes in both
+packages. BART checkpoints select the RoBERTa provider. Use
+`Tokenizer.load(directory)` to load a tokenizer from a checkpoint.
 
 ## Kimi K2.5 vision attention batches
 

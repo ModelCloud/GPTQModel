@@ -614,9 +614,9 @@ def test_ordinary_models_preserve_tokenicers_serialized_preference(tmp_path, mon
     # into the package selector, keeping both real tokenizers and Tokenicer's
     # preference/normalization consumer intact.
     from gptqmodel.models.ports.native.auto import NativeTokenizer
-    from gptqmodel.models.ports.native.llama.tokenization_llama import LlamaTokenizer as VendoredLlamaTokenizer
+    from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer as LeafLlamaTokenizer
 
-    monkeypatch.setattr(NativeTokenizer, "tokenizer_class", classmethod(lambda cls, *args, **kwargs: VendoredLlamaTokenizer))
+    monkeypatch.setattr(NativeTokenizer, "tokenizer_class", classmethod(lambda cls, *args, **kwargs: LeafLlamaTokenizer))
     options = {} if prefer_serialized is None else {"prefer_serialized_tokenizer": prefer_serialized}
     loaded = load_hf_tokenizer(str(tmp_path), model_config=config, pad_tokens=["<pad>"], **options)
     assert ids(loaded) == ids(serialized if prefer_serialized is None else legacy)

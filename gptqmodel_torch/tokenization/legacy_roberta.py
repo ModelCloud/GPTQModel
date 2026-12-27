@@ -20,6 +20,7 @@ from tokenizers.models import BPE
 
 from ..runtime import logging
 from ..runtime.tokenization import TokenizersBackend
+from .equivalence import register_transformers_equivalent
 
 
 logger = logging.get_logger(__name__)
@@ -181,3 +182,6 @@ class RobertaTokenizer(TokenizersBackend):
 RobertaTokenizerFast = RobertaTokenizer
 
 __all__ = ["RobertaTokenizer", "RobertaTokenizerFast"]
+
+
+register_transformers_equivalent(RobertaTokenizer)

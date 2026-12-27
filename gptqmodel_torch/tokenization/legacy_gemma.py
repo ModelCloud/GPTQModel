@@ -19,6 +19,7 @@ from tokenizers.models import BPE
 
 from ..runtime import logging
 from ..runtime.tokenization import TokenizersBackend
+from .equivalence import register_transformers_equivalent
 
 
 logger = logging.get_logger(__name__)
@@ -109,3 +110,6 @@ class GemmaTokenizer(TokenizersBackend):
 
 
 __all__ = ["GemmaTokenizer"]
+
+
+register_transformers_equivalent(GemmaTokenizer)

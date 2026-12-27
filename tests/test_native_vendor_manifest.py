@@ -110,29 +110,20 @@ def test_generator_reproduces_the_committed_tree(tmp_path):
     assert set(_tree()) - set(generated) == set(generator.HAND_WRITTEN) - {"MANIFEST.json"}
 
 
-def test_registry_uses_local_siglip_when_transformers_disables_its_tokenizer(monkeypatch):
-    generator = _generator()
-    monkeypatch.setattr(generator, "DEST", NATIVE)
-    source_table = generator._table
+def test_native_tokenizer_defaults_resolve_package_classes():
+    from gptqmodel.models.ports.native.auto import _local_registry, _registry
+    from gptqmodel_torch.tokenization._tokenizer_classes import TOKENIZER_MAPPING_NAMES
 
-    def without_siglip_tokenizer(module, name):
-        table = source_table(module, name)
-        if name == "TOKENIZER_MAPPING_NAMES":
-            return {**table, "siglip": None}
-        return table
-
-    monkeypatch.setattr(generator, "_table", without_siglip_tokenizer)
-    tables = generator.registry(["siglip"])
-    assert tables["TOKENIZER"].get("siglip") == [
-        "gptqmodel.models.ports.native.siglip.tokenization_siglip",
-        "SiglipTokenizer",
-    ]
+    for model_type in _registry.CONFIG.keys() & TOKENIZER_MAPPING_NAMES.keys():
+        module, name = _local_registry.TOKENIZER[model_type]
+        assert name == TOKENIZER_MAPPING_NAMES[model_type]
+        assert module.startswith(("gptqmodel.", "gptqmodel_torch."))
 
 
 def test_generated_registry_has_no_framework_module_paths_and_owns_tokenizers():
     from importlib import import_module
 
-    from gptqmodel.models.ports.native.auto import _registry
+    from gptqmodel.models.ports.native.auto import _local_registry
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tree = ast.parse((NATIVE / "auto" / "_registry.py").read_text())
@@ -147,12 +138,12 @@ def test_generated_registry_has_no_framework_module_paths_and_owns_tokenizers():
 
     backend_entries = {
         model_type: entry
-        for model_type, entry in _registry.TOKENIZER.items()
+        for model_type, entry in _local_registry.TOKENIZER.items()
         if entry[1] == "TokenizersBackend"
     }
     assert backend_entries
     assert {entry[0] for entry in backend_entries.values()} == {
-        "gptqmodel.models.ports.runtime.tokenization"
+        "gptqmodel_torch.runtime.tokenization"
     }
     for module_name, class_name in backend_entries.values():
         assert getattr(import_module(module_name), class_name) is TokenizersBackend

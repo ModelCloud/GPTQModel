@@ -109,10 +109,10 @@ def _mvp_checkpoint(path):
 def test_mvp_is_package_roberta_alias(tmp_path):
     from transformers import MvpTokenizer as FrameworkMvpTokenizer
 
-    from gptqmodel.models.ports.native.roberta.tokenization_roberta import (
+    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel_torch.tokenization.legacy_roberta import (
         RobertaTokenizer,
     )
-    from gptqmodel.utils.hf import load_hf_tokenizer
 
     assert legacy_tokenizer_class("MvpTokenizer") is RobertaTokenizer
     assert package_tokenizer_class_from_name("MvpTokenizer") is RobertaTokenizer

@@ -6,6 +6,8 @@ The vendor generator owns the separate native tables. All entries here are
 strings so importing the registry never imports optional model dependencies.
 """
 
+from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_defaults
+
 from . import _registry as vendored
 
 
@@ -309,12 +311,15 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
     "molmo3": "molmo3.video_processing_molmo3.Molmo3VideoProcessor",
 }) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
-TOKENIZER = vendored.TOKENIZER | _entries({
+
+DEFAULT_TOKENIZERS = tokenizer_defaults(vendored.CONFIG, vendored.TOKENIZER_CLASSES)
+TOKENIZER = DEFAULT_TOKENIZERS | _entries({
     "ergo": "ergo.ErgoTokenizer",
     "phi3small": "phi3small.Phi3SmallTokenizer",
     "plamo3": "plamo3.Plamo3Tokenizer",
     "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
+
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "aria": "aria.processing.AriaImageProcessor",
     "git": "native.clip.image_processing_clip.CLIPImageProcessor",
