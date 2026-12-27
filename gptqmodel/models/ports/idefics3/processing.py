@@ -27,8 +27,11 @@ class Idefics3Processor(ProcessorMixin):
         self.image_token_id = tokenizer.convert_tokens_to_ids(self.image_token)
 
     @classmethod
-    def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, src, tokenizer=None, config=None, subfolder="", auth: str | None = None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
 
         if config is None:
             config = Idefics3Config.load(src, subfolder=subfolder, **kwargs)

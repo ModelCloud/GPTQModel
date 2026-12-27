@@ -11,7 +11,10 @@ from ..native.idefics2.processing_idefics2 import Idefics2Processor as NativeIde
 
 class Idefics2Processor(NativeIdefics2Processor):
     @classmethod
-    def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, src, tokenizer=None, config=None, subfolder="", auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         selection = {"subfolder": subfolder, **kwargs}
         if config is None:
             config = Idefics2Config.load(src, **selection)

@@ -1031,7 +1031,7 @@ class ProcessorMixin(PushToHubMixin):
             audio_tokenizer_class = cls.get_possibly_dynamic_module(audio_tokenizer_dict["audio_tokenizer_class"])
             audio_tokenizer_path = audio_tokenizer_dict["audio_tokenizer_name_or_path"]
             processor_dict["audio_tokenizer"] = audio_tokenizer_class.load(
-                audio_tokenizer_path, **audio_tokenizer_kwargs
+                audio_tokenizer_path, auth=audio_tokenizer_kwargs.pop("token", None), **audio_tokenizer_kwargs
             )
 
         return processor_dict, kwargs
@@ -1268,13 +1268,16 @@ class ProcessorMixin(PushToHubMixin):
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
-        token: str | bool | None = None,
+        auth: str | None = None,
         revision: str = "main",
         **kwargs,
     ) -> SpecificProcessorType:
         """
-        Instantiate a processor associated with a pretrained model.
+        Load a processor and its components from a checkpoint using optional Hub credentials.
         """
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
         kwargs["local_files_only"] = local_files_only
@@ -1282,13 +1285,10 @@ class ProcessorMixin(PushToHubMixin):
         kwargs["revision"] = resolve_revision(
             src,
             revision,
-            token=token,
+            token=auth,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
-
-        if token is not None:
-            kwargs["token"] = token
 
         original_kwargs = kwargs.copy()
 
@@ -1297,6 +1297,7 @@ class ProcessorMixin(PushToHubMixin):
         processor_dict, kwargs = cls._resolve_subprocessors(
             src, processor_dict, **original_kwargs
         )
+        kwargs.pop("token", None)
         return cls.from_dict(processor_dict, **kwargs)
 
     @classmethod
@@ -1334,18 +1335,18 @@ class ProcessorMixin(PushToHubMixin):
         Load a tokenizer attribute from given `model_id`. If processor has custom tokenizer,
         try loading it from subfolder with fallback to `model_id` root.
         """
-        from ..native.auto import NativeTokenizer as auto_processor_class
+        from ..native.auto import NativeTokenizer
 
         if sub_processor_type == "tokenizer":
             # Primary tokenizer: load from root
-            tokenizer = auto_processor_class.load(
+            tokenizer = NativeTokenizer._load_for_processor(
                 src, subfolder=subfolder, **kwargs
             )
         else:
             # Additional tokenizer: load from subfolder (e.g., "decoder_tokenizer")
             tokenizer_subfolder = os.path.join(subfolder, sub_processor_type) if subfolder else sub_processor_type
             try:
-                tokenizer = auto_processor_class.load(
+                tokenizer = NativeTokenizer._load_for_processor(
                     src, subfolder=tokenizer_subfolder, **kwargs
                 )
             except (OSError, ValueError):
@@ -1355,7 +1356,7 @@ class ProcessorMixin(PushToHubMixin):
                     f"Falling back to loading from {fallback_folder}. "
                     f"This behavior is deprecated and will be removed in a future version."
                 )
-                tokenizer = auto_processor_class.load(
+                tokenizer = NativeTokenizer._load_for_processor(
                     src, subfolder=subfolder, **kwargs
                 )
         return tokenizer

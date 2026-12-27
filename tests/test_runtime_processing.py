@@ -375,7 +375,7 @@ def test_processor_load_forwards_config_and_backend(tmp_path, monkeypatch):
         return TinyImageProcessor
 
     monkeypatch.setattr(NativeProcessor, "sub_processor_class", classmethod(fake_sub_processor_class))
-    processor = TinyProcessor.load(src=tmp_path, config=config, backend="pil", model_type="tiny")
+    processor = TinyProcessor.load(src=tmp_path, config=config, backend="pil", model_type="tiny", auth="fixture-credential")
 
     assert isinstance(processor.image_processor, TinyImageProcessor)
     assert captured["processor_cls"] is TinyProcessor
@@ -383,4 +383,29 @@ def test_processor_load_forwards_config_and_backend(tmp_path, monkeypatch):
     assert captured["model_type"] == "tiny"
     assert captured["config"] is config
     assert captured["backend"] == "pil"
+    assert captured["kwargs"]["token"] == "fixture-credential"
+    assert "fixture-credential" not in processor.to_json_string()
     assert not {"config", "backend", "model_type"}.intersection(captured["kwargs"])
+
+
+@pytest.mark.parametrize("auth", [True, False, " "])
+def test_processor_rejects_invalid_auth_before_resolution(tmp_path, auth):
+    error = TypeError if isinstance(auth, bool) else ValueError
+    with pytest.raises(error, match="auth must be"):
+        ProcessorMixin.load(src=tmp_path, auth=auth)
+
+
+def test_processor_forwards_auth_to_nested_tokenizer(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.native.auto import NativeTokenizer
+
+    calls = []
+
+    def load(src, *, auth, subfolder, revision):
+        calls.append((src, auth, subfolder, revision))
+        return object()
+
+    monkeypatch.setattr(NativeTokenizer, "load", staticmethod(load))
+    ProcessorMixin._load_tokenizer(
+        "tokenizer", tmp_path, token="fixture-credential", subfolder="speech", revision="fixture-revision"
+    )
+    assert calls == [(tmp_path, "fixture-credential", "speech", "fixture-revision")]
