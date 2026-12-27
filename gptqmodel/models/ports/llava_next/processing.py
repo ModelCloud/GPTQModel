@@ -23,19 +23,19 @@ class LlavaNextProcessor(ProcessorMixin):
         self.image_token = image_token
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, model_id_or_path, tokenizer=None, config=None, subfolder="", **kwargs):
         from ....utils.hf import load_hf_tokenizer
 
-        root = Path(directory) / subfolder
+        root = Path(model_id_or_path) / subfolder
         if config is None:
-            config = LlavaNextConfig.load(directory, subfolder=subfolder, **kwargs)
+            config = LlavaNextConfig.load(model_id_or_path, subfolder=subfolder, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(directory, model_config=config, subfolder=subfolder, **kwargs)
+            tokenizer = load_hf_tokenizer(model_id_or_path, model_config=config, subfolder=subfolder, **kwargs)
         path = root / "processor_config.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         image_settings = settings.get("image_processor")
         if image_settings is None:
-            processor = CLIPImageProcessor.load(directory, subfolder=subfolder, **kwargs)
+            processor = CLIPImageProcessor.load(model_id_or_path, subfolder=subfolder, **kwargs)
         else:
             processor = CLIPImageProcessor.from_dict(image_settings)
         chat_template = root / "chat_template.jinja"

@@ -18,11 +18,11 @@ class MusicgenProcessor:
         self.melody = melody
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
-        path = Path(directory) / subfolder / "preprocessor_config.json"
+    def load(cls, model_id_or_path, tokenizer=None, config=None, subfolder="", **kwargs):
+        path = Path(model_id_or_path) / subfolder / "preprocessor_config.json"
         settings = json.loads(path.read_text())
         if tokenizer is None:
-            tokenizer = TokenizersBackend.load(directory, subfolder=subfolder, **kwargs)
+            tokenizer = TokenizersBackend.load(model_id_or_path, subfolder=subfolder, **kwargs)
         melody = (config.model_type == "musicgen_melody" if config is not None else
                   settings.get("feature_extractor_type") == "MusicgenMelodyFeatureExtractor")
         return cls(tokenizer, settings, melody=melody)

@@ -83,16 +83,16 @@ class JevConfig(ModelingConfig):
         return None
 
     @classmethod
-    def load(cls, path, **kwargs):
-        data, _ = cls.get_config_dict(path, **kwargs)
+    def load(cls, model_id_or_path, **kwargs):
+        data, _ = cls.get_config_dict(model_id_or_path, **kwargs)
         if data.get("model_type") != cls.model_type:
             from ....utils.hf import get_config_selection_kwargs
 
-            config = legacy_config(path, data, get_config_selection_kwargs(kwargs))
+            config = legacy_config(model_id_or_path, data, get_config_selection_kwargs(kwargs))
             if config is None:
                 raise ValueError("Expected a JEV config or decision-head metadata")
             return config
-        return super().load(path, **kwargs)
+        return super().load(model_id_or_path, **kwargs)
 
 
 @dataclass
@@ -160,14 +160,14 @@ class JevForDecision(DecisionMixin, NativeModelBase):
         return JevConfig(text_config=payload, **settings), JevConfig.decision_config(settings, payload)
 
     @classmethod
-    def load(cls, path, *args, config=None, decision_config=None, **kwargs):
+    def load(cls, model_id_or_path, *args, config=None, decision_config=None, **kwargs):
         from ....utils.hf import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
-        payload, _ = ConfigBase.get_config_dict(path, **selection)
+        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **selection)
         sidecar = None
         if payload.get("model_type") != "jev":
-            settings = _legacy_settings(path, selection)
+            settings = _legacy_settings(model_id_or_path, selection)
             if settings is None:
                 raise ValueError("Missing decision-head settings")
             sidecar = _JUDGE_HEAD if "judge_config" in settings else _READOUT_HEAD
@@ -179,9 +179,9 @@ class JevForDecision(DecisionMixin, NativeModelBase):
             if config is None:
                 config = JevConfig.from_dict(payload)
             if decision_config is None:
-                decision_config = DecisionConfig.load(path, **selection)
+                decision_config = DecisionConfig.load(model_id_or_path, **selection)
         return super().load(
-            path, *args, config=config, decision_config=decision_config, _checkpoint_sidecar=sidecar, **kwargs
+            model_id_or_path, *args, config=config, decision_config=decision_config, _checkpoint_sidecar=sidecar, **kwargs
         )
 
     @can_return_tuple
@@ -224,7 +224,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
 class JevProcessor:
     @classmethod
-    def load(cls, path, *, config=None, **kwargs):
+    def load(cls, model_id_or_path, *, config=None, **kwargs):
         if config is None:
-            config = JevConfig.load(path, **kwargs)
-        return NativeProcessor.load(path, config=config.text_config, **kwargs)
+            config = JevConfig.load(model_id_or_path, **kwargs)
+        return NativeProcessor.load(model_id_or_path, config=config.text_config, **kwargs)

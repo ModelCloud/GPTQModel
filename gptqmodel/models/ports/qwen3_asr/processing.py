@@ -29,13 +29,13 @@ class Qwen3ASRProcessor:
         )
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
-        root = Path(directory) / subfolder
+    def load(cls, model_id_or_path, tokenizer=None, config=None, subfolder="", **kwargs):
+        root = Path(model_id_or_path) / subfolder
         path = root / "processor_config.json"
         if not path.exists():
             path = root / "preprocessor_config.json"
         if tokenizer is None:
-            tokenizer = TokenizersBackend.load(directory, subfolder=subfolder, **kwargs)
+            tokenizer = TokenizersBackend.load(model_id_or_path, subfolder=subfolder, **kwargs)
         return cls(tokenizer, json.loads(path.read_text()))
 
     def save(self, directory, **kwargs):

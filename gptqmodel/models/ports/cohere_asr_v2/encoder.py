@@ -125,11 +125,11 @@ class CohereAsrV2Encoder(nn.Module):
         return x, valid
 
     @classmethod
-    def load(cls, directory, *, device="cpu", dtype=torch.float32):
+    def load(cls, model_id_or_path, *, device="cpu", dtype=torch.float32):
         """Read only speech encoder tensors from a local Transcribe 2 release."""
         from gptqmodel.weight_loader import safe_open
 
-        root = Path(directory)
+        root = Path(model_id_or_path)
         config = json.loads((root / "config.json").read_text())
         with torch.device("meta"):
             model = cls(config["encoder_config"])

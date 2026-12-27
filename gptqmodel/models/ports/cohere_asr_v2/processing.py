@@ -24,10 +24,10 @@ class CohereAsrV2Processor:
         })
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
-        settings = json.loads((Path(directory) / subfolder / "processor_config.json").read_text())
+    def load(cls, model_id_or_path, tokenizer=None, config=None, subfolder="", **kwargs):
+        settings = json.loads((Path(model_id_or_path) / subfolder / "processor_config.json").read_text())
         if tokenizer is None:
-            tokenizer = TokenizersBackend.load(directory, subfolder=subfolder, **kwargs)
+            tokenizer = TokenizersBackend.load(model_id_or_path, subfolder=subfolder, **kwargs)
         return cls(tokenizer, settings)
 
     def save(self, directory, **kwargs):

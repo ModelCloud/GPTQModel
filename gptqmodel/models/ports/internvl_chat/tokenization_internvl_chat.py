@@ -36,7 +36,7 @@ class InternVLTokenizerFactory:
     """
 
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
@@ -44,13 +44,13 @@ class InternVLTokenizerFactory:
         config = config if config is not None else model_config
         hub_kwargs = {key: value for key, value in kwargs.items() if key in _HUB_KEYS}
         if config is None:
-            config = InternVLChatConfig.load(path, **hub_kwargs)
+            config = InternVLChatConfig.load(model_id_or_path, **hub_kwargs)
         if not isinstance(config, InternVLChatConfig):
             raise ValueError("InternVL tokenizer requires a package-owned InternVLChatConfig")
         config = InternVLChatConfig(**config.to_dict())
         architecture = config.llm_config.architectures[0]
         allowed = _TOKENIZER_NAMES[architecture]
-        metadata_path = _asset(path, "tokenizer_config.json", hub_kwargs)
+        metadata_path = _asset(model_id_or_path, "tokenizer_config.json", hub_kwargs)
         if metadata_path is not None:
             with open(metadata_path, encoding="utf-8") as handle:
                 metadata = json.load(handle)
@@ -65,24 +65,24 @@ class InternVLTokenizerFactory:
                 raise ValueError(f"InternVL {architecture} does not support tokenizer_class={name!r}")
 
         if architecture == "InternLM2ForCausalLM":
-            _asset(path, "tokenizer.model", hub_kwargs, required=True)
+            _asset(model_id_or_path, "tokenizer.model", hub_kwargs, required=True)
             from ..internlm2.tokenization_internlm2 import InternLM2Tokenizer
 
             tokenizer_class = InternLM2Tokenizer
         elif architecture in {"LlamaForCausalLM", "Phi3ForCausalLM"}:
-            if _asset(path, "tokenizer.json", hub_kwargs) is None:
-                _asset(path, "tokenizer.model", hub_kwargs, required=True)
+            if _asset(model_id_or_path, "tokenizer.json", hub_kwargs) is None:
+                _asset(model_id_or_path, "tokenizer.model", hub_kwargs, required=True)
             # load_hf_tokenizer registers the vendored class with Tokenicer as
             # Transformers' LlamaTokenizer, so normalization is unchanged.
             from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
 
             tokenizer_class = LlamaTokenizer
         else:
-            if _asset(path, "tokenizer.json", hub_kwargs) is None:
-                _asset(path, "vocab.json", hub_kwargs, required=True)
-                _asset(path, "merges.txt", hub_kwargs, required=True)
+            if _asset(model_id_or_path, "tokenizer.json", hub_kwargs) is None:
+                _asset(model_id_or_path, "vocab.json", hub_kwargs, required=True)
+                _asset(model_id_or_path, "merges.txt", hub_kwargs, required=True)
             from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
             from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
 
-            return load_owned_qwen2_provider(Qwen2Tokenizer, path, trust_remote_code=False, **kwargs)
-        return Tokenicer.load_provider(tokenizer_class, path, trust_remote_code=False, **kwargs)
+            return load_owned_qwen2_provider(Qwen2Tokenizer, model_id_or_path, trust_remote_code=False, **kwargs)
+        return Tokenicer.load_provider(tokenizer_class, model_id_or_path, trust_remote_code=False, **kwargs)

@@ -60,10 +60,10 @@ class MoonshineProcessor(ProcessorMixin):
         super().__init__(feature_extractor=feature_extractor, tokenizer=tokenizer)
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, model_id_or_path, tokenizer=None, config=None, subfolder="", **kwargs):
         from ....utils.hf import load_hf_tokenizer
 
-        root = Path(directory) / subfolder
+        root = Path(model_id_or_path) / subfolder
         if tokenizer is None:
             if config is None:
                 config = cls.config_class.load(root, **kwargs)

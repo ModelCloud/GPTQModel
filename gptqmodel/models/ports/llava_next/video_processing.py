@@ -14,11 +14,11 @@ class LlavaImageVideoProcessor(LlavaNextProcessor):
     video_token = "<video>"
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, model_id_or_path, tokenizer=None, config=None, subfolder="", **kwargs):
         if config is None:
-            config = cls.config_class.load(directory, subfolder=subfolder, **kwargs)
-        processor = super().load(directory, tokenizer=tokenizer, config=config, subfolder=subfolder, **kwargs)
-        root = Path(directory) / subfolder
+            config = cls.config_class.load(model_id_or_path, subfolder=subfolder, **kwargs)
+        processor = super().load(model_id_or_path, tokenizer=tokenizer, config=config, subfolder=subfolder, **kwargs)
+        root = Path(model_id_or_path) / subfolder
         path = root / "processor_config.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         processor.video_token = settings.get("video_token", "<video>")

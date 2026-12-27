@@ -13,6 +13,13 @@ For keyword calls, replace `pretrained_model_name_or_path` with
 feature extractors, and custom generation loaders. Positional calls keep
 the same argument order. The checkpoint format is unchanged.
 
+Model-specific `load` methods also take `model_id_or_path=`. Replace
+`path=`, `directory=`, or `model_local_path=` when calling these methods
+directly. For example, a local speech checkpoint can be opened with
+`GraniteSpeechProcessor.load(model_id_or_path=directory)`. The keyword
+identifies the source. A loader that requires local files still needs a
+local directory.
+
 ```mermaid
 flowchart TD
     A["GPTQModel.load"] --> B[Resolve selection and inspect configuration]

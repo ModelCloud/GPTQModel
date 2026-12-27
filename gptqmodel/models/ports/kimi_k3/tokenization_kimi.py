@@ -396,7 +396,7 @@ def _deep_sort_dict(value):
 
 class KimiTokenizerFactory:
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         from .configuration_kimi_k3 import KimiConfigFactory, KimiLinearConfig
 
         kwargs.pop("trust_remote_code", None)
@@ -414,7 +414,7 @@ class KimiTokenizerFactory:
                 "force_download",
             }
         }
-        config = KimiConfigFactory.load(path, **config_kwargs)
+        config = KimiConfigFactory.load(model_id_or_path, **config_kwargs)
         if isinstance(config, KimiLinearConfig):
-            return TikTokenTokenizer.load(path, **kwargs)
-        return KimiLinearTokenizer.load(path, **kwargs)
+            return TikTokenTokenizer.load(model_id_or_path, **kwargs)
+        return KimiLinearTokenizer.load(model_id_or_path, **kwargs)

@@ -38,18 +38,18 @@ class KimiK3Processor(ProcessorMixin):
     tokenizer_class = "AutoTokenizer"
 
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
-        image_processor = KimiK3VisionProcessor.load(path, **kwargs)
+        image_processor = KimiK3VisionProcessor.load(model_id_or_path, **kwargs)
         if tokenizer is None:
             from gptqmodel_torch.tokenization import Tokenicer
 
             from .tokenization_kimi import TikTokenTokenizer
 
-            tokenizer = TikTokenTokenizer.load(path, **kwargs)
+            tokenizer = TikTokenTokenizer.load(model_id_or_path, **kwargs)
             tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
         return cls(image_processor=image_processor, tokenizer=tokenizer)
 

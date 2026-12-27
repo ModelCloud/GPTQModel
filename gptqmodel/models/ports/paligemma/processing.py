@@ -19,15 +19,15 @@ class PaliGemmaProcessor:
         self.image_seq_length = image_seq_length
 
     @classmethod
-    def load(cls, directory, tokenizer=None, config=None, **kwargs):
+    def load(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
         if config is None:
             from .modeling import PaliGemmaConfig
 
-            config = PaliGemmaConfig.load(directory, **kwargs)
+            config = PaliGemmaConfig.load(model_id_or_path, **kwargs)
         if tokenizer is None:
-            tokenizer = TokenizersBackend.load(directory, **kwargs)
+            tokenizer = TokenizersBackend.load(model_id_or_path, **kwargs)
         vision = config.vision_config
-        image_processor = SiglipImageProcessor.load(directory, **kwargs)
+        image_processor = SiglipImageProcessor.load(model_id_or_path, **kwargs)
         return cls(image_processor, tokenizer, config, (vision.image_size // vision.patch_size) ** 2)
 
     def save(self, directory, **kwargs):

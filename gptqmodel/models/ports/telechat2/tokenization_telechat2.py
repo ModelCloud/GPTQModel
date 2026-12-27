@@ -14,14 +14,14 @@ from ..runtime import AddedToken, PythonBackend
 
 class TelechatTokenizerFactory:
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         import json
 
         options = {key: kwargs[key] for key in ("subfolder", "revision", "cache_dir", "local_files_only", "token") if key in kwargs}
-        sentencepiece = cached_file(path, "tokenizer.model", _raise_exceptions_for_missing_entries=False, **options)
+        sentencepiece = cached_file(model_id_or_path, "tokenizer.model", _raise_exceptions_for_missing_entries=False, **options)
         if sentencepiece is not None:
-            return Telechat2Tokenizer.load(path, **kwargs)
-        serialized = cached_file(path, "tokenizer.json", _raise_exceptions_for_missing_entries=False, **options)
+            return Telechat2Tokenizer.load(model_id_or_path, **kwargs)
+        serialized = cached_file(model_id_or_path, "tokenizer.json", _raise_exceptions_for_missing_entries=False, **options)
         if serialized is None:
             raise RuntimeError("TeleChat requires tokenizer.model or the released serialized BPE tokenizer.json")
         payload = json.loads(Path(serialized).read_text())
@@ -33,7 +33,7 @@ class TelechatTokenizerFactory:
         )
         if payload.get("model", {}).get("type") != "BPE" or not bytelevel:
             raise ValueError("Unqualified TeleChat serialized tokenizer backend")
-        return TokenizersBackend.load(path, **kwargs)
+        return TokenizersBackend.load(model_id_or_path, **kwargs)
 
 
 class Telechat2Tokenizer(PythonBackend):

@@ -169,16 +169,16 @@ class OvisProcessor(ProcessorMixin):
         self.config = config
 
     @classmethod
-    def load(cls, path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = config if config is not None else OvisConfig.load(path, **kwargs)
+        config = config if config is not None else OvisConfig.load(model_id_or_path, **kwargs)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
-            tokenizer = load_hf_tokenizer(path, model_config=config, trust_remote_code=False, **kwargs)
+            tokenizer = load_hf_tokenizer(model_id_or_path, model_config=config, trust_remote_code=False, **kwargs)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         image_cls = CLIPImageProcessor if config.visual_tokenizer_config.model_type == "clip_visual_tokenizer" else SiglipImageProcessor
-        processor = image_cls.load(path, **kwargs)
+        processor = image_cls.load(model_id_or_path, **kwargs)
         if not processor.do_resize or getattr(processor, "do_center_crop", False) or not processor.do_rescale or not processor.do_normalize:
             raise ValueError("Unqualified Ovis image processor settings")
         return cls(processor, tokenizer, config)

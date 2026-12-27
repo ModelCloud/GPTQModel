@@ -1023,7 +1023,7 @@ class MiniCPMOProcessor(ProcessorMixin):
             self._init_streaming_processor()
 
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
         from .configuration_minicpmo import MiniCPMOConfig
@@ -1032,7 +1032,7 @@ class MiniCPMOProcessor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
-        config = config or MiniCPMOConfig.load(path, **kwargs)
+        config = config or MiniCPMOConfig.load(model_id_or_path, **kwargs)
         options = {
             key: value
             for key, value in kwargs.items()
@@ -1046,7 +1046,7 @@ class MiniCPMOProcessor(ProcessorMixin):
                 "subfolder",
             )
         }
-        filename = cached_file(path, "preprocessor_config.json", **options)
+        filename = cached_file(model_id_or_path, "preprocessor_config.json", **options)
         import json
 
         with open(filename, encoding="utf-8") as handle:
@@ -1059,7 +1059,7 @@ class MiniCPMOProcessor(ProcessorMixin):
         image = MiniCPMVImageProcessor(**image_values)
         audio = MiniCPMAAudioProcessor(**audio_values)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(path, config=config, model_config=config, trust_remote_code=False, **options)
+            tokenizer = load_hf_tokenizer(model_id_or_path, config=config, model_config=config, trust_remote_code=False, **options)
         if config.version == "2.6":
             from .processing_minicpmo_26 import MiniCPMOProcessor26
 

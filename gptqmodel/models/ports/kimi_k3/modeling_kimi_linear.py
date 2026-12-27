@@ -1230,18 +1230,18 @@ class KimiModelFactory:
         return KimiLinearForCausalLM.build(config, **kwargs)
 
     @classmethod
-    def load(cls, path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         from ..native.kimi_linear.configuration_kimi_linear import KimiLinearConfig as NativeConfig
 
         config = kwargs["config"]
         if type(config) is NativeConfig:
             from ..native.kimi_linear.modeling_kimi_linear import KimiLinearForCausalLM as NativeModel
 
-            return NativeModel.load(path, **kwargs)
+            return NativeModel.load(model_id_or_path, **kwargs)
         from .configuration_kimi_k3 import KimiK3Config
 
         if isinstance(config, KimiK3Config):
             from .modeling_kimi_k3 import KimiK3ForConditionalGeneration
 
-            return KimiK3ForConditionalGeneration.load(path, **kwargs)
-        return KimiLinearForCausalLM.load(path, **kwargs)
+            return KimiK3ForConditionalGeneration.load(model_id_or_path, **kwargs)
+        return KimiLinearForCausalLM.load(model_id_or_path, **kwargs)
