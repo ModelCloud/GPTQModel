@@ -582,6 +582,8 @@ ports ignore checkpoint `auto_map`. Running unsupported checkpoint Python
 requires both `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
 [model loading policy](docs/trust-remote-code-isolation.md) and the
 [model port inventory](docs/transformers5-model-ports.md).
+The [port generator](docs/transformers5-model-ports.md#vendored-transformers-families)
+reads an unpacked source tree without importing Transformers.
 Generation settings preserved during quantized checkpoint re-save are described
 in [`docs/generation-config-round-trip.md`](docs/generation-config-round-trip.md).
 Re-saving a loaded fused-expert MoE defuses the export shell and fails closed on
