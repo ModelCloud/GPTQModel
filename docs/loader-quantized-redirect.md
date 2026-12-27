@@ -94,3 +94,21 @@ flowchart LR
     D -->|Yes| E[Export model source]
     D -->|No| F[Skip source export]
 ```
+
+## Generation settings during checkpoint loading
+
+The checkpoint loader passes a single `download_kwargs` mapping to
+`configure_generation`. This keeps the revision, subfolder, authentication
+and local file policy consistent across the checkpoint and generation files.
+The loader leaves custom generation code disabled.
+
+```mermaid
+flowchart TD
+    A[Checkpoint loader] --> B{Explicit generation config?}
+    B -->|Yes| C[Copy supplied settings]
+    B -->|No| D[Read generation_config.json]
+    D -->|Missing| E[Apply model-specific fallback]
+```
+
+The standard loader and Clover read generation settings from `config.json`
+when the generation file is absent. DiffusionGemma keeps its defaults.

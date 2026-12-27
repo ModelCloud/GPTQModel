@@ -65,3 +65,25 @@ def test_native_assets_round_trip(tmp_path):
     assert config.hidden_size == 16
     assert config.auto_map == metadata
     assert Tokenizer.load(tmp_path).get_vocab() == tokenizer.get_vocab()
+
+
+@pytest.mark.parametrize("filename", ["generation_config.json", "config.json"])
+def test_generation_settings_follow_checkpoint_subfolder(tmp_path, filename):
+    from gptqmodel.models.ports.clover_moe.modeling_clover_moe import CloverMoeModelLM
+    from gptqmodel.models.ports.native.diffusion_gemma.generation_diffusion_gemma import DiffusionGemmaGenerationMixin
+    from gptqmodel.models.ports.runtime import GenerationConfig
+    from gptqmodel.models.ports.runtime.generation_mixin import GenerationMixin
+
+    folder = tmp_path / "snapshot"
+    folder.mkdir()
+    (folder / filename).write_text('{"eos_token_id": 37}', encoding="utf-8")
+    options = {"subfolder": folder.name, "local_files_only": True}
+    for port in (GenerationMixin, CloverMoeModelLM, DiffusionGemmaGenerationMixin):
+        model = SimpleNamespace(
+            can_generate=lambda: True,
+            generation_config=GenerationConfig(eos_token_id=23),
+            generation_config_class=getattr(port, "generation_config_class", GenerationConfig),
+        )
+        port.configure_generation(model, None, str(tmp_path), download_kwargs=options)
+        uses_default = port is DiffusionGemmaGenerationMixin and filename == "config.json"
+        assert model.generation_config.eos_token_id == (23 if uses_default else 37)

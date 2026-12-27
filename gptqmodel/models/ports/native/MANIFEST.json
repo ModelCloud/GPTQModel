@@ -236,7 +236,7 @@
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
-  "sha256": "4053bac6a579bb4b5b9739fe3be7facfd7992d0e0732894c319c78445531a87e",
+  "sha256": "d603e7084fa3d15229b50ce321f78cfd1b6aa219b71ac075b15fec332d0c6382",
   "status": "patched"
  },
  "dots1/__init__.py": {
@@ -300,7 +300,7 @@
   "status": "patched"
  },
  "ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py": {
-  "sha256": "a7fbdf7f4054e762106c2378bedb3c6ed652750ed7a5b5a7ff4cfa16ef23867d",
+  "sha256": "03dcd9b1bab2deb31d2e1771a455394768d450cd9f36fe0180ae3964c89b44a1",
   "status": "patched"
  },
  "exaone4/__init__.py": {

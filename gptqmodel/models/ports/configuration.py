@@ -14,8 +14,6 @@ log = logging.getLogger(__name__)
 
 _CONFIG_READER_KWARGS = frozenset({
     "_configuration_file",
-    "_from_auto",
-    "_from_pipeline",
     "cache_dir",
     "force_download",
     "local_files_only",

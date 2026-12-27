@@ -1553,14 +1553,10 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         ```"""
         proxies = kwargs.pop("proxies", None)
         subfolder = kwargs.pop("subfolder", None)
-        from_pipeline = kwargs.pop("_from_pipeline", None)
-        from_auto_class = kwargs.pop("_from_auto", False)
         kwargs.pop("_commit_hash", None)  # BC: not used anymore, `revision` is resolved to a commit hash instead
         gguf_file = kwargs.get("gguf_file")
 
-        user_agent = {"file_type": "tokenizer", "from_auto_class": from_auto_class}
-        if from_pipeline is not None:
-            user_agent["using_pipeline"] = from_pipeline
+        user_agent = {"file_type": "tokenizer"}
 
         if is_offline_mode() and not local_files_only:
             logger.info("Offline mode: forcing local_files_only=True")

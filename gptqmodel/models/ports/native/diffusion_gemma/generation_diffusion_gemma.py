@@ -1260,51 +1260,25 @@ class DiffusionGemmaGenerationMixin:
 
         return encoder_forward_after_prefill, decoder_forward, sampler, diffusion_stopping_criteria
 
-    def adjust_generation_fn(
+    def configure_generation(
         self,
         generation_config,
-        from_auto_class,
-        from_pipeline,
-        pretrained_model_name_or_path,
-        cache_dir,
-        force_download,
-        proxies,
-        local_files_only,
-        token,
-        revision,
-        subfolder,
-        trust_remote_code,
-        **kwargs,
+        model_id_or_path,
+        *,
+        download_kwargs,
+        trust_remote_code=False,
     ):
-        """
-        Logic used at `model_cls.from_pretrained()` time, to set a model-level generation config.
-
-        (NOTE: Originally copied from `GenerationMixin.adjust_generation_fn` on 2026-05-04, and stripped down
-        for DiffusionGemma.)
-        """
-        # TODO(joao, raushan): refactor `GenerationMixin` and this to reuse logic without requiring inheritance.
+        """Use the model default when the checkpoint omits generation settings."""
         del trust_remote_code  # unused
 
         if self.can_generate() and generation_config is not None:
             self.generation_config = self.generation_config.from_dict(generation_config.to_dict())
-        elif self.can_generate() and pretrained_model_name_or_path is not None:
-            repo_loading_kwargs = {
-                "cache_dir": cache_dir,
-                "force_download": force_download,
-                "proxies": proxies,
-                "local_files_only": local_files_only,
-                "token": token,
-                "revision": revision,
-                "subfolder": subfolder,
-                **kwargs,
-            }
+        elif self.can_generate() and model_id_or_path is not None:
             # Load generation config
             try:
                 self.generation_config = self.generation_config_class.load(
-                    pretrained_model_name_or_path,
-                    _from_auto=from_auto_class,
-                    _from_pipeline=from_pipeline,
-                    **repo_loading_kwargs,
+                    model_id_or_path,
+                    **download_kwargs,
                 )
             except OSError:
                 logger.info("Generation config file not found, using the default generation config.")

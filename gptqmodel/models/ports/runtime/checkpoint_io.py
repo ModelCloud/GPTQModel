@@ -1002,8 +1002,6 @@ def load(
     proxies = kwargs.pop("proxies", None)
     kwargs.pop("tqdm_class", None)
     output_loading_info = kwargs.pop("output_loading_info", False)
-    kwargs.pop("_from_pipeline", None)
-    kwargs.pop("_from_auto", None)
     dtype = kwargs.pop("dtype", None)
     device_map = kwargs.pop("device_map", None)
     kwargs.pop("max_memory", None)
@@ -1159,14 +1157,11 @@ def load(
     model.eval()
     model.use_kernels = False
 
-    if model.can_generate() and hasattr(model, "adjust_generation_fn") and gguf_file is None:
-        model.adjust_generation_fn(
+    if model.can_generate() and hasattr(model, "configure_generation") and gguf_file is None:
+        model.configure_generation(
             generation_config,
-            False,
-            False,
             pretrained_model_name_or_path,
-            **download_kwargs,
-            trust_remote_code=False,
+            download_kwargs=download_kwargs,
         )
 
     if hf_quantizer is not None:

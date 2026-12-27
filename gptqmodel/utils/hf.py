@@ -662,7 +662,6 @@ def _load_remote_model_config(model_id_or_path, payload, **kwargs):
     load_kwargs = dict(kwargs)
     load_kwargs.pop("trust_remote_code", None)
     load_kwargs.pop("code_revision", None)
-    load_kwargs.setdefault("_from_auto", True)
     load_kwargs.setdefault("name_or_path", model_id_or_path)
     return config_class.load(model_id_or_path, **load_kwargs)
 
