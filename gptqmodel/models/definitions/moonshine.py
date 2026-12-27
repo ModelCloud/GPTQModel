@@ -48,18 +48,20 @@ class MoonshineQModel(BaseQModel):
 
     def prepare_dataset(self, calibration_dataset, batch_size=1, **kwargs):
         rows = [calibration_dataset] if isinstance(calibration_dataset, Mapping) else list(calibration_dataset)
+        audio_key = self.model.main_input_name
+        model_type = self.model.config.model_type
         batches = []
         for row in rows:
-            if "input_values" not in row or batch_size != 1 or row["input_values"].shape[0] != 1:
-                raise ValueError("Use one Moonshine waveform per calibration row with batch_size=1")
+            if audio_key not in row or batch_size != 1 or row[audio_key].shape[0] != 1:
+                raise ValueError(f"Use one {audio_key} input per calibration row with batch_size=1")
             batch = dict(row)
             decoder_ids = batch.pop("decoder_input_ids", None)
             labels = batch.pop("labels", None)
             if decoder_ids is None and labels is not None:
                 decoder_ids = self.model.prepare_decoder_input_ids_from_labels(labels)
             if decoder_ids is None or decoder_ids.shape[0] != 1:
-                raise ValueError("Each Moonshine calibration row requires a decoder sequence or transcript labels")
+                raise ValueError(f"Each {model_type} calibration row requires a decoder sequence or transcript labels")
             batch["input_ids"] = decoder_ids
             batches.append(batch)
-        sort, minimum = pop_conversation_calibration_options(kwargs, label="moonshine")
-        return finalize_conversation_batches(batches, sort=sort, min_length=minimum, label="moonshine")
+        sort, minimum = pop_conversation_calibration_options(kwargs, label=model_type)
+        return finalize_conversation_batches(batches, sort=sort, min_length=minimum, label=model_type)

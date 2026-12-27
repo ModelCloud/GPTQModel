@@ -1,0 +1,13 @@
+Speech2Text
+Independent implementation using the published Speech2Text checkpoints,
+observed feature geometry, and GPT-QModel's Fairseq positions and attention.
+
+Published checkpoints and processors
+https://huggingface.co/facebook/s2t-small-librispeech-asr/tree/256e91a603c013ae09aa1e4c09cfc3f8acdf8d19
+https://huggingface.co/facebook/s2t-medium-librispeech-asr/tree/ffbff04532e127eb836b46555cb4b9b2e03b15db
+https://huggingface.co/facebook/s2t-large-librispeech-asr/tree/a4b4750ad1425acda0dbd1daa9188d5fd7872491
+https://huggingface.co/facebook/s2t-small-mustc-en-de-st/tree/bdef90e82d30d8b42b76556ee2843e06470080a0
+https://huggingface.co/facebook/s2t-medium-mustc-multilingual-st/tree/79cc4237d4495aea7863076900d2f23af77f3ddc
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/speech_to_text

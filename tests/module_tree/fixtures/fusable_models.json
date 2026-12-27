@@ -3373,6 +3373,10 @@
       "definition": "MoonshineQModel",
       "reason": "Projection fusion has not been qualified for the Moonshine cross-attention decoder."
     },
+    "speech_to_text": {
+      "definition": "Speech2TextQModel",
+      "reason": "Projection fusion has not been qualified for the Speech2Text cross-attention decoder."
+    },
     "moonshine_streaming": {
       "definition": "MoonshineStreamingQModel",
       "reason": "Projection fusion has not been qualified for the Moonshine Streaming cross-attention decoder."

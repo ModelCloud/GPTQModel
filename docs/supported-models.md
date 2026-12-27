@@ -134,6 +134,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
+| Speech2Text | `speech_to_text` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -669,3 +670,20 @@ class token per frame, so an eight-frame clip contributes 2,056 video slots.
 GPTQ and plain AWQ pack the decoder linears and retain both visual encoders
 and their shared projector in floating point. Processor batches can be used
 directly for calibration.
+
+### Speech2Text
+
+Load a Speech2Text checkpoint with `GPTQModel.load`. The processor converts
+16 kHz mono waveforms into Kaldi-style log mel filterbanks with
+utterance-level mean and variance normalization. Pass the processor batch
+to `model.generate` and decode the result with the processor. For MuST-C
+multilingual translation, pass the target language token as
+`forced_bos_token_id` using `model.processor.tokenizer.lang_code_to_id`.
+
+GPTQ and plain AWQ quantize the ten linears per decoder block. The
+convolutional subsampler and encoder stay in floating point. Prepare one
+waveform and target transcript or translation per calibration row.
+
+The original Large LibriSpeech and MuST-C releases ship pickle weights.
+Use a safetensors copy with the same tensor names and processor assets
+for loading those checkpoints.

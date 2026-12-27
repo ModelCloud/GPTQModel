@@ -7,7 +7,7 @@ from torch import nn
 
 
 class TokenPositions(nn.Module):
-    """Fairseq sinusoidal positions used by TrOCR checkpoints with fixed embeddings."""
+    """Additive Fairseq sinusoidal positions with padding-aware token indices."""
 
     def __init__(self, width, padding_idx):
         super().__init__()

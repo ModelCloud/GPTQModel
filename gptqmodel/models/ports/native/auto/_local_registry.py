@@ -108,6 +108,7 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",
@@ -278,7 +279,10 @@ _CONDITIONAL = _entries({
     "mistral_large4": "mistral_large4.MistralLarge4ForConditionalGeneration",
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
-SPEECH_SEQ2SEQ = _entries({"omniasr": "omniasr.OmniASRForConditionalGeneration"})
+SPEECH_SEQ2SEQ = _entries({
+    "omniasr": "omniasr.OmniASRForConditionalGeneration",
+    "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
+})
 MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
     "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
 }
@@ -289,6 +293,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
     "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
@@ -316,7 +321,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
-    "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "video_llava",
+    "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -347,6 +352,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
+    "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",
     "omniasr_audio": "omniasr.OmniASRFeatureExtractor",

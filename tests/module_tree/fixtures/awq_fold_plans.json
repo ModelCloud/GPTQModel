@@ -2714,6 +2714,15 @@
       }
     }
   },
+  "speech_to_text": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+          {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "moonshine_streaming": {
     "default": {
       "layers": {
