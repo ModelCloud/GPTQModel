@@ -2,45 +2,25 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-kernel-contract-verification
-description: State an explicit contract for every new or changed quantized-linear kernel, then validate it (correctness against an independent oracle over the kernel's whole dispatch domain) and verify it (performance on every reachable small-M decode and large-M prefill shape against a same-commit baseline) before merging or changing AUTO selection. Use for any change to kernel code (`gptqmodel_ext/`, `gptqmodel/nn_modules/qlinear/`, Triton kernels), shared native headers, `SUPPORTS_*` declarations, `_validate`/backend dispatch, tile or launch geometry, packing layouts, or a default fast path.
+description: Validate new or changed quantized-linear kernels, shared headers, layouts, launch geometry, SUPPORTS_* declarations, backend dispatch, AUTO and default paths for correctness and performance.
 ---
 
 # Kernel contract, validation and verification
 
-**Contracts first.** Read [`contracts/README.md`](../../../contracts/README.md)
-and every contract in the area you touch. Every kernel module is bound by the
-[forward dtype contract](../../../contracts/kernel/forward-dtype.md), and code
-that sorts or ranks is bound by the
-[deterministic ordering contract](../../../contracts/quantization/deterministic-ordering.md).
-A per-kernel contract written under this skill may narrow those rules but
-never relax them.
+Read [applicable contracts](../../../contracts/README.md), including
+[forward dtype](../../../contracts/kernel/forward-dtype.md) and
+[ordering](../../../contracts/quantization/deterministic-ordering.md) for sorting
+or ranking. Kernel contracts may only narrow these rules.
 
-## At a glance
+Before merge or AUTO selection, document the contract and prove correctness
+and performance across every reachable regime. Cover small-M decode (e.g. 1–16)
+and large-M prefill even when optimizing only one. Revalidate and retime every
+consumer of changed shared headers, decode helpers or packers. Include Triton,
+`gptqmodel_ext/` and `gptqmodel/nn_modules/qlinear/` as applicable.
 
-No kernel change lands, and AUTO does not start selecting a new path, without
-a written contract, a validation result and a verification result that cover
-every shape regime the dispatcher can route to the changed code.
-
-- **Contract**: what the kernel promises: shapes, layouts, numerics and dispatch domain.
-- **Validation**: *is it correct?* Outputs match an independent oracle over the
-  whole admitted domain and its boundaries.
-- **Verification**: *is it faster, and did nothing else get slower?* The intended
-  path actually ran. It is faster, or not slower, on every reachable decode
-  **and** prefill shape against a baseline at the same commit minus the change.
-
-The most common source of regressions is testing only the shape being
-optimized. Time a decode-tuned change (small M, for example 1 to 16 tokens)
-on every prefill shape (large M) it can reach, and time a prefill-tuned change
-on decode shapes. Re-validate and re-time every consumer kernel when a shared
-native header, decode helper or packer changes.
-
-This skill covers contract, coverage and performance evidence. For oracle
-construction, tolerances and storage rules, follow
-[gptqmodel-torch-oracle-numerics](../gptqmodel-torch-oracle-numerics/SKILL.md).
-For proving that a regression test detects a defect, follow
-[gptqmodel-regression-test-design](../gptqmodel-regression-test-design/SKILL.md).
-For device and architecture declarations, follow
-[gptqmodel-device-families](../gptqmodel-device-families/SKILL.md).
+Apply [oracle, tolerance and storage rules](../gptqmodel-torch-oracle-numerics/SKILL.md),
+[defect detection](../gptqmodel-regression-test-design/SKILL.md) and
+[device declarations](../gptqmodel-device-families/SKILL.md).
 
 ## 1. Write the contract first
 
@@ -66,7 +46,7 @@ Fill every field. Write "n/a" instead of leaving a field out.
 
 | Field | State explicitly |
 |---|---|
-| Operation | The math in one line, including fused prologue and epilogue: dequantization, scales and zeros, `g_idx` reordering, bias ([linear bias rules](../gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias)), activation input quantization (for example FP8 or NVFP4 activations). |
+| Operation | The math in one line, including fused prologue and epilogue: dequantization, scales and zeros, `g_idx` reordering, bias ([linear bias rules](../gptqmodel-torch-oracle-numerics/references/epilogues.md#linear-bias)), activation input quantization (for example FP8 or NVFP4 activations). |
 | Regimes | Which regimes it serves: small-M decode (batch tokens, for example 1 to 16) and/or large-M prefill (for example 512 to 8192 tokens). For each regime, give the M, N and K ranges, bits and group sizes, and for MoE paths the expert count and top-k. |
 | Dispatch domain | The exact predicate that routes to it: `BACKEND`, method, format, bits, group size, dtype, device family and architecture, divisibility and alignment, M thresholds, typed backend config options (for example `MarlinConfig(fp32=...)`). Also the fallback when the predicate fails, and whether AUTO can select it or only an explicit `backend=`. |
 | Layouts | Packed `qweight`, `qzeros`, `scales` and `g_idx` layouts and dtypes, any repack done in `post_init`, strides, padding (`SUPPORTS_AUTO_PADDING`), contiguity ([`docs/kernel-input-contiguity.md`](../../../docs/kernel-input-contiguity.md)) and output layout. |
@@ -84,23 +64,23 @@ Fill every field. Write "n/a" instead of leaving a field out.
    it as described in
    [gptqmodel-torch-oracle-numerics](../gptqmodel-torch-oracle-numerics/SKILL.md).
    For a lossless or bit-exact path, require identical bits. For kernels
-   supplying [effective weights](../gptqmodel-regression-test-design/SKILL.md#effective-weight-in-model-coordinates),
+   supplying [effective weights](../gptqmodel-regression-test-design/references/arithmetic.md#effective-weight-in-model-coordinates),
    verify the public decode and forward independently against the oracle.
 2. **Shape matrix = the dispatch domain, not the benchmark shape.** Cover every
    regime in the contract and its boundaries: the smallest and largest M in each
    regime, M exactly at and on either side of every threshold, odd tails, the
    smallest admitted divisibility of `in_features` and `out_features`, partial
-   tiles ([native kernel input bounds](../gptqmodel-regression-test-design/SKILL.md#native-kernel-input-bounds)),
+   tiles ([native kernel input bounds](../gptqmodel-regression-test-design/references/native.md#native-kernel-input-bounds)),
    `desc_act` and `g_idx` variants, symmetric and asymmetric, and every bits,
    group size, dtype and format the class declares. For MoE paths, also cover
    unequal per-expert row counts and empty experts. For [empty linear
-   outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
+   outputs](../gptqmodel-regression-test-design/references/linear.md#empty-linear-batches),
    vary zero rows and zero output columns independently where supported.
    Check width rejection before decode or launch, skipped compute, peak
    scratch as weight size grows, and supported gradients for each backend.
-   For [attached adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
+   For [attached adapters](../gptqmodel-regression-test-design/references/linear.md#adapter-application-across-linear-paths),
    verify one update per forward across early returns and tile boundaries.
-   For [quantized embeddings](../gptqmodel-regression-test-design/SKILL.md#quantized-embedding-lookups),
+   For [quantized embeddings](../gptqmodel-regression-test-design/references/linear.md#quantized-embedding-lookups),
    check original ID bounds and peak scratch on both sides of the decode gate.
 3. **Real data where it matters.** Random weights miss outliers and
    distribution-dependent cancellation. Include at least one fixture with real
@@ -112,7 +92,7 @@ Fill every field. Write "n/a" instead of leaving a field out.
    replay with changed inputs must equal eager. When determinism is promised,
    repeated runs must be bitwise identical. Follow the forward dtype contract's
    testing rules. For kernels preparing packed buffers on first use, include
-   an [empty first call followed by a real row](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+   an [empty first call followed by a real row](../gptqmodel-regression-test-design/references/linear.md#empty-linear-batches)
    and verify the second call uses the prepared layout.
 6. **Every consumer.** When a shared header, decode helper or packer changes,
    run the tests of every kernel that includes it (search `gptqmodel_ext/` and
@@ -162,55 +142,7 @@ below add the coverage requirements.
 
 ## 4. Measuring on an idle GPU vs a shared GPU
 
-Find out which case you are in before every timing round, not once per
-session, and record the case in the PR.
-
-- List the compute processes on the device
-  (`nvidia-smi --query-compute-apps=pid,used_memory --format=csv -i <dev>`, or
-  `rocm-smi --showpids` on AMD). If a process is not yours, the GPU is shared.
-- Run a fixed **sentinel**: a kernel whose time you know on a quiet GPU, such as
-  a fixed-size copy or memset. If it is more than about 5% off its quiet value,
-  the GPU is busy right now, whatever the process list says.
-
-### Idle GPU (exclusive)
-
-Here the noise comes from clocks, warm-up and caches, not from other work.
-
-- Warm up (JIT builds, Triton autotune, module load, allocator, first touch)
-  before timing. `bench_ab.py` warms the GPU, but kernel compilation and
-  autotuning are your responsibility.
-- Interleave the arms (`bench_ab.py` does this) so that clock and thermal
-  drift affect both equally. For kernel-level claims, Nsight Compute with
-  `--clock-control base` gives clock-stable durations. Do not change application
-  clocks or driver settings unless the machine owner allows it.
-- State whether L2 is cold or warm. For a cold L2, flush between launches and
-  exclude the flush from kernel time.
-- For decode shapes, which are often launch-bound, also time CUDA-graph replay
-  when the kernel declares `SUPPORTS_GRAPH_CAPTURE`, because that is how
-  decode loops run it. Pin the host thread so CPU contention does not leak in.
-- A difference smaller than the measured noise floor is not a result.
-
-### Shared GPU (other users or jobs on the same device)
-
-Other contexts time-slice the SMs, pollute L2 and take memory bandwidth.
-Absolute numbers cannot be trusted, and occupancy measurements describe the
-mix of work, not your kernel.
-
-- **Serialize through a lock.** Everyone who uses the device for anything
-  (benchmarks, tests, quantization) takes the same lock, for example
-  `flock /path/to/gpu.lock <cmd>`, and keeps each locked run short.
-- If you cannot get the GPU to yourself, **measure ratios, not absolutes**: run
-  both arms interleaved in the same process, take many short rounds, report only
-  the A/B ratio, and discard rounds in which the sentinel moved.
-- Prefer **profiler-serialized kernel metrics** for kernel-level claims: Nsight
-  Compute replays a kernel in isolation, so its duration, achieved occupancy and
-  DRAM throughput depend much less on other jobs than event timing does.
-- Do not run your own GPU tests or builds while you are timing; they compete
-  for the device too.
-- **Do not publish** absolute or end-to-end numbers taken on a shared GPU. Mark
-  them provisional and re-time on a quiet, locked GPU with a clean sentinel
-  before posting them or changing AUTO selection.
-- Never kill another user's process to get a quiet GPU. Wait, or ask the owner.
+Follow the [GPU timing protocol](references/gpu-measurement.md) for the device's load.
 
 ## 5. PR evidence
 

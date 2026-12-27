@@ -14,33 +14,23 @@ GitHub confirms it is conflict-free. Ready for review does not authorize merge.
 
 ## Start or delegate work
 
-Clone the remote origin URL into a directory unique to the agent and task;
-branch from current `origin/main`, never commit on `main`. Give sub-agents
-the task and remote URL, not a parent checkout, local branch or linked
-worktree. Reuse a parent workspace only on explicit instruction, not merely
-because work was delegated. For issue work, also follow the
-[claim workflow](../gptqmodel-issue-claims/SKILL.md#workflow).
+Give each agent and task a fresh clone of the remote origin URL. Branch from
+current `origin/main` and never commit on `main`. Delegate with task and URL.
+Parent checkout, local branch or linked worktree reuse requires explicit
+instruction. For issues, follow [claims](../gptqmodel-issue-claims/SKILL.md#workflow).
 
-Check the build toolchain before building or testing kernels: if
-`sccache --version` reports anything older than **0.18.0**, upgrade it first
-(official release binary; distro packages ship 0.13). Older sccache breaks
-every CUDA 13.3+ JIT kernel build, so GPT-QModel builds those kernels without
-the compile cache and each fresh cache directory recompiles from scratch. See
-[JIT kernel builds](../../../docs/jit-kernel-builds.md).
+Before building or testing kernels, check `sccache --version`. Upgrade versions
+below **0.18.0** using the official binary (distro packages ship 0.13).
+Older versions break CUDA 13.3+ JIT builds, forcing uncached compilation
+in each fresh cache directory. See [JIT builds](../../../docs/jit-kernel-builds.md).
 
 ## Contribute fixes and features upstream
 
-Use PyPcre for every regular expression in GPT-QModel code, tests, and tools.
-Import `pcre` in Python and use PyPcre's ABI in native code. Python's `re`, the
-`regex` package, direct PCRE2 bindings, and other regex engines are prohibited.
-Send missing regex capabilities to PyPcre.
+Follow the [repository PyPcre rule](../../../AGENTS.md#repository-wide-rules) for code, tests and tooling.
 
-Submit every validated bug fix as a PR to the repository that owns the faulty
-behavior. Send GPT-QModel fixes to `ModelCloud/GPTQModel` even when you find the
-bug in a fork or downstream integration. New features are welcome as upstream
-PRs too. Use these as likely owners, then trace the call and check where the
-contract is implemented. A caller that misuses a dependency API owns that
-integration bug.
+Submit every validated fix upstream, including GPT-QModel bugs found in forks
+or integrations. Features are welcome too. Trace the call to confirm ownership.
+Callers own API misuse.
 
 | Behavior | Likely upstream repository |
 | --- | --- |
@@ -53,22 +43,15 @@ integration bug.
 | Logger or progress API behavior | [ModelCloud/LogBar](https://github.com/ModelCloud/LogBar) |
 | Device discovery, properties, or SMI queries | [ModelCloud/Device-SMI](https://github.com/ModelCloud/Device-SMI) |
 
-When a supported call reproduces a bug in a ModelCloud dependency, upstream
-it immediately, even if discovered during an unrelated GPT-QModel task.
-Capture the affected package version, smallest failing input, and expected
-and observed results. If the dependency satisfies its contract and GPT-QModel
-passes the wrong arguments or misreads the result, fix the caller here.
+For any supported call exposing a ModelCloud dependency bug, even incidentally:
 
-Open a fix PR in the owning repository with a regression that fails on the
-affected behavior. If the fix needs further investigation or submission is
-blocked, file or update an upstream issue immediately with the reproduction
-and blocker. If an upstream fix already exists, verify it against the same
-input and track its release. Follow the owner's contribution rules.
-
-For mixed changes, keep reusable behavior upstream and model-specific policy
-in GPT-QModel. Link the upstream work from the downstream task, consume the
-fixed release, and verify the original GPT-QModel entry point. If a temporary
-compatibility change is needed, record the release condition for removing it.
+1. Immediately capture version, minimal input, expected and actual results.
+   Follow upstream rules and open a fix PR with a failing regression. If blocked
+   or investigating, immediately file or update the issue with repro and blocker.
+   Verify existing fixes on that input and track release.
+2. Keep reusable fixes upstream and model policy here. Link upstream work,
+   consume the fixed release and retest the original GPT-QModel entry point.
+   Document the release condition for removing any temporary workaround.
 
 ## Open a draft, then mark it ready
 

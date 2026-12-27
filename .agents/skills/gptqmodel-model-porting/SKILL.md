@@ -175,7 +175,7 @@ forward-path hits that discover model geometry or select a module.
      accounting for explicit released-to-runtime key pairs.
      Load translated weights strictly into the receiving model. Keep local
      equations and AWQ group assertions in the runtime vocabulary. See
-     [parity across a rename](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
+     [parity across a rename](../gptqmodel-regression-test-design/references/model-ports.md#released-checkpoint-names-and-config-fields).
      The oracle may import `transformers.models.*` **in tests only**.
    - **Cache rollback.** For ports that restore caller state on failure,
      [test the supported cache implementations](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback)
@@ -184,7 +184,7 @@ forward-path hits that discover model geometry or select a module.
      name, check inherited properties and class defaults against the actual
      owner. Exercise token-ID lookup after a supported embedding replacement
      and include headless variants of shared decoders. See the
-     [forward lookup fixtures](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
+     [forward lookup fixtures](../gptqmodel-regression-test-design/references/model-ports.md#registered-modules-and-forward-lookup).
    - **Rotary placement.** If a backbone owns shared rotary buffers, exercise
      cached prefill and continuation with an attention layer on a different
      device. Use a prefix longer than the window for hybrid attention and
@@ -194,29 +194,29 @@ forward-path hits that discover model geometry or select a module.
      in the release namespace with the pinned inventory (store a sha256, not
      the JSON). For a renamed slot, also load a released-key sentinel. For a
      grouped config, construct the consuming layer from non-default flat
-     fields. See the [released checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
+     fields. See the [released checkpoint fixtures](../gptqmodel-regression-test-design/references/model-ports.md#released-checkpoint-names-and-config-fields).
    - **Checkpoint initialization.** List the destinations of each initializer,
      including child parameters. Guard writes so supplied slots retain their
      checkpoint values. Test a missing child with its parent fully loaded
      and a missing parent slot with its child fully loaded. For a meta load,
      verify that missing non-persistent buffers are rebuilt from the
      resolved constructor arguments or loaded dependencies. See the
-     [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
+     [native port checkpoint fixtures](../gptqmodel-regression-test-design/references/model-ports.md#native-port-checkpoint-fixtures).
    - **Half-precision loads and optional RoPE:** when replacing a backbone,
      check its protected checkpoint values on a half-precision load and retain
      the release's active layer types when shrinking rotary configurations.
-     Use the [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
+     Use the [native port checkpoint fixtures](../gptqmodel-regression-test-design/references/model-ports.md#native-port-checkpoint-fixtures).
    - **Attention policy.** For hybrid decoders, compare
      [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
      in native forward and calibration under each supported policy.
-   - **Routed experts and packed vision.** Test [router selection](../gptqmodel-regression-test-design/SKILL.md#router-precision)
+   - **Routed experts and packed vision.** Test [router selection](../gptqmodel-regression-test-design/references/arithmetic.md#router-precision)
      before fixing the expert IDs for a multiplication test.
      When an expert representation changes,
      hand-label physical rows in released checkpoint order. Use distinct gate
      and up values and a fractional routing weight that distinguishes BF16
      rounding before and after multiplication. Compare each executable route
      with the same hand-computed output. For checkpoint changes, test
-     [fused expert banks](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields)
+     [fused expert banks](../gptqmodel-regression-test-design/references/model-ports.md#released-checkpoint-names-and-config-fields)
      against the actual registered projection names before routing can skip
      an incorrectly loaded expert. For packed vision, use unequal image
      lengths and an explicit per-image, per-head attention oracle. Mark learned
