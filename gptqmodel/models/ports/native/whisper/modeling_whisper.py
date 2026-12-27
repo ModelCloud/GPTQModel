@@ -329,6 +329,9 @@ class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
     def freeze_encoder(self):
         self.model.freeze_encoder()
 
+    def prepare_decoder_input_ids_from_labels(self, labels):
+        return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
+
     def prepare_inputs_for_generation(self, input_ids, cache=None, attention_mask=None, **kwargs):
         mask = kwargs.get("decoder_attention_mask")
         if mask is not None and kwargs.get("decoder_position_ids") is None:
@@ -340,12 +343,15 @@ class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
 
     @can_return_tuple
     def forward(self, input_features=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
-                encoder_outputs=None, cache=None, decoder_inputs_embeds=None, decoder_position_ids=None, labels=None, use_cache=None, **kwargs):
+                encoder_outputs=None, cache=None, decoder_inputs_embeds=None, decoder_position_ids=None, labels=None,
+                use_cache=None, *, input_ids=None, **kwargs):
+        if decoder_input_ids is None and decoder_inputs_embeds is None:
+            decoder_input_ids = input_ids
         if labels is not None:
             if labels.size(1) > self.config.max_target_positions:
                 raise ValueError("The label sequence exceeds the decoder context")
             if decoder_input_ids is None and decoder_inputs_embeds is None:
-                decoder_input_ids = shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
+                decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         output = self.model(input_features, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs, cache,
                             decoder_inputs_embeds, decoder_position_ids, use_cache, **kwargs)
         logits = self.proj_out(output.last_hidden_state)
