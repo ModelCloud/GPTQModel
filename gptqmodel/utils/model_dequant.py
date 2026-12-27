@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Seque
 
 import torch
 
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+
 from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
@@ -2895,6 +2897,8 @@ def convert_compressed_pack_file(
 
     for prefix, buf in module_buffers.items():
         scheme = module_to_scheme.get(prefix)
+        if scheme is None:
+            scheme = module_to_scheme.get(canonicalize_attention_key(prefix))
         if scheme is None:
             raise KeyError(
                 f"No quantization scheme registered for compressed module '{prefix}'."
