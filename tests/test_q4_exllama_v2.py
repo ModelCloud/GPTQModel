@@ -100,7 +100,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
         linear = linear.eval()
         linear = linear.to(device)
 
-        linear = gptqmodel_post_init(linear, use_act_order=False)
+        linear = gptqmodel_post_init(linear)
 
         torch.manual_seed(42)
         inp = torch.rand(1, m, k, dtype=torch.float16).to(device)

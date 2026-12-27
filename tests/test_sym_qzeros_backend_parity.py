@@ -152,7 +152,7 @@ def test_torch_and_marlin_agree_on_a_nonuniform_symmetric_table():
     marlin_module = _build(MarlinLinear, case).cuda()
     model = torch.nn.ModuleList([torch_module, marlin_module])
 
-    gptqmodel_post_init(model, use_act_order=False)
+    gptqmodel_post_init(model)
 
     x = torch.randn(4, IN_FEATURES, device="cuda", dtype=torch.float16)
     expected = torch_module(x)

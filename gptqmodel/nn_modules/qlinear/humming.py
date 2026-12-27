@@ -313,7 +313,7 @@ class HummingLinear(_HummingKernelMixin, GPTQQuantLinear):
                 "layout (format=gptq_p); use a checkpoint-format kernel instead."
             )
 
-        # Checkpoint-compatible GPTQ buffer shapes so `from_quantized` loading
+        # Checkpoint-compatible GPTQ buffer shapes so checkpoint loading
         # and manual `pack` write to the same fields. post_init() converts them
         # into humming's transformed operands.
         self.register_parameter(

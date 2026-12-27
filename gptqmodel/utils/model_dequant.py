@@ -79,7 +79,7 @@ _RESUME_MANIFEST_NAME = "gptqmodel_dequant_resume.json"
 VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
 
 # Quantization-only metadata must not survive into a dense export: leaving it
-# behind makes loaders route the dense checkpoint back through from_quantized.
+# behind makes loaders interpret the dense checkpoint as quantized.
 _DENSE_OUTPUT_EXCLUDED_FILES = frozenset(
     {
         "quantize_config.json",

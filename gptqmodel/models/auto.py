@@ -1115,7 +1115,7 @@ def _config_prewarm_dtype(model_cfg, target: torch.device) -> Optional[torch.dty
     """Mirror the loader's own dtype resolution so the prewarm warms the dtype the model will use."""
     try:
         family = normalize_device(target)
-        return auto_dtype(config=model_cfg, device=family, quant_inference=False)
+        return auto_dtype(config=model_cfg, device=family)
     except Exception as exc:
         log.debug(f"linear prewarm dtype unresolved for {model_cfg}: {exc}")
         return None
