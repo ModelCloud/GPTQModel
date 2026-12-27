@@ -165,7 +165,7 @@ def test_tt_blockfloat_from_config_enters_model_load_lock(tmp_path, monkeypatch)
     monkeypatch.setattr(LlamaForCausalLM, "build", classmethod(_fake_from_config))
 
     with pytest.raises(_Stop):
-        tt_module.build_blockfloat_model(str(checkpoint), dtype=torch.float32)
+        tt_module.build_blockfloat_model(src=str(checkpoint), dtype=torch.float32)
 
     assert lock.enter_count == 1
     assert observed == [True], "TT block-float _from_config ran without the load lock"

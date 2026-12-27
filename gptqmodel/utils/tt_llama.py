@@ -37,6 +37,7 @@ chip on this software stack, so this class drives exactly one chip.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
@@ -199,7 +200,7 @@ class ColumnGather:
         return (codes - self._offset) / self._levels * scale
 
 
-def load_tt_llama_weights(checkpoint_dir: str):
+def load_tt_llama_weights(src: str | os.PathLike[str]):
     """Read an out-axis block-float Llama checkpoint without expanding it.
 
     Returns ``(config, weights)`` where ``weights`` maps each projection prefix
@@ -210,16 +211,16 @@ def load_tt_llama_weights(checkpoint_dir: str):
     from ..models.ports.native.auto import NativeConfig
     from .tt_blockfloat_quant import load_hf_state_dict
 
-    config = NativeConfig.load(checkpoint_dir)
+    config = NativeConfig.load(src)
     qcfg = getattr(config, "quantization_config", None) or {}
     if not isinstance(qcfg, dict):
         qcfg = dict(qcfg)
     if qcfg.get("quant_method") != "tt-blockfloat":
-        raise ValueError(f"{checkpoint_dir} is not a tt-blockfloat checkpoint")
+        raise ValueError(f"{src} is not a tt-blockfloat checkpoint")
     axis = qcfg.get("block_axis", "in")
     if axis != "out":
         raise ValueError(
-            f"{checkpoint_dir} stores exponent blocks along {axis!r}. ttnn.linear "
+            f"{src} stores exponent blocks along {axis!r}. ttnn.linear "
             "consumes W^T [in, out] blocked along out_features, so this checkpoint "
             "would be re-quantized on upload (3-5 % bf4 weight error measured). "
             "Re-quantize it with block_axis='out' (scripts/tt_quantize_blockfloat.py "
@@ -228,7 +229,7 @@ def load_tt_llama_weights(checkpoint_dir: str):
     validate_llama_config(config)
     widths = dict(qcfg.get("bits_per_layer") or {})
     default_bits = int(qcfg.get("bits", 4))
-    state = load_hf_state_dict(checkpoint_dir)
+    state = load_hf_state_dict(src)
 
     weights = {}
     for name in state:
@@ -246,7 +247,7 @@ def load_tt_llama_weights(checkpoint_dir: str):
         if name.endswith("norm.weight"):
             weights[name] = tensor.to(torch.float32)
     if "embed" not in weights:
-        raise ValueError(f"{checkpoint_dir} has no block-float embedding to tie the head to")
+        raise ValueError(f"{src} has no block-float embedding to tie the head to")
     if weights["embed"].bits != 8:
         raise NotImplementedError("the tied embedding/head must be stored at 8 bits")
     return config, weights

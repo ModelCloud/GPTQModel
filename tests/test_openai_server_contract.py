@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -26,9 +27,11 @@ httpx = pytest.importorskip("httpx")
 TestClient = pytest.importorskip("fastapi.testclient").TestClient
 Headers = pytest.importorskip("starlette.datastructures").Headers
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.generation_result import GenerationResult
 from gptqmodel.utils.openai_server import (
     DEFAULT_HOST,
@@ -46,14 +49,14 @@ from gptqmodel.utils.openai_server import (
 pytestmark = [pytest.mark.cpu]
 
 
-def _tiny_tokenizer() -> PreTrainedTokenizerFast:
+def _tiny_tokenizer() -> TokenizersBackend:
     # Byte-level BPE over printable ASCII so `StopStringCriteria` can build its vocab.
     # IDs must be contiguous for the embedding lookup in the stub Llama model.
     vocab = {chr(32 + offset): offset for offset in range(95)}
     backend = Tokenizer(models.BPE(vocab=vocab, merges=[]))
     backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     backend.decoder = decoders.ByteLevel()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, eos_token="~", pad_token=" ")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, eos_token="~", pad_token=" ")
     tokenizer.chat_template = (
         "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n"
         "{% endfor %}assistant:"
@@ -73,10 +76,8 @@ _GENERATED_EOS_ID = 94
 class _StubModel:
     """Deterministic stand-in for ``GPTQModel``.
 
-    Generation is scripted instead of sampled from randomly initialised
-    weights, so finish reasons and token counts are a property of the script
-    rather than of RNG state or test ordering. ``_HFStubModel`` keeps real
-    Transformers generation for the cases that must exercise ``stop_strings``.
+    Scripted outputs keep token counts and finish reasons deterministic.
+    The stop-string test uses native generation instead.
     """
 
     def __init__(self, tokenizer, generated_ids=None, ends_with_eos: bool = True):
@@ -103,12 +104,8 @@ class _StubModel:
         return torch.cat([prompt.repeat(sequences, 1), generated], dim=1)
 
 
-class _HFStubModel(_StubModel):
-    """Real Transformers generation over a tiny random model.
-
-    Used only where the test must prove the request survives the real
-    ``stop_strings`` machinery instead of being served by the script.
-    """
+class _NativeModel(_StubModel):
+    """Exercise stop-string matching with a tiny native Llama model."""
 
     def __init__(self, tokenizer):
         super().__init__(tokenizer)
@@ -121,11 +118,11 @@ class _HFStubModel(_StubModel):
             num_key_value_heads=2,
             max_position_embeddings=64,
         )
-        self._hf = LlamaForCausalLM(config).eval()
+        self._llama = LlamaForCausalLM(config).eval()
 
     def generate(self, **kwargs):
         self.calls.append(kwargs)
-        return self._hf.generate(**kwargs)
+        return self._llama.generate(**kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -230,12 +227,13 @@ def test_chat_completion_uses_chat_schema(client):
     assert body["usage"]["total_tokens"] == body["usage"]["prompt_tokens"] + body["usage"]["completion_tokens"]
 
 
-def test_response_model_falls_back_to_the_local_checkpoint(tokenizer):
+@pytest.mark.parametrize("config", [{}, {"name_or_path": ""}, {"name_or_path": "named-model"}])
+def test_response_model_uses_config_name_or_local_checkpoint(tokenizer, tmp_path, config):
     """An unnamed config must not make every response report ``"model": ""``."""
 
     model = _StubModel(tokenizer)
-    model.config.name_or_path = ""
-    model.model_local_path = "/models/local-checkpoint"
+    model.config = SimpleNamespace(**config)
+    model.model_local_path = tmp_path
     server = OpenAiServer(model=model)
     try:
         response = _chat(TestClient(server.app))
@@ -243,13 +241,15 @@ def test_response_model_falls_back_to_the_local_checkpoint(tokenizer):
         server.shutdown()
 
     assert response.status_code == 200, response.text
-    assert response.json()["model"] == "/models/local-checkpoint"
+    expected = config.get("name_or_path") or str(tmp_path)
+    assert server.src == expected
+    assert response.json()["model"] == expected
 
 
 def test_stop_parameter_stops_generation_instead_of_failing(tokenizer):
-    # Real Transformers generation: this is the regression for `stop_strings`
+    # Real native generation: this is the regression for `stop_strings`
     # without a tokenizer, so the stub must not stand in for the backend here.
-    model = _HFStubModel(tokenizer)
+    model = _NativeModel(tokenizer)
     client = TestClient(OpenAiServer(model=model).app)
 
     # Any in-vocabulary string exercises the same preprocessing path; deriving it
@@ -258,7 +258,7 @@ def test_stop_parameter_stops_generation_instead_of_failing(tokenizer):
     assert response.status_code == 200, response.text
 
     call = model.calls[-1]
-    # Transformers requires the tokenizer next to `stop_strings`; without it generate() raises.
+    # Pass the tokenizer alongside the stop strings so generation can match them.
     assert call["stop_strings"] == ["abc"]
     assert call["tokenizer"] is model.tokenizer
     assert isinstance(response.json()["choices"][0]["message"]["content"], str)

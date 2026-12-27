@@ -52,7 +52,7 @@ def _model(args, *, max_context, kv_tokens):
     from gptqmodel.utils.tt_llama import TTLlama, load_tt_llama_weights
     from gptqmodel.utils.ttnn_runtime import open_mesh
 
-    config, weights = load_tt_llama_weights(args.checkpoint)
+    config, weights = load_tt_llama_weights(src=args.checkpoint)
     mesh = open_mesh(device_count=1, trace_region_size=TRACE_REGION, owner="tt_llama_decode")
     t0 = time.time()
     model = TTLlama(mesh.device, config, weights, max_context=max_context, kv_tokens=kv_tokens,

@@ -55,7 +55,7 @@ def test_off_grid_dense_weight_and_bias_keep_storage_dtype(tmp_path, dtype):
     source_bias = proj.bias.detach().clone()
 
     out = str(tmp_path / f"off-grid-{dtype}")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
     payload = bq._load_blockfloat_payload(out)
 
     # The off-grid layer is dense, not encoded.
@@ -85,7 +85,7 @@ def test_grid_layer_bias_roundtrips_in_source_dtype(tmp_path, dtype):
     source_bias = grid.bias.detach().clone()
 
     out = str(tmp_path / f"grid-{dtype}")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
     payload = bq._load_blockfloat_payload(out)
 
     # The on-grid layer is still stored as codes, never as a dense float.
@@ -95,7 +95,7 @@ def test_grid_layer_bias_roundtrips_in_source_dtype(tmp_path, dtype):
     assert torch.equal(payload["0.grid.bias"], source_bias)
 
     fresh = _model(dtype)
-    bq.load_native_checkpoint_into_dense_model(fresh, out)
+    bq.load_blockfloat_into_model(fresh, src=out)
     restored = fresh.model.decoder.layers[0].grid
     assert restored.weight.dtype is dtype
     assert torch.equal(restored.weight.detach(), source_weight)
@@ -131,7 +131,7 @@ def _single_linear_model(dtype: torch.dtype, weight: torch.Tensor, bias: float):
 
 def _reload(dtype: torch.dtype, weight: torch.Tensor, out: str):
     fresh = _single_linear_model(dtype, torch.zeros_like(weight), 0.0)
-    bq.load_native_checkpoint_into_dense_model(fresh, out)
+    bq.load_blockfloat_into_model(fresh, src=out)
     return fresh.model.decoder.layers[0].proj
 
 
@@ -155,7 +155,7 @@ def test_bias_below_fp16_subnormal_survives(tmp_path, dtype):
     assert source_bias.abs().min().item() > 0.0
 
     out = str(tmp_path / f"subnormal-{dtype}")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
     saved = bq._load_blockfloat_payload(out)["0.proj.bias"]
     assert saved.dtype is dtype
     assert torch.equal(saved, source_bias)
@@ -175,7 +175,7 @@ def test_dense_fallback_bias_is_not_narrowed(tmp_path):
 
     model = _single_linear_model(torch.float32, OFF_GRID_WEIGHT, SUBNORMAL_BIAS)
     out = str(tmp_path / "dense-subnormal")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
     payload = bq._load_blockfloat_payload(out)
 
     assert "0.proj.blockfloat_codes" not in payload
@@ -204,7 +204,7 @@ def test_bias_cancellation_keeps_forward_finite(tmp_path, dtype):
     assert expected.abs().max().item() < 0.01 * 16 * CANCEL_INPUT
 
     out = str(tmp_path / f"cancel-{dtype}")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
     saved_bias = bq._load_blockfloat_payload(out)["0.proj.bias"]
     assert saved_bias.dtype is dtype
     assert torch.isfinite(saved_bias).all()
@@ -228,7 +228,7 @@ def test_reader_loads_a_stored_bias_at_the_target_dtype(tmp_path):
     weight = bq.quantize_bf4(torch.ones(1, 16))
     source = _single_linear_model(torch.float32, weight, 70000.0)
     out = str(tmp_path / "declared-dtype")
-    bq.save_blockfloat_checkpoint(source, out, bits=4)
+    bq.save_blockfloat_checkpoint(source, dst=out, bits=4)
 
     payload = bq._load_blockfloat_payload(out)
     assert payload["0.proj.bias"].dtype is torch.float32
