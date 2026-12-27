@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, ShardConfig
 from gptqmodel.utils import tt_blockfloat_quant
 from gptqmodel.utils.tt_blockfloat_quant import save_blockfloat_model
 from gptqmodel.weight_loader import safe_open
@@ -23,7 +23,7 @@ NATIVE_QUERY = "model.layers.0.self_attn.q"
 
 def _save_fixture(path):
     source, activation = _packed_attention()
-    save_blockfloat_model(source, str(path), tokenizer=build_wordlevel_tokenizer(32), max_shard_bytes=512)
+    save_blockfloat_model(source, str(path), tokenizer=build_wordlevel_tokenizer(32), shard=ShardConfig(layout="flat", max_shard_size=512))
     index = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
     return activation, index
 

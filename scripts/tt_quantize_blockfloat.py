@@ -248,7 +248,7 @@ def main(argv: list) -> int:
         embed_bits=args.embed_bits,
         tokenizer=tokenizer,
         block_axis=args.block_axis,
-        metadata={
+        config_meta={
             "source_model": args.model,
             "tokenizer_has_chat_template": bool(
                 getattr(tokenizer, "chat_template", None)
