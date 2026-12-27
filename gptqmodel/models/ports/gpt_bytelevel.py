@@ -3,6 +3,7 @@
 """Owned native ByteLevel decode for vendored tokenizer providers."""
 
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
+from gptqmodel_torch.tokenization.legacy_gpt2 import GPT2Tokenizer as _LeafGPT2Tokenizer
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
     OwnedByteLevelDecode,
@@ -11,7 +12,6 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
 from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
 
 from .native.codegen.tokenization_codegen import CodeGenTokenizer as _VendoredCodeGenTokenizer
-from .native.gpt2.tokenization_gpt2 import GPT2Tokenizer as _VendoredGPT2Tokenizer
 from .native.gpt_neox.tokenization_gpt_neox import GPTNeoXTokenizer as _VendoredGPTNeoXTokenizer
 from .native.whisper.tokenization_whisper import WhisperTokenizer as _VendoredWhisperTokenizer
 from .runtime import TokenizersBackend
@@ -22,9 +22,9 @@ class CodeGenTokenizer(SavedGraphEncodeMixin, _VendoredCodeGenTokenizer, OwnedBy
     __init__ = _VendoredCodeGenTokenizer.__init__
 
 
-class GPT2Tokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode, _VendoredGPT2Tokenizer):
+class GPT2Tokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode, _LeafGPT2Tokenizer):
     # A class-local initializer preserves the framework's reconstruction policy.
-    __init__ = _VendoredGPT2Tokenizer.__init__
+    __init__ = _LeafGPT2Tokenizer.__init__
 
 
 class GPTNeoXTokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode, _VendoredGPTNeoXTokenizer):
@@ -46,7 +46,7 @@ register_transformers_equivalent(WhisperTokenizer)
 def select_owned_provider(provider, options):
     if provider is _VendoredCodeGenTokenizer:
         owned_provider = CodeGenTokenizer
-    elif provider is _VendoredGPT2Tokenizer:
+    elif provider is _LeafGPT2Tokenizer:
         owned_provider = GPT2Tokenizer
     elif provider is _VendoredGPTNeoXTokenizer:
         owned_provider = GPTNeoXTokenizer

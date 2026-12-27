@@ -20,6 +20,7 @@ from tokenizers.models import BPE
 
 from ..runtime import logging
 from ..runtime.tokenization import AddedToken, TokenizersBackend
+from .equivalence import register_transformers_equivalent
 
 
 logger = logging.get_logger(__name__)
@@ -132,3 +133,6 @@ class GPT2Tokenizer(TokenizersBackend):
 
 
 __all__ = ["GPT2Tokenizer"]
+
+
+register_transformers_equivalent(GPT2Tokenizer)

@@ -74,7 +74,7 @@ class InternVLTokenizerFactory:
                 _asset(path, "tokenizer.model", hub_kwargs, required=True)
             # load_hf_tokenizer registers the vendored class with Tokenicer as
             # Transformers' LlamaTokenizer, so normalization is unchanged.
-            from ..native.llama.tokenization_llama import LlamaTokenizer
+            from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
 
             tokenizer_class = LlamaTokenizer
         else:

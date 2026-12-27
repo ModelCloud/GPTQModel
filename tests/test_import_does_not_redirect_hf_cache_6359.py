@@ -64,7 +64,7 @@ token_path_before = str(hf_constants.HF_TOKEN_PATH)
 import gptqmodel  # noqa: F401 - the import under test
 
 after = snapshot()
-from gptqmodel.models.ports.native.llama.tokenization_llama import LlamaTokenizer
+from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
 from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel_torch.tokenization.equivalence import transformers_class_name
 

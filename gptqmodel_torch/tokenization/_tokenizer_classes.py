@@ -30,6 +30,18 @@ _LEAF_TOKENIZER_CLASSES = {
 }
 
 
+def tokenizer_defaults(model_types, port_classes):
+    """Map model types to provider paths without importing optional tokenizer modules."""
+    defaults = {}
+    for model_type in model_types:
+        name = TOKENIZER_MAPPING_NAMES.get(model_type)
+        if name is None:
+            continue
+        entry = _LEAF_TOKENIZER_CLASSES.get(name)
+        defaults[model_type] = entry if entry is not None else (port_classes[name], name)
+    return defaults
+
+
 def register_tokenizer_class_resolver(resolver):
     """Register a callable resolving package class names from the upper layer."""
 
@@ -55,6 +67,8 @@ def _leaf_tokenizer_class(name: str):
 
 
 def _canonical_tokenizer_name(name: str) -> str:
+    if name in {"BartTokenizer", "BartTokenizerFast"}:
+        return "RobertaTokenizer"
     if name in {"BloomTokenizer", "BloomTokenizerFast"}:
         return "TokenizersBackend"
     return name

@@ -268,7 +268,7 @@ def test_dpr_question_encoder_matches_framework_and_round_trips(tmp_path):
 def test_led_matches_framework_and_round_trips(tmp_path):
     import transformers
 
-    from gptqmodel.models.ports.native.roberta.tokenization_roberta import (
+    from gptqmodel_torch.tokenization.legacy_roberta import (
         RobertaTokenizer,
     )
 

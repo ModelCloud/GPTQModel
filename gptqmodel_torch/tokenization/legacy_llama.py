@@ -19,6 +19,7 @@ from tokenizers.models import BPE
 
 from ..runtime import logging
 from ..runtime.tokenization import TokenizersBackend, _get_prepend_scheme
+from .equivalence import register_transformers_equivalent
 
 
 logger = logging.get_logger(__name__)
@@ -148,3 +149,6 @@ __all__ = ["LlamaTokenizer", "LlamaTokenizerFast"]
 
 # Backward alias
 LlamaTokenizerFast = LlamaTokenizer
+
+
+register_transformers_equivalent(LlamaTokenizer)

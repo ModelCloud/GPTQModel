@@ -39,6 +39,23 @@ def test_declared_tokenizer_class_resolves_to_vendored_class(tmp_path, declared)
     assert cls.__name__ == "Qwen2Tokenizer" and _is_vendored(cls)
 
 
+@pytest.mark.parametrize("model_type, provider", [
+    ("bart", "RobertaTokenizer"),
+    ("gemma", "GemmaTokenizer"),
+    ("gpt2", "GPT2Tokenizer"),
+    ("llama", "LlamaTokenizer"),
+    ("roberta", "RobertaTokenizer"),
+])
+def test_native_and_standalone_tokenizers_share_provider(tmp_path, model_type, provider):
+    from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
+
+    path = _checkpoint(tmp_path, model_type)
+    selected = auto.NativeTokenizer.tokenizer_class(str(path))
+    assert selected.__name__ == provider
+    assert selected is tokenizer_class_from_name(provider)
+    assert selected.__module__.startswith("gptqmodel_torch.tokenization.")
+
+
 def test_declared_fast_tokenizer_resolves_to_package_backend(tmp_path):
     from gptqmodel.models.ports.runtime import TokenizersBackend
 

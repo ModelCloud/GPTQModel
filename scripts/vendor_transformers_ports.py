@@ -210,10 +210,7 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "dense_mlp.py",
     "ernie4_5_vl_moe/checkpoint.py",
     "expert_forward.py",
-    "gemma/tokenization_gemma.py",
-    "gpt2/tokenization_gpt2.py",
     "liquid_config.py",
-    "llama/tokenization_llama.py",
     "mamba_scan.py",
     "mlp_schedule.py",
     "phi4_multimodal/audio_encoder.py",
@@ -225,7 +222,6 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "qwen3_omni_moe/code2wav.py",
     "qwen3_omni_moe/talker.py",
     "qwen3_omni_moe/thinker.py",
-    "roberta/tokenization_roberta.py",
 }
 SRC = MODELS = DEST = None
 
@@ -241,9 +237,16 @@ KEEP = pcre.compile(
 )
 
 
+# BART uses the RoBERTa tokenizer. All four implementations live in the
+# standalone package and are resolved by its class registry.
+_LEAF_TOKENIZER_FAMILIES = {"gemma", "gpt2", "llama", "roberta"}
+_EXCLUDED_TOKENIZERS = {f"{family}/tokenization_{family}.py" for family in _LEAF_TOKENIZER_FAMILIES | {"bart"}}
+
+
 def family_files(family):
     folder = MODELS / family
-    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name) and f"{family}/{p.name}" not in HAND_WRITTEN)
+    excluded = HAND_WRITTEN | _EXCLUDED_TOKENIZERS
+    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name) and f"{family}/{p.name}" not in excluded)
 
 
 def model_type_to_family():
@@ -798,19 +801,10 @@ TASK_TABLES = {
     "PRETRAINING": ("modeling_auto", "MODEL_FOR_PRETRAINING_MAPPING_NAMES"),
     "TEXT_TO_WAVEFORM": ("modeling_auto", "MODEL_FOR_TEXT_TO_WAVEFORM_MAPPING_NAMES"),
     "PROCESSOR": ("processing_auto", "PROCESSOR_MAPPING_NAMES"),
-    "TOKENIZER": ("tokenization_auto", "TOKENIZER_MAPPING_NAMES"),
     "IMAGE_PROCESSOR": ("image_processing_auto", "IMAGE_PROCESSOR_MAPPING_NAMES"),
     "VIDEO_PROCESSOR": ("video_processing_auto", "VIDEO_PROCESSOR_MAPPING_NAMES"),
     "FEATURE_EXTRACTOR": ("feature_extraction_auto", "FEATURE_EXTRACTOR_MAPPING_NAMES"),
 }
-
-RUNTIME_TOKENIZER_MODULE = "gptqmodel.models.ports.runtime.tokenization"
-FRAMEWORK_TOKENIZER_MODULES = frozenset({
-    "transformers.tokenization_utils_tokenizers",
-    "transformers.tokenization_utils_base",
-    "transformers.tokenization_utils",
-    "transformers.tokenization_python",
-})
 
 
 def _table(module, name):
@@ -902,12 +896,6 @@ def _class_home(cls_name):
     return ("framework", module)
 
 
-_FRAMEWORK_MODULE_REDIRECTS = {
-    "transformers.tokenization_python": "gptqmodel.models.ports.runtime.tokenization",
-    "transformers.tokenization_utils_tokenizers": "gptqmodel.models.ports.runtime.tokenization",
-}
-
-
 def required_families(families):
     """Families providing any class the vendored families' tables reference."""
 
@@ -937,30 +925,15 @@ def registry(families):
             if home is None:
                 continue
             if home[0] == "framework":
-                result[model_type] = [_FRAMEWORK_MODULE_REDIRECTS.get(home[1], home[1]), cls_name]
+                result[model_type] = [home[1], cls_name]
             elif home[1] in vendored:
                 result[model_type] = [f"gptqmodel.models.ports.native.{home[1]}.{home[2]}", cls_name]
         # zai-org/GLM-OCR declares GLM-4.6V's processor in processor_config.json.
         if key in {"PROCESSOR", "IMAGE_PROCESSOR", "VIDEO_PROCESSOR"} and "glm_ocr" in vendored and "glm46v" in result:
             result["glm_ocr"] = result["glm46v"]
         tables[key] = result
-    selection = tokenizer_selection(families)
-    if "siglip" in vendored:
-        # Transformers omits this entry without SentencePiece. Use the package's tokenizer.
-        name = "SiglipTokenizer"
-        tables["TOKENIZER"]["siglip"] = [selection["TOKENIZER_CLASSES"][name], name]
-    tables.update(selection)
+    tables.update(tokenizer_selection(families))
     return tables
-
-
-_LEAF_OWNED_TOKENIZERS = {
-    "GPT2Tokenizer": "gpt2",
-    "GemmaTokenizer": "gemma",
-    "LlamaTokenizer": "llama",
-    "LlamaTokenizerFast": "llama",
-    "RobertaTokenizer": "roberta",
-    "RobertaTokenizerFast": "roberta",
-}
 
 
 def tokenizer_selection(families):
@@ -975,10 +948,6 @@ def tokenizer_selection(families):
                 if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__all__" for t in node.targets):
                     for name in ast.literal_eval(node.value):
                         classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.{path.stem}")
-    # These tokenizers live in the leaf package; the native modules are thin
-    # hand-written compatibility shims that keep the historical class paths.
-    for name, family in _LEAF_OWNED_TOKENIZERS.items():
-        classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.tokenization_{family}")
     return {"TOKENIZER_CLASSES": dict(sorted(classes.items()))}
 
 

@@ -11,7 +11,7 @@ from gptqmodel_torch.tokenization.deepseek import load_release_bytelevel
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
 
 from ....utils.hub import cached_file
-from ..native.auto import _registry
+from ..native.auto import _local_registry
 from ..runtime import PreTrainedConfig
 from .configuration_deepseek_v3 import DeepseekV3Config
 
@@ -35,11 +35,11 @@ def _tokenizer_metadata(model_id_or_path, kwargs):
     return {} if path is None else json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def _vendored_tokenizer_class(declared_class):
-    """Resolve a declared tokenizer class against GPT-QModel's vendored registry only."""
+def _default_tokenizer_class(declared_class):
+    """Resolve a declared tokenizer class against GPT-QModel's default tokenizer registry."""
 
     names = {declared_class, declared_class.removesuffix("Fast")}
-    for module, name in _registry.TOKENIZER.values():
+    for module, name in _local_registry.DEFAULT_TOKENIZERS.values():
         if name in names:
             return getattr(import_module(module), name)
     raise ValueError(
@@ -74,7 +74,7 @@ class DeepseekV3Tokenizer:
             return TikTokenTokenizer.load(model_id_or_path, **kwargs)
         tokenizer_class = TokenizersBackend
         if declared_class not in _FRAMEWORK_BACKENDS:
-            tokenizer_class = _vendored_tokenizer_class(declared_class)
+            tokenizer_class = _default_tokenizer_class(declared_class)
         if declared_class in {None, "LlamaTokenizer", "LlamaTokenizerFast", "PreTrainedTokenizerFast", "TokenizersBackend"}:
             serialized = kwargs.get("tokenizer_file") or cached_file(
                 model_id_or_path, "tokenizer.json", _raise_exceptions_for_missing_entries=False,

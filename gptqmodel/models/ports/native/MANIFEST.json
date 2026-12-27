@@ -16,7 +16,7 @@
   "status": "patched"
  },
  "auto/_registry.py": {
-  "sha256": "3037c1570170d1e4392b8ef3f04e12a82a4a94639da2a1f53bbe2b8bcad951d9",
+  "sha256": "3f5af6e44f959e533172597012fa1f82776ced25c833a4c2ce1e5a0ddca08936",
   "status": "generated"
  },
  "axk2/__init__.py": {
@@ -42,10 +42,6 @@
  "bart/configuration_bart.py": {
   "sha256": "475684ffc34b2d04eb78558cadcdb2864c595489d01f1fb6cf7930a279d98b16",
   "status": "patched"
- },
- "bart/tokenization_bart.py": {
-  "sha256": "6190ff741a6fdc19939a22f5d8ac0ce0598475febfb641ee38733aa560e1b5c8",
-  "status": "verbatim"
  },
  "bloom/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",

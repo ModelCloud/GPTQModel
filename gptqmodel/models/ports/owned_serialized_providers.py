@@ -9,13 +9,13 @@ falls back to the provider whenever the graph cannot be verified.
 """
 
 from gptqmodel_torch.tokenization._hf_assets import register_owned_providers
+from gptqmodel_torch.tokenization.legacy_gemma import GemmaTokenizer as _GemmaTokenizer
+from gptqmodel_torch.tokenization.legacy_roberta import RobertaTokenizer as _RobertaTokenizer
 from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
 
 from .native.clip.tokenization_clip import CLIPTokenizer as _CLIPTokenizer
 from .native.cohere.tokenization_cohere import CohereTokenizer as _CohereTokenizer
-from .native.gemma.tokenization_gemma import GemmaTokenizer as _GemmaTokenizer
 from .native.parakeet.tokenization_parakeet import ParakeetTokenizer as _ParakeetTokenizer
-from .native.roberta.tokenization_roberta import RobertaTokenizer as _RobertaTokenizer
 from .native.siglip2.tokenization_siglip2 import Siglip2Tokenizer as _Siglip2Tokenizer
 
 

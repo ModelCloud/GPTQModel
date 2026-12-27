@@ -12,10 +12,10 @@ import json
 from pathlib import Path
 
 from gptqmodel_torch.tokenization import Tokenicer
+from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as OwnedTokenizersBackend
 
 from ....utils.hub import cached_file
-from ..native.llama.tokenization_llama import LlamaTokenizer
 from .configuration_minicpm import MiniCPMVConfig
 
 
