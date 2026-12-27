@@ -134,7 +134,7 @@ from ..utils.model import (
     gptqmodel_post_init,
     has_cpu_offload_hooks,
     is_embeddings_module_quantized,
-    load_checkpoint_in_model_then_tie_weights,
+    load_weights,
     make_quant,
     no_placement_module_names,
     placement_entries,
@@ -4255,7 +4255,7 @@ def ModelLoader(cls):
         model_local_path = str(model_local_path)
         if native_gguf_qspec is not None:
             is_sharded = False
-            model_save_name = gguf_checkpoint_path
+            checkpoint_path = gguf_checkpoint_path
         else:
             if format_code == FORMAT.EXL3:
                 possible_model_basenames = ["model"]
@@ -4279,7 +4279,7 @@ def ModelLoader(cls):
                     "Loading of .bin files are not allowed due to safety. Please convert your model to safetensor or pytorch format."
                 )
 
-            model_save_name = resolved_archive_file  # In case a model is sharded, this would be `model.safetensors.index.json` which may later break.
+            checkpoint_path = resolved_archive_file  # In case a model is sharded, this would be `model.safetensors.index.json` which may later break.
             if is_sharded:
                 _log_per_layer_checkpoint_layout(resolved_archive_file)
 
@@ -4316,12 +4316,12 @@ def ModelLoader(cls):
         # fills them from the checkpoint, so keep Defuser's per-expert
         # copies off the host (issue #4400).
         _defuse_export_shell(cls, model)
-        model.checkpoint_file_name = model_save_name
+        model.checkpoint_file_name = checkpoint_path
         if native_gguf_qspec is not None:
             gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
 
-        _canonicalize_external_checkpoint_filters(cls, model, qcfg, model_save_name)
-        _canonicalize_checkpoint_dynamic(cls, model, qcfg, model_save_name)
+        _canonicalize_external_checkpoint_filters(cls, model, qcfg, checkpoint_path)
+        _canonicalize_checkpoint_dynamic(cls, model, qcfg, checkpoint_path)
         dynamic_cache_stats_before = dynamic_override_cache_stats(qcfg.dynamic) if qcfg.dynamic else None
         _apply_requested_module_tree(
             cls, model, module_tree, qcfg, allow_auto=False
@@ -4357,7 +4357,7 @@ def ModelLoader(cls):
         modules = _select_export_shell_modules(
             cls, model, qcfg, config,
             checkpoint_dir=checkpoint_dir,
-            checkpoint=model_save_name,
+            checkpoint=checkpoint_path,
             module_tree_context=cls._module_tree_context(effective_module_tree),
         )
 
@@ -4400,14 +4400,14 @@ def ModelLoader(cls):
         # The shell replaced only the modules named by `module_tree`. Let the
         # definition reattach any runtime modules it shares with those leaves
         # before the checkpoint is loaded: the unmaterialized-parameter guard
-        # inside `load_checkpoint_in_model_then_tie_weights` would otherwise
+        # inside `load_weights` would otherwise
         # reject the sibling branch before `after_model_load` can fix it
         # (#5514).
         model = cls.after_make_quant(model)
 
         validate_checkpoint_qweights(
             model,
-            model_save_name,
+            checkpoint_path,
             format_code,
             key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
         )
@@ -4491,24 +4491,24 @@ def ModelLoader(cls):
         if len(map_devices) > 1:
             enable_for_devices(map_devices)
 
-        load_checkpoint_in_model = native_gguf_qspec is None
+        needs_load = native_gguf_qspec is None
         # compat: runtime convert checkpoint gptq(v1) to gptq_v2 format
         keep_in_fp32_strict_modules = _model_keep_in_fp32_strict_names(model)
 
         if format_code in [FORMAT.GPTQ, FORMAT.GEMM, FORMAT.PARO]:
-            load_checkpoint_in_model_then_tie_weights(
+            load_weights(
                 model,
                 dtype=dtype,
                 keep_in_fp32_strict_modules=keep_in_fp32_strict_modules,
-                # `checkpoint` may be one shard file, a shard index or a directory
+                # `src` may be one shard file, a shard index or a directory
                 # (`weight_loader.checkpoint_files` resolves all three).
-                checkpoint=model_save_name,
+                src=checkpoint_path,
                 placement=load_placement,
                 offload_dir=offload_dir,
                 key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
             )
 
-            load_checkpoint_in_model = False
+            needs_load = False
 
             if format_code == FORMAT.GPTQ:
                 # validate sym=False v1 loading needs to be protected for models produced with new v2 format codebase
@@ -4553,16 +4553,12 @@ def ModelLoader(cls):
                 qcfg=qcfg,
                 quant_linear_class=preload_qlinear_kernel,
                 dtype=dtype,
-                model_save_name=model_save_name,
+                src=checkpoint_path,
                 placement=load_placement,
-                desc_act=qcfg.desc_act,
-                sym=qcfg.sym,
-                load_checkpoint_in_model=load_checkpoint_in_model,
+                needs_load=needs_load,
             )
 
-        # If we use marlin or bitblas to load the quantized model, the model is already a converted model,
-        # and we no longer need to call load_checkpoint_in_model()
-        if load_checkpoint_in_model and backend not in [
+        if needs_load and backend not in [
             BACKEND.MACHETE,
             BACKEND.GPTQ_BITBLAS,
             BACKEND.AWQ_BITBLAS,
@@ -4599,16 +4595,16 @@ def ModelLoader(cls):
                     if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear,
                                                              AllSparkLinear, AllSparkAwqLinear)):
                         fp32_bf16_buffer_names.append(f"{prefix}bias")
-            load_checkpoint_in_model_then_tie_weights(
+            load_weights(
                 model,
                 dtype=dtype,
                 keep_in_fp32_modules=keep_in_fp32_modules or None,
                 keep_in_fp32_strict_modules=keep_in_fp32_strict_modules,
                 fp32_bf16_buffer_names=fp32_bf16_buffer_names,
                 packed_fp8_buffer_dtypes=packed_fp8_buffer_dtypes,
-                # `checkpoint` may be one shard file, a shard index or a directory
+                # `src` may be one shard file, a shard index or a directory
                 # (`weight_loader.checkpoint_files` resolves all three).
-                checkpoint=model_save_name,
+                src=checkpoint_path,
                 placement=load_placement,
                 offload_dir=offload_dir,
                 key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),

@@ -11,7 +11,7 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
 
@@ -127,9 +127,9 @@ def test_fp8_reload_retains_packed_bytes_and_oracle(tmp_path, monkeypatch, dtype
     payload = _payload(fmt)
     checkpoint = _save_checkpoint(tmp_path, payload, sharded=sharded)
     model = _Model(fmt=fmt)
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=dtype,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
@@ -146,9 +146,9 @@ def test_fp8_reload_restores_key_converted_packed_weight(tmp_path):
     save_file({f"hf_{name}": value for name, value in state.items()}, checkpoint, metadata={"format": "pt"})
     model = _Model()
 
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
@@ -170,9 +170,9 @@ def test_fp8_reload_rejects_expanded_source_weight(tmp_path):
     }, checkpoint, metadata={"format": "pt"})
 
     with pytest.raises(RuntimeError, match="packed dtype"):
-        load_checkpoint_in_model_then_tie_weights(
+        load_weights(
             _Model(),
-            checkpoint=str(checkpoint),
+            src=str(checkpoint),
             dtype=torch.float16,
             placement=Placement.single("cpu"),
             keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
@@ -191,9 +191,9 @@ def test_fp8_reload_keeps_fp32_bias_for_cancellation(tmp_path, dtype):
     )
     checkpoint = _save_checkpoint(tmp_path, payload, sharded=False)
     model = _Model()
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=dtype,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],

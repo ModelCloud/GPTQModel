@@ -44,9 +44,9 @@ def test_gptq_scales_are_restored_from_the_checkpoint(monkeypatch, tmp_path):
 
     monkeypatch.setattr(model_utils, "_restore_checkpoint_buffers", fake_restore)
 
-    model_utils.load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_weights(
         model,
-        checkpoint=str(tmp_path),
+        src=str(tmp_path),
         dtype="torch.bfloat16",
     )
 

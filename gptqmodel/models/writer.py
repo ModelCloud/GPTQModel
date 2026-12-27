@@ -93,7 +93,7 @@ from ..utils.model import (
     get_module,
     get_module_by_name,
     get_state_dict_for_save,
-    load_checkpoint_in_model_then_tie_weights,
+    load_weights,
     make_quant,
     resolve_resave_format_conversion,
     streaming_state_dict_to_shards,
@@ -3225,7 +3225,7 @@ def ModelWriter(cls):
                 device=_export_shell_device(qcfg),
                 # Register quantized-module biases at the checkpoint/model width
                 # so a bf16/fp32 bias cannot overflow an fp16 placeholder
-                # before ``load_checkpoint_in_model`` copies it in.
+                # before ``load_weights`` copies it in.
                 bias_dtype=model_dtype,
             )
 
@@ -3269,7 +3269,7 @@ def ModelWriter(cls):
             resolve_resave_format_conversion(qcfg)
         else:
             shell_key_converter = _export_shell_key_converter(self, model)
-            load_checkpoint_in_model_then_tie_weights(
+            load_weights(
                 model,
                 # The checkpoint may use a legacy layout; fill the shell under
                 # its runtime names (issue #4802).
@@ -3283,7 +3283,7 @@ def ModelWriter(cls):
                 # FP8 re-save was no longer loadable and GPTQ/QQQ re-saves were
                 # lossy (issue #4303).
                 dtype=None,
-                checkpoint=self.checkpoint_file_name,
+                src=self.checkpoint_file_name,
                 # The shell allocates non-quantized buffers (for example a
                 # quantized module's bias) in the model dtype. When a legacy
                 # checkpoint stores one at another dtype, restore the

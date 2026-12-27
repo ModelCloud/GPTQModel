@@ -17,7 +17,7 @@ from safetensors.torch import save_file
 
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization.macaq import macaq_quantize_weight
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
 
@@ -140,9 +140,9 @@ def test_checkpoint_reload_and_cast_preserve_fp32_bias(tmp_path):
     )
 
     target = _Model(_layer())
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         target,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
     )

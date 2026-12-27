@@ -113,13 +113,13 @@ def _capture_export_shell_load(monkeypatch):
     from gptqmodel.models import writer
 
     recorded = []
-    real_load = writer.load_checkpoint_in_model_then_tie_weights
+    real_load = writer.load_weights
 
     def spy(model, *args, **kwargs):
         recorded.append(dict(kwargs))
         return real_load(model, *args, **kwargs)
 
-    monkeypatch.setattr(writer, "load_checkpoint_in_model_then_tie_weights", spy)
+    monkeypatch.setattr(writer, "load_weights", spy)
     return recorded
 
 

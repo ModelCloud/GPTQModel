@@ -10,7 +10,7 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
 
@@ -59,9 +59,9 @@ def _checkpoint(tmp_path, *, sharded=False, prefix=""):
 def test_fp8_e5m2_scale_reload_matches_independent_torch_oracle(tmp_path, dtype, sharded):
     checkpoint = _checkpoint(tmp_path, sharded=sharded)
     model = _FP8Model()
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=dtype,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=["linear.weight_scale_inv"],
@@ -85,9 +85,9 @@ def test_fp8_e5m2_scale_reload_matches_independent_torch_oracle(tmp_path, dtype,
 def test_fp8_scale_reload_handles_single_file_key_conversion(tmp_path):
     checkpoint = _checkpoint(tmp_path, prefix="hf_")
     model = _FP8Model()
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=["linear.weight_scale_inv"],
@@ -107,9 +107,9 @@ def test_fp8_scale_reload_rejects_missing_checkpoint_scale(tmp_path):
     )
 
     with pytest.raises(RuntimeError, match="linear.weight_scale_inv"):
-        load_checkpoint_in_model_then_tie_weights(
+        load_weights(
             _FP8Model(),
-            checkpoint=str(checkpoint),
+            src=str(checkpoint),
             dtype=torch.bfloat16,
             placement=Placement.single("cpu"),
             keep_in_fp32_modules=["linear.weight_scale_inv"],

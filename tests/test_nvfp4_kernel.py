@@ -530,7 +530,7 @@ def test_bias_is_added_once_after_the_fp32_reduction():
 def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path, bias_dtype, bias_value, expected):
     from safetensors.torch import save_file
 
-    from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+    from gptqmodel.utils.model import load_weights
 
     weight = torch.zeros(1, NVFP4_BLOCK)
     weight[0, 0] = 6.0
@@ -553,8 +553,8 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path, bias_d
     checkpoint = tmp_path / "model.safetensors"
     save_file(CheckpointModel(source).state_dict(), checkpoint, metadata={"format": "pt"})
     target = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
-    load_checkpoint_in_model_then_tie_weights(
-        CheckpointModel(target), checkpoint=str(checkpoint), dtype=torch.bfloat16
+    load_weights(
+        CheckpointModel(target), src=str(checkpoint), dtype=torch.bfloat16
     )
     target.post_init()
     x = torch.zeros(1, NVFP4_BLOCK, dtype=torch.bfloat16)

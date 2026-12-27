@@ -54,9 +54,9 @@ def test_declared_storage_parameters_keep_the_checkpoint_dtype(tmp_path):
     _write_checkpoint(checkpoint)
     model = _Model()
 
-    model_utils.load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
     )

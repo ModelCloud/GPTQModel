@@ -2191,7 +2191,7 @@ def _place_non_persistent_buffers(
 
     A non-persistent buffer (rotary ``inv_freq``/``cos_cached``, a Paro
     ``had_K``, ...) is built by the module shell and never appears in the
-    checkpoint, so ``load_checkpoint_in_model`` cannot move it to the mapped
+    checkpoint, so ``load_weights`` cannot move it to the mapped
     device.  ``AlignDevicesHook.init_hook`` normally does, because it walks
     every module tensor; the single-device shortcut skips the hooks, so it has
     to place them itself (#5232).  Without this a remote-code family that
@@ -4979,7 +4979,6 @@ def _loader_scratch_root() -> Optional[str]:
     return root if os.access(root, os.W_OK) else None
 
 
-# Call tied_weights() after load_checkpoint_in_model() to have the weights tied correctly.
 def _remap_temp_dir(checkpoint: str, scratch_dir: Optional[str] = None) -> Optional[str]:
     """Return the scratch directory for a key-remap copy.
 
@@ -5509,7 +5508,7 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
 def _safetensors_shard_files(checkpoint) -> Optional[List[str]]:
     """Return the safetensors shards of ``checkpoint``, or ``None``.
 
-    The resolution mirrors ``weight_loader.load_checkpoint_in_model``: a pickle
+    The resolution mirrors ``WeightLoader.load``: a pickle
     checkpoint or an ambiguous index is left to the copy path. The returned
     paths are the source shards, whose headers still use the checkpoint's
     (possibly legacy) key layout.
@@ -5713,12 +5712,12 @@ def _load_dtype_is_half(dtype) -> bool:
 
 
 def _load_with_weight_loader(
-    model, checkpoint, *, placement, dtype, offload_dir, offload_buffers, keep_in_fp32_modules, strict,
+    model, src, *, placement, dtype, offload_dir, offload_buffers, keep_in_fp32_modules, strict,
 ):
     """One checkpoint load: placed by ``placement``, or into the existing slots without one."""
 
     if placement is None:
-        report = load_into_existing(model, checkpoint, strict=strict)
+        report = load_into_existing(model, src, strict=strict)
     else:
         report = WeightLoader(
             placement,
@@ -5727,7 +5726,7 @@ def _load_with_weight_loader(
             offload_dir=os.fspath(offload_dir) if offload_dir is not None else None,
             offload_buffers=offload_buffers,
             strict=strict,
-        ).load(model, checkpoint)
+        ).load(model, src)
     if report.unexpected and not strict:
         log.warn(
             "Loader: %d checkpoint tensor(s) were not used by %s: %s",
@@ -5738,10 +5737,10 @@ def _load_with_weight_loader(
     return report
 
 
-def load_checkpoint_in_model_then_tie_weights(
+def load_weights(
     model,
     *,
-    checkpoint,
+    src,
     placement: "Placement | None" = None,
     dtype=None,
     offload_dir: str | os.PathLike | None = None,
@@ -5754,7 +5753,7 @@ def load_checkpoint_in_model_then_tie_weights(
     packed_fp8_buffer_dtypes=None,
     restore_checkpoint_buffer_dtypes: bool = False,
 ):
-    """Load ``checkpoint`` into ``model`` with :class:`WeightLoader`, then tie weights.
+    """Load ``src`` into ``model`` with :class:`WeightLoader`, then tie weights.
 
     ``placement`` is a :class:`Placement` (bound to ``model`` here if it is a
     policy). Without one every tensor is copied onto the device and dtype its
@@ -5791,20 +5790,20 @@ def load_checkpoint_in_model_then_tie_weights(
         _keep_tied_groups_on_one_device(entries, tied_groups)
         placement = Placement(entries)
     converted_checkpoint = None
-    restore_checkpoint = checkpoint
+    restore_checkpoint = src
     restore_name_map = None
     lazy_loaded = False
     # One header read serves the qzeros and variable-buffer sizing and the
     # dtype restore below; a key-converted temporary copy is read once more.
-    headers = _checkpoint_tensor_headers(checkpoint)
-    if checkpoint is not None:
+    headers = _checkpoint_tensor_headers(src)
+    if src is not None:
         # The checkpoint loader copies buffers directly, and the lazy key-converted path
         # also checks the model buffer's shape before placing a tensor. Size a
         # legacy floor-width qzeros buffer first, then restore the current
         # width after the copy.
         _prepare_legacy_qzeros_buffers(model, headers, key_converter=key_converter)
         _prepare_variable_quant_buffers(model, headers, key_converter=key_converter)
-    if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
+    if src is not None and (callable(key_converter) or fp8_weight_names):
         # Rename the header keys lazily instead of copying every shard
         # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
         # GiB, and the copy was ~80% of its load time. A block-FP8
@@ -5815,7 +5814,7 @@ def load_checkpoint_in_model_then_tie_weights(
         # the header differ, so use the identity converter for them.
         lazy_loaded = _load_key_converted_safetensors(
             model,
-            checkpoint,
+            src,
             key_converter or (lambda name: name),
             exclude_names=fp8_weight_names,
             placement=placement,
@@ -5826,13 +5825,13 @@ def load_checkpoint_in_model_then_tie_weights(
         if lazy_loaded:
             # The source checkpoint keeps the legacy names, so the dtype and
             # buffer restore passes read it through this runtime -> source map.
-            restore_checkpoint = checkpoint
+            restore_checkpoint = src
             restore_name_map = _checkpoint_runtime_to_source_keys(
-                checkpoint, key_converter,
+                src, key_converter,
             )
         else:
             converted_checkpoint = _remap_safetensors_checkpoint_keys(
-                checkpoint, key_converter, fp8_weight_names, scratch_dir=offload_dir,
+                src, key_converter, fp8_weight_names, scratch_dir=offload_dir,
             )
             if converted_checkpoint is not None:
                 if fp8_weight_names:
@@ -5841,14 +5840,14 @@ def load_checkpoint_in_model_then_tie_weights(
                     # before the packed-FP8 restore put the packed bytes back. Read them from the source checkpoint
                     # instead, and use the same source for every other restored
                     # buffer so key conversion is applied only once.
-                    restore_checkpoint = checkpoint
+                    restore_checkpoint = src
                     if callable(key_converter):
                         restore_name_map = _checkpoint_runtime_to_source_keys(
-                            checkpoint, key_converter,
+                            src, key_converter,
                         )
                 else:
                     restore_checkpoint = converted_checkpoint
-    load_checkpoint = converted_checkpoint or checkpoint
+    load_checkpoint = converted_checkpoint or src
     try:
         load_headers = (
             headers if converted_checkpoint is None

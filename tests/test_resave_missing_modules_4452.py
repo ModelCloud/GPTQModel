@@ -24,8 +24,8 @@ def test_checkpoint_dtype_restore_skips_removed_module(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(model_utils, "release_pinned_host_cache", lambda: None)
 
-    model_utils.load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_weights(
         _ModelWithoutLegacyModule(),
-        checkpoint=str(tmp_path / "checkpoint"),
+        src=str(tmp_path / "checkpoint"),
         restore_checkpoint_buffer_dtypes=True,
     )

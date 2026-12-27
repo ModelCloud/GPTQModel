@@ -28,7 +28,7 @@ The kernel itself never needed either conversion. It reads `b_bias` through the
 
 ```mermaid
 flowchart TD
-    A["checkpoint bias at source dtype"] --> B["load_checkpoint_in_model_then_tie_weights"]
+    A["checkpoint bias at source dtype"] --> B["load_weights"]
     B --> C{"module declares MODEL_DTYPE_BUFFERS?"}
     C -- "Marlin: empty" --> D["keep the checkpoint dtype"]
     C -- "other kernels" --> E["follow the model dtype"]

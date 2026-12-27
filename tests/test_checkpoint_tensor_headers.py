@@ -144,8 +144,8 @@ def test_alias_only_nf12_load_does_not_copy_variable_escape_table(tmp_path, monk
         return original(*args, **kwargs)
 
     monkeypatch.setattr(loader, "_write_safetensors_with_converted_header", track)
-    loader.load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint=path, placement=Placement({"": "cpu"}),
+    loader.load_weights(
+        model, src=path, placement=Placement({"": "cpu"}),
         dtype=torch.bfloat16, strict=True, key_converter=lambda name: name.replace("legacy.", "native."),
     )
     for name, value in source.state_dict().items():
