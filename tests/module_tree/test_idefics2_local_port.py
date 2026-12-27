@@ -135,7 +135,7 @@ def test_quantize_and_reload_existing_perceiver(checkpoint, tmp_path, method):
     quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quantizer.fallback = None
-    source = GPTQModel.load(tmp_path, quantize_config=quantizer, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    source = GPTQModel.load(tmp_path, quant=quantizer, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     args = {"images": image(), "text": "<image> a red rectangle", "return_tensors": "pt"}
     inputs = source.processor(**args)
     source.quantize(CalibrationConfig(dataset=[inputs], batch_size=1, min_length=1), backend=BACKEND.TORCH)
