@@ -5636,7 +5636,7 @@
     },
     "mbart": {
       "definition": "MBartQModel",
-      "reason": "Definition does not opt this model type into projection fusion."
+      "reason": "mBART standalone and translation decoders retain split attention projections."
     },
     "megatron-bert": {
       "definition": "MegatronBertDecoderQModel",

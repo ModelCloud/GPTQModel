@@ -347,7 +347,7 @@ layout alone does not authorize it.
 | `mamba2` | `Mamba2QModel` | Definition does not opt this model type into projection fusion. |
 | `marian` | `MarianQModel` | Marian standalone and translation decoders retain split attention projections. |
 | `marin` | `Qwen3QModel` | Raw marin metadata is unqualified; supported Marin-32B releases serialize native qwen3 and use its existing fusion contract. |
-| `mbart` | `MBartQModel` | Definition does not opt this model type into projection fusion. |
+| `mbart` | `MBartQModel` | mBART standalone and translation decoders retain split attention projections. |
 | `megatron-bert` | `MegatronBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `mellum` | `MellumQModel` | Definition does not opt this model type into projection fusion. |
 | `mimo` | `MimoQModel` | Package-owned MiMo-7B Qwen2 extension with full-precision auxiliary MTP; fusion executor has not been qualified. |

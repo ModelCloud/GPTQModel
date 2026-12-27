@@ -16,7 +16,8 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Baichuan | `baichuan` |
 | Bailing MoE / Hybrid (LING / RING) | `bailing_moe`, `bailing_hybrid` |
 | Bamba | `bamba` |
-| BART / mBART / PLBART | `bart`, `mbart`, `plbart` |
+| BART / PLBART | `bart`, `plbart` |
+| mBART and mBART-50 translation and standalone decoder | `mbart` |
 | Beam | `beam` |
 | BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
@@ -927,6 +928,31 @@ flowchart LR
 For releases that publish pre-ZIP PyTorch weights, such as the original
 `Helsinki-NLP/opus-mt-en-de`, provide a safetensors export of the same
 checkpoint and its tokenizer assets.
+
+### mBART translation
+
+Load the published safetensors for `facebook/mbart-large-en-ro` or
+`facebook/mbart-large-50-many-to-many-mmt` with `GPTQModel.load`. Set the
+source language on the tokenizer. For original mBART, pass the target
+language token as `decoder_start_token_id`. For mBART-50, pass it as
+`forced_bos_token_id`.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/mbart-large-50-many-to-many-mmt")
+tokenizer = model.tokenizer
+tokenizer.tokenizer.src_lang = "en_XX"
+target = tokenizer.tokenizer.convert_tokens_to_ids("fr_XX")
+inputs = tokenizer("The train arrives at noon.", return_tensors="pt").to(model.model.device)
+tokens = model.generate(**inputs, forced_bos_token_id=target, max_new_tokens=48)
+print(tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten linears per translation decoder block. The
+encoder, shared embedding, learned positions, and output head stay in
+floating point by default. Set `tgt_lang` on the tokenizer and pass
+`text_target` to prepare paired source and target calibration tensors.
 
 ### M2M100 and dense NLLB
 

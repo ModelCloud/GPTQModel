@@ -109,10 +109,14 @@ class Speech2TextStack(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.layers = nn.ModuleList(Speech2TextLayer(config, index) for index in range(config.layers_hidden))
-        self.position_embedding = TokenPositions(config.hidden_size, config.pad_token_id)
+        self.position_embedding = self.build_position_embedding(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
         self.embedding_scale = math.sqrt(config.hidden_size) if config.scale_embedding else 1.0
+
+    @staticmethod
+    def build_position_embedding(config):
+        return TokenPositions(config.hidden_size, config.pad_token_id)
 
     def run_layers(self, hidden, attention_mask, **kwargs):
         hidden = self.dropout(hidden)

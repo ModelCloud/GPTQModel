@@ -400,6 +400,7 @@ from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.marian import marian_definition
+from .definitions.mbart import mbart_definition
 from .definitions.seq_decoders import (  # noqa: E402
     BartQModel,
     BigBirdPegasusQModel,
@@ -1058,6 +1059,9 @@ def select_model_definition(model_type: str, config) -> type:
     # Unsupported model types use BaseQModel and fail closed unless the caller
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
+
+    if model_type == "mbart":
+        return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)
 
     if model_type == "marian":
         return marian_definition(getattr(config, "architectures", None))

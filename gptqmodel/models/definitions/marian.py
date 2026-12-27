@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 from ..ports.marian.checkpoint import checkpoint_key
@@ -34,11 +36,7 @@ class MarianTranslationQModel(BaseQModel):
     def get_lazy_checkpoint_aliases(cls, config):
         if not (config.share_encoder_decoder_embeddings and config.tie_word_embeddings):
             return super().get_lazy_checkpoint_aliases(config)
-        return tuple(
-            (r"^model\.shared(?=\.|$)", f"model.{side}.{leaf}")
-            for side in ("decoder", "encoder")
-            for leaf in ("embed_tokens", "token_embedding")
-        )
+        return BART_SHARED_EMBEDDING_ALIASES
 
     @classmethod
     def get_base_modules(cls, model):
