@@ -3397,6 +3397,10 @@
       "definition": "HubertCTCQModel",
       "reason": "HuBERT CTC keeps split projections in its acoustic encoder."
     },
+    "unispeech": {
+      "definition": "UniSpeechCTCQModel",
+      "reason": "UniSpeech CTC keeps split projections in its acoustic encoder."
+    },
     "wavlm": {
       "definition": "WavLMCTCQModel",
       "reason": "WavLM CTC keeps split projections alongside its content-dependent relative position gate."

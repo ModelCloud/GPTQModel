@@ -788,6 +788,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
     ],
+    "gptqmodel.models.ports.unispeech.configuration.UniSpeechConfig": [
+        "unispeech"
+    ],
     "gptqmodel.models.ports.unispeech_sat.configuration.UniSpeechSatConfig": [
         "unispeech-sat"
     ],

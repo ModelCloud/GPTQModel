@@ -140,6 +140,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Speech2Text | `speech_to_text` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | Data2Vec Audio CTC | `data2vec-audio` |
+| UniSpeech CTC | `unispeech` |
 | UniSpeech-SAT CTC | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
@@ -825,6 +826,36 @@ The composite processor follows the released attention-mask setting. Pass
 `return_attention_mask=True` to request a waveform mask for padded batches.
 GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
 five positional convolutions, and CTC head stay dense.
+
+### UniSpeech CTC
+
+The Spanish and French UniSpeech releases take 16 kHz audio and produce
+phoneme sequences. The tokenizer declared by the saved processor assets is
+Tokenicer's phoneme CTC tokenizer. Decoding frame predictions requires the
+phoneme vocabulary. Encoding transcripts from raw text additionally uses
+the optional `phonemizer` package and its eSpeak-NG backend.
+[Spanish checkpoint](https://huggingface.co/microsoft/unispeech-1350-en-168-es-ft-1h) · [French checkpoint](https://huggingface.co/microsoft/unispeech-1350-en-353-fr-ft-1h)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/unispeech-1350-en-168-es-ft-1h", auto_bin_to_safetensor=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+DataShoal converts the released PyTorch ZIP weights and reuses the resulting
+safetensors files. GPTQ and plain AWQ quantize six encoder projections per
+layer. The waveform frontend, positional convolution, and CTC head stay dense.
+
+```mermaid
+flowchart LR
+    A["UniSpeech checkpoint"] --> B["Tokenicer phoneme vocabulary"]
+    B --> C["Check a non-special phoneme decodes"]
+    C --> D["Use the native audio processor"]
+    D --> E["Acoustic encoder and CTC frame IDs"]
+    E --> F["Tokenicer phoneme decode"]
+```
 
 ### UniSpeech-SAT CTC
 

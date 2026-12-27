@@ -1,0 +1,10 @@
+UniSpeech CTC uses the existing GPT-QModel waveform encoder, weight-normalized
+positional convolution, Transformer stack, and CTC head. Its released
+checkpoint owner is unispeech. Tokenicer supplies phoneme encoding and decoding.
+
+Behavioral references used for parity:
+- Transformers 5.26.0 UniSpeechForCTC and Wav2Vec2PhonemeCTCTokenizer.
+- microsoft/unispeech-1350-en-168-es-ft-1h at e64faf70af36fe556a1916981a06c5dbccba2a09.
+- microsoft/unispeech-1350-en-353-fr-ft-1h at 22b27346e4a5fec130c7010443589141251e6c0e.
+
+No reference implementation source was incorporated.

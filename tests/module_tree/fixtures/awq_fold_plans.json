@@ -3881,6 +3881,15 @@
       }
     }
   },
+  "unispeech": {
+    "default": {
+      "layers": {
+        "unispeech.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "unispeech-sat": {
     "default": {
       "layers": {
