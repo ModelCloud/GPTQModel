@@ -326,10 +326,9 @@ class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
-    @classmethod
-    def _load_pretrained_model(cls, model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         selected = replace(load_config, weight_mapping=[*checkpoint_mapping(), *(load_config.weight_mapping or ())])
-        return super()._load_pretrained_model(model, state_dict, checkpoint_files, selected, expected_keys)
+        return super()._load_checkpoint_weights(state_dict, checkpoint_files, selected)
 
     def get_input_embeddings(self):
         return self.model.get_input_embeddings()

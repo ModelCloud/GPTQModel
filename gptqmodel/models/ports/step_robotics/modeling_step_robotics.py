@@ -21,7 +21,7 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
-    load_pretrained_model,
+    load_checkpoint_weights,
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
@@ -281,14 +281,7 @@ class Step3VLModel(nn.Module):
 
 
 class _StepRoboticsCheckpointLoad:
-    @staticmethod
-    def _load_pretrained_model(
-        model,
-        state_dict,
-        checkpoint_files,
-        load_config,
-        expected_keys=None,
-    ):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         selected = replace(
             load_config,
             weight_mapping=[
@@ -297,14 +290,13 @@ class _StepRoboticsCheckpointLoad:
             ],
         )
         selected = canonical_checkpoint_load_config(
-            model, state_dict, checkpoint_files, selected
+            self, state_dict, checkpoint_files, selected
         )
-        return load_pretrained_model(
-            model,
+        return load_checkpoint_weights(
+            self,
             state_dict,
             checkpoint_files,
             selected,
-            expected_keys,
         )
 
 

@@ -111,7 +111,23 @@ class _NonPersistentBufferModel(PreTrainedModel):
             module.init_filled.copy_(torch.arange(4, dtype=torch.float32) + 100.0)
 
 
-def test_from_pretrained_restores_init_owned_non_persistent_buffers(tmp_path):
+def test_checkpoint_hook_maps_weights_and_returns_loading_report():
+    class RenamedProjection(_NonPersistentBufferModel):
+        def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
+            state_dict["loaded.weight"] = state_dict.pop("projection")
+            return super()._load_checkpoint_weights(state_dict, checkpoint_files, load_config)
+
+    config = _BufferConfig()
+    weight = torch.full((config.hidden_size, config.hidden_size), 0.25)
+    model, report = RenamedProjection.load(
+        None, config=config, state_dict={"projection": weight}, output_loading_info=True
+    )
+    torch.testing.assert_close(model.loaded.weight, weight)
+    assert "missing.weight" in report["missing_keys"]
+    assert not report["unexpected_keys"]
+
+
+def test_load_restores_init_owned_non_persistent_buffers(tmp_path):
     config = _BufferConfig()
     config.save(tmp_path)
     loaded_weight = torch.full((config.hidden_size, config.hidden_size), 0.5)
@@ -165,7 +181,7 @@ class _AliasedBufferModel(PreTrainedModel):
         self.post_init()
 
 
-def test_from_pretrained_preserves_shared_non_persistent_aliases(tmp_path):
+def test_load_preserves_shared_non_persistent_aliases(tmp_path):
     config = _BufferConfig(num_positions=8)
     config.save(tmp_path)
     loaded = torch.full((config.num_positions,), 9.0)

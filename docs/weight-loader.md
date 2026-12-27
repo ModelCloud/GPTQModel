@@ -540,9 +540,14 @@ stacking rows.
 | Existing canonical slot | Load the matching name | Load the matching name |
 | No matching destination | The load report identifies missing and unexpected keys | The load report identifies missing and unexpected keys |
 
+The loader calls `model._load_checkpoint_weights(state_dict, checkpoint_files, load_config)`
+on the constructed instance. A port can adapt the mapping before delegating to
+the runtime. The hook returns a loading report. The conversion engine manages
+disk offload separately.
+
 ```mermaid
 flowchart TD
-    L["NativePreTrainedModel._load_pretrained_model"] --> C["canonical_checkpoint_load_config"]
+    L["NativePreTrainedModel._load_checkpoint_weights"] --> C["canonical_checkpoint_load_config"]
     C --> S["Apply structural renamings to the checkpoint inventory"]
     C --> T["_canonical_converter_targets resolves expert bank destinations"]
     S --> M["native_checkpoint_key_mapping checks the runtime tree"]
@@ -610,7 +615,7 @@ conversion.
 ```mermaid
 flowchart TD
     H["HYV4ForCausalLM or HYV4VLForConditionalGeneration"] --> R["checkpoint_mapping"]
-    R --> L["runtime load_pretrained_model"]
+    R --> L["runtime load_checkpoint_weights"]
     L --> C["_split_expert_weight_converters"]
     C --> Q{"Every expert has gate, up, and down?"}
     Q -->|No| M["Report gate_up_proj and down_proj missing"]
@@ -635,7 +640,7 @@ half-precision loads.
 
 ```mermaid
 flowchart TD
-    L["BeamPreTrainedModel._load_pretrained_model"] --> C["WeightConverter matches released projection leaves"]
+    L["BeamPreTrainedModel._load_checkpoint_weights"] --> C["WeightConverter matches released projection leaves"]
     C --> O["Canonical packed expert banks"]
     O --> Q["Native forward or per-expert AWQ planning"]
 ```

@@ -287,11 +287,10 @@ class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
     def save(self, *args, save_original_format=False, **kwargs):
         return super().save(*args, save_original_format=save_original_format, **kwargs)
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
-        conversions = [*weight_mapping(model.config), *(load_config.weight_mapping or ())]
-        return PreTrainedModel._load_pretrained_model(
-            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=conversions), expected_keys,
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
+        conversions = [*weight_mapping(self.config), *(load_config.weight_mapping or ())]
+        return PreTrainedModel._load_checkpoint_weights(
+            self, state_dict, checkpoint_files, replace(load_config, weight_mapping=conversions),
         )
 
     def __init__(self, config):

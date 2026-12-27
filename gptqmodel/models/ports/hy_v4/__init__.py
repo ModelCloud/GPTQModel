@@ -12,7 +12,7 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32PreTrainedModel,
     DeepseekV32RotaryEmbedding,
 )
-from ..runtime import can_return_tuple, load_pretrained_model
+from ..runtime import can_return_tuple, load_checkpoint_weights
 
 
 class HYV4Config(HYV4VLTextConfig):
@@ -57,14 +57,13 @@ class HYV4ForCausalLM(DeepseekV32ForCausalLM):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         rules = checkpoint_mapping(multimodal=False) + list(load_config.weight_mapping or ())
         load_config = canonical_checkpoint_load_config(
-            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules)
+            self, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules)
         )
-        return load_pretrained_model(
-            model, state_dict, checkpoint_files, load_config, expected_keys
+        return load_checkpoint_weights(
+            self, state_dict, checkpoint_files, load_config
         )
 
     @can_return_tuple

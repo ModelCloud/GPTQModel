@@ -38,10 +38,9 @@ class ActiveKDAHeads(ConversionOps):
 
 
 class KimiCheckpointMixin:
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         weight_mapping = list(load_config.weight_mapping or [])
-        heads = model.config.get_text_config().linear_attn_config
+        heads = self.config.get_text_config().linear_attn_config
         heads = heads.attention_heads if heads is not None else None
         if heads is not None:
             validator = ActiveKDAHeads(heads)
@@ -63,7 +62,7 @@ class KimiCheckpointMixin:
                         for name in checkpoint.keys():
                             if name.endswith(".self_attn.A_log"):
                                 validator.convert({name: checkpoint.get_tensor(name)}, [name], [name])
-        for name, param in model.named_parameters():
+        for name, param in self.named_parameters():
             if name.endswith(".self_attn.A_log"):
                 weight_mapping.append(
                     WeightConverter(
@@ -73,4 +72,4 @@ class KimiCheckpointMixin:
                     )
                 )
         load_config = replace(load_config, weight_mapping=weight_mapping)
-        return PreTrainedModel._load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys)
+        return PreTrainedModel._load_checkpoint_weights(self, state_dict, checkpoint_files, load_config)
