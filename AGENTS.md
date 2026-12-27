@@ -100,7 +100,7 @@ changed instructions or examples.
   A definition-owned `LocalModelLoader` takes precedence over both.
   Remove behaviour switches in code you touch; report others in the PR.
 - **Transformers 5.26 ABI only.** Transformers is optional for tests/parity
-  (`requirements/test.txt`, `transformers>=5.26.0`). Minor upgrades require
+  (`requirements/test.txt`, `transformers>=5.26.0,<5.27`). Minor upgrades require
   re-vendoring and [parity](docs/transformers5-model-ports.md). Every `MODEL_MAP`
   entry uses a `LocalModelLoader` and package-owned config and modeling in
   `gptqmodel/models/ports/`, including upstream-supported models. No runtime

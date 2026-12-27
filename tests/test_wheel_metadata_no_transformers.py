@@ -13,6 +13,7 @@ from pathlib import Path
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 
@@ -79,7 +80,8 @@ def test_transformers_is_test_only_and_wired_into_unit_tests():
         if canonicalize_name(requirement.name) == "transformers"
     ]
     assert len(transformers) == 1, transformers
-    assert str(transformers[0].specifier) == ">=5.26.0", transformers[0]
+    # Parity tests compare with the vendored 5.26 sources, so no later minor.
+    assert transformers[0].specifier == SpecifierSet(">=5.26.0,<5.27"), transformers[0]
     assert transformers[0].marker is None
 
     workflow = UNIT_TEST_WORKFLOW.read_text(encoding="utf-8")
