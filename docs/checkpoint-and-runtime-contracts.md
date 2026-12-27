@@ -21,7 +21,7 @@ A saved checkpoint describes tensors, not the machine that produced them.
 
 ```mermaid
 flowchart TD
-    A["save_quantized(state_dict)"] --> B["streaming_state_dict_to_shards"]
+    A["_save_quantized(state_dict)"] --> B["streaming_state_dict_to_shards"]
     B --> C["_plan_shards uses TensorSource.num_bytes"]
     B --> D["write or reuse each shard"]
     D --> E["index total_size = sum of entry.num_bytes"]

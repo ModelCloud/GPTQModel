@@ -222,7 +222,7 @@ def test_save_and_reload_round_trip(tmp_path):
     ))
 
 
-def test_from_pretrained_ignores_hostile_auto_map(tmp_path, monkeypatch):
+def test_load_ignores_hostile_auto_map(tmp_path, monkeypatch):
     processor = _processor()
     processor.save(tmp_path)
     hostile = {"AutoProcessor": "evil.Processor", "AutoTokenizer": ["evil.Tok", None],

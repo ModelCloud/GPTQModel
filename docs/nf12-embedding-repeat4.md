@@ -51,7 +51,7 @@ registers the output shape for FakeTensor and graph capture.
 
 ## Released-weight measurement
 
-The [reproducer](../scripts/bench_nf12_embedding_repeat4.py) used released
+The [GPU7 benchmark](nf12-embedding-repeat4-gpu7-20261111.json) used released
 DeepSeek-V4.1-Flash-1017 `embed.weight` `[129280,5120]`, the first 3,072 IDs
 from Lite's CUDA fixture, int64 serving IDs, and physical GPU7 (PG506-230,
 SM80). These source IDs omit the service-added request header. Each candidate

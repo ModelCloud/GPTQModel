@@ -21,9 +21,12 @@ import torch  # noqa: E402
 import torch.utils.benchmark as benchmark  # noqa: E402
 from logbar import LogBar  # noqa: E402
 from parameterized import parameterized  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402  # ensures monkey patches run before Triton import
+from gptqmodel import (  # noqa: E402  # ensures monkey patches run before Triton import
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
 from tests.accelerator_gates import cuda_only_skip_reason  # noqa: E402
 
 
@@ -75,10 +78,7 @@ def get_model_and_tokenizer(
         dtype: torch.dtype = None,
         **model_kwargs,
 ):
-    tokenizer = AutoTokenizer.from_pretrained(
-        MODEL_ID,
-        use_fast=True,
-    )
+    tokenizer = Tokenizer.load(src=MODEL_ID)
     if not tokenizer.pad_token_id:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 

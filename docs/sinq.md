@@ -824,9 +824,9 @@ quantize_config = SINQConfig(
     gate_scope="group",  # or "module" for layer-level gating
 )
 
-model = GPTQModel.load("Qwen/Qwen3-0.6B", quantize_config)
+model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quantize_config=quantize_config)
 model.quantize()
-model.save("Qwen3-0.6B-sinq")
+model.save(dst="Qwen3-0.6B-sinq")
 ```
 
 Use `codebook="uniform"` (the default) for the affine grid, `codebook="nf4"`
@@ -847,9 +847,9 @@ quantize_config = SINQConfig(
     awq_topk=4,
 )
 
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantize_config)
+model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct", quantize_config=quantize_config)
 model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
-model.save("Qwen2.5-0.5B-asinq")
+model.save(dst="Qwen2.5-0.5B-asinq")
 ```
 
 ## Support

@@ -162,9 +162,9 @@ Measured with an independent FP64 oracle (`out_features=64`,
 
 ## 6. Legacy weight-file resolution
 
-`save_quantized` always writes the canonical `model` base name
+`_save_quantized` always writes the canonical `model` base name
 (`gptqmodel/models/writer.py`), but older exports used
-`gptq_model-<bits>bit-<group>g.safetensors`. `from_quantized` probed the
+`gptq_model-<bits>bit-<group>g.safetensors`. `_load_quantized` probed the
 legacy name first, so a directory that held both files silently reloaded the
 stale export while `config.json` / `quantize_config.json` described the new
 one.
@@ -174,7 +174,7 @@ legacy name first:
 
 ```mermaid
 flowchart TD
-    A["from_quantized"] --> B["possible_model_basenames<br/>legacy first, then model"]
+    A["_load_quantized"] --> B["possible_model_basenames<br/>legacy first, then model"]
     B --> C{"legacy file exists?"}
     C -- "yes" --> D["load stale gptq_model weights"]
     C -- "no" --> E["load model.safetensors"]
@@ -187,11 +187,11 @@ writer removes the stale legacy name that belongs to the saved layout:
 
 ```mermaid
 flowchart TD
-    A["from_quantized"] --> B["_quantized_checkpoint_basenames<br/>model first, legacy fallback"]
+    A["_load_quantized"] --> B["_quantized_checkpoint_basenames<br/>model first, legacy fallback"]
     B --> C{"model checkpoint exists?"}
     C -- "yes" --> D["load canonical model checkpoint"]
     C -- "no" --> E["fallback to legacy gptq_model name"]
-    F["save_quantized"] --> G["_cleanup_stale_legacy_weight_files<br/>bits and group from quantize_config"]
+    F["_save_quantized"] --> G["_cleanup_stale_legacy_weight_files<br/>bits and group from quantize_config"]
     G --> H{"legacy name matches this save?"}
     H -- "yes" --> I["remove stale legacy file"]
     H -- "no" --> J["keep other exports"]

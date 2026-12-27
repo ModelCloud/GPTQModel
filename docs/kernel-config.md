@@ -15,8 +15,8 @@ qcfg = GPTQConfig(
     group_size=128,
     runtime=RuntimeConfig(max_packers=2),
 )
-model = GPTQModel.load("org/model", backend=BACKEND.MARLIN)  # Default settings
-model = GPTQModel.load("org/model", backend=MarlinConfig(fp32=False))
+model = GPTQModel.load(src="org/model", backend=BACKEND.MARLIN)  # Default settings
+model = GPTQModel.load(src="org/model", backend=MarlinConfig(fp32=False))
 ```
 
 `BackendConfig` is the abstract base for the concrete, immutable backend
@@ -33,7 +33,7 @@ from gptqmodel.backend import BACKEND
 from gptqmodel.utils.kernel import KernelConfig
 
 model = GPTQModel.load(
-    "org/model",
+    src="org/model",
     backend=BACKEND.MARLIN,
     kernel=KernelConfig(marlin_fp32=False, torch_streaming=True),
 )

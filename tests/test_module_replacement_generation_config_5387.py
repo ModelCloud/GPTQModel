@@ -3,7 +3,7 @@
 
 """Module-replacement saves must keep the live generation settings (#5387).
 
-``save_quantized_embeddings`` copies the source checkpoint's auxiliary files and
+``_save_module_replacements`` copies the source checkpoint's auxiliary files and
 then rewrites the replaced tensors. It never serialized ``generation_config``,
 so a ``max_new_tokens`` edit made on the loaded model disappeared from the
 exported checkpoint.
@@ -15,14 +15,16 @@ from types import SimpleNamespace
 
 import torch
 from safetensors.torch import save_file
-from transformers import GenerationConfig, GenerationMixin, LlamaConfig, PreTrainedModel
 
+from gptqmodel import ModelBase
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import GenerationConfig, GenerationMixin
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
 
 
-class _TinyModel(PreTrainedModel, GenerationMixin):
+class _TinyModel(ModelBase, GenerationMixin):
     def __init__(self) -> None:
         super().__init__(LlamaConfig(num_hidden_layers=1, hidden_size=32, is_decoder=True))
         self.norm = torch.nn.LayerNorm(32)

@@ -3,7 +3,7 @@
 
 """Nested quantized checkpoints resolve every artifact under ``subfolder``.
 
-`from_quantized(..., subfolder="nested")` used to forward ``subfolder`` only to
+`GPTQModel.load(src=path, subfolder="nested")` used to forward ``subfolder`` only to
 ``AutoConfig.from_pretrained``. The quantize config, the checkpoint shards, and
 a relative adapter manifest were all resolved at the repository root, so a
 nested checkpoint either failed to load or mixed metadata from two directories.
@@ -31,7 +31,7 @@ def _write_nested_quantize_config(root: Path, bits: int = 4) -> Path:
 
 
 @pytest.mark.parametrize("filename", ["quantize_config.json", "quant_config.json", "config.json"])
-def test_quantize_config_from_pretrained_honors_subfolder(tmp_path, filename):
+def test_quantize_config_load_honors_subfolder(tmp_path, filename):
     nested = tmp_path / "nested"
     nested.mkdir()
     payload = {"bits": 8, "group_size": 64, "sym": True}
@@ -40,13 +40,13 @@ def test_quantize_config_from_pretrained_honors_subfolder(tmp_path, filename):
 
     # The repository root has no config, so success proves the subfolder was used.
     assert not (tmp_path / filename).exists()
-    config = QuantizeConfig.load(str(tmp_path), subfolder="nested")
+    config = QuantizeConfig.load(src=str(tmp_path), subfolder="nested")
 
     assert config.bits == 8
     assert config.group_size == 64
 
 
-def test_quantize_config_from_pretrained_rejects_escaping_subfolder(tmp_path):
+def test_quantize_config_load_rejects_escaping_subfolder(tmp_path):
     (tmp_path / "checkpoint").mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -54,10 +54,10 @@ def test_quantize_config_from_pretrained_rejects_escaping_subfolder(tmp_path):
 
     for subfolder in ("../outside", "nested/../../outside", "/etc", "C:\\checkpoint", "nested\\..\\.."):
         with pytest.raises(ValueError, match="subfolder"):
-            QuantizeConfig.load(str(tmp_path / "checkpoint"), subfolder=subfolder)
+            QuantizeConfig.load(src=str(tmp_path / "checkpoint"), subfolder=subfolder)
 
 
-def test_quantize_config_from_pretrained_rejects_symlinked_subfolder(tmp_path):
+def test_quantize_config_load_rejects_symlinked_subfolder(tmp_path):
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     outside = tmp_path / "outside"
@@ -66,15 +66,15 @@ def test_quantize_config_from_pretrained_rejects_symlinked_subfolder(tmp_path):
     (checkpoint / "nested").symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(ValueError, match="inside the checkpoint"):
-        QuantizeConfig.load(str(checkpoint), subfolder="nested")
+        QuantizeConfig.load(src=str(checkpoint), subfolder="nested")
 
 
-def test_quantize_config_from_pretrained_without_subfolder_is_unchanged(tmp_path):
+def test_quantize_config_load_without_subfolder_is_unchanged(tmp_path):
     nested = _write_nested_quantize_config(tmp_path, bits=3)
 
-    assert QuantizeConfig.load(str(nested)).bits == 3
-    assert QuantizeConfig.load(str(nested), subfolder="").bits == 3
-    assert QuantizeConfig.load(str(nested), subfolder=".").bits == 3
+    assert QuantizeConfig.load(src=str(nested)).bits == 3
+    assert QuantizeConfig.load(src=str(nested), subfolder="").bits == 3
+    assert QuantizeConfig.load(src=str(nested), subfolder=".").bits == 3
 
 
 def test_get_checkpoints_resolves_local_subfolder(tmp_path):
@@ -169,7 +169,7 @@ def test_shared_checkpoint_selection_materializes_without_model_frameworks(tmp_p
 
 
 def test_loader_resolves_adapter_manifest_under_subfolder(tmp_path, monkeypatch):
-    """`from_quantized` must hand the subfolder root to the manifest resolver."""
+    """`GPTQModel.load` must hand the subfolder root to the manifest resolver."""
     from gptqmodel.models.base import BaseQModel
 
     nested = tmp_path / "nested"
@@ -345,7 +345,7 @@ def _selection_checkpoint_dir(root, subfolder):
             num_key_value_heads=2,
             num_hidden_layers=1,
         )
-        LlamaForCausalLM(config).save_pretrained(root)
+        LlamaForCausalLM(config).save(dst=root)
     return root / subfolder
 
 
@@ -517,9 +517,9 @@ def test_writer_reads_retained_gguf_metadata_from_pinned_source(tmp_path, monkey
         assert path == str(source)
         assert kwargs == {**wrapped._config_load_kwargs, "trust_remote_code": trust if index == 0 else False}
 
-def test_quantize_config_from_pretrained_reports_missing_config(tmp_path):
+def test_quantize_config_load_reports_missing_config(tmp_path):
     with pytest.raises(ValueError) as exc:
-        QuantizeConfig.load(str(tmp_path))
+        QuantizeConfig.load(src=str(tmp_path))
 
     message = str(exc.value)
     assert str(tmp_path) in message
@@ -527,11 +527,11 @@ def test_quantize_config_from_pretrained_reports_missing_config(tmp_path):
         assert filename in message
 
 
-def test_quantize_config_from_pretrained_keeps_parse_errors(tmp_path):
+def test_quantize_config_load_keeps_parse_errors(tmp_path):
     (tmp_path / "config.json").write_text("{not json", encoding="utf-8")
 
     with pytest.raises(json.JSONDecodeError):
-        QuantizeConfig.load(str(tmp_path))
+        QuantizeConfig.load(src=str(tmp_path))
 
 
 # --------------------------------------------------------------------------- #
@@ -555,12 +555,13 @@ _GEMMA3_SPECIAL_TOKENS = {
 
 def _gemma3_wordlevel_tokenizer():
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"<unk>": 0, "<bos>": 1, "<eos>": 2, "<pad>": 3, "hello": 4, "world": 5}
     tokenizer = Tokenizer(models.WordLevel(vocab=vocab, unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="<bos>",
         eos_token="<eos>",
@@ -583,7 +584,7 @@ def _write_gemma3_processor(directory: Path, *, image_seq_length: int) -> None:
         chat_template="{% for message in messages %}{{ message['content'] }}{% endfor %}",
         image_seq_length=image_seq_length,
     )
-    processor.save_pretrained(directory)
+    processor.save(dst=directory)
 
 
 def _write_gemma3_checkpoint(
@@ -625,7 +626,7 @@ def _write_gemma3_checkpoint(
     )
     directory.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
-    Gemma3ForConditionalGeneration(config).save_pretrained(directory)
+    Gemma3ForConditionalGeneration(config).save(dst=directory)
     _write_gemma3_processor(directory, image_seq_length=image_seq_length)
 
 
@@ -688,7 +689,7 @@ def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
 
 
 def test_quantized_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
-    """`from_quantized` must hand the wrapper the same directory it reads tensors from."""
+    """`GPTQModel.load` must hand the wrapper the same directory it reads tensors from."""
     from gptqmodel import GPTQModel
 
     parent = tmp_path / "parent"

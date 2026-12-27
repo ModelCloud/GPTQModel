@@ -22,14 +22,10 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
-from transformers import (
-    PretrainedConfig,
-    PreTrainedModel,
-    PreTrainedTokenizerFast,
-)
 
-from gptqmodel import BACKEND, CalibrationConfig, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, ConfigBase, ModelBase, QuantizeConfig
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
@@ -43,7 +39,7 @@ _PIXEL_FEATURES = 16
 _BATCHES = 8
 
 
-class TinyParallelCalibrationConfig(PretrainedConfig):
+class TinyParallelCalibrationConfig(ConfigBase):
     model_type = "tiny_parallel_calibration_4116"
 
     def __init__(
@@ -126,7 +122,7 @@ class _VisionBlock(nn.Module):
         return hidden_states + self.mlp(hidden_states + self.self_attn(hidden_states))
 
 
-class TinyParallelCalibrationModel(PreTrainedModel):
+class TinyParallelCalibrationModel(ModelBase):
     config_class = TinyParallelCalibrationConfig
     base_model_prefix = "model"
     main_input_name = "input_ids"
@@ -179,12 +175,12 @@ class _FixtureModelLoader:
     def load_config(self, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return self._config_class.from_pretrained(src, **kwargs)
+        return self._config_class.load(src, **kwargs)
 
     def build(self, config, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return self._model_class._from_config(config, **kwargs)
+        return self._model_class.build(config, **kwargs)
 
     def load(self, src, **kwargs):
         kwargs.pop("trust_remote_code", None)
@@ -192,7 +188,7 @@ class _FixtureModelLoader:
         if kwargs.get("config") is None:
             kwargs["config"] = self.load_config(src, **kwargs)
         kwargs.setdefault("use_kernels", False)
-        return self._model_class.from_pretrained(src, **kwargs)
+        return self._model_class.load(src, **kwargs)
 
 
 _FIXTURE_LOADER = _FixtureModelLoader(
@@ -214,7 +210,7 @@ class ParallelCalibrationQModel(BaseQModel):
 
 
 def install_fixture_loader(monkeypatch):
-    """Route ``from_pretrained`` config selection through the fixture loader.
+    """Route ``load`` config selection through the fixture loader.
 
     ``BaseQModel._load_source`` resolves the config through
     ``gptqmodel.models.loader.load_model_config``, which rejects model types
@@ -246,21 +242,21 @@ def _build_fixture(
         vision_hidden=vision_hidden,
         num_vision_layers=num_vision_layers,
     )
-    TinyParallelCalibrationModel(config).save_pretrained(tmp_path)
+    TinyParallelCalibrationModel(config).save(dst=tmp_path)
     tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
     tokenizer.pre_tokenizer = Whitespace()
     tokenizer.train_from_iterator(
         ["tiny parallel calibration sample"] * 4,
         WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"]),
     )
-    fast = PreTrainedTokenizerFast(
+    fast = TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
         pad_token="[PAD]",
     )
-    fast.save_pretrained(tmp_path)
+    fast.save(dst=tmp_path)
     return fast
 
 

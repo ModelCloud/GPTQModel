@@ -21,9 +21,8 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import AutoTokenizer
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, Tokenizer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig, RTNConfig
@@ -131,7 +130,7 @@ def test_awq_beats_rtn_with_variable_length_calibration(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for the AWQ/RTN perplexity comparison")
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+    tokenizer = Tokenizer.load(src=MODEL_PATH, local_files_only=True)
     calibration = _calibration_texts(CALIBRATION_DOCS)
     lengths = {len(tokenizer(text, add_special_tokens=False)["input_ids"]) for text in calibration}
     assert len(lengths) > 1, "calibration must contain variable-length documents"
@@ -181,7 +180,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for the AWQ batched replay test")
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+    tokenizer = Tokenizer.load(src=MODEL_PATH, local_files_only=True)
     calibration = _calibration_texts(32)
     chunks = _ppl_chunks(tokenizer, count=8)
 

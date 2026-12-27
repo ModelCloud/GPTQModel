@@ -6,8 +6,7 @@
 import os
 import tempfile
 
-from transformers import AutoTokenizer
-
+from gptqmodel import Tokenizer
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache
@@ -490,7 +489,7 @@ class TestModelSave(unittest.TestCase):
     def setUpClass(cls):
         cls.pretrained_model_id = "/monster/data/model/Llama-3.2-1B-Instruct" # "meta-llama/Llama-3.2-1B-Instruct"
 
-        cls.tokenizer = AutoTokenizer.from_pretrained(cls.pretrained_model_id, use_fast=True)
+        cls.tokenizer = Tokenizer.load(src=cls.pretrained_model_id)
 
         traindata = load_dataset(path="/monster/data/model/dataset/nm-calibration", name="LLM", split="train")
         cls.calibration_dataset = traindata.select(range(1))

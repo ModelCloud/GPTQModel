@@ -45,7 +45,7 @@ flowchart TD
     E -- "no spec" --> D
     E -- "spec" --> F{"PROFILE.FAST and Q1_0?"}
     F -- "yes" --> D
-    F -- "no" --> G["from_quantized native packed reader<br/>_load_quantized_gguf_checkpoint_into_model"]
+    F -- "no" --> G["_load_quantized native packed reader<br/>_load_quantized_gguf_checkpoint_into_model"]
     D --> J["stock transformers load_gguf_checkpoint<br/>needs the gguf package"]
     classDef policy fill:#e7f1ff,stroke:#0b5cad,color:#111;
     class B,C,F policy;
@@ -95,7 +95,7 @@ exports one learns that the export now has no effect.
 | `test_dequant_device_policy_selects_torch_path_and_environment_does_not` | `gguf_dequant_device` selects the Torch conversion; the retired variable does not |
 | `test_dequant_chunk_bytes_policy_controls_the_chunk_size` | `gguf_dequant_chunk_bytes` sets the chunk rows; the retired byte budget cannot override it |
 | `test_invalid_dequant_device_is_rejected` / `test_unsupported_dequant_device_ordinal_is_rejected` / `test_unavailable_accelerator_is_rejected_not_downgraded` | Invalid or unusable targets fail instead of silently changing path |
-| `test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser` | `from_pretrained` on a real minimal GGUF redirects with the default policy and stays on the dense import with the opt-out, with the retired variable set against both |
+| `test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser` | `load` on a real minimal GGUF redirects with the default policy and stays on the dense import with the opt-out, with the retired variable set against both |
 | `test_retired_gguf_env_vars_warn_and_have_no_effect` | Each retired name warns once and names its replacement, or that the feature was removed |
 
 The existing `tests/kernels/test_gguf_torch_cpu.py` compares the Torch path

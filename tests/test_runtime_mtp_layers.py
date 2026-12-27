@@ -256,7 +256,7 @@ def test_mtp_model_matches_framework_llama_decode():
     assert package_cache.get_seq_length() == framework_cache.get_seq_length() == 4
 
 
-def test_mtp_model_from_pretrained_loads_mtp_weights_and_ties_shared_modules(tmp_path):
+def test_mtp_model_loads_mtp_weights_and_ties_shared_modules(tmp_path):
     main_model, reference = _prepare_mtp_checkpoint(tmp_path)
     loaded = MtpModel.load(main_model, device_map={"": torch.device("cpu")})
 

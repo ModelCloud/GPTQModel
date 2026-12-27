@@ -41,7 +41,7 @@ A GPTQ run whose `dynamic` rules exclude every module completes with
 
 | Next call | Result |
 | --- | --- |
-| `save()`, `save_pretrained()`, `save_quantized()` | `ValueError` before any file is written |
+| `model.save(dst=directory)` | `ValueError` before any file is written |
 | Endpoint `quantize()` or `requantize()`, no rotation | Runs; the model can be saved once an endpoint is packed |
 | Any retry after `rotation` | `EnvironmentError`; the weights are already rotated |
 

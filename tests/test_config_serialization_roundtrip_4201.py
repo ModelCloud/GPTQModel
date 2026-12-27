@@ -6,12 +6,12 @@
 Four separate losses are covered:
 
 * object-valued per-module `dynamic` overrides (`Fallback`, `MSEConfig`,
-  `torch.dtype`, smoother objects) made `to_dict()`/`save_pretrained()` raise
+  `torch.dtype`, smoother objects) made `to_dict()`/`save()` raise
   `TypeError` from `json.dumps`;
 * GPTQ/QQQ/VPTQ/Paro dropped `preprocessors` because their `_update_meta_payload`
   never reached `PreProcessorConfig`;
 * GPTQ wrote `foem` only when `gptaq` was set and never wrote `gptaq`, so both
-  were lost on a direct `to_dict()`/`save_pretrained()` save;
+  were lost on a direct `to_dict()`/`save()` save;
 * `QuantizeConfig(**config.to_dict())` ignored the `meta` payload, restoring
   defaults and turning an RTN GEMM config into AWQ.
 """
@@ -48,7 +48,7 @@ OBJECT_OVERRIDES = [
 
 
 def _json_round_trip(config):
-    """Serialize like `save_pretrained` does and rebuild through the factory."""
+    """Serialize like `save` does and rebuild through the factory."""
 
     return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
 
@@ -84,7 +84,7 @@ def test_object_valued_dynamic_overrides_round_trip_through_the_factory(override
     assert dict(restored.dynamic)[r".*down_proj"] == payload["dynamic"][r".*down_proj"]
 
 
-def test_save_pretrained_writes_object_valued_overrides(tmp_path):
+def test_save_writes_object_valued_overrides(tmp_path):
     # `smoother` in a dynamic rule is the weight-only recipe's setting; the
     # calibrated owners refuse it (#5302), so RTN carries it here.
     config = RTNConfig(

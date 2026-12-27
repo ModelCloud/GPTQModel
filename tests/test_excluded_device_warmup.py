@@ -509,12 +509,12 @@ import torch
 model_dir = sys.argv[1]
 mode = sys.argv[2]
 
-from transformers import AutoTokenizer
+from gptqmodel import Tokenizer as NativeTokenizer
 
 from gptqmodel import BACKEND, GPTQModel, CalibrationConfig
 from gptqmodel.quantization import GPTQConfig
 
-tokenizer = AutoTokenizer.from_pretrained(model_dir)
+tokenizer = NativeTokenizer.load(src=model_dir)
 calibration = [
     dict(tokenizer(text, return_tensors="pt"))
     for text in [

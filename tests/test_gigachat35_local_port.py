@@ -8,13 +8,13 @@ import pytest
 import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions.gigachat35 import GigaChat35QModel
 from gptqmodel.models.ports.gigachat35 import (
     GigaChat35Config,
     GigaChat35ForCausalLM,
 )
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import Cache
 from gptqmodel.utils.hf import build_shell_model, load_model_config
 
@@ -77,9 +77,9 @@ def write_tokenizer(path):
             unk_token="<unk>",
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="</s>", unk_token="<unk>"
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def expected_quantized_modules(config):

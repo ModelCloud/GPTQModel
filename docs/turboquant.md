@@ -85,7 +85,7 @@ flowchart LR
 from gptqmodel import GPTQModel, TurboQuantConfig
 
 model = GPTQModel.load(
-    "meta-llama/Llama-3.1-8B-Instruct",
+    src="meta-llama/Llama-3.1-8B-Instruct",
     kv=TurboQuantConfig(key_bits=4, value_bits=3),
 )
 out = model.generate("...", max_new_tokens=128)
@@ -358,7 +358,7 @@ bits per coordinate. Existing checkpoints require no conversion.
 ```python
 from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
 
-model = GPTQModel.load(model_path, kv=SealKVConfig(bits=KVBitsConfig(4, 2)))
+model = GPTQModel.load(src=model_path, kv=SealKVConfig(bits=KVBitsConfig(4, 2)))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 

@@ -248,7 +248,7 @@ def test_image_processor_fixture_and_geometry_contracts():
     from gptqmodel.models.ports.kimi_vl.image_processing_kimi_vl import KimiVLImageProcessor
 
     config = KimiVLConfig.load(str(FIXTURE_DIR))
-    processor = KimiVLImageProcessor.from_config(config)
+    processor = KimiVLImageProcessor.build(config)
     inputs = _fixture_tensors("inputs.safetensors")
     expected = _fixture_tensors("expected.safetensors")
     images = [Image.fromarray(inputs["rgb0"].numpy()), Image.fromarray(inputs["rgb1"].numpy())]
@@ -287,7 +287,7 @@ def test_processor_chat_fixture_expansion_and_validation():
     from gptqmodel.models.ports.kimi_vl.processing_kimi_vl import KimiVLProcessor
 
     config = KimiVLConfig.load(str(FIXTURE_DIR))
-    image_processor = KimiVLImageProcessor.from_config(config)
+    image_processor = KimiVLImageProcessor.build(config)
     tokenizer = _StubTokenizer()
     processor = KimiVLProcessor(image_processor=image_processor, tokenizer=tokenizer, config=config)
     chat = json.loads((FIXTURE_DIR / "chat.json").read_text())
@@ -873,7 +873,7 @@ def test_model_and_processor_import_without_transformers(work_root):
         torch.set_num_threads(1)
         checkpoint = sys.argv[1]
         vocab_file = sys.argv[2]
-        config = KimiVLConfig.from_pretrained(checkpoint)
+        config = KimiVLConfig.load(src=checkpoint)
         model = MODEL_MAP["kimi_vl"].loader.load(
             checkpoint,
             local_files_only=True,
@@ -894,7 +894,7 @@ def test_model_and_processor_import_without_transformers(work_root):
 
         tokenizer = KimiVLTokenizer(vocab_file=vocab_file)
         assert tokenizer.decode(tokenizer.encode("月亮 aa")) == "月亮 aa"
-        image_processor = KimiVLImageProcessor.from_config(config)
+        image_processor = KimiVLImageProcessor.build(config)
         processor = KimiVLProcessor(
             image_processor=image_processor,
             tokenizer=tokenizer,

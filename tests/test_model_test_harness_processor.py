@@ -32,7 +32,7 @@ def test_harness_falls_back_to_auto_processor(monkeypatch):
 
     monkeypatch.setattr(
         model_test.NativeProcessor,
-        "from_pretrained",
+        "load",
         lambda *args, **kwargs: sentinel,
     )
 

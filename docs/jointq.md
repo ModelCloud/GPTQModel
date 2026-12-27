@@ -33,8 +33,8 @@ from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 from gptqmodel.quantization import JointQConfig
 
 model = GPTQModel.load(
-    "Qwen/Qwen3-0.6B",
-    GPTQConfig(
+    src="Qwen/Qwen3-0.6B",
+    quantize_config=GPTQConfig(
         bits=4,
         group_size=128,
         desc_act=False,
@@ -43,7 +43,7 @@ model = GPTQModel.load(
     ),
 )
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
-model.save("Qwen3-0.6B-JointQ-4bit")
+model.save(dst="Qwen3-0.6B-JointQ-4bit")
 ```
 
 `jointq` accepts a `JointQConfig`, a plain `dict`, `True` for the defaults, or

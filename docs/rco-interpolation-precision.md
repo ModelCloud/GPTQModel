@@ -22,7 +22,7 @@ through `_WeightMix`, a `torch.autograd.Function` that:
 - weights the reference candidate by the probability complement, which keeps
   the mix a convex combination for the soft probabilities too;
 - stays in the module's weight dtype, so the forward output is the dtype the
-  [forward dtype contract](../../contracts/kernel/forward-dtype.md) requires
+  [forward dtype contract](../contracts/kernel/forward-dtype.md) requires
   and the projection needs no weight-sized wide scratch;
 - recomputes the gradient from the exact candidates in a wide accumulator
   (FP32, FP64 for FP64 weights), one candidate at a time, so no wide copy of a

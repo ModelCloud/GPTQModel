@@ -7,11 +7,17 @@ Use `src` to read a checkpoint and `dst` to write one. The same calls work
 for dense and packed models. Pass `quantize_config=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
 
+For a dense text model, save the tokenizer alongside the weights so the
+export can be loaded on its own. For a multimodal model, save its processor
+as well. The packed checkpoint writer already saves the attached assets.
+
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Tokenizer
 
 model = GPTQModel.load(src="./checkpoint")
 model.save(dst="./export")
+Tokenizer.load(src="./checkpoint").save(dst="./export")
+reloaded = GPTQModel.load(src="./export")
 ```
 
 | Operation | Keyword migration |
@@ -60,6 +66,8 @@ Use a checkpoint with processor metadata for the processor example.
 ```python
 from gptqmodel import ModelConfig, Processor, Tokenizer
 
+directory = "./checkpoint"
+output = "./export"
 config = ModelConfig.load(src=directory)
 tokenizer = Tokenizer.load(src=directory)
 processor = Processor.load(src=directory, config=config, tokenizer=tokenizer)

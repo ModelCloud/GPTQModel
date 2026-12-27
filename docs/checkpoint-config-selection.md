@@ -43,11 +43,11 @@ flowchart TD
     D --> E["source or packed checkpoint: normal policy and model loading"]
     E --> F["BaseQModel.__init__: deepcopy config_load_kwargs"]
     F --> G["BaseQModel._config_load_kwargs + model_local_path"]
-    G --> H["save_quantized: loaded quantized model needs an export shell"]
+    G --> H["_save_quantized: loaded quantized model needs an export shell"]
     H --> I["get_model_with_quantize: same source path and stored selectors"]
     I --> J["resolve_trust_remote_code"]
     J --> K["load_model_config with effective trust and the same selectors"]
-    K --> L["loader.from_config under model_load_lock"]
+    K --> L["loader.build under model_load_lock"]
     L --> M["Existing checkpoint tensor restore and safetensors publication"]
     K -->|"Missing or malformed selected config"| X["Raise before shell construction; no root fallback"]
     X -->|"Repair selected config; call save again"| I

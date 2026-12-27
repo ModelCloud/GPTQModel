@@ -18,11 +18,11 @@ Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https:
 from gptqmodel import CPTCConfig, GPTQModel
 
 qcfg = CPTCConfig(bits=4, trellis_depth=16, block_size=128, device="cuda:0")
-model = GPTQModel.load("path/to/dense-model", quantize_config=qcfg)
+model = GPTQModel.load(src="path/to/dense-model", quantize_config=qcfg)
 model.quantize()
-model.save("path/to/cptc-checkpoint")
+model.save(dst="path/to/cptc-checkpoint")
 
-model = GPTQModel.load("path/to/cptc-checkpoint", device="cuda:0")
+model = GPTQModel.load(src="path/to/cptc-checkpoint", device="cuda:0")
 ```
 
 `bits` accepts 1–6. `trellis_depth` ranges from `bits` to 16, and `table_q`
@@ -113,9 +113,9 @@ Sun, and Christopher De Sa. [YAQA paper](https://arxiv.org/abs/2505.22988) · [Y
 from gptqmodel import CPTCConfig, CalibrationConfig, GPTQModel
 
 qcfg = CPTCConfig(bits=3, block_size=256, yaqa=True, yaqa_seed=2718, device="cuda:0")
-model = GPTQModel.load("path/to/dense-model", quantize_config=qcfg)
+model = GPTQModel.load(src="path/to/dense-model", quantize_config=qcfg)
 model.quantize(CalibrationConfig(dataset=calibration_samples, batch_size=8))
-model.save("path/to/calibrated-cptc")
+model.save(dst="path/to/calibrated-cptc")
 ```
 
 `yaqa=True` gathers input and output partial-trace Fisher sketches from the
@@ -246,7 +246,7 @@ flowchart TD
     C --> D["Fit a BF16 codebook or compute E2M5 block scales, then run Viterbi"]
     D -->|Finite weights| Q{"Decoded block values finite?"}
     D -->|Nonfinite weights| E
-    Q -->|Yes| P["pack_states and save_quantized write the CPTC payload"]
+    Q -->|Yes| P["pack_states and _save_quantized write the CPTC payload"]
     Q -->|No| E
     P --> L["GPTQModel.load creates CPTCLinear"]
     L -->|Complete payload| F["CPTCLinear.post_init checks layout"]

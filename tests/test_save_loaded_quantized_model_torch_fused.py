@@ -13,9 +13,12 @@ import tempfile  # noqa: E402
 import unittest  # noqa: E402
 
 from models.model_test import ModelTest  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    GPTQModel,
+    Tokenizer,  # noqa: E402
+)
 
 
 MODEL_ID = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0-GPTQ-4bit"
@@ -24,7 +27,7 @@ class TestSaveTorchFused(unittest.TestCase):
     def test_save(self):
         prompt = "I am in Paris and"
         backend = BACKEND.TORCH_FUSED
-        tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+        tokenizer = Tokenizer.load(src=MODEL_ID)
 
         # origin model produce correct output
         origin_model = GPTQModel.load(MODEL_ID, backend=backend)

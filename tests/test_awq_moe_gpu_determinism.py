@@ -26,11 +26,11 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import (
     AWQConfig,
@@ -71,13 +71,13 @@ def _build_tiny_fixture(model_dir: Path) -> None:
         [" ".join(words)],
         trainer=WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"]),
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
         pad_token="[PAD]",
-    ).save_pretrained(model_dir)
+    ).save(dst=model_dir)
 
 
 def _quantize(model_dir: Path, output_dir: Path) -> dict[str, torch.Tensor]:

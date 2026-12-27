@@ -50,7 +50,7 @@ def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
     original = student.get_input_embeddings()
     before = original.weight.detach().clone()
     original_replacements = set(getattr(student, "_module_replacement_prefixes", ()))
-    config.save_pretrained(teacher)
+    config.save(dst=teacher)
 
     def requantize():
         return student.requantize(

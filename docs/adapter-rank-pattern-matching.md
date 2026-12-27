@@ -92,7 +92,7 @@ flowchart TD
     E --> F{"resolved == trained rank?"}
     F -- no --> G["raise ValueError: stale dynamic"]
     F -- yes --> H["rank_pattern[re.escape(name)] = rank"]
-    H --> I["LoraConfig.save_pretrained"]
+    H --> I["LoraConfig.save"]
     I --> J["PEFT alpha/rank = 1 per module"]
     D --> I
     style G fill:#fee,stroke:#c00

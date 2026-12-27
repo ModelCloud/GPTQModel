@@ -22,7 +22,7 @@ config = GPTQConfig(
     group_size=128,
     g2ptq=G2PTQConfig(alpha_mse=0.01, alpha_kl=0.05, num_groups=4, seed=0),
 )
-model = GPTQModel.load("model-path", config)
+model = GPTQModel.load(src="model-path", quantize_config=config)
 model.quantize(calibration)
 ```
 
