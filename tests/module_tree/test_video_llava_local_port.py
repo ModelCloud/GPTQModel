@@ -70,6 +70,7 @@ def checkpoint(tmp_path):
     for runtime, release in (
         ("model.video_tower.embeddings.class_embedding", "video_tower.vision_model.embeddings.class_embedding"),
         ("model.vision_tower.embeddings.class_embedding", "image_tower.vision_model.embeddings.class_embedding"),
+        ("model.vision_tower.encoder.layers.0.self_attn.k.weight", "model.image_tower.encoder.layers.0.self_attn.k_proj.weight"),
         ("model.video_tower.encoder.layers.0.self_attn.q.weight", "video_tower.vision_model.encoder.layers.0.self_attn.q_proj.weight"),
     ):
         weights[release] = weights.pop(runtime)
