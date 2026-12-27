@@ -118,7 +118,7 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
     expected_gate = source_expert.gate.weight.detach().clone()
     expected_up = source_expert.up.weight.detach().clone()
     expected_down = source_expert.down.weight.detach().clone()
-    source.save(tmp_path, safe_serialization=True)
+    source.save(tmp_path)
 
     shell = build_shell_model(
         SolarOpen2QModel.loader,

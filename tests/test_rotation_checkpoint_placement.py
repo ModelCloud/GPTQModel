@@ -32,7 +32,7 @@ def mixed_rotation_checkpoint(tmp_path_factory):
     ).save(source)
     cfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, format=FORMAT.GPTQ_V2,
                          rotation="hadamard", offload_to_disk=False, pack_impl="original", device="cpu")
-    model = GPTQModel.load(str(source), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=cfg, backend=BACKEND.TORCH, dtype=torch.float16)
     model.quantize(CalibrationConfig(dataset=[{"input_ids": [4, 5, 7, 11, 17, 21]}], min_length=1),
                    backend=BACKEND.TORCH)
     model.save(str(packed))

@@ -440,7 +440,7 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
 
     qmodel = GPTQModel.load(
         str(tmp_path),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             bits=4,
             group_size=16,
             device="cpu",

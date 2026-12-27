@@ -85,7 +85,7 @@ def quantized(tmp_path_factory):
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model = GPTQModel.load(
         str(source),
-        quantize_config=EXL3Config(bits=3.0, codebook="mul1", offload_to_disk=False),
+        quant=EXL3Config(bits=3.0, codebook="mul1", offload_to_disk=False),
         device="cuda:0",
         dtype=torch.float16,
         backend=BACKEND.EXL3_EXLLAMA_V3,

@@ -3,7 +3,7 @@
 
 # Embedding quantization config validation
 
-`quantize(embed_quant_config=...)` and `requantize(embed_quant_config=...)`
+`quantize(embed=...)` and `requantize(embed=...)`
 choose which model endpoints are requantized: the input embedding
 (`embed_tokens`), the output head (`lm_head`), or both. `QuantizeEmbedConfig`
 owns that choice, so it is validated where it is created and again where it
@@ -16,16 +16,12 @@ Introduced by PR #5136.
 
 ```mermaid
 flowchart TD
-    A["quantize(embed_quant_config=...)<br/>requantize(embed_quant_config=...)"] --> B["_normalize_embed_quant_config<br/>base.py:2884"]
-    B --> C{"both embed_quant_config<br/>and embed_quant_mode set"}
-    C -- "yes" --> X1["ValueError: pass only one"]
-    C -- "no" --> D{"embed_quant_config type"}
+    A["quantize(embed=...)<br/>requantize(embed=...)"] --> B["_normalize_embed_quant_config<br/>base.py:2884"]
+    B --> D{"embed type"}
     D -- "QuantizeEmbed member" --> E["QuantizeEmbedConfig(embed_quant_mode=member)"]
     D -- "QuantizeEmbedConfig" --> F["embed_quant_config.validate()"]
     D -- "other" --> X2["TypeError"]
-    D -- "None with embed_quant_mode" --> G{"embed_quant_mode is QuantizeEmbed"}
-    G -- "no" --> X3["TypeError"]
-    G -- "yes" --> E
+    D -- "None" --> N["Skip embedding quantization"]
     E --> H["__post_init__<br/>config.py:269"]
     F --> H
     H --> I{"QuantizeEmbed(embed_quant_mode)"}
@@ -95,11 +91,7 @@ flowchart TD
 | `QuantizeEmbedConfig(embed_only="False")` | truthy; `embed_only is not False` and `bool(...) and self.embed_only` behaved as `True` | ``TypeError: QuantizeEmbedConfig: `embed_only` must be a bool, got str ('False').`` |
 | config mutated after construction (`config.embed_quant_mode = "inptu"`) | returned unchanged and reached the looper | `validate()` rejects it in `_normalize_embed_quant_config` before replay |
 
-The two entry points also keep their existing argument-level checks:
-`embed_quant_config` must be a `QuantizeEmbedConfig` or `QuantizeEmbed`
-member, the compatibility `embed_quant_mode=` keyword must be a `QuantizeEmbed`
-member (a bare string is rejected there), and passing both raises
-`ValueError: Pass only one of ...`.
+Both entry points accept a `QuantizeEmbedConfig` or a `QuantizeEmbed` member through `embed=`.
 
 ## Failure and ambiguity paths
 
@@ -120,11 +112,9 @@ stateDiagram-v2
   `'input'`, `'output'`, `'both'`.
 * Non-`bool` `embed_only`: `TypeError`, matching the #4668 format
   ``Owner: `field` must be a bool, got ...``.
-* Both `embed_quant_config=` and `embed_quant_mode=`: `ValueError` before
-  either is inspected.
-* `embed_quant_mode=` as a bare string: `TypeError`; use
+* `embed=` as a bare string: `TypeError`; use
   `QuantizeEmbedConfig(embed_quant_mode="input")` or
-  `embed_quant_mode=QuantizeEmbed.INPUT`.
+  `embed=QuantizeEmbed.INPUT`.
 * Rejection happens before dataset preparation, calibration capture, layer
   offload and any layer replay: the tests replace `quantize()` /
   `_quantize_with_calibration` with a failing spy and assert it is not called.

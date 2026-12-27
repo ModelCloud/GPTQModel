@@ -231,7 +231,7 @@ def test_combined_v1_call_fails_before_embedding_or_teacher_work():
             CalibrationConfig(
                 dataset=["sample"],
             ),
-            embed_quant_mode=QuantizeEmbed.OUTPUT,
+            embed=QuantizeEmbed.OUTPUT,
             norm=NormConfig(teacher="unused", steps=1),
         )
 
@@ -383,7 +383,7 @@ def test_invalid_norm_request_fails_before_embedding_packing(
     with pytest.raises(error):
         model.requantize(
             calibration,
-            embed_quant_mode=QuantizeEmbed.INPUT,
+            embed=QuantizeEmbed.INPUT,
             norm=norm,
             tokenizer=tokenizer,
         )

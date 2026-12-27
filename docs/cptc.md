@@ -18,7 +18,7 @@ Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https:
 from gptqmodel import CPTCConfig, GPTQModel
 
 qcfg = CPTCConfig(bits=4, trellis_depth=16, block_size=128, device="cuda:0")
-model = GPTQModel.load(src="path/to/dense-model", quantize_config=qcfg)
+model = GPTQModel.load(src="path/to/dense-model", quant=qcfg)
 model.quantize()
 model.save(dst="path/to/cptc-checkpoint")
 
@@ -113,7 +113,7 @@ Sun, and Christopher De Sa. [YAQA paper](https://arxiv.org/abs/2505.22988) · [Y
 from gptqmodel import CPTCConfig, CalibrationConfig, GPTQModel
 
 qcfg = CPTCConfig(bits=3, block_size=256, yaqa=True, yaqa_seed=2718, device="cuda:0")
-model = GPTQModel.load(src="path/to/dense-model", quantize_config=qcfg)
+model = GPTQModel.load(src="path/to/dense-model", quant=qcfg)
 model.quantize(CalibrationConfig(dataset=calibration_samples, batch_size=8))
 model.save(dst="path/to/calibrated-cptc")
 ```

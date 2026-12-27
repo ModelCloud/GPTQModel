@@ -168,7 +168,7 @@ def test_awq_quantize_save_reload(tmp_path, variant):
     }
     model = GPTQModel.load(
         str(target),
-        quantize_config=AWQConfig(device="cpu", group_size=16),
+        quant=AWQConfig(device="cpu", group_size=16),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,

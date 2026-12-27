@@ -636,7 +636,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    wrapped = GPTQModel.load(str(source), quantize_config=cfg, dtype=torch.float16, attn_implementation="eager")
+    wrapped = GPTQModel.load(str(source), quant=cfg, dtype=torch.float16, attn_implementation="eager")
     ids = torch.tensor([[1, 4, 7, 12, 9, 6, 13, 17]])
     linear_names = {
         name

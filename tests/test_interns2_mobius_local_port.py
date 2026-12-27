@@ -566,7 +566,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     assert canonical_keys <= set(state)
 
     saved = tmp_path / "saved"
-    loaded.save(saved, safe_serialization=True)
+    loaded.save(saved)
     saved_state = load_file(saved / "model.safetensors")
     assert set(saved_state) == set(state)
     assert not any("q_proj" in key or "down_proj" in key or "patch_embed." in key for key in saved_state)
@@ -696,7 +696,7 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
             loaded.get_image_features(inputs["pixels"], inputs["grid"])
 
     saved = tmp_path / "text_saved"
-    loaded.save(saved, safe_serialization=True)
+    loaded.save(saved)
     restored, restore_info = definition.loader.load(
         str(saved), dtype=torch.float32, output_loading_info=True
     )
@@ -1242,7 +1242,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
     loaded = GPTQModel.load(
         str(source),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             device="cpu",
             group_size=4,
             fallback=None,
@@ -1293,7 +1293,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
 
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4, group_size=16, device="cpu", offload_to_disk=False
         ),
         backend=BACKEND.TORCH,

@@ -123,7 +123,7 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
         dtype=torch.float32,
     )
     vendored = loaded.model.eval()
@@ -199,7 +199,7 @@ def test_missing_residual_projection_is_scaled_without_overwriting_loaded_peers(
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
         dtype=torch.float32,
     )
     vendored = loaded.model.eval()

@@ -42,7 +42,7 @@ quant_config = GPTQConfig(
     offload_to_disk=True,
 )
 
-model = GPTQModel.load(model_id, quant_config)
+model = GPTQModel.load(src=model_id, quant=quant_config)
 
 try:
     model.quantize(

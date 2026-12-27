@@ -117,7 +117,7 @@ def _quantize(model_dir: Path, *, auto_forward_data_parallel: bool):
         # lost a batch instead of being skipped by the router.
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    model = GPTQModel.load(str(model_dir), quantize_config=config, backend=BACKEND.AUTO)
+    model = GPTQModel.load(str(model_dir), quant=config, backend=BACKEND.AUTO)
 
     lock = threading.Lock()
     owners = set()

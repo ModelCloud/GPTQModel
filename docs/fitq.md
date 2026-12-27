@@ -20,7 +20,7 @@ by `tests/test_fitq_codec.py`.
 ```python
 from gptqmodel import CalibrationConfig, FITQConfig, GPTQModel
 
-model = GPTQModel.load(src="ibm-granite/granite-3.1-1b-a400m-instruct", quantize_config=FITQConfig(bits=3))
+model = GPTQModel.load(src="ibm-granite/granite-3.1-1b-a400m-instruct", quant=FITQConfig(bits=3))
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
 model.save(dst="granite-fitq-t3")
 

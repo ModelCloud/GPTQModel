@@ -182,7 +182,7 @@ def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, dev
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=dtype,
     )

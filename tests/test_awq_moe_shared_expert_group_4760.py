@@ -397,7 +397,7 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
         offload_to_disk=offload_to_disk,
     )
     model = GPTQModel.load(
-        str(model_dir), quantize_config=quantize_config, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+        str(model_dir), quant=quantize_config, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
     )
     starved = 3
 

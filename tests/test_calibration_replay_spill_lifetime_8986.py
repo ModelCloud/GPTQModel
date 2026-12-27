@@ -25,7 +25,7 @@ def test_aborted_layer_replay_cleans_its_spill_with_live_traceback(tmp_path, mon
     config = QuantizeConfig(
         bits=4, group_size=32, device=device, offload_to_disk=False, auto_forward_data_parallel=data_parallel,
     )
-    model = GPTQModel.load(str(native), config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     scratch = tmp_path / "scratch"
     calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1, spill_path=scratch)
     replay_outputs = stage_layer._replay_layer_outputs

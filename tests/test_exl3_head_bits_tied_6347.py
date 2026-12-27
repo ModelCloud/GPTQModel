@@ -140,7 +140,7 @@ def test_head_bits_on_tied_model_warns_and_keeps_the_head_tied(
     # #6224: the rate still implies a head request...
     assert qcfg.lm_head is True
 
-    model = GPTQModel.load(tied_model_dir, qcfg)
+    model = GPTQModel.load(tied_model_dir, quant=qcfg)
     plan = _run_head_setup(monkeypatch, model, qcfg)
 
     # ...but the looper resolves it against the real tying and withdraws it.
@@ -171,7 +171,7 @@ def test_explicit_lm_head_true_on_tied_model_raises_before_calibration(
         device="cpu",
         offload_to_disk=False,
     )
-    model = GPTQModel.load(tied_model_dir, qcfg)
+    model = GPTQModel.load(tied_model_dir, quant=qcfg)
 
     # On a CPU host the CUDA/HIP gate would fire if the tied-head check had
     # not run first. The explicit request keeps the hard error and is now
@@ -190,7 +190,7 @@ def test_quantize_warns_before_the_cuda_gate_on_a_tied_model(
         device="cpu",
         offload_to_disk=False,
     )
-    model = GPTQModel.load(tied_model_dir, qcfg)
+    model = GPTQModel.load(tied_model_dir, quant=qcfg)
 
     # The CPU quantization device makes this host-independent: the run is
     # refused by the EXL3 device gate, but only after the tied-head preflight
@@ -218,7 +218,7 @@ def test_explicit_lm_head_false_is_not_overridden_by_head_bits(
     # that explicit opt-out must survive the save/load round-trip.
     assert qcfg.lm_head is False
 
-    model = GPTQModel.load(tied_model_dir, qcfg)
+    model = GPTQModel.load(tied_model_dir, quant=qcfg)
     plan = _run_head_setup(monkeypatch, model, qcfg)
 
     assert _head_step_names(plan) == []
@@ -235,7 +235,7 @@ def test_head_bits_on_untied_model_packs_the_head(monkeypatch, untied_model_dir)
     )
     assert qcfg.lm_head is True
 
-    model = GPTQModel.load(untied_model_dir, qcfg)
+    model = GPTQModel.load(untied_model_dir, quant=qcfg)
     plan = _run_head_setup(monkeypatch, model, qcfg)
 
     # The head is a planned quantization step and the looper hooked the real
@@ -279,7 +279,7 @@ def test_lm_head_false_without_head_bits_is_unaffected(
     assert qcfg.lm_head is False
     assert qcfg.head_bits is None
 
-    model = GPTQModel.load(untied_model_dir, qcfg)
+    model = GPTQModel.load(untied_model_dir, quant=qcfg)
     plan = _run_head_setup(monkeypatch, model, qcfg)
 
     assert _head_step_names(plan) == []

@@ -659,7 +659,7 @@ def test_gptq_tiny_quantize_save_reload_generate(tmp_path):
     qcfg = GPTQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False)
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.bfloat16,
     )
@@ -710,7 +710,7 @@ def test_awq_plain_tiny_quantize_save_reload(tmp_path):
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.bfloat16,
     )
@@ -806,7 +806,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     model = tiny_model(tmp_path / "load")
     ids = CASES["ids"]
     saved = tmp_path / "saved"
-    model.save(saved, safe_serialization=True)
+    model.save(saved)
     saved_state = load_file(str(saved / "model.safetensors"))
     for key in (
         "model.language_model.token_embedding.weight",
@@ -871,7 +871,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     mtp_model = Step3p7QModel.loader.build(
         mtp_config, dtype=torch.float32
     )
-    mtp_model.save(mtp_source, safe_serialization=True)
+    mtp_model.save(mtp_source)
     state = load_file(str(mtp_source / "model.safetensors"))
     mtp_key = "model.layers.45.input_layernorm.weight"
     state[mtp_key] = torch.ones(32)

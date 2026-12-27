@@ -116,7 +116,7 @@ try:
 except BaseException:
     pass
 
-from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, SinkTokenPolicy  # noqa: E402
+from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, ShardConfig, SinkTokenPolicy  # noqa: E402
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
 from gptqmodel.models.ports.native.auto import NativeProcessor  # noqa: E402
@@ -435,7 +435,7 @@ class ModelTest(unittest.TestCase):
     PARO_TRAIN_SAMPLES = None
 
     SAVE_PATH = None  # default is temp folder
-    SPLIT_BY: Optional[str] = None
+    SHARD: Optional[ShardConfig] = None
 
     USE_FLASH_ATTN = True
 
@@ -1869,7 +1869,7 @@ class ModelTest(unittest.TestCase):
             trust_remote_code=trust_remote_code,
             load_kwargs=load_kwargs,
         ):
-            load_call_kwargs["quantize_config"] = quantize_config
+            load_call_kwargs["quant"] = quantize_config
         model = GPTQModel.load(src, **load_call_kwargs)
 
         self._layer_stop_callback = None
@@ -1974,7 +1974,7 @@ class ModelTest(unittest.TestCase):
                     os.makedirs(path, exist_ok=True)
                     self.clear_directory(path)
 
-                    model.save(path, split_by=self.SPLIT_BY)
+                    model.save(path, shard=self.SHARD)
                     self._print_post_quant_artifacts(path)
 
                     if not reload_after_save:

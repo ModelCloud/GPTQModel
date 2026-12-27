@@ -102,7 +102,7 @@ def test_multimodal_quantization_reload(tmp_path, checkpoint, method):
     picture = Image.new("RGB", (107, 49), "orange")
     data = processor("<image><video> describe this image", images=picture, videos=video())
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(tmp_path), quantize_config=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tmp_path), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     model.save(str(dest))

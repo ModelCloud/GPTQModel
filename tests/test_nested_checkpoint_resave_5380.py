@@ -46,7 +46,7 @@ def _nested_quantized_checkpoint(root):
     _write_tiny_llama_tokenizer(nested)
 
     model = GPTQModel.load(
-        str(nested), RTNConfig(bits=4, group_size=32, offload_to_disk=True)
+        str(nested), quant=RTNConfig(bits=4, group_size=32, offload_to_disk=True)
     )
     model.quantize()
     model.save(str(nested))

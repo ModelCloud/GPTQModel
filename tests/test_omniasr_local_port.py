@@ -164,7 +164,7 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
     model.save(source)
     make_processor().save(source)
     config = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
-    wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
     waveform = np.sin(np.arange(71, dtype=np.float32) * 0.2)
     conversation = [{"role": "user", "content": [{"type": "audio", "audio": waveform}]}]
     batch = wrapper.processor.apply_chat_template(conversation, tokenize=True, return_dict=True,

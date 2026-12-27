@@ -757,7 +757,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
         bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None
     )
     wrapper = GPTQModel.load(
-        str(source), quantize_config=settings, backend=BACKEND.TORCH, dtype=torch.float16
+        str(source), quant=settings, backend=BACKEND.TORCH, dtype=torch.float16
     )
     before = {
         name: tensor.clone()
@@ -914,7 +914,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     assert logits.shape == (1, 4, 32)
 
     settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quantize_config=settings, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH, dtype=torch.float16)
     expected_linears = {
         name for name, module in wrapper.model.named_modules()
         if isinstance(module, nn.Linear) and name.startswith("model.layers.")

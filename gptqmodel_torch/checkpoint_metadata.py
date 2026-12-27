@@ -692,8 +692,8 @@ def _hub_config_path(repo_id, filename, selection):
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import HFValidationError
 
-    token = selection.get("token", selection.get("use_auth_token"))
-    options = {key: value for key, value in selection.items() if key not in {"token", "use_auth_token"}}
+    token = selection.get("token")
+    options = {key: value for key, value in selection.items() if key != "token"}
     try:
         return Path(hf_hub_download(repo_id, filename, token=token, **options))
     except (OSError, HFValidationError):

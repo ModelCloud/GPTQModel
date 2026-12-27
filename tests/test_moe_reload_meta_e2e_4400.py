@@ -38,7 +38,7 @@ def _quantized_checkpoint(tmp_path):
     write_tiny_tokenizer(dense, vocab_size=config.vocab_size)
 
     model = GPTQModel.load(
-        str(dense), quantize_config=RTNConfig(bits=4, group_size=32, device="cpu")
+        str(dense), quant=RTNConfig(bits=4, group_size=32, device="cpu")
     )
     model.quantize(backend="auto")
     checkpoint = tmp_path / "quantized"

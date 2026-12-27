@@ -305,7 +305,7 @@ def run(args: argparse.Namespace) -> int:
         device,
         lambda: GPTQModel.load(
             args.model,
-            quantize_config=config,
+            quant=config,
             dtype=dtype,
         ),
     )

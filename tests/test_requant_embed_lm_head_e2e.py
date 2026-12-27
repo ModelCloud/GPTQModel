@@ -124,7 +124,7 @@ def test_requantize_both_save_reload_and_generate(tmp_path):
             batch_size=1,
             min_length=8,
         ),
-        embed_quant_mode=QuantizeEmbed.BOTH,
+        embed=QuantizeEmbed.BOTH,
         backend=BACKEND.AUTO,
     )
 

@@ -192,7 +192,7 @@ def _load_lazy_checkpoint(tmp_path, source):
     save_tokenizer(source)
     config = GPTQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
                         offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=torch.float16,
+    wrapper = GPTQModel.load(str(source), quant=config, dtype=torch.float16,
                              backend=BACKEND.TORCH, attn_implementation="eager")
     assert wrapper.checkpoint_source is not None
     return wrapper

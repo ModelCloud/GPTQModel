@@ -20,7 +20,7 @@ def test_public_causal_loader_rejects_beam_classifier_checkpoint(tmp_path, offlo
     with pytest.raises(ValueError, match="BeamForTokenClassification"):
         GPTQModel.load(
             str(tmp_path),
-            quantize_config=GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload),
+            quant=GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload),
             backend=BACKEND.TORCH,
             dtype=torch.float32,
         )

@@ -320,7 +320,7 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
         backend=BACKEND.TORCH,
     )
     model.quantize(

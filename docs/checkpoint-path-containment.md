@@ -46,7 +46,7 @@ flowchart TD
 
 <a id="save_quantizedsplit_bylayer-staged-layer-directories"></a>
 
-## `model.save(dst=directory, split_by="layer")` and staged layer directories
+## `model.save(dst=directory, shard=ShardConfig(layout="per_layer"))` and staged layer directories
 
 `_resolve_layer_split_group()` falls back to the tensor-name prefix when a
 name is outside the model definition's declared layer prefixes.

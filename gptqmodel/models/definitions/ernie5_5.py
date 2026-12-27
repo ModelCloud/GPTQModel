@@ -7,6 +7,7 @@ from os import fspath
 import torch
 
 from ...quantization.config import METHOD, QuantizeConfig
+from ...reshard import ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
 from ...utils.hf import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
@@ -15,7 +16,6 @@ from ...utils.hf import (
     normalize_torch_dtype_kwarg,
 )
 from ...utils.model import MODALITY
-from .._const import DEFAULT_MAX_SHARD_SIZE
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
@@ -160,14 +160,14 @@ class Ernie5_5QModel(BaseQModel):
             return quantize_projections(self, calibration, projections)
 
     def save(
-        self, dst, safetensors_metadata=None, max_shard_size=DEFAULT_MAX_SHARD_SIZE,
-        meta_quantizer=None, eora_path=None, split_by=None,
+        self, dst, *, meta=None, shard: ShardConfig | None = None, quantizer=None, eora_dst=None,
     ):
         from ..ports.ernie5_5.writer import save_checkpoint
 
-        if eora_path is not None or split_by is not None:
+        policy = ShardConfig.for_save(shard)
+        if eora_dst is not None or policy.per_layer:
             raise ValueError("ERNIE 5 checkpoint save uses a single indexed model with all its components")
         return save_checkpoint(
-            self, dst, safetensors_metadata=safetensors_metadata,
-            max_shard_size=max_shard_size, meta_quantizer=meta_quantizer,
+            self, dst, safetensors_metadata=meta,
+            max_shard_size=policy.limit, meta_quantizer=quantizer,
         )

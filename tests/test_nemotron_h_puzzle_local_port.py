@@ -407,7 +407,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
     checkpoint[mtp_key] = dense[mtp_key]
     save_file(checkpoint, tensor_file, metadata={"format": "pt"})
     qcfg = AWQConfig(bits=4, group_size=16, fallback=None, device="cpu", offload_to_disk=offload)
-    wrapped = GPTQModel.load(str(native), quantize_config=qcfg, dtype=torch.float16)
+    wrapped = GPTQModel.load(str(native), quant=qcfg, dtype=torch.float16)
     calibration = [dict(tokenizer(text, return_tensors="pt")) for text in
                    ["the quick brown fox jumps over lazy dog", "the fox jumps over the dog"]]
     wrapped.quantize(

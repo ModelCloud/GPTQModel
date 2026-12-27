@@ -71,7 +71,7 @@ def _quantize(model_dir, rows, extra):
     random.seed(5831)
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=32,
             device="cpu",

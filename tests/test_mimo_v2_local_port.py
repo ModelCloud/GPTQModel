@@ -533,7 +533,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
         source.save(tmp_path)
         write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float16, backend=BACKEND.TORCH,
-                            quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None))
+                            quant=AWQConfig(device="cpu", group_size=16, fallback=None))
     # AWQ folds its scales into the decoder input/post-attention norms and
     # compensates the router weight; everything else outside the linears is dense.
     folded = (".input_layernorm.", ".post_attention_layernorm.", ".mlp.gate.weight")

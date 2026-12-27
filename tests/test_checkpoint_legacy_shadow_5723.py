@@ -50,7 +50,7 @@ def quantized(tmp_path_factory):
     LlamaForCausalLM(config).save_pretrained(dense)
     build_wordlevel_tokenizer().save(dense)
 
-    model = GPTQModel.load(str(dense), QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(str(dense), quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     saved = root / "saved"
     model.save(str(saved))

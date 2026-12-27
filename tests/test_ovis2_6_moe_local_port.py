@@ -104,7 +104,7 @@ def checkpoint(path, definition, config_class, *, generation_config=None):
     model = build(definition, config_class)
     if generation_config is not None:
         model.generation_config = copy.deepcopy(generation_config)
-    model.save(path, safe_serialization=True)
+    model.save(path)
     backend = Tokenizer(
         WordLevel(
             {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "a": 4, "b": 5, "user": 6, "assistant": 7},
@@ -227,7 +227,7 @@ def test_public_saved_generation_policy_dense_two_reloads(definition, config_cla
     loaded = GPTQModel.load(str(source), device="cpu", dtype=torch.float32, attn_implementation="eager")
     for cycle in range(cycles):
         target = tmp_path / f"dense{cycle}"
-        loaded.model.save(target, safe_serialization=True)
+        loaded.model.save(target)
         loaded.processor.save(target)
         assert list(target.glob("*.safetensors"))
         assert not list(target.glob("*.bin"))
@@ -353,7 +353,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    loaded = GPTQModel.load(str(tmp_path), quantize_config=qcfg, **options)
+    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, **options)
     if offload:
         loaded.pre_quantize_generate_hook_start()
         loaded.quantize(
@@ -388,7 +388,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     loaded = GPTQModel.load(
-        str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     # Image assets drive actual processor patchification and multimodal capture.
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
@@ -578,7 +578,7 @@ def test_safetensors_two_cycles_and_assignment(definition, config_class, dtype, 
             torch.testing.assert_close(fresh(**inputs).logits, expected, atol=0, rtol=0)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, safe_serialization=True)
+            model.save(path)
             model = definition.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
             _convert_model_with_defuser(definition, model, cleanup_original=True)
             assert model.state_dict().keys() == original.keys()

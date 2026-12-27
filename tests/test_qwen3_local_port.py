@@ -248,7 +248,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
             assert torch.equal(loaded.model.generate(ids, **options), source.generate(ids, **options))
     for cycle in range(2):
         target = tmp_path / f"dense-{cycle}"
-        loaded.model.save(target, safe_serialization=True)
+        loaded.model.save(target)
         loaded.tokenizer.save(target)
         loaded = GPTQModel.load(
             str(target),
@@ -314,7 +314,7 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     loaded = GPTQModel.load(
         str(tmp_path / "source"),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation="eager",
@@ -504,7 +504,7 @@ def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, d
             torch.testing.assert_close(fresh(ids, use_cache=False).logits, full, rtol=0, atol=0)
     for cycle in range(2):
         target = tmp_path / str(cycle)
-        model.save(target, safe_serialization=True)
+        model.save(target)
         model = Qwen3QModel.loader.load(target, dtype=dtype, attn_implementation=implementation).eval()
         assert type(model) is VendoredQwen3ForCausalLM
         for key, value in original.items():

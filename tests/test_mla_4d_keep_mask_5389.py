@@ -236,7 +236,7 @@ def _attention_rows(directory, batch_size, monkeypatch):
     ]
     model = GPTQModel.load(
         str(directory),
-        GPTQConfig(bits=4, group_size=32, device="cpu"),
+        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
         dtype=torch.float32,
         attn_implementation="eager",
     )

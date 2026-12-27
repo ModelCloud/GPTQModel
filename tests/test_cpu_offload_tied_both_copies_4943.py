@@ -71,7 +71,7 @@ def _build_quantized_tied_checkpoint(root):
     ]
     model = GPTQModel.load(
         str(source),
-        GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload_to_disk=False),
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,

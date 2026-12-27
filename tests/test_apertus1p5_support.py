@@ -318,7 +318,7 @@ def test_apertus_v15_lazy_load_materializes_the_vision_encoder(tiny_apertus1p5_c
     )
     model = GPTQModel.load(
         str(tiny_apertus1p5_checkpoint),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.TORCH,
     )
     vision_tokenizer = model.model.model.vision_tokenizer

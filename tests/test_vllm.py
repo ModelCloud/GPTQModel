@@ -136,7 +136,7 @@ class TestLoadVLLM(ModelTest):
         )
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=4))
 

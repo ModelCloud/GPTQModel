@@ -119,7 +119,7 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
         device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )
     wrapper = GPTQModel.load(
-        str(src), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(src), quant=cfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     with Image.open(PHOTO) as photo:
         batch = proc(images=photo, text="1 <|img|> 4 5 6 7", return_tensors="pt")

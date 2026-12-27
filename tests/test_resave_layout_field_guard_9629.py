@@ -77,7 +77,7 @@ def quantized(tmp_path_factory):
 
     model = GPTQModel.load(
         str(dense),
-        GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
         backend=BACKEND.GPTQ_TORCH,
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))

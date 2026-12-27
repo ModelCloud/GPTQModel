@@ -119,7 +119,7 @@ def test_packed_mixed_media_processor_round_trip(tmp_path, checkpoint, method):
     quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quantizer.fallback = None
-    wrapper = GPTQModel.load(tmp_path, quantize_config=quantizer, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, quant=quantizer, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     calibration = wrapper.processor(**media_prompt())
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"

@@ -101,7 +101,7 @@ def _quantize_with_recorders(model_dir, rows, monkeypatch):
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=GPTQConfig(bits=4, group_size=32, gptaq=GPTAQConfig()),
+        quant=GPTQConfig(bits=4, group_size=32, gptaq=GPTAQConfig()),
         dtype=torch.float16,
     )
     model.quantize(CalibrationConfig(dataset=rows, sort="shuffle", batch_size=1))

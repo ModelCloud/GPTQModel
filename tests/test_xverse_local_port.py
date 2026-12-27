@@ -546,7 +546,7 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
         source, family, num_experts=moe, moe_top_k=2, num_shared_experts=shared, num_key_value_heads=kv
     )
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     expected_packed = {
         name
         for name, module in expected.named_modules()

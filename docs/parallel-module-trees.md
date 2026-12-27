@@ -276,7 +276,7 @@ from gptqmodel import BACKEND, GPTQModel, GPTQConfig
 
 model = GPTQModel.load(
     src="path-or-repo",
-    quantize_config=GPTQConfig(bits=4, group_size=128, device="cuda:0"),
+    quant=GPTQConfig(bits=4, group_size=128, device="cuda:0"),
     backend=BACKEND.AUTO,
     module_tree="auto",
 )
@@ -297,7 +297,7 @@ module_tree = [
                                      "mlp": ("fc1:0", "fc2:1")}],
 ]
 
-model = GPTQModel.load(src="path-or-repo", quantize_config=..., module_tree=module_tree)
+model = GPTQModel.load(src="path-or-repo", quant=..., module_tree=module_tree)
 ```
 
 The same tree can be attached directly to a loaded model before the wrapper is

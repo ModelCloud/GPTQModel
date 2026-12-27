@@ -320,7 +320,7 @@ def test_rtn_batched_fit_preserves_saved_checkpoint(tmp_path, monkeypatch):
             patch.setattr(rtn.RTN, "_quantize_plain_group_batches", observe_batches)
             config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device=device,
                                compute_device_filter=lambda devices: [d for d in devices if d == device])
-            model = GPTQModel.load(str(source), config, dtype=torch.float16)
+            model = GPTQModel.load(str(source), quant=config, dtype=torch.float16)
             model.quantize(backend=BACKEND.TORCH)
         assert batch_calls == ([device] * 7 if name == "batched" else [])
         target = tmp_path / name

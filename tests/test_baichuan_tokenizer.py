@@ -44,7 +44,7 @@ def _tiny_checkpoint(path, case, hidden_size=8):
     )
     torch.manual_seed(1807)
     model = BaichuanForCausalLM(config).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     return model
 
 
@@ -293,7 +293,7 @@ def test_public_real_save_reload_resave(real_assets, tmp_path, monkeypatch):
         # Dense GPT-QModel.save is intentionally a quantized-only writer in
         # this repository. Exercise the actual native safetensors/tokenizer
         # writers and reload them through the public GPTQModel API.
-        model.model.save(target, safe_serialization=True)
+        model.model.save(target)
         model.tokenizer.save(target)
         assert (target / 'model.safetensors').is_file()
         assert not list(target.glob('*.bin'))
@@ -321,7 +321,7 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
     marker = _hostile(source)
     _forbid_discovery(monkeypatch)
     model = GPTQModel.load(
-        str(source), quantize_config=AWQConfig(device='cpu', group_size=16, fallback=None, offload_to_disk=False),
+        str(source), quant=AWQConfig(device='cpu', group_size=16, fallback=None, offload_to_disk=False),
         backend=BACKEND.TORCH, dtype=torch.float16, trust_remote_code=False,
     )
     expected = {f'model.layers.0.{name}' for name in (

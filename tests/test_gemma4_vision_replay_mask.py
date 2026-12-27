@@ -47,7 +47,7 @@ def test_quantize_preserves_text_attention_visibility(tmp_path, unified, impleme
     write_tiny_tokenizer(source, vocab_size=64)
     qmodel = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4, group_size=16, desc_act=False, device="cpu", offload_to_disk=False,
         ),
         dtype=torch.float32,

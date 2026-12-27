@@ -78,7 +78,7 @@ from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 model = GPTQModel.load(
     src="deepseek-ai/DeepSeek-V4.1-Flash-1017",
     placement="accel",
-    quantize_config=GPTQConfig(bits=4, group_size=128),
+    quant=GPTQConfig(bits=4, group_size=128),
 )
 model.quantize(
     CalibrationConfig(dataset=calibration_rows),
@@ -110,7 +110,7 @@ from gptqmodel.quantization.config import CalibrationConfig
 model = GPTQModel.load(
     src="deepseek-ai/DeepSeek-V4.1-Flash",
     placement="accel",
-    quantize_config=EXL3Config(bits=3.5, codebook="q4nx"),
+    quant=EXL3Config(bits=3.5, codebook="q4nx"),
 )
 model.quantize(
     CalibrationConfig(dataset=calibration_rows),

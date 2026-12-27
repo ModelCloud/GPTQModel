@@ -118,7 +118,7 @@ def test_every_routed_expert_sees_every_calibration_batch(tmp_path: Path, monkey
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             bits=4,
             group_size=32,
             desc_act=False,
@@ -181,7 +181,7 @@ def test_every_routed_expert_hessian_sees_every_batch(tmp_path: Path, monkeypatc
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,

@@ -263,7 +263,7 @@ def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path)
         dynamic={pattern: {}, positive: {}},
     )
     model = GPTQModel.load(
-        str(source), qcfg, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+        str(source), quant=qcfg, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
     )
     model.quantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2, min_length=1),

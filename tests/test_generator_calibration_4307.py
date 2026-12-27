@@ -63,7 +63,7 @@ def test_generator_calibration_with_gptaq(tiny_llama_dir):
     """GPTAQ runs NATIVE + EORA, so both processors prepare the dataset."""
     model = GPTQModel.load(
         tiny_llama_dir,
-        QuantizeConfig(bits=4, group_size=128, gptaq=GPTAQConfig()),
+        quant=QuantizeConfig(bits=4, group_size=128, gptaq=GPTAQConfig()),
     )
 
     model.quantize(CalibrationConfig(dataset=_generator(), batch_size=4))
@@ -74,7 +74,7 @@ def test_generator_calibration_with_gptaq(tiny_llama_dir):
 def test_generator_calibration_with_lora_adapter(tiny_llama_dir, tmp_path):
     """A LoRA adapter adds the EoRA step, which needs the same calibration data."""
     lora_dir = tmp_path / "lora"
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=128))
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=128))
 
     model.quantize(CalibrationConfig(dataset=_generator(), batch_size=4), adapter=Lora(rank=4, path=str(lora_dir)))
 
@@ -86,7 +86,7 @@ def test_generator_calibration_with_lora_adapter(tiny_llama_dir, tmp_path):
 def test_generator_adapter_calibration_dataset(tiny_llama_dir, tmp_path):
     """``CalibrationConfig.adapter_dataset`` is shared the same way."""
     lora_dir = tmp_path / "lora"
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=128))
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=128))
 
     model.quantize(
         CalibrationConfig(

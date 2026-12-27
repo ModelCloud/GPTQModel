@@ -788,7 +788,7 @@ def _run_model_cell(
             ),
         )
     else:
-        model = GPTQModel.load(config["model_path"], quantize_config=qcfg, **kwargs)
+        model = GPTQModel.load(config["model_path"], quant=qcfg, **kwargs)
     startup_s = time.perf_counter() - load_start
     prompts = list(config["prompts"])
     calibration = []

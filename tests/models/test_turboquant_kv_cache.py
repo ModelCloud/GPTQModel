@@ -151,14 +151,6 @@ def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key
             assert block[name + "_codes"].shape == (1, 2, 16, 32 * bits // 8)
 
 
-def test_legacy_kv_keyword(source):
-    with pytest.warns(FutureWarning, match="Use kv="):
-        model = GPTQModel.load(source, device="cpu", kv_quant=_DEFAULT_KV)
-    assert model.kv_quant == _DEFAULT_KV
-    with pytest.raises(TypeError, match="only one"):
-        GPTQModel.load(source, kv=_DEFAULT_KV, kv_quant=_DEFAULT_KV)
-
-
 def test_load_rejects_combined_policy(source):
     with pytest.raises(ValueError, match="cannot be combined"):
         GPTQModel.load(
@@ -166,7 +158,7 @@ def test_load_rejects_combined_policy(source):
             device="cpu",
             dtype=torch.float32,
             kv=_DEFAULT_KV,
-            state_quant=LeapQuantConfig(bits=8),
+            state=LeapQuantConfig(bits=8),
         )
 
 
