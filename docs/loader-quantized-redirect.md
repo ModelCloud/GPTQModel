@@ -3,10 +3,15 @@
 
 # Loading and saving checkpoints
 
-Use `GPTQModel.load(path)` for source and packed checkpoints. Supply
+Use `GPTQModel.load(model_id_or_path=path)` for source and packed checkpoints. Supply
 `quantize_config=` to prepare a source for quantization. Packed checkpoints
 supply their own settings. Use `model.save(directory)` for all three output
 layouts. The source and packed loading strategies are private.
+
+For keyword calls, replace `pretrained_model_name_or_path` with
+`model_id_or_path` in native checkpoint loaders, processor base classes,
+feature extractors, and custom generation loaders. Positional calls keep
+the same argument order. The checkpoint format is unchanged.
 
 ```mermaid
 flowchart TD
@@ -117,7 +122,7 @@ when the generation file is absent. DiffusionGemma keeps its defaults.
 
 Use `from gptqmodel import ModelBase` for type checks and custom model
 implementations. A model's training history and weight format do not determine
-its base class. Use `GPTQModel.load(path)` for both dense and packed checkpoints.
+its base class. Use `GPTQModel.load(model_id_or_path=path)` for both dense and packed checkpoints.
 The loader selects the weight reader from checkpoint metadata.
 
 Port authors use `TypedModelBase` for constructor config normalization and

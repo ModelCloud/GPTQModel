@@ -289,7 +289,7 @@ class LocateAnythingProcessor(ProcessorMixin):
         return files
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
 
@@ -301,17 +301,17 @@ class LocateAnythingProcessor(ProcessorMixin):
             if config is None:
                 from .configuration_locateanything import LocateAnythingConfig
 
-                config = LocateAnythingConfig.load(pretrained_model_name_or_path)
+                config = LocateAnythingConfig.load(model_id_or_path)
             tokenizer = load_hf_tokenizer(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 model_config=config,
                 trust_remote_code=False,
             )
-        image_processor = LocateAnythingImageProcessor.load(pretrained_model_name_or_path)
+        image_processor = LocateAnythingImageProcessor.load(model_id_or_path)
 
         processor_dict = {}
         processor_file = cached_file(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             "processor_config.json",
             _raise_exceptions_for_missing_entries=False,
         )
@@ -320,7 +320,7 @@ class LocateAnythingProcessor(ProcessorMixin):
                 processor_dict = json.load(handle)
         if processor_dict.get("chat_template") is None:
             template_file = cached_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 "chat_template.jinja",
                 _raise_exceptions_for_missing_entries=False,
             )

@@ -453,7 +453,7 @@ class MtpModel(ModelBase):
 
     @classmethod
     def load(cls, main_model: ModelBase, device_map=None, **kwargs) -> "MtpModel":
-        pretrained_model_name_or_path = main_model.config.name_or_path
+        model_id_or_path = main_model.config.name_or_path
         mtp_regex = cls.get_mtp_weights_regex(main_model)
 
         # Get the number of layers in the checkpoint
@@ -466,7 +466,7 @@ class MtpModel(ModelBase):
 
         # Now, let's scan the index to obtain the mtp-specific files and weights
         checkpoint_files, sharded_metadata = _resolve_checkpoint_files(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             variant=None,
             gguf_file=None,
             use_safetensors=True,
@@ -514,14 +514,14 @@ class MtpModel(ModelBase):
         # For MTP, we need to raise if anything is missing, otherwise inference will not make any sense
         if loading_info.missing_keys:
             raise RuntimeError(
-                f"The following {cls.__name__} weights are missing from {pretrained_model_name_or_path} "
+                f"The following {cls.__name__} weights are missing from {model_id_or_path} "
                 f"(checkpoint keys not matching the conversion mapping?): {sorted(loading_info.missing_keys)}"
             )
 
         # Retie the embedding/head/rotary with the external main model
         mtp_model.tie_with_main_model(main_model)
 
-        _log_loading_report(mtp_model, pretrained_model_name_or_path, False, loading_info)
+        _log_loading_report(mtp_model, model_id_or_path, False, loading_info)
 
         return mtp_model
 

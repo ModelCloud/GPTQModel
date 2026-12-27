@@ -112,7 +112,7 @@ class MageVLProcessor:
     # ------------------------------------------------------------------ utils
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path: str, **kwargs):
+    def load(cls, model_id_or_path: str, **kwargs):
         import json
 
         from ....utils.hub import cached_file
@@ -125,19 +125,19 @@ class MageVLProcessor:
         kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
         codec_override = kwargs.pop("codec_config", None)
-        image_processor = Qwen2VLImageProcessorPil.load(pretrained_model_name_or_path, **kwargs)
+        image_processor = Qwen2VLImageProcessorPil.load(model_id_or_path, **kwargs)
         if tokenizer is None:
             from gptqmodel_torch.tokenization import Tokenicer
 
             from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
 
             tokenizer = load_owned_qwen2_provider(
-                Qwen2Tokenizer, pretrained_model_name_or_path, **kwargs
+                Qwen2Tokenizer, model_id_or_path, **kwargs
             )
             tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
         hub_kwargs = {k: v for k, v in kwargs.items()
                       if k in {"cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download"}}
-        config_path = cached_file(pretrained_model_name_or_path, "preprocessor_config.json", **hub_kwargs)
+        config_path = cached_file(model_id_or_path, "preprocessor_config.json", **hub_kwargs)
         if config_path is None:
             raise FileNotFoundError("Mage-VL requires preprocessor_config.json.")
         with open(config_path, encoding="utf-8") as source:
@@ -146,7 +146,7 @@ class MageVLProcessor:
             key: codec_defaults[key] for key in _CHECKPOINT_CODEC_KEYS
             if isinstance(codec_defaults, dict) and key in codec_defaults
         }
-        video_path = cached_file(pretrained_model_name_or_path, "video_preprocessor_config.json",
+        video_path = cached_file(model_id_or_path, "video_preprocessor_config.json",
                                  _raise_exceptions_for_missing_entries=False, **hub_kwargs)
         video_kwargs = {}
         if video_path is not None:

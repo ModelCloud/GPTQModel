@@ -225,7 +225,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         self.audio_tokenizer = audio_tokenizer
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, *args, audio_tokenizer=None, **kwargs):
+    def load(cls, model_id_or_path, *args, audio_tokenizer=None, **kwargs):
         # Component classes are package metadata. Checkpoint auto_map and class
         # strings never participate in model, codec or processor selection.
         if args:
@@ -240,11 +240,11 @@ class Lfm3OmniProcessor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
-        processor_dict, options = cls.get_processor_dict(pretrained_model_name_or_path, **kwargs)
+        processor_dict, options = cls.get_processor_dict(model_id_or_path, **kwargs)
         if tokenizer is None:
-            config = config or Lfm3OmniConfig.load(pretrained_model_name_or_path, **kwargs)
+            config = config or Lfm3OmniConfig.load(model_id_or_path, **kwargs)
             tokenizer = load_hf_tokenizer(
-                pretrained_model_name_or_path, config=config, model_config=config, trust_remote_code=False, **kwargs
+                model_id_or_path, config=config, model_config=config, trust_remote_code=False, **kwargs
             )
         components = []
         for name, component_class in (
@@ -259,7 +259,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
                 )}
                 components.append(component_class(**values))
             else:
-                components.append(component_class.load(pretrained_model_name_or_path, **kwargs))
+                components.append(component_class.load(model_id_or_path, **kwargs))
         processor = cls.from_args_and_dict(
             [components[0], components[1], tokenizer, components[2]], processor_dict, **options
         )
@@ -287,21 +287,21 @@ class Lfm3OmniProcessor(ProcessorMixin):
         return files
 
     @classmethod
-    def get_processor_dict(cls, pretrained_model_name_or_path, **kwargs):
+    def get_processor_dict(cls, model_id_or_path, **kwargs):
         codec_kwargs = {
             key: value
             for key, value in kwargs.items()
             if key in ("cache_dir", "force_download", "local_files_only", "token", "revision")
         }
         parent = kwargs.get("subfolder") or ""
-        processor_dict, kwargs = super().get_processor_dict(pretrained_model_name_or_path, **kwargs)
+        processor_dict, kwargs = super().get_processor_dict(model_id_or_path, **kwargs)
         subfolder = processor_dict.pop("audio_tokenizer_subfolder", None)
         if subfolder is not None:
             if subfolder != "audio_tokenizer":
                 raise ValueError("Expected the bundled codec in the audio_tokenizer subfolder")
             codec_class = LiquidCodecModel
             processor_dict["audio_tokenizer"] = codec_class.load(
-                pretrained_model_name_or_path, subfolder=os.path.join(parent, subfolder), **codec_kwargs
+                model_id_or_path, subfolder=os.path.join(parent, subfolder), **codec_kwargs
             )
         return processor_dict, kwargs
 

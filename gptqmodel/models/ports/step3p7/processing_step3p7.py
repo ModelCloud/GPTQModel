@@ -50,7 +50,7 @@ class Step3p7Processor(ProcessorMixin):
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path,
+        model_id_or_path,
         config=None,
         tokenizer=None,
         **kwargs,
@@ -58,11 +58,11 @@ class Step3p7Processor(ProcessorMixin):
         selection = get_config_selection_kwargs(kwargs)
         if config is None:
             config = Step3p7Config.load(
-                pretrained_model_name_or_path, **selection
+                model_id_or_path, **selection
             )
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
-                str(pretrained_model_name_or_path),
+                str(model_id_or_path),
                 model_config=config,
                 trust_remote_code=False,
                 **selection,
@@ -70,7 +70,7 @@ class Step3p7Processor(ProcessorMixin):
 
         def read_metadata(filename):
             path = cached_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 filename,
                 _raise_exceptions_for_missing_entries=False,
                 **selection,

@@ -71,7 +71,7 @@ def test_package_image_processor_serialization_round_trip(tmp_path):
 
     processor = TinyImageProcessor()
     processor.save(tmp_path)
-    loaded = TinyImageProcessor.load(tmp_path)
+    loaded = TinyImageProcessor.load(model_id_or_path=tmp_path)
     assert loaded.size == processor.size
     assert loaded.to_dict()["image_processor_type"] == "TinyImageProcessor"
 
