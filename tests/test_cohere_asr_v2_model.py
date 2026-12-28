@@ -69,6 +69,43 @@ def test_speech_decoder_and_alignment(config):
     torch.testing.assert_close(generated.alignment_logits.word_timestamp_logits, alignment.word_timestamp_logits)
 
 
+@pytest.mark.parametrize("record", [False, True])
+@torch.no_grad()
+def test_speech_tuple_replay_and_cached_projections(config, record):
+    model = CohereAsrV2ForConditionalGeneration(config).eval()
+    feats = torch.randn(2, 49, 16)
+    mask = torch.arange(49)[None] < torch.tensor([[49], [31]])
+    ids = torch.tensor([[4, 5, 6, 7], [4, 8, 9, 10]])
+    speech = model.get_encoder()(feats, mask, output_hidden_states=record)
+    dense = model(encoder_outputs=speech, decoder_input_ids=ids, use_cache=False)
+    targets = ids.clone()
+    targets[0, -1] = -100
+    labeled = model(encoder_outputs=speech.to_tuple(), decoder_input_ids=ids, labels=targets,
+                    logits_to_keep=1, use_cache=False)
+    torch.testing.assert_close(labeled.logits, dense.logits)
+    torch.testing.assert_close(labeled.loss, nn.functional.cross_entropy(dense.logits.transpose(1, 2), targets))
+    torch.testing.assert_close(labeled.encoder_hidden_states, speech.hidden_states)
+    rows, bridges = [], []
+    hooks = [
+        model.lm_head.register_forward_pre_hook(lambda _, args: rows.append(args[0].shape[1])),
+        model.encoder_bridge.register_forward_pre_hook(lambda _, args: bridges.append(args[0].shape[1])),
+    ]
+    try:
+        prefix = model(encoder_outputs=speech.to_tuple(), decoder_input_ids=ids[:, :-1], logits_to_keep=1)
+        step = model(encoder_outputs=speech, decoder_input_ids=ids[:, -1:], cache=prefix.cache)
+        torch.testing.assert_close(prefix.logits, dense.logits[:, -2:-1])
+        torch.testing.assert_close(step.logits, dense.logits[:, -1:])
+        assert rows == [1, 1]
+        assert bridges == [speech.last_hidden_state.shape[1]]
+        prefix.cache.is_updated[1] = False
+        prefix.cache.cross_attention_cache.layers[1].reset()
+        model(encoder_outputs=speech, decoder_input_ids=ids[:, -1:], cache=prefix.cache)
+        assert len(bridges) == 2
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_speech_quantization_roundtrip(tmp_path, config, method):
     model = CohereAsrV2ForConditionalGeneration(config).eval()
