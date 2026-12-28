@@ -3700,7 +3700,7 @@ def ModelLoader(cls):
                 model._model_init_kwargs = shell_model_init_kwargs
                 _maybe_print_module_tree(model=model)
                 checkpoint_source = CheckpointSource.load(
-                    src=model_local_path,
+                    src=checkpoint_dir,
                     config=config if mimo_source else model.config,
                     dtype=dtype,
                     module_tree=copy.deepcopy(getattr(cls, "module_tree", None)),
@@ -3715,7 +3715,7 @@ def ModelLoader(cls):
 
                 if checkpoint_source is None:
                     raise RuntimeError(
-                        f"Loader: can't open model path `{model_local_path}` for offload_to_disk."
+                        f"Loader: can't open model path `{checkpoint_dir}` for offload_to_disk."
                     )
 
                 log.info(

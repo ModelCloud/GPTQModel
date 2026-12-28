@@ -38,6 +38,7 @@
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
 - **Tokenization** delegates checkpoint tokenizer initialization, encode/decode, chat templates, and vocabulary conversion to Tokenicer. Existing GPT-QModel tokenizer imports resolve to the upstream providers. [Integration](docs/standalone-transformers-coverage.md#tokenicer-integration) · [Tokenicer](https://github.com/ModelCloud/Tokenicer)
 - **[SignRound](docs/signround.md)** learns rounding offsets and group clipping thresholds for 2–8 bit weights and exports GPTQ checkpoints.
+- **SEW CTC** adds native speech recognition with GPTQ and AWQ encoder quantization for the Tiny LibriSpeech checkpoint. [SEW CTC](docs/supported-models.md#sew-ctc)
 - **WavLM CTC** adds native speech recognition and GPTQ and AWQ quantization for the Base and Base Plus checkpoints. [WavLM CTC](docs/supported-models.md#wavlm-ctc)
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
@@ -557,6 +558,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [SEW CTC](docs/supported-models.md#sew-ctc) | `sew` |
 | [WavLM CTC](docs/supported-models.md#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |

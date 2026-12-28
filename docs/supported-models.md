@@ -215,6 +215,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [SEW CTC](#sew-ctc) | `sew` |
 | [WavLM CTC](#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
@@ -1494,6 +1495,26 @@ The Base checkpoint uses group normalization in the waveform frontend and
 omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
+
+### SEW CTC
+
+Load the Tiny LibriSpeech CTC checkpoint and pass 16 kHz mono waveforms to
+the processor. Tokenicer decodes the greedy CTC frame IDs. The published
+group-normalized frontend omits the padding mask by default. Pass
+`return_attention_mask=True` to use valid-length masks for a right-padded batch.
+[SEW Tiny checkpoint](https://huggingface.co/asapp/sew-tiny-100k-ft-ls100h/tree/282405e252aa2b62852aaee7c3f62b2ada94a36f)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("asapp/sew-tiny-100k-ft-ls100h")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
+waveform frontend, strided position convolution, upsampling projection, and
+CTC head stay dense. Supply processor batches as calibration rows.
 
 ### WavLM CTC
 

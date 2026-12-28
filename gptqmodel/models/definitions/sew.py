@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""GPTQ and plain AWQ for the squeezed encoder's Transformer layers."""
+
+from ..local import DecoderCheckpointLoader
+from ..ports.sew.checkpoint import checkpoint_key
+from .wav2vec2 import Wav2Vec2CTCQModel
+
+
+class SEWCTCQModel(Wav2Vec2CTCQModel):
+    loader = DecoderCheckpointLoader(
+        config_class="gptqmodel.models.ports.sew.configuration.SEWConfig",
+        model_class="gptqmodel.models.ports.sew.modeling.SEWForCTC",
+        processor_class="gptqmodel.models.ports.sew.processing.SEWProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    module_tree = ["sew", *Wav2Vec2CTCQModel.module_tree[1:]]

@@ -145,6 +145,7 @@ CONFIG = vendored.CONFIG | _entries({
     "lasr_encoder": "lasr.configuration.LasrEncoderConfig",
     "wav2vec2-bert": "wav2vec2_bert.configuration.Wav2Vec2BertConfig",
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
+    "sew": "sew.configuration.SEWConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
     "udop": "udop.configuration.UdopConfig",
@@ -364,6 +365,7 @@ CTC = _entries({
     "lasr_ctc": "lasr.modeling.LasrForCTC",
     "wav2vec2-bert": "wav2vec2_bert.modeling.Wav2Vec2BertForCTC",
     "wav2vec2-conformer": "wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",
+    "sew": "sew.modeling.SEWForCTC",
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
@@ -396,6 +398,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructProcessor",
     "donut": "donut.processing.DonutProcessor",
+    "sew": "sew.processing.SEWProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
@@ -481,6 +484,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "lasr_ctc": "lasr.processing.LasrFeatureExtractor",
     "wav2vec2-bert": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "wav2vec2-conformer": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "sew": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wavlm": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",
