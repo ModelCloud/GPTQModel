@@ -205,3 +205,24 @@ def test_released_namespace_quantization_round_trip(tmp_path, quant_type, device
         actual = restored.model.state_dict()[name]
         torch.testing.assert_close(actual, dense.state_dict()[name].to(actual), atol=0, rtol=0)
     assert restored.model.get_input_embeddings().weight is restored.model.lm_head.weight
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@torch.no_grad()
+def test_led_resize_preserves_logits_and_updates_both_stacks(tied):
+    config = tiny_config()
+    config.tie_word_embeddings = tied
+    model = LEDForConditionalGeneration(config).eval()
+    model.final_logits_bias[0, 7] = 0.5
+    ids = torch.tensor([[2, 5, 7, 6]])
+    expected = model(ids, decoder_input_ids=ids).logits
+    for size, padded in [(69, 72), (48, 48)]:
+        embeddings = model.resize_token_embeddings(size, pad_to_multiple_of=8, mean_resizing=False)
+        assert embeddings.num_embeddings == config.vocab == model.lm_head.out_features == padded
+        for stack in (model.get_encoder(), model.get_decoder()):
+            assert stack.token_embedding.num_embeddings == stack.config.vocab == padded
+        assert (model.lm_head.weight is embeddings.weight) == tied
+        assert model.final_logits_bias.shape == (1, padded)
+        assert model.final_logits_bias[0, 7] == 0.5
+        assert not model.final_logits_bias[:, 64:].any()
+        torch.testing.assert_close(model(ids, decoder_input_ids=ids).logits[..., :64], expected[..., :padded])

@@ -172,3 +172,43 @@ def test_marian_translation_round_trip(tmp_path, checkpoint, method):
     inputs = packed.tokenizer(">>fr<< hello world", return_tensors="pt")
     assert torch.equal(inputs.input_ids, rows[0].input_ids)
     assert packed.generate(**inputs, max_new_tokens=4).shape[0] == 1
+
+
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("tied", [True, False])
+@torch.no_grad()
+def test_marian_resize_keeps_source_and_target_vocabularies_consistent(shared, tied):
+    target = 64 if shared else 80
+    config = MarianConfig(**_settings(
+        share_encoder_decoder_embeddings=shared, decoder_vocab_size=target, tie_word_embeddings=tied,
+    ))
+    model = MarianMTModel(config).eval()
+    model.final_logits_bias.copy_(torch.linspace(-0.1, 0.1, target))
+    ids = torch.tensor([[2, 5, 7, 6]])
+    expected = model(ids, decoder_input_ids=ids).logits
+    original_head = model.lm_head
+    original_bias = model.final_logits_bias.clone()
+    source = model.resize_token_embeddings(69, pad_to_multiple_of=8, mean_resizing=False)
+    assert source.num_embeddings == config.vocab == model.get_encoder().token_embedding.num_embeddings == 72
+    if shared:
+        with pytest.raises(ValueError, match="resize_token_embeddings"):
+            model.resize_decoder_token_embeddings(88)
+    else:
+        assert model.lm_head is original_head
+        assert model.lm_head.out_features == config.decoder_vocab_size == target
+        torch.testing.assert_close(model(ids, decoder_input_ids=ids).logits, expected)
+        model.resize_decoder_token_embeddings(88)
+    size = 72 if shared else 88
+    decoder = model.get_decoder().token_embedding
+    assert decoder.num_embeddings == config.decoder_vocab_size == model.lm_head.out_features == size
+    assert (model.lm_head.weight is decoder.weight) == tied
+    assert model.final_logits_bias.shape == (1, size)
+    torch.testing.assert_close(model.final_logits_bias[:, :target], original_bias)
+    assert not model.final_logits_bias[:, target:].any()
+    torch.testing.assert_close(model(ids, decoder_input_ids=ids).logits[..., :target], expected)
+    resize = model.resize_token_embeddings if shared else model.resize_decoder_token_embeddings
+    resize(56)
+    assert config.vocab == (56 if shared else 72)
+    assert config.decoder_vocab_size == model.lm_head.out_features == 56
+    torch.testing.assert_close(model.final_logits_bias, original_bias[:, :56])
+    torch.testing.assert_close(model(ids, decoder_input_ids=ids).logits, expected[..., :56])

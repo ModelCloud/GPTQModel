@@ -14,6 +14,7 @@ from ..native.bart.modeling_bart import (
     BartEncoder,
     BartEncoderLayer,
     BartModelBase,
+    BartVocabularyMixin,
     shift_tokens_right,
 )
 from ..runtime import (
@@ -22,9 +23,9 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..seq_decoders import _SinusoidalTable
 from ..seq_decoders.configuration import MarianConfig
 
@@ -126,7 +127,7 @@ class MarianModel(BartModelBase):
             self.shared = self.decoder.token_embedding = embeddings
 
 
-class MarianMTModel(BartModelBase, GenerationMixin):
+class MarianMTModel(BartVocabularyMixin, BartModelBase, GenerationMixin):
     config_class = MarianConfig
     _no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]
 
@@ -150,6 +151,28 @@ class MarianMTModel(BartModelBase, GenerationMixin):
     def set_input_embeddings(self, embeddings):
         self.model.set_input_embeddings(embeddings)
 
+    def resize_token_embeddings(self, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):
+        if self.config.share_encoder_decoder_embeddings:
+            return super().resize_token_embeddings(new_num_tokens, pad_to_multiple_of, mean_resizing)
+        embeddings = self.model.encoder.resize_token_embeddings(new_num_tokens, pad_to_multiple_of, mean_resizing)
+        self.vocab_size = embeddings.num_embeddings
+        return embeddings
+
+    def resize_decoder_token_embeddings(self, new_num_tokens, mean_resizing=True):
+        from ..runtime.checkpoint_io import _get_resized_embeddings
+
+        if self.config.share_encoder_decoder_embeddings:
+            raise ValueError("Use resize_token_embeddings for a shared Marian vocabulary.")
+        embeddings = self.model.decoder.token_embedding
+        if new_num_tokens is not None:
+            _get_resized_embeddings(self, embeddings, new_num_tokens, mean_resizing=mean_resizing)
+            self._resize_translation_head(embeddings.num_embeddings, mean_resizing)
+        return embeddings
+
+    def _resize_translation_head(self, vocab, mean_resizing):
+        super()._resize_translation_head(vocab, mean_resizing)
+        self.config.decoder_vocab_size = vocab
+
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
@@ -172,10 +195,9 @@ class MarianMTModel(BartModelBase, GenerationMixin):
             encoder_hidden_states=encoder_outputs.last_hidden_state, encoder_attention_mask=attention_mask,
             cache=cache, use_cache=use_cache, **kwargs,
         )
-        state = slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0)
-        logits = self.lm_head(state)
-        logits = logits + self.final_logits_bias.to(device=logits.device)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, decoded.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
+        )
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,

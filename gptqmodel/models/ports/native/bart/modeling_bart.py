@@ -294,7 +294,39 @@ def _head_fields(outputs):
     return {key: value for key, value in outputs.items() if key != "last_hidden_state"}
 
 
-class BartForConditionalGeneration(BartModelBase, GenerationMixin):
+class BartVocabularyMixin:
+    """Resize a common vocabulary while preserving independent stack weights."""
+
+    def resize_token_embeddings(self, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):
+        from ...runtime.checkpoint_io import _get_resized_embeddings
+
+        embeddings = self.get_input_embeddings()
+        if new_num_tokens is None and pad_to_multiple_of is None:
+            return embeddings
+        _get_resized_embeddings(self, embeddings, new_num_tokens, pad_to_multiple_of, mean_resizing)
+        vocab = embeddings.num_embeddings
+        if self.config.tie_word_embeddings:
+            self.set_input_embeddings(embeddings)
+        else:
+            # The setter would discard both independent tables.
+            for stack in (self.model.encoder, self.model.decoder):
+                _get_resized_embeddings(self, stack.token_embedding, vocab, mean_resizing=mean_resizing)
+        self.model.encoder.config.vocab = self.model.decoder.config.vocab = vocab
+        self.config.vocab = self.vocab_size = vocab
+        self._resize_translation_head(vocab, mean_resizing)
+        return embeddings
+
+    def _resize_translation_head(self, vocab, mean_resizing):
+        from ...runtime.checkpoint_io import resize_output_embeddings
+
+        self.tie_weights()
+        resize_output_embeddings(self, vocab, mean_resizing)
+        delta = vocab - self.final_logits_bias.size(-1)
+        if delta:
+            self.final_logits_bias = F.pad(self.final_logits_bias, (0, delta))
+
+
+class BartForConditionalGeneration(BartVocabularyMixin, BartModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
     def __init__(self, config):
@@ -312,13 +344,6 @@ class BartForConditionalGeneration(BartModelBase, GenerationMixin):
 
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
-
-    def resize_token_embeddings(self, *args, **kwargs):
-        embeddings = super().resize_token_embeddings(*args, **kwargs)
-        target_size = embeddings.num_embeddings
-        bias = self.final_logits_bias
-        self.final_logits_bias = F.pad(bias[:, :target_size], (0, max(0, target_size - bias.size(1))))
-        return embeddings
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
