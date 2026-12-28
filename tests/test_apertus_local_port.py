@@ -200,9 +200,9 @@ def test_forward_cache_generation_and_safetensors(tmp_path, kind, implementation
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        continuation = model(ids[:, 3:], attention_mask=mask, past_key_values=prefix.past_key_values, use_cache=True)
+        continuation = model(ids[:, 3:], attention_mask=mask, cache=prefix.cache, use_cache=True)
         torch.testing.assert_close(continuation.logits, full[:, 3:], atol=2e-6, rtol=2e-5)
-        assert continuation.past_key_values.get_seq_length() == ids.shape[1]
+        assert continuation.cache.get_seq_length() == ids.shape[1]
         cached = model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False, use_cache=True)
         uncached = model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False, use_cache=False)
         assert torch.equal(cached, uncached)
@@ -277,7 +277,7 @@ def test_multimodal_image_audio_splice_cache_and_failure_retry(tmp_path, kind):
         torch.testing.assert_close(model(ids, **media, use_cache=False).logits, reference, rtol=0, atol=0)
         next_id = torch.tensor([[13]])
         extended = model(torch.cat((discrete, next_id), dim=1), use_cache=False).logits[:, -1:]
-        continued = model(next_id, past_key_values=actual.past_key_values, use_cache=True).logits
+        continued = model(next_id, cache=actual.cache, use_cache=True).logits
         torch.testing.assert_close(continued, extended, atol=2e-6, rtol=2e-5)
         for beams in (1, 2):
             generated = model.generate(ids, **media, num_beams=beams, max_new_tokens=2, do_sample=False)

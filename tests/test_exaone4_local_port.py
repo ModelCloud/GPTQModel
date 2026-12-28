@@ -13,7 +13,6 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
 from transformers import (
     AutoConfig,
-    PreTrainedTokenizerFast,
 )
 from transformers.models.exaone4.configuration_exaone4 import Exaone4Config as NativeExaone4Config
 from transformers.models.exaone4.modeling_exaone4 import Exaone4ForCausalLM as NativeExaone4ForCausalLM
@@ -26,6 +25,7 @@ from gptqmodel.models.ports.native.exaone4_5.modeling_exaone4_5 import Exaone4_5
 from gptqmodel.models.ports.native.exaone4_5.processing_exaone4_5 import Exaone4_5_Processor
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -73,7 +73,7 @@ def tiny_tokenizer():
         vocab[name] = index
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = WhitespaceSplit()
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=tokenizer, unk_token="[UNK]", pad_token="[PAD]",
         bos_token="[BOS]", eos_token="[EOS]",
         additional_special_tokens=["<|image_pad|>", "<|video_pad|>"],
@@ -165,9 +165,9 @@ def test_native_cache_generation_and_safetensors_roundtrip(tmp_path, model_type,
     ids = torch.tensor([[1, 7, 11, 13, 19, 23, 29]])
     expected = model(ids, use_cache=False).logits
     first = model(ids[:, :5], use_cache=True)
-    assert first.past_key_values.get_seq_length() == 5
-    continued = model(ids[:, 5:], past_key_values=first.past_key_values, use_cache=True)
-    assert continued.past_key_values.get_seq_length() == 7
+    assert first.cache.get_seq_length() == 5
+    continued = model(ids[:, 5:], cache=first.cache, use_cache=True)
+    assert continued.cache.get_seq_length() == 7
     torch.testing.assert_close(continued.logits, expected[:, 5:], atol=1e-6, rtol=1e-5)
     generated = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None)
     no_cache = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None)
@@ -244,7 +244,7 @@ def test_native_media_processor_save_reload_and_failure_retry(tmp_path, modality
     assert not torch.allclose(model(**changed, use_cache=False).logits, expected, atol=1e-6, rtol=1e-5)
     prefill = model(**batch, use_cache=True)
     next_token = torch.tensor([[17]])
-    cached = model(next_token, past_key_values=prefill.past_key_values, use_cache=True).logits
+    cached = model(next_token, cache=prefill.cache, use_cache=True).logits
     full = dict(batch, input_ids=torch.cat((batch["input_ids"], next_token), dim=1),
                 attention_mask=torch.ones(1, batch["input_ids"].shape[1] + 1, dtype=torch.long))
     torch.testing.assert_close(cached, model(**full, use_cache=False).logits[:, -1:], atol=1e-6, rtol=1e-5)
@@ -273,7 +273,7 @@ def test_public_load_ignores_hostile_model_config(tmp_path, monkeypatch, model_t
     if model_type == "exaone4_5":
         tiny_processor().save(tmp_path)
     else:
-        tiny_tokenizer().save_pretrained(tmp_path)
+        tiny_tokenizer().save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["model_type"] = model_type
     marker = tmp_path / "EXECUTED"

@@ -3,8 +3,6 @@
 """Native PyTorch decoder and prediction heads for Apertus."""
 
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.apertus_layers import ApertusMLP
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
@@ -13,7 +11,12 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 
 from ...rotary import RotaryEmbedding
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
@@ -35,7 +38,6 @@ class ApertusAttention(DenseGqaAttention):
         self.q_norm = ApertusRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = ApertusRMSNorm(self.head_dim, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         def project(linear):
@@ -62,7 +64,6 @@ class ApertusDecoderLayer(GradientCheckpointingLayer):
         self.attention_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.feedforward_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(self.attention_layernorm(hidden_states), position_embeddings=position_embeddings,

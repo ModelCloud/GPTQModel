@@ -111,7 +111,26 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
     else:
         aliases = MODEL_MAP[family].HF_CONVERSION_MAP_REVERSED
         physical = {CheckpointTranslator.convert_hf_checkpoint_key(k, aliases): shape for k, shape in physical.items()}
-    digest = hashlib.sha256(json.dumps(physical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # Compare against published tensor names. Vision q/k/v and the "down"
+    # stage container must retain their original names.
+    if family == "exaone":
+        text_names = {
+            "token_embedding": "wte", "final_layernorm": "ln_f", "input_layernorm": "ln_1",
+            "post_attention_layernorm": "ln_2", "self_attn": "attn", "q": "q_proj", "k": "k_proj",
+            "v": "v_proj", "out": "out_proj", "gate": "c_fc_0", "up": "c_fc_1", "down": "c_proj",
+        }
+    else:
+        text_names = {
+            "token_embedding": "embed_tokens", "q": "q_proj", "k": "k_proj", "v": "v_proj",
+            "out": "o_proj", "up": "up_proj", "down": "down_proj",
+        }
+    vision_names = {"input_layernorm": "norm1", "post_attention_layernorm": "norm2"}
+    released = {}
+    for key, shape in physical.items():
+        names = vision_names if key.startswith("model.vision_tokenizer.") else text_names
+        released[".".join(names.get(part, part) for part in key.split("."))] = shape
+    assert len(released) == count
+    digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(physical) == count
     assert digest == sha
 
