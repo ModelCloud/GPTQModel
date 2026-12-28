@@ -15,6 +15,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import dbrx_topk
 
 from ..dbrx_ops import (
@@ -81,7 +82,7 @@ class DbrxAttention(nn.Module):
         self.v = nn.Linear(config.d_model, self.num_key_value_heads * self.head_dim, bias=False)
         self.out = nn.Linear(config.d_model, config.d_model, bias=False)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
         states = [proj(hidden_states) for proj in (self.q, self.k, self.v)]
@@ -90,8 +91,8 @@ class DbrxAttention(nn.Module):
         query, key, value = (state.view(hidden_shape).transpose(1, 2) for state in states)
         cos, sin = position_embeddings
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
-        if past_key_values is not None:
-            key, value = past_key_values.update(key, value, self.layer_idx)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -169,13 +170,7 @@ class DbrxExperts(nn.Module):
     def forward(self, x, top_weights, top_experts):
         shape = x.shape
         x = x.reshape(-1, shape[-1])
-        output = torch.zeros_like(x)
-        expert_mask = F.one_hot(top_experts, num_classes=len(self.mlp)).permute(2, 1, 0)
-        for index, expert in enumerate(self.mlp):
-            slot, token = torch.where(expert_mask[index])
-            if token.numel():
-                output.index_add_(0, token, expert(x[token]) * top_weights[token, slot, None])
-        return output.reshape(shape)
+        return apply_experts(x, self.mlp, top_experts, top_weights).reshape(shape)
 
 
 class DbrxFFN(nn.Module):
@@ -198,10 +193,10 @@ class DbrxBlock(GradientCheckpointingLayer):
         self.norm_attn_norm = DbrxNormAttentionNorm(config, layer_idx)
         self.ffn = DbrxFFN(config)
 
-    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual, hidden_states = self.norm_attn_norm(
             hidden_states, attention_mask=attention_mask, position_embeddings=position_embeddings,
-            past_key_values=past_key_values, **kwargs,
+            cache=cache, **kwargs,
         )
         return residual + F.dropout(self.ffn(hidden_states), p=self.resid_pdrop, training=self.training)
 
@@ -268,16 +263,16 @@ class DbrxModel(DbrxModelBase):
             position_ids = position_ids.unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=cache, position_ids=position_ids,
+            cache=cache, position_ids=position_ids,
         )
         hidden_states = F.dropout(inputs_embeds, p=self.config.emb_pdrop, training=self.training)
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
         for block in self.blocks:
             hidden_states = block(
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
-                position_ids=position_ids, past_key_values=cache, use_cache=use_cache, **kwargs,
+                position_ids=position_ids, cache=cache, use_cache=use_cache, **kwargs,
             )
-        return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden_states), past_key_values=cache)
+        return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden_states), cache=cache)
 
 
 class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
@@ -309,7 +304,7 @@ class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
             router_mask = router_query_mask(attention_mask, length, cache)
         output = self.transformer(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
+            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
             output_router_logits=output_router_logits, **kwargs,
         )
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
@@ -325,6 +320,6 @@ class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
             if loss is not None:
                 loss = loss + self.router_aux_loss_coef * aux_loss.to(loss.device)
         return MoeCausalLMOutputWithPast(
-            loss=loss, aux_loss=aux_loss, logits=logits, past_key_values=output.past_key_values,
+            loss=loss, aux_loss=aux_loss, logits=logits, cache=output.cache,
             hidden_states=output.hidden_states, attentions=output.attentions, router_logits=output.router_logits,
         )

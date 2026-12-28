@@ -250,10 +250,10 @@ def test_cache_continuation_generation_and_invalid_retry(static, beams):
     cache = StaticCache(config=model.config, max_cache_len=16) if static else DynamicCache(config=model.config)
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
-        first = model(ids[:, :3], attention_mask=mask[:, :3], position_ids=positions[:, :3], past_key_values=cache)
-        assert first.past_key_values is cache and cache.get_seq_length() == 3
+        first = model(ids[:, :3], attention_mask=mask[:, :3], position_ids=positions[:, :3], cache=cache)
+        assert first.cache is cache and cache.get_seq_length() == 3
         for start, end in [(3, 5), (5, 6)]:
-            continued = model(ids[:, start:end], attention_mask=mask[:, :end], position_ids=positions[:, start:end], past_key_values=cache)
+            continued = model(ids[:, start:end], attention_mask=mask[:, :end], position_ids=positions[:, start:end], cache=cache)
             torch.testing.assert_close(continued.logits, full[:, start:end], rtol=2e-5, atol=2e-6)
             assert cache.get_seq_length() == end
         cached = model.generate(ids, attention_mask=mask, max_new_tokens=4, do_sample=False,
@@ -291,13 +291,13 @@ def test_router_aux_loss_with_padded_cache_continuation():
     mask = (ids != 0).long()
     with torch.inference_mode():
         prefix = model(ids[:, :4], attention_mask=mask[:, :4])
-        continued = model(ids[:, 4:], attention_mask=mask, past_key_values=prefix.past_key_values)
+        continued = model(ids[:, 4:], attention_mask=mask, cache=prefix.cache)
         routing = torch.cat(continued.router_logits).softmax(-1)
         experts = routing.topk(model.num_experts_per_tok, dim=-1).indices
         assignment = F.one_hot(experts, model.num_experts).float().mean(0)
         expected = (assignment * routing.mean(0)[None]).sum() * model.num_experts
         torch.testing.assert_close(continued.aux_loss, expected)
-        assert continued.past_key_values.get_seq_length() == ids.shape[1]
+        assert continued.cache.get_seq_length() == ids.shape[1]
         generated = model.generate(ids, attention_mask=mask, max_new_tokens=3)
         fresh = model.generate(ids, attention_mask=mask, max_new_tokens=3, use_cache=False)
         assert torch.equal(generated, fresh)
@@ -352,11 +352,11 @@ def test_static_capacity_mask_uses_current_physical_positions(padded):
     prefix_mask = F.pad(mask[:, :3], (0, 13))
     full_mask = F.pad(mask, (0, 11))
     with torch.inference_mode():
-        prefix = model(ids[:, :3], attention_mask=prefix_mask, position_ids=positions[:, :3], past_key_values=cache)
-        model(ids[:, :3], attention_mask=mask[:, :3], position_ids=positions[:, :3], past_key_values=control_cache)
-        continued = model(ids[:, 3:], attention_mask=full_mask, position_ids=positions[:, 3:], past_key_values=cache,
+        prefix = model(ids[:, :3], attention_mask=prefix_mask, position_ids=positions[:, :3], cache=cache)
+        model(ids[:, :3], attention_mask=mask[:, :3], position_ids=positions[:, :3], cache=control_cache)
+        continued = model(ids[:, 3:], attention_mask=full_mask, position_ids=positions[:, 3:], cache=cache,
                           labels=ids[:, 3:])
-        control = model(ids[:, 3:], attention_mask=mask, position_ids=positions[:, 3:], past_key_values=control_cache,
+        control = model(ids[:, 3:], attention_mask=mask, position_ids=positions[:, 3:], cache=control_cache,
                         labels=ids[:, 3:])
         assert torch.isfinite(prefix.aux_loss)
         assert torch.isfinite(continued.aux_loss)
@@ -379,9 +379,9 @@ def test_arbitrary_4d_mask_is_not_router_padding_metadata():
     mask = torch.zeros(1, 1, 3, 3)
     with torch.inference_mode():
         with pytest.raises(ValueError, match="2D padding mask"):
-            model(ids, attention_mask=mask, past_key_values=cache)
+            model(ids, attention_mask=mask, cache=cache)
         assert [int(layer.get_seq_length()) for layer in cache.layers] == [0, 0]
-        actual = model(ids, attention_mask=torch.ones_like(ids), past_key_values=cache)
+        actual = model(ids, attention_mask=torch.ones_like(ids), cache=cache)
         control = model(ids, use_cache=False)
         torch.testing.assert_close(actual.logits, control.logits)
 
@@ -408,8 +408,8 @@ def test_parallel_forward_uses_independent_caller_owned_caches():
         with torch.inference_mode():
             barrier.wait(timeout=10)
             first = model(ids[:, :2])
-            last = model(ids[:, 2:], past_key_values=first.past_key_values)
-            return torch.cat((first.logits, last.logits), 1), last.past_key_values
+            last = model(ids[:, 2:], cache=first.cache)
+            return torch.cat((first.logits, last.logits), 1), last.cache
     with ThreadPoolExecutor(max_workers=2) as pool:
         actual = list(pool.map(run, inputs))
     assert actual[0][1] is not actual[1][1]
