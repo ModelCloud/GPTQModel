@@ -227,6 +227,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
+| [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
 | M2M100 and dense NLLB | `m2m_100` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
@@ -1849,6 +1850,45 @@ with `labels` or `decoder_input_ids`.
 GPTQ and plain AWQ quantize the decoder's self-attention, cross-attention,
 and MLP projections. The sparse encoder, tied embeddings, and output head
 stay dense.
+
+### Pegasus-X long-document summarization
+
+Load [Google Pegasus-X Base](https://huggingface.co/google/pegasus-x-base)
+through `GPTQModel.load`. The original release contains a legacy PyTorch ZIP
+checkpoint, so set `auto_bin_to_safetensor=True` to convert it once with
+DataShoal. Tokenicer loads the released tokenizer. The
+[Base arXiv](https://huggingface.co/google/pegasus-x-base-arxiv) fine-tune has
+the same vocabulary and publishes only its weights and configuration.
+For that checkpoint, place the original Base tokenizer assets in the local
+arXiv checkpoint directory before loading it.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/pegasus-x-base", auto_bin_to_safetensor=True, device="cuda:0")
+batch = model.tokenizer("The park board approved a wetland restoration plan.", return_tensors="pt").to("cuda:0")
+ids = model.generate(**batch, max_new_tokens=32)
+summaries = model.tokenizer.batch_decode(ids, skip_special_tokens=True)
+```
+
+The source can contain up to 16,384 tokens. Each text token attends to the
+tokens in its local block and to the learned global tokens. The global tokens
+attend to all visible source tokens and each other. Every other layer shifts
+the block boundaries by half a block. Only the text stream goes to the
+decoder. GPTQ and plain AWQ pack the decoder's self-attention, cross-attention,
+and MLP projections. Provide source tensors with `labels` or
+`decoder_input_ids` for calibration.
+
+```mermaid
+flowchart LR
+    A["Source IDs and padding mask"] --> B["PegasusXEncoder"]
+    G["Learned global tokens"] --> B
+    B --> C["Staggered block and global attention"]
+    C --> D["Text memory at source length"]
+    D --> E["PegasusXDecoder with self and cross KV cache"]
+    F["Decoder prefix or shifted labels"] --> E
+    E --> H["Vocabulary logits"]
+```
 
 ### mBART translation
 

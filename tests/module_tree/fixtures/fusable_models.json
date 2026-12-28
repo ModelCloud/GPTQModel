@@ -5898,6 +5898,10 @@
       "definition": "UMT5QModel",
       "reason": "UMT5 uses split T5 attention projections with independently learned relative bias in every self-attention layer."
     },
+    "pegasus_x": {
+      "definition": "PegasusXQModel",
+      "reason": "Pegasus-X decoder fusion with block-local encoder memory remains unqualified."
+    },
     "led": {
       "definition": "LEDQModel",
       "reason": "LED decoder fusion with distinct self-attention and sparse-encoder cross-attention branches remains unqualified."
