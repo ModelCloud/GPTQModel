@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
+from pathlib import Path
 from shutil import copytree
 
 import pytest
@@ -30,6 +32,25 @@ TEMPLATE = (
     "{% if content.type == 'image' %}<image>{% else %}{{ content.text }}{% endif %}"
     "{% endfor %}{% endfor %}{% if add_generation_prompt %} Answer:{% endif %}"
 )
+
+
+def test_qianfan_ocr_released_tensor_inventory_and_plan():
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "ports" / "qianfan_ocr"
+    config = NativeConfig.load(fixture)
+    with torch.device("meta"):
+        model = QianfanOCRForConditionalGeneration(config)
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == 745
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "72a394f0326760fce50df581d390d8683b89192dfabcf8c0f56834e7143fc08d"
+    plan = ModulePlan.from_tree(QianfanOCRQModel.module_tree)
+    layers = model.model.language_model.layers
+    assert len(layers) == 36
+    for layer in layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert owners == DENSE | PACKED
+        assert {owner for owner in owners if plan.find(owner).quantize} == PACKED
+        assert QianfanOCRQModel.awq_fold_declarations(None, layer) == []
 
 
 @pytest.fixture
