@@ -26,6 +26,17 @@ from ..wav2vec2_conformer.modeling import (
 from .configuration import Wav2Vec2BertConfig
 
 
+class Wav2Vec2BertRelativePositions(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.left = config.relative_left
+        self.right = config.relative_right
+
+    def forward(self, state):
+        frames = torch.arange(state.size(1), device=state.device)
+        return (frames[None, :] - frames[:, None]).clamp(-self.left, self.right) + self.left
+
+
 class Wav2Vec2BertAttention(Wav2Vec2ConformerAttention):
     def _init_relative_positions(self, config):
         self.relative_key_embedding = nn.Embedding(config.relative_left + config.relative_right + 1, self.head_dim)
@@ -68,6 +79,7 @@ class Wav2Vec2BertEncoder(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.layers = nn.ModuleList(Wav2Vec2BertEncoderLayer(config, index) for index in range(config.layers_hidden))
+        self.positions = Wav2Vec2BertRelativePositions(config)
         self.dropout = nn.Dropout(config.dropout)
         self.gradient_checkpointing = False
         self.post_init()
@@ -79,9 +91,7 @@ class Wav2Vec2BertEncoder(TypedModelBase):
             attention_mask = attention_mask.bool()
             state = state.masked_fill(~attention_mask[:, :, None], 0)
         mask = create_bidirectional_mask(self.config, state, attention_mask)
-        frames = torch.arange(state.size(1), device=state.device)
-        left, right = self.config.relative_left, self.config.relative_right
-        positions = (frames[None, :] - frames[:, None]).clamp(-left, right) + left
+        positions = self.positions(state)
         state = self.dropout(state)
         for layer in self.layers:
             if self.training and self.config.layerdrop and torch.rand((), device=state.device) < self.config.layerdrop:
