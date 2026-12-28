@@ -20,8 +20,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..utils.rocm import quant_blas_backend
+from ..utils.torch import tf32_high_precision_guard
 from ..utils.torch_linalg import cholesky_upper
 from . import recast_codec as codec
+from .gptq import _propagate_block_error
 
 
 RECAST_MODES: Tuple[str, ...] = ("signed", "asymmetric", "ternary")
@@ -29,6 +31,7 @@ RECAST_SUPPORTED_BITS: Tuple[int, ...] = (2, 3, 4)
 RECAST_LAYOUT_ID = getattr(codec, "LAYOUT_ID", "recast-uniform-v1")
 RECAST_MIN_SCALE = 2.0 ** -24  # Smallest positive FP16 subnormal.
 RECAST_MAX_SCALE = torch.finfo(torch.float16).max
+_GPTQ_BLOCK_SIZE = 128
 
 
 def _clip_ratios() -> Tuple[float, ...]:
@@ -458,12 +461,10 @@ def recast_token_loss(
 
     work = _resolve_work_dtype(None, produced, target)
     device = produced.device
-    prod = produced.to(device=device, dtype=produced.dtype)
-    targ = target.to(device=device, dtype=target.dtype)
-    hidden = prod.shape[-1]
-    leading = prod.shape[:-1]
-    prod_rows = prod.reshape(-1, hidden).to(dtype=work)
-    targ_rows = targ.reshape(-1, hidden).to(dtype=work)
+    hidden = produced.shape[-1]
+    leading = produced.shape[:-1]
+    prod_rows = produced.reshape(-1, hidden).to(dtype=work)
+    targ_rows = target.reshape(-1, hidden).to(device=device, dtype=work)
 
     if keep_mask is not None:
         keep_mask = _require_tensor(keep_mask, "keep_mask")
@@ -479,10 +480,19 @@ def recast_token_loss(
         prod_rows = prod_rows[valid]
         targ_rows = targ_rows[valid]
 
-    diff = prod_rows - targ_rows
+    # Normalize both operands before subtracting or squaring. A detached
+    # power-of-two scale cancels from Eq. 4 and preserves the relative loss
+    # and its gradients even when the unscaled squares overflow.
+    floor_root = math.sqrt(float(token_floor))
+    magnitude = targ_rows.detach().abs().amax(dim=-1, keepdim=True).clamp_min(floor_root)
+    _, exponent = torch.frexp(magnitude)
+    scale = torch.ldexp(torch.ones_like(magnitude), exponent - 1)
+    normalized_target = targ_rows / scale
+    diff = prod_rows / scale - normalized_target
     numerator = diff.square().sum(dim=-1)
-    denominator = targ_rows.square().sum(dim=-1).clamp_min(float(token_floor))
-    return (numerator / denominator).mean()
+    denominator = normalized_target.square().sum(dim=-1)
+    normalized_floor = (floor_root / scale[:, 0]).square()
+    return (numerator / torch.maximum(denominator, normalized_floor)).mean()
 
 
 def _encode_fixed_grid(
@@ -640,11 +650,8 @@ def fixed_grid_gptq(
 
     try:
         with quant_blas_backend(device):
-            hd = h_work + damping * mean_diag * torch.eye(
-                columns, dtype=work, device=device
-            )
-            h_inv = torch.linalg.inv(hd)
-            factor = cholesky_upper(h_inv)
+            h_work.diagonal().add_(damping * mean_diag)
+            factor = cholesky_upper(torch.linalg.inv(h_work))
         if not bool(torch.isfinite(factor).all()):
             raise torch._C._LinAlgError("non-finite inverse Cholesky factor")
         if bool((torch.diagonal(factor) <= 0).any()):
@@ -653,28 +660,31 @@ def fixed_grid_gptq(
         return _encode_fixed_grid(
             w_work, s_work, z_work, bits=bits, group_size=group_size, mode=mode
         )
+    del h_work
 
-    codes = torch.zeros(
-        (rows, columns), dtype=torch.int64, device=device
-    )
-    current = w_work.clone()
-    for column in range(columns):
-        group = column // step
-        scale = s_work[:, group]
-        if z_work is None:
-            zero = torch.full_like(scale, float(fixed_zero))
-        else:
-            zero = z_work[:, group]
-        quotient = current[:, column] / scale + zero
-        code = torch.round(quotient).clamp(0, max_code).to(torch.int64)
-        codes[:, column] = code
-        decoded = scale * (code.to(work) - zero)
-        delta = (current[:, column] - decoded) / factor[column, column]
-        if column + 1 < columns:
-            current[:, column:] = (
-                current[:, column:]
-                - delta.unsqueeze(1) * factor[column, column:].unsqueeze(0)
-            )
+    codes = torch.empty((rows, columns), dtype=torch.int64, device=device)
+    # Use the regular GPTQ block update with fixed grids. Each column updates
+    # only the rest of its block, then one in-place GEMM propagates the error.
+    with tf32_high_precision_guard(), quant_blas_backend(device):
+        for start in range(0, columns, _GPTQ_BLOCK_SIZE):
+            end = min(start + _GPTQ_BLOCK_SIZE, columns)
+            errors = torch.empty_like(w_work[:, start:end])
+            for column in range(start, end):
+                group = column // step
+                scale = s_work[:, group]
+                zero = float(fixed_zero) if z_work is None else z_work[:, group]
+                current = w_work[:, column]
+                code = torch.round(current / scale + zero).clamp_(0, max_code).to(torch.int64)
+                codes[:, column] = code
+                decoded = scale * (code.to(work) - zero)
+                delta = (current - decoded) / factor[column, column]
+                errors[:, column - start] = delta
+                if column + 1 < end:
+                    w_work[:, column + 1:end].sub_(
+                        delta.unsqueeze(1) * factor[column, column + 1:end].unsqueeze(0)
+                    )
+            if end < columns:
+                _propagate_block_error(w_work[:, end:], errors, factor[start:end, end:])
     return codes
 
 

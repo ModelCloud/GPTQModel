@@ -17,12 +17,15 @@ official implementation was available, so no code was copied.
    FP16 range. Signed, asymmetric and ternary grids are supported.
 3. The block is shaped with Adam for `steps` iterations. The objective combines
    the squared per-token output error against the pristine block output with a
-   grid-attraction penalty on the current block. Earlier blocks in the prefix
+   grid-attraction penalty on the current block. Power-of-two normalization
+   before subtraction and squaring preserves the token ratios for large
+   finite activations. Earlier blocks in the prefix
    window only update their scale/zero parameters while their codes stay fixed.
 4. After shaping, prefix grids are rounded to FP16. Replay refreshes every
    downstream cached input in the active prefix window, including the current
    block input. The current block uses fixed-grid `gptq` (sequential error
-   feedback on the damped calibration Hessian) or `rtn` to assign codes.
+   feedback on the damped calibration Hessian with blockwise propagation to
+   the remaining columns) or `rtn` to assign codes.
    If the mean Hessian diagonal is nonpositive or factorization fails numerically, the solver
    falls back to `rtn`. Backend errors such as out-of-memory failures propagate.
 5. Codes are packed into `recast-uniform-v1`, scales and asymmetric zero points
