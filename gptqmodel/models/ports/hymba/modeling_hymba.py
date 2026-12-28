@@ -32,7 +32,6 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -192,7 +191,7 @@ class HymbaAttention(nn.Module):
             self.rotary_emb = LlamaRotaryEmbedding(config, self.kq_head_dim, config.rope_theta)
 
     def forward(self, query_states, key_states=None, value_states=None, *, position_ids,
-                attention_mask, kv_last_layer=None, past_key_values=None, use_cache=False,
+                attention_mask, kv_last_layer=None, cache=None, use_cache=False,
                 use_swa=False, memory_mask=None, **kwargs):
         batch, length, _ = query_states.shape
         query = query_states.view(batch, length, self.num_heads, self.kq_head_dim).transpose(1, 2)
@@ -214,15 +213,15 @@ class HymbaAttention(nn.Module):
             if self.config.rope:
                 key = _rotate(key, cos, sin)
             if use_cache:
-                if is_dispatch_cache(past_key_values):
+                if is_dispatch_cache(cache):
                     streams = []
                     for name, tensor in (("key", key), ("value", value)):
                         slot = ("hymba", self.layer_idx, name)
-                        append_stream(past_key_values, slot, tensor.transpose(1, 2))
-                        streams.append(read_stream(past_key_values, slot).transpose(1, 2))
+                        append_stream(cache, slot, tensor.transpose(1, 2))
+                        streams.append(read_stream(cache, slot).transpose(1, 2))
                     key, value = streams
                 else:
-                    key, value = past_key_values.update(key, value, self.layer_idx)
+                    key, value = cache.update(key, value, self.layer_idx)
         key, value = key.to(query.device), value.to(query.device)
         shared = (key, value)
         repeats = self.num_heads // self.num_key_value_heads
@@ -303,11 +302,11 @@ class HymbaBlock(nn.Module):
             self.B_layernorm = HymbaRMSNorm(self.ssm_state_size, config.rms_norm_eps)
             self.C_layernorm = HymbaRMSNorm(self.ssm_state_size, config.rms_norm_eps)
 
-    def forward(self, hidden_states, past_key_values=None, attention_mask=None, position_ids=None,
+    def forward(self, hidden_states, cache=None, attention_mask=None, position_ids=None,
                 kv_last_layer=None, use_cache=False, use_swa=False, memory_mask=None, **kwargs):
-        cache_layer = past_key_values.layers[self.layer_idx] if use_cache else None
-        paged = is_dispatch_cache(past_key_values)
-        continuing = use_cache and (past_key_values.has_previous_state(self.layer_idx) if paged else cache_layer.has_previous_state[0])
+        cache_layer = cache.layers[self.layer_idx] if use_cache else None
+        paged = is_dispatch_cache(cache)
+        continuing = use_cache and (cache.has_previous_state(self.layer_idx) if paged else cache_layer.has_previous_state[0])
         projected = self.in_proj(hidden_states)
         current_mask = attention_mask[:, -projected.shape[1]:, None].to(projected)
         projected = projected * current_mask
@@ -323,14 +322,14 @@ class HymbaBlock(nn.Module):
         if continuing:
             # k-1 historical inputs plus every current input; works for one-token
             # decode and multi-token continuation alike.
-            history = (past_key_values.get_conv_state(self.layer_idx) if paged else cache_layer.conv_states[0]).to(raw.device)
+            history = (cache.get_conv_state(self.layer_idx) if paged else cache_layer.conv_states[0]).to(raw.device)
             extended = torch.cat((history[..., 1:], raw), dim=-1)
         else:
             extended = F.pad(raw, (self.conv_kernel_size - 1, 0))
         x = ACT2FN[self.config.hidden_act](self.conv1d(extended)).transpose(1, 2) * current_mask
         attention, shared = self.self_attn(
             query, key, value, position_ids=position_ids, attention_mask=attention_mask,
-            kv_last_layer=kv_last_layer, past_key_values=past_key_values, use_cache=use_cache,
+            kv_last_layer=kv_last_layer, cache=cache, use_cache=use_cache,
             use_swa=use_swa, memory_mask=memory_mask,
         )
         dt, B, C = self.x_proj[0](x).split((self.time_step_rank, self.ssm_state_size, self.ssm_state_size), dim=-1)
@@ -346,8 +345,8 @@ class HymbaBlock(nn.Module):
         if use_cache:
             # The layer keeps the last k raw inputs (zero left-padded on prefill).
             if paged:
-                past_key_values.update_conv_state(raw.detach(), self.layer_idx, conv_kernel_size=self.conv_kernel_size)
-                past_key_values.update_recurrent_state(state.to(x.dtype).detach(), self.layer_idx)
+                cache.update_conv_state(raw.detach(), self.layer_idx, conv_kernel_size=self.conv_kernel_size)
+                cache.update_recurrent_state(state.to(x.dtype).detach(), self.layer_idx)
             else:
                 cache_layer.update_conv_state(raw.detach(), conv_kernel_size=self.conv_kernel_size)
                 cache_layer.update_recurrent_state(state.to(x.dtype).detach())
@@ -406,10 +405,10 @@ class HymbaDecoderLayer(GradientCheckpointingLayer):
             self.pre_moe_layernorm = HymbaRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.moe = HymbaSparseMoeBlock(config)
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None,
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, kv_last_layer=None, use_swa=False, memory_mask=None, **kwargs):
         output, shared = self.mamba(
-            self.input_layernorm(hidden_states), past_key_values=past_key_values,
+            self.input_layernorm(hidden_states), cache=cache,
             attention_mask=attention_mask, position_ids=position_ids, use_cache=use_cache,
             kv_last_layer=kv_last_layer, use_swa=use_swa, memory_mask=memory_mask,
         )
@@ -490,13 +489,12 @@ class HymbaModel(HymbaModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if cache is not None and not use_cache:
-            raise ValueError("Hymba past_key_values requires use_cache=True")
+            raise ValueError("Hymba cache requires use_cache=True")
         embeds = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if not embeds.shape[1]:
             raise ValueError("Hymba requires at least one input token")
@@ -577,7 +575,7 @@ class HymbaModel(HymbaModelBase):
         for i, layer in enumerate(self.layers):
             source = self.config.kv_sources[i]
             hidden, _, shared_kv[i] = layer(
-                hidden, attention_mask=mask, position_ids=positions, past_key_values=cache,
+                hidden, attention_mask=mask, position_ids=positions, cache=cache,
                 use_cache=use_cache, kv_last_layer=shared_kv.get(source), memory_mask=memory_mask,
                 use_swa=self.config.sliding_window is not None and i not in self.config.global_attn_idx, **kwargs,
             )
@@ -588,7 +586,7 @@ class HymbaModel(HymbaModelBase):
             cache.memory_mask = memory_mask.detach()
             cache.user_token_mask = (user_tokens if cache.user_token_mask is None
                                      else torch.cat((cache.user_token_mask.to(user_tokens.device), user_tokens)))
-        return MoeModelOutputWithPast(last_hidden_state=hidden, past_key_values=cache if use_cache else None)
+        return MoeModelOutputWithPast(last_hidden_state=hidden, cache=cache if use_cache else None)
 
 
 class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
@@ -617,7 +615,6 @@ class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
         return False
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, calc_logits_for_entire_prompt=True,
                 logits_to_keep=0, **kwargs):
@@ -629,7 +626,7 @@ class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
         context = cache.transaction() if isinstance(cache, HybridMambaAttentionDynamicCache) else nullcontext()
         with context:
             outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                                 past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
+                                 cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                                  **kwargs)
             hidden = outputs.last_hidden_state
             if labels is None:
@@ -653,10 +650,9 @@ class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
                 if loss is not None:
                     loss = loss + self.config.router_aux_loss_coef * aux_loss
             return MoeCausalLMOutputWithPast(loss=loss, aux_loss=aux_loss, logits=logits,
-                                             past_key_values=outputs.past_key_values,
+                                             cache=outputs.cache,
                                              hidden_states=outputs.hidden_states, router_logits=outputs.router_logits)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(self, input_ids, cache=None, attention_mask=None,
                                       inputs_embeds=None, **kwargs):
         past_users = cache.user_seq_length if cache is not None else 0
@@ -664,7 +660,7 @@ class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
             input_ids = input_ids[:, past_users:] if input_ids.shape[1] > past_users else input_ids[:, -1:]
             inputs_embeds = None
         result = {"inputs_embeds": inputs_embeds} if inputs_embeds is not None else {"input_ids": input_ids}
-        result.update(past_key_values=cache, attention_mask=attention_mask,
+        result.update(cache=cache, attention_mask=attention_mask,
                       use_cache=kwargs.get("use_cache", True),
                       calc_logits_for_entire_prompt=self.config.calc_logits_for_entire_prompt)
         for name in ("output_hidden_states", "output_router_logits", "position_ids"):

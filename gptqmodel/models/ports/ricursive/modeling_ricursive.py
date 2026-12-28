@@ -26,7 +26,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 
@@ -113,7 +112,7 @@ class RicursiveAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         value_residual: Optional[torch.Tensor] = None,
         **kwargs,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
@@ -148,8 +147,8 @@ class RicursiveAttention(nn.Module):
             cos, sin = self.rotary_emb(v, position_ids)
             q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
 
         num_kv_groups = q.shape[1] // k.shape[1]
         k = repeat_kv(k, num_kv_groups)
@@ -265,7 +264,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
         value_residual: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         **kwargs,
     ) -> torch.Tensor:
         # `value_residual` is positional so reentrant gradient checkpointing
@@ -276,7 +275,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
             normed,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             value_residual=value_residual,
             **kwargs,
         )
@@ -311,7 +310,6 @@ class RicursiveModel(RicursiveModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -350,7 +348,7 @@ class RicursiveModel(RicursiveModelBase):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
             }
             full_mask = create_causal_mask(**mask_kwargs)
@@ -367,7 +365,7 @@ class RicursiveModel(RicursiveModelBase):
                 value_residual,
                 attention_mask=causal_mask_mapping[layer.self_attn.layer_type],
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -375,7 +373,7 @@ class RicursiveModel(RicursiveModelBase):
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -404,7 +402,6 @@ class RicursiveForCausalLM(RicursiveModelBase, GenerationMixin):
         self.lm_head = new_embeddings
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -422,7 +419,7 @@ class RicursiveForCausalLM(RicursiveModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             return_dict=True,
@@ -468,7 +465,7 @@ class RicursiveForCausalLM(RicursiveModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
