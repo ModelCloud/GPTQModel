@@ -322,3 +322,43 @@ def test_native_entry_rejects_invalid_arguments():
 
     with pytest.raises(RuntimeError, match="mode must be 0"):
         native.linear(inputs[:1], *_module_args(reference), use_fp16_factors=True, mode=4)
+
+
+@pytest.mark.parametrize(
+    "dtype,limit_mib",
+    [(torch.float16, 90), (torch.bfloat16, 102), (torch.float32, 80)],
+)
+def test_native_prefill_scratch_is_bounded_and_matches_dense_oracle(dtype, limit_mib):
+    module = MDBFLinear(
+        1,
+        2048,
+        2048,
+        bias=True,
+        target_bits=1.5,
+        envelope_rank=2,
+        paths=1,
+        admm_steps=0,
+        register_buffers=True,
+    )
+    module.load_state_dict(_random_state(module))
+    module = module.cuda().eval()
+    inputs = torch.randn(2048, 2048, dtype=dtype, device="cuda")
+    with torch.inference_mode():
+        weight = module.dequantize_weight().double()
+        bias = None if module.bias is None else module.bias.double()
+        expected = F.linear(inputs.double(), weight, bias)
+        warm, _ = native.linear_debug(inputs, *_module_args(module), use_fp16_factors=True, mode=0)
+        del warm
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+        actual, path = native.linear_debug(inputs, *_module_args(module), use_fp16_factors=True, mode=0)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - base
+    if dtype == torch.float16:
+        assert path == 2
+    assert_mdbf_close(actual, expected)
+    assert peak <= limit_mib * 1024 * 1024, (
+        f"SM120 prefill transient scratch {peak / 1024**2:.1f} MiB exceeds the {limit_mib} MiB bound"
+    )
