@@ -124,6 +124,10 @@
       "definition": "InstructBlipQModel",
       "reason": "InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified."
     },
+    "instructblipvideo": {
+      "definition": "InstructBlipVideoQModel",
+      "reason": "InstructBLIPVideo FLAN-T5 decoder fusion with frame-conditioned features remains unqualified."
+    },
     "bloom": {
       "definition": "BloomQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."

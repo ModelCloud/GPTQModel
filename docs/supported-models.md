@@ -31,6 +31,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
+| [InstructBLIPVideo](#instructblipvideo) | `instructblipvideo` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -981,6 +982,47 @@ Use the processor with an empty instruction string to request an unprompted
 caption. For calibration, pass processed image-instruction pairs with target
 `labels` or explicit `decoder_input_ids`. Saved checkpoints include the
 language tokenizer and the separate `qformer_tokenizer/` assets.
+
+### InstructBLIPVideo
+
+The released InstructBLIP FLAN-T5 XL checkpoint includes distinct image and
+video prompt tokens. Load it directly and pass a list of decoded frames as
+`videos`. Four frames follow the published usage recipe. Batched clips need
+equal frame counts and one instruction per clip. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl/tree/bf9bd58cb3bb06e88c03b80f9cc346b90094bc6d)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+frames = [Image.open(f"frame-{index}.jpg").convert("RGB") for index in range(4)]
+inputs = model.processor(
+    videos=frames, text="What happens in the clip?", return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use processor outputs and target `labels` or `decoder_input_ids` for
+activation calibration. GPTQ and plain AWQ pack the 264 FLAN-T5 decoder
+projections. The vision and instruction towers, T5 encoder, token table and
+output head keep floating-point weights. The `instructblipvideo` model type
+supports the FLAN-T5 checkpoint layout. Vicuna uses a separate text decoder.
+
+```mermaid
+flowchart LR
+    Clip[Decoded frames] --> P[InstructBlipVideoVideoProcessor]
+    P --> V[InstructBlipVisionModel]
+    Text[Instruction] --> T[Tokenicer]
+    T --> Q[Repeat Q-Former tokens across frames]
+    V --> F[InstructBlipQFormerModel and language projection]
+    Q --> F
+    F --> B[Regroup frame queries into video prefixes]
+    T --> S[Video slots and language prompt]
+    B --> E[FLAN-T5 encoder]
+    S --> E
+    E --> D[FLAN-T5 decoder and cache]
+```
 
 
 ### PaliGemma and PaliGemma 2
