@@ -1183,6 +1183,49 @@ def test_ftq_forward_peak_does_not_hold_padded_columns():
     assert peak < y.nbytes * 3 // 2
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_rotated_forward_peak_does_not_hold_fp32_output_or_rotation_copies():
+    device = "cuda"
+    out_features, in_features, rows = 4096, 4096, 2048
+    layer = _portable_ftq_layer(out_features, in_features, flags=_ROT_IN, device=device, bias=True)
+    x = torch.ones(rows, in_features, dtype=torch.float16, device=device)
+
+    layer(x)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    y = layer(x)
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    assert y.shape == (rows, out_features)
+    assert y.dtype == torch.float16
+    assert peak < y.nbytes * 7, f"FTQ forward allocated {peak} incremental bytes"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_grouped_portable_peak_does_not_hold_concatenated_fp32_results():
+    device = "cuda"
+    out_features, in_features, rows = 4096, 128, 2048
+    experts = [
+        _portable_ftq_layer(out_features, in_features, device=device, bias=True)
+        for _ in range(2)
+    ]
+    grouped = FTQGroupedLinear(experts, backend="torch")
+    counts = (rows // 2, rows // 2)
+    x = torch.ones(rows, in_features, dtype=torch.float16, device=device)
+
+    grouped(x, counts)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    y = grouped(x, counts)
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    assert y.shape == (rows, out_features)
+    assert y.dtype == torch.float16
+    assert peak < y.nbytes * 3, f"FTQ grouped forward allocated {peak} incremental bytes"
+
+
 @pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
 def test_ftq_pack_original_rejects_inexact_fp64_bias(bad_value):
     torch.manual_seed(10532)
