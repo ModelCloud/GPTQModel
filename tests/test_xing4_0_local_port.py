@@ -580,3 +580,26 @@ def test_unweighted_rms_norm_preserves_cast_gradients(dtype):
     torch.testing.assert_close(
         torch.autograd.grad(actual, x, scale)[0], torch.autograd.grad(expected, x, scale)[0], atol=0, rtol=0,
     )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_negative_corrected_scores_cannot_reactivate_excluded_group(device):
+    from gptqmodel_torch.xing4_0 import _XingMoE
+
+    config = tiny_config(n_group=2, topk_group=1, routed_scaling_factor=2.5)
+    router = Xing4_0ForCausalLM(config).model.layers[1].mlp.router.to(device)
+    packed = _XingMoE({
+        "model_type": "xing4_0", "n_group": 2, "topk_group": 1, "experts_per_token": 2,
+        "n_routed_experts": 4, "n_shared_experts": 1, "hidden_size": 16, "moe_intermediate_size": 16,
+        "routed_scaling_factor": 2.5, "norm_topk_prob": True, "quantization_config": {"quant_method": "awq"},
+    }, 16).to(device)
+    router.weight.zero_()
+    router.e_score_correction_bias.copy_(torch.tensor([-0.6, -0.7, -0.8, -0.9]))
+    packed.router.e_score_correction_bias.copy_(router.e_score_correction_bias)
+    logits, weights, indices = router(torch.ones(3, 16, device=device))
+    for values, selected in ((weights, indices), packed.route(logits)):
+        assert torch.equal(selected.sort(stable=True).values, torch.tensor([[0, 1]], device=device).expand(3, 2))
+        torch.testing.assert_close(values, torch.full_like(values, 1.25))
