@@ -206,7 +206,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
-| TrOCR | `trocr` |
+| [TrOCR line OCR](#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
@@ -689,6 +689,31 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### TrOCR line OCR
+
+Load the original TrOCR image-to-text safetensors with `GPTQModel.load`.
+GPT-QModel selects the native line OCR pipeline when the released
+`vision-encoder-decoder` config contains a ViT encoder and a TrOCR decoder.
+The `trocr` model type continues to select a standalone causal decoder.
+[Base Printed](https://huggingface.co/microsoft/trocr-base-printed) · [Base Handwritten](https://huggingface.co/microsoft/trocr-base-handwritten)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/trocr-base-printed", device="cuda:0")
+batch = model.processor(images=Image.open("line.png").convert("RGB"), return_tensors="pt")
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=64)
+lines = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+For GPTQ or AWQ calibration, call the processor with a line image and its
+transcript as `text`. The processor returns image pixels and target labels.
+Both methods pack the decoder's self-attention, cross-attention and MLP
+projections. The ViT encoder and tied token embedding and output head stay
+dense. Tokenicer loads the released RoBERTa tokenizer files and encodes and
+decodes text.
 
 ### Donut
 

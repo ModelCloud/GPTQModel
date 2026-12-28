@@ -821,6 +821,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
     ],
+    "gptqmodel.models.ports.trocr_vision.configuration.TrOCRImageTextConfig": [
+        "trocr_vision"
+    ],
     "gptqmodel.models.ports.unispeech.configuration.UniSpeechConfig": [
         "unispeech"
     ],

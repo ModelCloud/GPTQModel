@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **391 registered model types**: **75 qualified** and **316 not
+accounts for all **392 registered model types**: **75 qualified** and **317 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -471,6 +471,7 @@ layout alone does not authorize it.
 | `t5` | `T5QModel` | T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory. |
 | `telechat` | `TeleChat2QModel` | Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified. |
 | `trocr` | `TrOCRQModel` | Definition does not opt this model type into projection fusion. |
+| `trocr_vision` | `TrOCRVisionQModel` | TrOCR has separate decoder-state and vision-memory projections and has no projection fusion qualification. |
 | `umt5` | `UMT5QModel` | UMT5 uses split T5 attention projections with independently learned relative bias in every self-attention layer. |
 | `unispeech` | `UniSpeechCTCQModel` | UniSpeech CTC keeps split projections in its acoustic encoder. |
 | `unispeech-sat` | `UniSpeechSatCTCQModel` | UniSpeech-SAT CTC keeps split projections in its acoustic encoder. |

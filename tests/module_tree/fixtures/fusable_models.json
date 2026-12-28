@@ -5874,6 +5874,10 @@
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "trocr_vision": {
+      "definition": "TrOCRVisionQModel",
+      "reason": "TrOCR has separate decoder-state and vision-memory projections and has no projection fusion qualification."
+    },
     "vaultgemma": {
       "definition": "VaultGemmaQModel",
       "reason": "Definition does not opt this model type into projection fusion."
