@@ -11944,6 +11944,8 @@ class KronQConfig(GPTQConfig):
             )
         if isinstance(self.seed, bool) or not isinstance(self.seed, int):
             raise TypeError(f"KronQConfig: `seed` must be an integer, got {self.seed!r}.")
+        if self.rotation == "hadamard" and self.seed >= 2**64:
+            raise ValueError("KronQConfig: `seed` must fit in 64 bits for Fisher sampling.")
         if self.seed < 0:
             raise ValueError(
                 "KronQConfig: `seed` must be non-negative, got "

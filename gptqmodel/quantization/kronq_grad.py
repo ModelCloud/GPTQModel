@@ -160,6 +160,11 @@ def collect_kronq_gradients(
                             "KronQ gradient calibration requires at least one shifted token."
                         )
                     probs = shift_logits.float().softmax(dim=-1)
+                    # A NaN softmax row can trigger a device assertion in multinomial.
+                    if not bool(torch.isfinite(probs.detach().amax())):
+                        raise KronQGradientError(
+                            "KronQ gradient calibration produced non-finite sampling probabilities."
+                        )
                     flat_probs = probs.reshape(-1, probs.shape[-1])
                     for sample in range(fisher_samples):
                         sampled = torch.multinomial(

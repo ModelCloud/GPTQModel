@@ -111,7 +111,8 @@ Use `KronQConfig` with `bits` in `{2, 4}` and a positive `group_size` or `-1`.
 `desc_act` is supported, including stable descending activation ordering.
 `rotation` selects `"hadamard"` (the default) or `"none"` for an ablation without
 BiIP transforms. `alpha`, `block_size`, `seed`, `fisher_samples`, `damp_percent`,
-and `damp_auto_increment` control the solver. Per-layer `dynamic` overrides may
+and `damp_auto_increment` control the solver. Fisher sampling requires a seed
+in the range 0 through 2⁶⁴ − 1. Per-layer `dynamic` overrides may
 only change `bits`. `sym` must remain `False`, and `layout_version` is fixed at
 `kronq-v1`.
 

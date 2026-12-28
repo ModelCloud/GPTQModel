@@ -69,6 +69,10 @@ def test_config_defaults_and_validation():
         KronQConfig(block_size="128")
     with pytest.raises(ValueError):
         KronQConfig(seed=-1)
+    assert KronQConfig(seed=2**64 - 1).seed == 2**64 - 1
+    with pytest.raises(ValueError, match="seed"):
+        KronQConfig(seed=2**64)
+    assert KronQConfig(rotation="none", seed=2**64).seed == 2**64
     with pytest.raises(TypeError):
         KronQConfig(desc_act="false")
     with pytest.raises(ValueError):

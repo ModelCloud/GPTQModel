@@ -254,3 +254,16 @@ def test_model_collection_rejects_cpu_offload_hooks(monkeypatch):
     qmodel = SimpleNamespace(model=nn.Linear(4, 4), quantize_config=SimpleNamespace())
     with pytest.raises(KronQGradientError, match="offload"):
         collect_model_kronq_gradients(qmodel, [])
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_invalid_fisher_probabilities_restore_model(device):
+    model = ToyLM().to(device).train()
+    with torch.no_grad():
+        model.head.bias[0] = torch.nan
+    with pytest.raises(KronQGradientError, match="non-finite sampling probabilities"):
+        collect_kronq_gradients(model, {"proj": model.proj}, [_batch([1, 2, 3])], device=device)
+    assert model.training
+    assert all(param.requires_grad for param in model.parameters())
+    assert not model.proj._forward_hooks
+    assert not model.emb._forward_hooks
