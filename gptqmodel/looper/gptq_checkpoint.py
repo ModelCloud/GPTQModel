@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import random
 import signal
 import sys
@@ -271,6 +272,104 @@ def checkpoint_calibration_batch_sizes(config, model) -> tuple[int | None, int |
         return store.published_calibration_batch_sizes()
 
 
+def _signal_handler_is_python(ctypes, libc, handler) -> bool:
+    """Whether ``handler`` is CPython's process-wide signal dispatcher."""
+    try:
+        dladdr = libc.dladdr
+        dladdr.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        dladdr.restype = ctypes.c_int
+        info = ctypes.create_string_buffer(32)
+        if not dladdr(ctypes.c_void_p(handler), info):
+            return handler > 1
+        fname = ctypes.c_char_p.from_buffer(info).value
+        if not fname:
+            return handler > 1
+        name = os.path.basename(fname.decode(errors="replace")).lower()
+        return "python" in name and "libllvm" not in name and "libclang" not in name
+    except (AttributeError, OSError):
+        return handler > 1
+
+
+class _SignalDispositionGuard:
+    """Keep checkpoint signal handlers installed across native overwrites.
+
+    Some native compiler/JIT libraries temporarily register their own
+    SIGINT/SIGTERM handlers and then restore the action that was active when
+    they started. When that starts before ``checkpoint_session`` installs its
+    handlers, the restore silently puts SIG_DFL back and the next signal
+    kills the process instead of requesting a checkpoint. Re-install the
+    captured Python action whenever the process-wide disposition changes
+    while the session is active.
+    """
+
+    _POLL_SECONDS = 0.005
+    _ACTION_SIZE = 256
+
+    def __init__(self, ctypes, sigaction, expected):
+        self._ctypes = ctypes
+        self._sigaction = sigaction
+        self._expected = expected
+        self._stop = threading.Event()
+        self._thread = None
+
+    @classmethod
+    def start(cls, handlers, request_stop):
+        if os.name != "posix":
+            return None
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL(None, use_errno=True)
+            sigaction = libc.sigaction
+            sigaction.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            sigaction.restype = ctypes.c_int
+        except (OSError, AttributeError):
+            return None
+        expected = {}
+        for sig in handlers:
+            for _ in range(3):
+                signal.signal(sig, request_stop)
+                action = ctypes.create_string_buffer(cls._ACTION_SIZE)
+                if sigaction(int(sig), None, action) != 0:
+                    break
+                handler = ctypes.c_void_p.from_buffer(action).value or 0
+                if _signal_handler_is_python(ctypes, libc, handler):
+                    expected[sig] = (action, handler)
+                    break
+            else:
+                # Native code won every capture race; leave the caller's
+                # handlers installed without a guard rather than guard the
+                # wrong disposition.
+                return None
+        if not expected:
+            return None
+        guard = cls(ctypes, sigaction, expected)
+        guard._thread = threading.Thread(
+            target=guard._run,
+            name="checkpoint-signal-guard",
+            daemon=True,
+        )
+        guard._thread.start()
+        return guard
+
+    def _run(self):
+        current = self._ctypes.create_string_buffer(self._ACTION_SIZE)
+        while not self._stop.is_set():
+            for sig, (expected, installed) in self._expected.items():
+                if self._sigaction(int(sig), None, current) != 0:
+                    continue
+                observed = self._ctypes.c_void_p.from_buffer(current).value or 0
+                if observed != installed:
+                    self._sigaction(int(sig), expected, None)
+            self._stop.wait(self._POLL_SECONDS)
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+
+
 @contextmanager
 def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_calibration_batch_size=None):
     from .checkpoint import CheckpointExtension
@@ -313,11 +412,15 @@ def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_ca
         def request_stop(signum, frame):
             extension.request_stop()
 
+        guard = None
         try:
             for sig in handlers:
                 signal.signal(sig, request_stop)
+            guard = _SignalDispositionGuard.start(handlers, request_stop)
             yield extension
         finally:
+            if guard is not None:
+                guard.stop()
             if previous_attempt is None:
                 try:
                     del model._checkpoint_offload_attempt_root

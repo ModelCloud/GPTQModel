@@ -348,6 +348,9 @@ references; the next layer receives the saved continuation.
 
 SIGINT/SIGTERM handlers only set a stop request. The next boundary checkpoints
 and raises CheckpointStopped; workers drain before the lease is released.
+Native compiler/JIT libraries can temporarily overwrite process signal
+dispositions; the session reinstalls its captured handler while active so a
+restored default disposition cannot turn a requested stop into a process kill.
 SIGKILL requires no handler and loses work after the last committed cursor.
 
 Partial Hessians and unfinished subsets are deliberately not committed. On a

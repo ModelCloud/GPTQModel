@@ -360,6 +360,52 @@ def test_subprocess_recovery(
         )
 
 
+def test_subprocess_signal_handler_survives_native_clobber(tmp_path):
+    torch.manual_seed(1234)
+    native = tmp_path / "native"
+    model = build_native_model(
+        "llama",
+        {
+            "num_hidden_layers": 2,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 4,
+            "vocab_size": 128,
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+        },
+        moe_intermediate_size=32,
+    )
+    model.save_pretrained(native)
+    _build_local_tokenizer(native)
+    driver = Path(__file__).with_name("checkpoint_quantization_driver.py")
+    result = run_guarded_driver(
+        [
+            sys.executable,
+            str(driver),
+            "--model",
+            str(native),
+            "--checkpoint",
+            str(tmp_path / "checkpoints"),
+            "--output",
+            str(tmp_path / "output"),
+            "--mode",
+            "term-clobber",
+            "--method",
+            "gptq",
+        ],
+        tmp_path=tmp_path,
+        mode="term-clobber",
+        timeout=120,
+    )
+    assert result.returncode == 75, (
+        result.stdout.decode()[-10000:] + result.stderr.decode()[-10000:]
+    )
+    assert b"CHECKPOINT_BOUNDARY 0" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("family", "g2ptq"),
     [pytest.param(family, None, id=family) for family in FAMILIES]
