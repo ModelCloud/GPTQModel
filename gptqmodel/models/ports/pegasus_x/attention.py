@@ -27,7 +27,10 @@ class PegasusXGlobalLocalAttention(nn.Module):
         return projected.unflatten(2, (-1, self.block_size))
 
     def probabilities(self, scores, key_keep):
-        return self.dropout(scores.masked_fill(~key_keep, torch.finfo(scores.dtype).min).softmax(dim=-1))
+        # Each stream owns a fresh score tensor. Mask it before allocating
+        # the probabilities so a second full block matrix is unnecessary.
+        scores.masked_fill_(~key_keep, torch.finfo(scores.dtype).min)
+        return self.dropout(scores.softmax(dim=-1))
 
     def forward(self, local_states, global_states, keep):
         # Shared projections preserve the common basis for the two streams.
@@ -42,6 +45,7 @@ class PegasusXGlobalLocalAttention(nn.Module):
         # The global stream sees all visible text plus every global token.
         global_scores = global_q @ torch.cat((global_k, k), dim=2).transpose(-1, -2)
         global_probs = self.probabilities(global_scores, F.pad(keep[:, None, None], (global_count, 0), value=True))
+        del global_scores
         global_context = global_probs @ torch.cat((global_v, v), dim=2)
 
         # Each text query sees one local block and the global stream, so
@@ -53,6 +57,7 @@ class PegasusXGlobalLocalAttention(nn.Module):
         ), dim=-1)
         block_keep = keep.unflatten(-1, (-1, self.block_size))
         local_probs = self.probabilities(scores, F.pad(block_keep[:, None, :, None], (global_count, 0), value=True))
+        del scores
         global_part, block_part = local_probs.split((global_count, self.block_size), dim=-1)
         context = global_part @ global_v.unsqueeze(2) + block_part @ block_v
 
