@@ -11,9 +11,11 @@ diffusion.
 Reference: Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab, *Qronos:
 Correcting the Past by Shaping the Future... in Post-Training Quantization*,
 [arXiv:2505.11695v3](https://arxiv.org/abs/2505.11695) (ICLR 2026).
-`gptqmodel/quantization/qronos.py` is a clean-room implementation written from
-the paper; no code was copied from the authors' BSD-3-Clause Brevitas
-implementation.
+`gptqmodel/quantization/qronos.py` implements the first-code procedure from
+Algorithm 1. The [Brevitas reference](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py)
+uses a full regularized projection before rounding, as described in its source
+under Remark 5.2. This implementation uses GPT-QModel's grid fitting, native
+capture, and GPTQ checkpoint layout.
 
 ## Usage
 
@@ -96,17 +98,24 @@ transposes the captured matrix before using it as `D`.
    (H_TT + lambda I) v_T = G[T, :] w + lambda w_T - H[T, 0] q_0.
    ```
 
-   With `lambda = alpha * sigma_1(H)`, the condition number of the damped
-   Hessian is bounded by `1 + 1 / alpha`. `lambda` is computed from the same
-   damping ratio used to build the inverse-Cholesky factor, including any
-   automatic damping recovery or diagonal floor.
-3. **Remaining columns.** The tail solve uses the trailing block of the
-   inverse-Cholesky factor. From the second column onward, Qronos applies the
+   In the implementation, the inverse acts on the update about the
+   source tail. Subtracting `(H_TT + lambda I) w_T` algebraically gives
+
+   ```text
+   v_T = w_T + (H_TT + lambda I)^(-1) (D[T, :] w + H[T, 0] (w_0 - q_0)).
+   ```
+
+   The first row of the inverse-Cholesky factor supplies the first-code
+   diffusion term, and its trailing block applies the damped inverse to
+   `D[T, :] w`. This avoids amplifying roundoff in the source tail.
+3. **Remaining columns.** From the second column onward, Qronos applies the
    standard GPTQ update with the full inverse factor and the fitted grid.
 
-The solver stores no extra persistent tensors. `H` and the paired native
-correction are released after the block pass; the checkpoint contains only
-the normal GPTQ tensors.
+The paired cross term moves to the finalized Hessian's device before dead
+columns are neutralized. After factorization the solver retains the first
+diagonal entry for the first-code solve and releases the full Hessian. It
+releases the cross term after the block pass. The checkpoint uses the same
+packed tensor fields as GPTQ.
 
 Qronos inherits GPTAQ's batch-normalized Hessian capture, so its reported
 average loss uses the same token-normalized conversion as GPTAQ before it is
@@ -139,13 +148,12 @@ flowchart TD
     D --> E["Qronos.add_batch accumulates H and dXXT"]
     E --> F["Qronos.quantize -> GPTQ._quantize_impl"]
     F --> G["hessian_inverse: spectral damping and inverse-Cholesky factor"]
-    G --> H["first column: qronos_first_column"]
-    H --> I["round q0 and solve damped tail"]
-    I --> J["remaining columns: GPTQ error diffusion"]
+    G -->|"paired native inputs"| H["_solve_first_column"]
+    H --> I["round q0 and solve the change to the tail"]
+    I --> J["GPTQ error diffusion"]
+    G -->|"no paired native inputs"| J
     J --> K["packed GPTQ checkpoint"]
-    E -->|"no paired native inputs"| L["dXXT is zero; plain GPTQ path"]
-    L --> K
-    F -->|"inverse failure or fallback"| M["RTN fallback"]
+    F -->|"fallback threshold or factorization failure"| M["fallback rounding"]
     M --> K
 ```
 
@@ -156,7 +164,7 @@ flowchart TD
 | Processor selection | `GPTQProcessor.preprocess` selected GPTQ or an existing solver; no Qronos branch | Selects `Qronos` when the resolved module config has `qronos` | `gptqmodel/looper/gptq_processor.py:425` |
 | Native capture | Native input consumers were GPTAQ/FOEM/QEP; Qronos had no consumer | Qronos requests paired native capture and stages it on its configured device | `gptqmodel/quantization/config.py:5265`, `gptqmodel/looper/native_processor.py:297` |
 | Hessian damping | GPTQ used a fixed `damp_percent` fraction of the mean diagonal | Qronos can replace it with `damp_alpha * sigma_1(H)` estimated by deterministic power iteration | `gptqmodel/quantization/qronos.py:289`, `gptqmodel/quantization/gptq.py:3483` |
-| First column | GPTQ rounded the first working weight directly | Qronos computes the cross-Gram first candidate, rounds it, and solves the damped tail | `gptqmodel/quantization/qronos.py:203`, `gptqmodel/quantization/gptq.py:4590` |
+| First column | GPTQ rounded the first working weight directly | Qronos computes the cross-Gram candidate and solves for the change to the source tail | `qronos._solve_first_column`, `GPTQ._quantize_impl` |
 | Fused and Metal block updates | Plain GPTQ could use the fused CUDA or Metal block kernel | Qronos uses the eager block loop so the first-column and tail update share one path | `gptqmodel/quantization/gptq.py:4338`, `gptqmodel/quantization/gptq.py:4356` |
 | Run plan and checkpoint | No Qronos run-plan or checkpoint guards | Weight-only/EXL3 and checkpoint resume reject Qronos explicitly | `gptqmodel/models/quantization_run_plan.py:164`, `gptqmodel/looper/gptq_checkpoint.py:350` |
 | Metadata | No `meta.qronos` field | Writer emits `meta.qronos`; config round-trips it | `gptqmodel/models/writer.py:967`, `gptqmodel/quantization/config.py:9770` |
@@ -170,11 +178,12 @@ flowchart TD
 - Dead calibration columns are neutralized by `prepare_block_grid` before the
   first column. The first-code and tail paths keep the neutralized weight and
   correction consistent.
-- `desc_act` and `act_group_aware` permutations reorder `H` and `D` together
-  before the block pass and restore the output order after it.
-- The solver requires finite, square, upper-triangular inverse factors with a
-  nonzero diagonal. Invalid inputs raise `ValueError` rather than producing a
-  silent partial result.
+- `desc_act` and `act_group_aware` allocate the ordered `H` and `D` before
+  permuting weights. An allocation failure during either gather retries the
+  preparation on CPU with the original column order. The block pass restores
+  the output order after quantization.
+- The standalone solver helpers validate the inverse factor, including its
+  shape, finiteness, upper-triangular layout and nonzero diagonal.
 
 ## Scope and limitations
 
@@ -183,5 +192,4 @@ flowchart TD
 - The W4A activation stream and weight-only lifecycles are not supported.
 - Checkpoint resume is not supported because the paired native inputs and
   solver state are not checkpointed per layer.
-- The implementation targets weight-only quantization; the paper's
-  weight-activation recipe is out of scope.
+- The implementation targets calibration-driven weight quantization.

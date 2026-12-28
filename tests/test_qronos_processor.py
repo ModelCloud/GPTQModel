@@ -176,6 +176,7 @@ def _run_qronos_task(
     act_group_aware=False,
     static_groups=False,
     device="cpu",
+    capture_device=None,
     weight=None,
     x=None,
     free=True,
@@ -194,11 +195,10 @@ def _run_qronos_task(
         layer, name="proj", full_name="model.layers.0.proj", layer_index=0
     )
     if x is None:
-        x = torch.randn((12, 8), generator=generator, dtype=torch.float32).to(device)
-    else:
-        x = x.to(device)
+        x = torch.randn((12, 8), generator=generator, dtype=torch.float32)
+    x = x.to(capture_device or device)
     if native is not None:
-        named.state[NATIVE_INPUTS_STATE_KEY] = [(0, native.to(device))]
+        named.state[NATIVE_INPUTS_STATE_KEY] = [(0, native.to(x.device))]
     qcfg = GPTQConfig(
         bits=4,
         group_size=group_size,
@@ -532,6 +532,21 @@ def test_qronos_task_accelerator_matches_cpu_codes():
         assert torch.equal(cpu_result[index], accelerator_result[index].cpu())
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="two accelerators required")
+@pytest.mark.parametrize("desc_act", [False, True])
+def test_qronos_moves_native_delta_with_hessian(desc_act):
+    generator = torch.Generator().manual_seed(808)
+    native = torch.randn((12, 8), generator=generator)
+    expected, _ = _run_qronos_task(native=native, damp_alpha=0.0, desc_act=desc_act)
+    actual, _ = _run_qronos_task(
+        native=native, damp_alpha=0.0, desc_act=desc_act,
+        device="cuda:1", capture_device="cuda:0",
+    )
+    assert actual[0].device == torch.device("cuda:1")
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        assert torch.equal(actual_tensor.cpu(), expected_tensor)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required")
 def test_qronos_cuda_hessian_oom_retries_on_host(monkeypatch):
     generator = torch.Generator().manual_seed(909)
@@ -562,3 +577,27 @@ def test_qronos_cuda_hessian_oom_retries_on_host(monkeypatch):
     assert state["failed"] is True
     for index in (0, 1, 2, 3):
         assert torch.equal(result[index].cpu(), reference[index].cpu())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required")
+@pytest.mark.parametrize("ordering", ["desc_act", "act_group_aware"])
+def test_qronos_permutation_oom_retries_on_host(monkeypatch, ordering):
+    native = torch.randn((12, 8), generator=torch.Generator().manual_seed(909))
+    options = {"group_size": 4, ordering: True}
+    expected, _ = _run_qronos_task(native=native, damp_alpha=0.0, **options)
+    gather = gptq_mod.gather_symmetric_permutation
+    accelerator_gathers = 0
+
+    def fail_native_delta_gather(matrix, permutation):
+        nonlocal accelerator_gathers
+        if matrix.is_cuda:
+            accelerator_gathers += 1
+            if accelerator_gathers == 2:
+                raise torch.OutOfMemoryError("injected native correction permutation OOM")
+        return gather(matrix, permutation)
+
+    monkeypatch.setattr(gptq_mod, "gather_symmetric_permutation", fail_native_delta_gather)
+    actual, _ = _run_qronos_task(native=native, damp_alpha=0.0, device="cuda:0", **options)
+    assert accelerator_gathers == 2
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        assert torch.equal(actual_tensor.cpu(), expected_tensor)

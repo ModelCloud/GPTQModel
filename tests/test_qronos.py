@@ -170,6 +170,27 @@ def test_qronos_first_column_continuous_matches_oracle_tail():
         assert torch.allclose(tail[row], expected, atol=1e-10, rtol=1e-10)
 
 
+@pytest.mark.parametrize("mismatched", [False, True])
+def test_qronos_tail_preserves_the_source_in_nearly_singular_directions(mismatched):
+    hessian = torch.tensor([[1., 0., 0.], [0., 1., 0.99999], [0., 0.99999, 1.]])
+    weight = torch.tensor([[0., 0.31, 0.77]])
+    damping = 1e-6
+    damped = hessian.double() + damping * torch.eye(3, dtype=torch.float64)
+    factor = torch.linalg.cholesky(torch.linalg.inv(damped), upper=True).float()
+    delta = torch.zeros_like(hessian)
+    if mismatched:
+        delta[1, 1] = 1e-6
+        delta[2, 1] = -1e-6
+    _, tail = qronos_first_column(
+        weight, hessian, delta if mismatched else None, damping, factor, torch.round
+    )
+
+    cross_gram = hessian.double() + delta.double()
+    rhs = weight.double() @ cross_gram[1:, :].T + damping * weight[:, 1:].double()
+    expected = torch.linalg.solve(damped[1:, 1:], rhs.T).T
+    torch.testing.assert_close(tail.double(), expected, rtol=1e-6, atol=1e-6)
+
+
 @pytest.mark.parametrize("damping", [0.1, 0.5])
 def test_qronos_duplicate_columns_and_tail(damping):
     a = torch.tensor(
@@ -273,6 +294,13 @@ def test_estimate_spectral_norm_matches_eigvals_and_is_deterministic():
     got = estimate_spectral_norm(matrix, iterations=30)
     assert math.isclose(got, expected, rel_tol=1e-2, abs_tol=1e-2)
     assert got == estimate_spectral_norm(matrix, iterations=30)
+
+
+@pytest.mark.parametrize("scale", [2.0**-80, 1.0, 2.0**80])
+def test_spectral_norm_preserves_hessian_scale(scale):
+    hessian = torch.tensor([[4., 2.], [2., 3.]]) * scale
+    expected = torch.linalg.eigvalsh(hessian.double())[-1].item()
+    assert estimate_spectral_norm(hessian) / expected == pytest.approx(1.0, rel=1e-6)
 
 
 def test_qronos_solver_rejects_invalid_inputs():

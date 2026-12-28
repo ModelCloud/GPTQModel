@@ -57,17 +57,19 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
     vector = vector / norm
     for _ in range(iterations):
         product = matrix @ vector
-        norm = product.norm()
-        if not bool(torch.isfinite(norm).item()) or float(norm) == 0.0:
+        # Scale before squaring so FP32 can normalize large or tiny products.
+        magnitude = float(product.abs().amax().item())
+        if not math.isfinite(magnitude) or magnitude == 0.0:
             return 0.0
-        vector = product / norm
+        product = product / magnitude
+        vector = product / product.norm()
     eigenvalue = (vector @ (matrix @ vector)).item()
     if not math.isfinite(eigenvalue) or eigenvalue < 0.0:
         return 0.0
     return float(eigenvalue)
 
 
-def _coerce_damping(damping) -> float:
+def _validate_damping(damping) -> None:
     if isinstance(damping, bool):
         raise ValueError("Qronos: `damping` must be a finite non-negative number.")
     if isinstance(damping, torch.Tensor):
@@ -79,7 +81,6 @@ def _coerce_damping(damping) -> float:
     value = float(damping)
     if not math.isfinite(value) or value < 0.0:
         raise ValueError("Qronos damping must be finite and non-negative.")
-    return value
 
 
 def _prepare_inputs(
@@ -103,7 +104,9 @@ def _prepare_inputs(
             raise ValueError("Qronos: cross_delta must be a floating-point tensor or None.")
     if weight.ndim != 2:
         raise ValueError("Qronos weight must be 2-D [rows, columns].")
-    rows, columns = weight.shape
+    columns = weight.shape[1]
+    if columns == 0:
+        raise ValueError("Qronos weight must have at least one column.")
     if hessian.ndim != 2 or hessian.shape[0] != hessian.shape[1]:
         raise ValueError("Qronos hessian must be a square 2-D tensor.")
     if hessian.shape[0] != columns:
@@ -120,7 +123,7 @@ def _prepare_inputs(
     if cross_delta is not None and cross_delta.device != device:
         raise ValueError("Qronos operands must share one device.")
 
-    damping_value = _coerce_damping(damping)
+    _validate_damping(damping)
     tensors = (weight, hessian, inverse_factor)
     if cross_delta is not None:
         tensors = tensors + (cross_delta,)
@@ -149,7 +152,7 @@ def _prepare_inputs(
     if bool(lower.ne(0).any().item()):
         raise ValueError("Qronos inverse_factor must be upper triangular.")
 
-    return weight_work, hessian_work, delta_work, damping_value, factor_work, dead
+    return weight_work, hessian_work[0, 0], delta_work, factor_work
 
 
 def _quantize_column(
@@ -167,36 +170,30 @@ def _quantize_column(
     return quantized.reshape(rows).to(device=values.device, dtype=values.dtype)
 
 
-def _first_column(
+def _solve_first_column(
     weight: torch.Tensor,
-    hessian: torch.Tensor,
+    h00: torch.Tensor,
     delta: Optional[torch.Tensor],
-    damping: float,
     factor: torch.Tensor,
     quantize_column: Callable[[torch.Tensor], torch.Tensor],
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     rows, columns = weight.shape
-    h00 = hessian[0, 0]
-    if float(h00) == 0.0:
-        q_arg = torch.zeros(rows, dtype=weight.dtype, device=weight.device)
-    else:
-        if delta is None:
-            numerator = h00 * weight[:, 0]
-        else:
-            numerator = h00 * weight[:, 0] + weight @ delta[0, :]
-        q_arg = numerator / h00
+    q_arg = weight[:, 0]
+    if delta is not None and float(h00) != 0.0:
+        q_arg = q_arg + (weight @ delta[0, :]) / h00
     q_col = _quantize_column(quantize_column, q_arg, rows)
     if columns == 1:
         return q_col, weight[:, :0].clone()
 
-    # G[1:, :] @ w, using G = H + dXXT.
-    matrix = hessian[:, 1:]
+    # Solve for the update about the source weights. Applying the inverse to
+    # (H_TT + damping * I) @ w_T would amplify rounding in near-null directions.
+    # The first row of the inverse factor already encodes the response to q0.
+    error = (weight[:, 0] - q_col) / factor[0, 0]
+    tail = weight[:, 1:] - error.unsqueeze(1) * factor[0, 1:]
     if delta is not None:
-        matrix = matrix + delta[1:, :].T
-    rhs = weight @ matrix + damping * weight[:, 1:]
-    rhs = rhs - q_col.unsqueeze(1) * hessian[1:, 0].unsqueeze(0)
-    tail_factor = factor[1:, 1:]
-    tail = rhs.matmul(tail_factor.T).matmul(tail_factor)
+        tail_factor = factor[1:, 1:]
+        rhs = weight @ delta[1:, :].T
+        tail.add_(rhs.matmul(tail_factor.T).matmul(tail_factor))
     return q_col, tail
 
 
@@ -208,21 +205,18 @@ def qronos_first_column(
     inverse_factor: torch.Tensor,
     quantize_column: Callable[[torch.Tensor], torch.Tensor],
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Select the first Qronos code and solve the damped tail update."""
+    """Select the first code and solve the tail using an already damped factor."""
 
     (
         weight_work,
-        hessian_work,
+        h00,
         delta_work,
-        damping_value,
         factor_work,
-        _dead,
     ) = _prepare_inputs(weight, hessian, cross_delta, damping, inverse_factor)
-    return _first_column(
+    return _solve_first_column(
         weight_work,
-        hessian_work,
+        h00,
         delta_work,
-        damping_value,
         factor_work,
         quantize_column,
     )
@@ -240,19 +234,16 @@ def qronos_solve(
 
     (
         weight_work,
-        hessian_work,
+        h00,
         delta_work,
-        damping_value,
         factor_work,
-        _dead,
     ) = _prepare_inputs(weight, hessian, cross_delta, damping, inverse_factor)
     rows, columns = weight_work.shape
     quantized = torch.zeros_like(weight_work)
-    q_col, tail = _first_column(
+    q_col, tail = _solve_first_column(
         weight_work,
-        hessian_work,
+        h00,
         delta_work,
-        damping_value,
         factor_work,
         quantize_column,
     )
