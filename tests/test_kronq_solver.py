@@ -6,7 +6,10 @@
 import pytest
 import torch
 
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.quantization.config import KronQConfig
 from gptqmodel.quantization.kronq import (
+    KronQ,
     KronQConfigError,
     biip_preprocess,
     kronq_effective_weight,
@@ -89,6 +92,27 @@ def test_fp16_replay_weight_is_checked_after_rounding_the_grid():
     w[0, 0] = 65472
     result = _solve(w, h, None, None, bits=2, alpha=0.0, rotation="none")
     assert torch.equal(result.quantized_weight, w)
+
+
+def test_kronq_task_checks_fp16_replay_after_widening_working_weight():
+    layer = torch.nn.Linear(4, 1, bias=False, dtype=torch.float16)
+    named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+    config = KronQConfig(bits=2, group_size=-1, rotation="none", alpha=0.0)
+
+    def quantize(value):
+        with torch.no_grad():
+            layer.weight.copy_(torch.tensor([[value, 0, 0, 0]], dtype=torch.float16))
+        task = KronQ(named, config)
+        try:
+            task.add_batch(torch.eye(4, dtype=torch.float16), None, batch_index=0)
+            return task.quantize()[0]
+        finally:
+            task.free()
+
+    with pytest.raises(KronQConfigError, match="replay weight"):
+        quantize(65504.0)
+    result = quantize(65472.0)
+    torch.testing.assert_close(result.quantized_weight, layer.weight, atol=0, rtol=0)
 
 
 def test_solve_is_deterministic_and_seed_or_name_sensitive():

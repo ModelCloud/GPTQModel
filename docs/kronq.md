@@ -55,7 +55,9 @@ Each output row and input group fits an asymmetric affine grid
 `sum(|q - w|^2.4)` and keeping the first strict improvement. Group endpoints
 include zero; an all-zero row uses the `[-1, 1]` interval. Group scales and zero
 points are stored in FP16. Codes are recovered from the stored grid before
-packing, and any rounding-induced mismatch is reported in diagnostics.
+packing, and any rounding-induced mismatch is reported in diagnostics. The
+reconstructed weight is checked after casting to the model dtype used for
+calibration replay.
 
 ## Checkpoint layout
 
