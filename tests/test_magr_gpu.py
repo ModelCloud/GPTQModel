@@ -14,6 +14,7 @@ from torch import nn
 from gptqmodel.quantization.config import GPTQConfig, MagRConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.magr import magr_preprocess, prox_l_infinity
+from gptqmodel.utils.p2p import safe_move_to
 
 
 pytestmark = pytest.mark.skipif(
@@ -66,6 +67,25 @@ def test_magr_gpu_matches_cpu_oracle(work_dtype):
     assert torch.allclose(got.cpu(), expected, atol=tolerance, rtol=tolerance)
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two devices for peer placement")
+def test_magr_explicit_solver_device_under_autocast_returns_to_weight_device():
+    weight = torch.tensor([[3.125, -1.25, 0.75]])
+    hessian = torch.tensor([[2.0, 0.5, -0.2], [0.5, 1.5, 0.3], [-0.2, 0.3, 1.0]])
+    expected = magr_preprocess(weight, hessian, alpha=0.37, iterations=5, group_size=2, work_dtype=torch.float64)
+    source = torch.device("cuda:0")
+    target = torch.device("cuda:1")
+    weight_on_source = weight.to(source)
+    hessian_on_source = hessian.to(source)
+
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = magr_preprocess(
+            weight_on_source, hessian_on_source, alpha=0.37, iterations=5, group_size=2, device=target,
+        )
+
+    assert actual.device == source
+    torch.testing.assert_close(safe_move_to(actual, "cpu"), expected, atol=1e-6, rtol=1e-6)
+
+
 def test_magr_gpu_repeats_are_bitwise_deterministic():
     generator = torch.Generator().manual_seed(71)
     weight = torch.randn((3, 6), generator=generator, dtype=torch.float32).cuda()
@@ -96,6 +116,7 @@ def test_gptq_magr_gpu_quantize_releases_hessian_and_preserves_codes_layout():
         act_group_aware=False,
         magr=MagRConfig(alpha=0.5, iterations=3, dtype="float32"),
         fallback=None,
+        offload_to_disk=False,
         mse=0,
     )
     task = GPTQ(layer, qcfg=qcfg)

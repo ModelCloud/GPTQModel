@@ -1517,44 +1517,28 @@ class GPTQ:
     def create_quantizer(self, name: str) -> Quantizer:
         return Quantizer(qcfg=self.qcfg, name=name)
 
-    def _magr_preprocess_weight(
-        self, weight: torch.Tensor, hessian: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
-        """Apply the configured MagR preprocessing to a working weight copy."""
+    def _magr_preprocess_weight(self, weight: torch.Tensor) -> Optional[torch.Tensor]:
+        """Preprocess the working weight, or return None without calibration energy."""
 
-        cfg = getattr(self.qcfg, "magr", None)
-        if cfg is None:
-            return weight
-        if self.nsamples <= 0:
-            log.warn(
-                "MagR: Module `%s` -> no calibration samples; skipping MagR preprocessing.",
-                self.name,
-            )
-            return weight
-        source_hessian = self.H if hessian is None else hessian
-        if source_hessian is None or not bool(torch.count_nonzero(source_hessian)):
+        cfg = self.qcfg.magr
+        if not bool(torch.count_nonzero(self.H)):
             log.warn(
                 "MagR: Module `%s` -> Hessian has no calibration energy; skipping MagR preprocessing.",
                 self.name,
             )
-            return weight
+            return None
         alpha = resolve_magr_alpha(cfg.alpha, self.qcfg.group_size, self.columns)
-        work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
-        device = None
-        if isinstance(cfg.device, str):
-            if cfg.device != "auto":
-                device = cfg.device
-        else:
-            device = cfg.device
+        if alpha == 0.0:
+            return weight
         return magr_preprocess(
             weight,
-            source_hessian,
+            self.H,
             alpha=alpha,
             iterations=cfg.iterations,
             group_size=self.qcfg.group_size,
             hessian_scale=float(self.nsamples) / 2.0,
-            work_dtype=work_dtype,
-            device=device,
+            work_dtype=torch.float64 if cfg.dtype == "float64" else torch.float32,
+            device=cfg.device,
         )
 
     def prepare_block_grid(
@@ -3243,6 +3227,7 @@ class GPTQ:
     ):
         """Apply a lightweight quantization fallback using the requested strategy.
 
+        ``weight`` supplies a prepared working copy when the caller has one.
         ``target_device`` is the device the weight clone is quantized on; when
         None it is taken from ``self.H`` if present, else the weight.
         ``hessian_diag`` supplies the captured Hessian diagonal when the full
@@ -3944,6 +3929,7 @@ class GPTQ:
         cpu_fallback_used = False
         from ..utils.fallback import resolve_fallback_strategy, resolve_threshold, should_use_fallback
 
+        magr_cfg = getattr(self.qcfg, "magr", None)
         zero_samples = self.nsamples == 0
         resolved_strategy = resolve_fallback_strategy(self.fallback)
         if zero_samples:
@@ -3992,15 +3978,13 @@ class GPTQ:
                 else None
             )
             magr_weight = None
-            magr_cfg = getattr(self.qcfg, "magr", None)
-            if magr_cfg is not None and not zero_samples:
+            if magr_cfg is not None and magr_cfg.alpha != 0.0 and not zero_samples:
                 # MagR needs the full calibrated Hessian before the fallback
                 # grid fit; the ordinary fallback path drops the partials to
                 # save memory, so finalize first when preprocessing is active.
                 self.finalize_hessian(target_device=fallback_device)
                 self._release_deferred_hessian_sources()
-                magr_weight = self.clone_module(device=self.H.device)
-                magr_weight = self._magr_preprocess_weight(magr_weight)
+                magr_weight = self._magr_preprocess_weight(self.clone_module(device=self.H.device))
             with self.lock:
                 self._device_hessian_partials.clear()
                 self._device_hessian_partial_ready.clear()
@@ -4041,18 +4025,19 @@ class GPTQ:
             W = safe_move_to(self.module_copy, self.H.device)
             del self.module_copy
 
-        magr_cfg = getattr(self.qcfg, "magr", None)
         if magr_cfg is not None:
-            W = self._magr_preprocess_weight(W)
-            # The CPU retry must reuse the preprocessed weight instead of
-            # rebuilding the untouched module weight.
-            weight_from_module = False
-            if magr_cfg.solver == "rtn":
+            magr_weight = self._magr_preprocess_weight(W)
+            # A zero Hessian would mark every column dead in GPTQ. Use
+            # the data-independent grid on the source weight in that case.
+            use_rtn = magr_weight is None or magr_cfg.solver == "rtn"
+            if magr_weight is not None:
+                # A CPU block retry must start from the preprocessed weight.
+                weight_from_module = weight_from_module and magr_weight is W
+                W = magr_weight
+            del magr_weight
+            if use_rtn:
                 return self._fallback_quantize(
-                    FallbackStrategy.RTN,
-                    blocksize,
-                    target_device=W.device,
-                    weight=W,
+                    FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
                 )
 
         # H = self.H.to(device=self.H.device)

@@ -83,12 +83,18 @@ original objective units. All calibration batches accumulate into that
 Hessian; the implementation does not reproduce the reference script's
 last-batch-only `X` overwrite.
 
-The preprocessing is skipped, with a logged reason and the original weight
-preserved, when the module has no calibration samples, when the Hessian has
-no calibration energy, or when `alpha` is zero. Non-finite weights or
-Hessian entries and a non-positive largest Hessian eigenvalue are rejected.
-The live module weight is never mutated; MagR operates on a working copy
-that the existing solver consumes.
+When no samples reach a module or the captured Hessian has no energy, MagR
+skips preprocessing and the module uses a data-independent grid on the source
+weight. The normal calibrated path selects RTN in these cases. A configured
+low-coverage fallback keeps its selected grid for positive sample counts and
+uses MagR when the Hessian has energy. With `alpha=0`, the selected solver
+receives the source weight directly. MagR rejects non-finite weights, Hessian
+entries or results, as well as a nonzero Hessian whose largest eigenvalue is
+non-positive. The live module weight stays in its source dtype throughout.
+
+The solver evaluates `(U - W0) * (H / L)` in the configured dtype under ambient
+autocast. An explicit solver device uses GPT-QModel's device transfer policy
+for inputs and returns the preprocessed copy to the weight's device.
 
 Group size `-1` (and any group size at least as wide as the input row) means
 one group per output row. A smaller positive group size splits each row into
@@ -106,9 +112,10 @@ flowchart TD
     C -- Yes --> D["MagR proximal preprocessing on weight copy"]
     D --> E{"magr.solver"}
     E -- "gptq" --> F
-    E -- "rtn" --> G["RTN grid fit on preprocessed weight"]
-    G --> H["Existing GPTQ packing and replay"]
-    F --> H
+    E -- "rtn" --> R["RTN grid fit on preprocessed weight"]
+    F --> H["Existing GPTQ packing and replay"]
+    G --> H
+    R --> H
 ```
 
 The `gptq` solver runs the normal GPTQ column sweep and error compensation on

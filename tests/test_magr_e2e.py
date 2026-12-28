@@ -83,6 +83,7 @@ def _quantize(model_dir: Path, output_dir: Path, magr, calibration, *, group_siz
         act_group_aware=False,
         magr=magr,
         device="cpu",
+        offload_to_disk=False,
     )
     model = GPTQModel.load(
         str(model_dir),
@@ -145,11 +146,12 @@ def test_magr_model_quantize_save_reload_inference(tmp_path: Path):
 
     gptq_tensors = _packed_tensors(gptq_dir)
     magr_tensors = _packed_tensors(magr_dir)
-    assert set(gptq_tensors) == set(magr_tensors)
+    assert gptq_tensors.keys() == magr_tensors.keys()
+    for key, tensor in gptq_tensors.items():
+        assert magr_tensors[key].shape == tensor.shape
+        assert magr_tensors[key].dtype == tensor.dtype
     assert any(
-        not torch.equal(gptq_tensors[key], magr_tensors[key])
-        for key in gptq_tensors
-        if gptq_tensors[key].shape == magr_tensors[key].shape
+        not torch.equal(tensor, magr_tensors[key]) for key, tensor in gptq_tensors.items()
     ), "MagR produced the same packed weights as plain GPTQ on the same fixture"
 
     reloaded = GPTQModel.load(str(magr_dir), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16)

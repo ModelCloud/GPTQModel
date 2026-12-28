@@ -21,6 +21,9 @@ from typing import Optional
 
 import torch
 
+from ..utils.linalg_warmup import torch_linalg_eigvalsh
+from ..utils.p2p import safe_move_to
+
 
 _AUTO_ALPHA_PER_CHANNEL = 1e-3
 _AUTO_ALPHA_PER_GROUP = 1e-4
@@ -65,32 +68,22 @@ def prox_l_infinity(values: torch.Tensor, radius: float) -> torch.Tensor:
     if radius <= 0.0:
         return values.clone()
 
-    magnitude = values.abs()
-    l1 = magnitude.sum(dim=-1)
-    inside = l1 <= radius
-
     width = values.shape[-1]
-    sorted_abs = torch.sort(magnitude, dim=-1, descending=True, stable=True).values
-    prefix = sorted_abs.clone()
-    prefix.cumsum_(dim=-1)
-    positions = torch.arange(
-        1, width + 1, dtype=sorted_abs.dtype, device=sorted_abs.device
-    )
-    # g_j = S_j - j * a_j is nondecreasing in j.  The threshold index is the
-    # last j with g_j < radius (the strict comparison in Algorithm 1).
-    margins = prefix.addcmul_(positions, sorted_abs, value=-1.0)
-    last = torch.where(margins < radius, positions, torch.zeros_like(positions))
-    rho = last.max(dim=-1).values
-    rho_safe = rho.clamp_min(1.0)
-    gather_index = (rho_safe - 1.0).to(torch.long).unsqueeze(-1)
-    margin_rho = margins.gather(-1, gather_index).squeeze(-1)
-    sorted_rho = sorted_abs.gather(-1, gather_index).squeeze(-1)
-    prefix_rho = margin_rho + rho_safe * sorted_rho
-    theta = ((prefix_rho - radius) / rho_safe).clamp_min(0.0)
-
-    prox = values.clamp(min=-theta.unsqueeze(-1), max=theta.unsqueeze(-1))
-    prox.masked_fill_(inside.unsqueeze(-1), 0.0)
-    return prox
+    sorted_abs = torch.sort(values.abs(), dim=-1, descending=True, stable=True).values
+    positions = torch.arange(1, width + 1, dtype=sorted_abs.dtype, device=sorted_abs.device)
+    # The mass above each candidate clip is g_j = sum_i<=j (a_i - a_j).
+    # Accumulate differences between adjacent candidates to avoid overflowing
+    # a prefix sum of large, nearly equal magnitudes.
+    margins = torch.zeros_like(sorted_abs)
+    margins[..., 1:] = (sorted_abs[..., :-1] - sorted_abs[..., 1:]) * positions[:-1]
+    margins.cumsum_(dim=-1)
+    last = torch.where(margins < radius, positions, 0.0)
+    rho = last.max(dim=-1).values.clamp_min_(1.0)
+    index = (rho - 1.0).long().unsqueeze(-1)
+    margin = margins.gather(-1, index).squeeze(-1)
+    boundary = sorted_abs.gather(-1, index).squeeze(-1)
+    theta = (boundary - (radius - margin) / rho).clamp_min_(0.0).unsqueeze(-1)
+    return values.clamp(min=-theta, max=theta)
 
 
 def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radius: float) -> None:
@@ -107,6 +100,7 @@ def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radius: float) -
         block.copy_(prox_l_infinity(block, radius))
 
 
+@torch.no_grad()
 def magr_preprocess(
     weight: torch.Tensor,
     hessian: torch.Tensor,
@@ -137,7 +131,7 @@ def magr_preprocess(
 
     The returned tensor has the source ``weight``'s dtype and device.  A
     zero Hessian, non-positive ``alpha`` or zero iterations leave the weights
-    unchanged, matching the paper's stated skip conditions.
+    unchanged.
     """
 
     if not torch.is_tensor(weight) or weight.ndim != 2:
@@ -171,21 +165,16 @@ def magr_preprocess(
     if not bool(torch.isfinite(hessian).all()):
         raise ValueError("MagR received non-finite Hessian values.")
 
-    if iterations == 0 or alpha == 0.0:
+    if iterations == 0 or alpha == 0.0 or weight.numel() == 0:
         return weight.detach().clone()
 
-    if device is None or (isinstance(device, str) and device == "auto"):
-        compute_device = hessian.device
-    else:
-        compute_device = torch.device(device)
-    compute_dtype = work_dtype
-
-    w0 = weight.to(device=compute_device, dtype=compute_dtype)
-    h = hessian.to(device=compute_device, dtype=compute_dtype)
+    compute_device = hessian.device if device is None or device == "auto" else device
+    w0 = safe_move_to(weight, compute_device, dtype=work_dtype)
+    h = safe_move_to(hessian, compute_device, dtype=work_dtype)
     if not bool(torch.isfinite(w0).all()) or not bool(torch.isfinite(h).all()):
         raise ValueError("MagR received non-finite values after dtype conversion.")
 
-    eigenvalues = torch.linalg.eigvalsh(h)
+    eigenvalues = torch_linalg_eigvalsh(h)
     lambda_max = eigenvalues[-1]
     if not bool(torch.isfinite(lambda_max)):
         raise ValueError("MagR Hessian eigenvalue is non-finite.")
@@ -198,20 +187,21 @@ def magr_preprocess(
             "MagR requires a positive largest Hessian eigenvalue; got "
             f"{float(lambda_max)!r}."
         )
-    # The normalized objective uses H / lambda_max and radius alpha / L_raw,
-    # where L_raw = lambda_max * hessian_scale.
-    radius = alpha / (float(lambda_max) * hessian_scale)
-    inv_lambda = 1.0 / float(lambda_max)
-
+    # Normalize before multiplication and subtract the weights before the
+    # GEMM. This evaluates the gradient in the paper's order without large
+    # intermediate products or loss of the small residual to cancellation.
+    radius = (alpha / hessian_scale) / float(lambda_max)
+    h = h / lambda_max if h is hessian else h.div_(lambda_max)
     u = w0.clone()
-    w0_h = torch.mm(u, h)
+    delta = torch.empty_like(w0)
     for _ in range(iterations):
-        gradient = torch.mm(u, h)
-        gradient.sub_(w0_h)
-        gradient.mul_(inv_lambda)
-        u.sub_(gradient)
-        del gradient
+        torch.sub(u, w0, out=delta)
+        # In-place addmm keeps the configured precision under autocast.
+        u.addmm_(delta, h, alpha=-1.0)
         _apply_grouped_prox_(u, width, radius)
 
-    del w0_h, w0, h
-    return u.to(device=weight.device, dtype=weight.dtype)
+    del delta, h, w0
+    result = safe_move_to(u, weight.device, dtype=weight.dtype)
+    if not bool(torch.isfinite(result).all()):
+        raise ValueError("MagR produced non-finite weights after preprocessing.")
+    return result

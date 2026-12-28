@@ -173,6 +173,29 @@ def test_magr_raw_objective_scale_invariance():
     assert torch.allclose(base, scaled, atol=1e-12, rtol=0.0)
 
 
+def test_magr_fp32_is_independent_of_cpu_autocast():
+    weight = torch.tensor([[3.125, -1.25, 0.75]])
+    hessian = torch.tensor([[2.0, 0.5, -0.2], [0.5, 1.5, 0.3], [-0.2, 0.3, 1.0]])
+    expected = _oracle_magr(weight.numpy(), hessian.numpy(), alpha=0.37, iterations=5, group_size=2)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = magr_preprocess(weight, hessian, alpha=0.37, iterations=5, group_size=2)
+
+    torch.testing.assert_close(actual, torch.from_numpy(expected).float(), atol=1e-6, rtol=1e-6)
+
+
+def test_magr_normalizes_the_hessian_before_multiplication():
+    weight = torch.tensor([[2e10, -1e10]])
+    hessian = torch.eye(2) * 1e30
+    actual = magr_preprocess(weight, hessian, alpha=5e39, iterations=2)
+    torch.testing.assert_close(actual, torch.tensor([[1.5e10, -1e10]]))
+
+
+def test_prox_l_infinity_handles_a_prefix_sum_beyond_fp32_range():
+    values = torch.tensor([[2e38, -2e38, 1e37]])
+    actual = prox_l_infinity(values, 1e38)
+    torch.testing.assert_close(actual, torch.tensor([[1.5e38, -1.5e38, 1e37]]))
+
+
 def test_magr_gptq_hessian_scale_conversion():
     weight = torch.tensor([[2.5, -1.25, 0.75]], dtype=torch.float64)
     raw_hessian = torch.tensor(
@@ -478,6 +501,27 @@ def test_magrs_rtn_solver_skips_gptq_inverse_and_keeps_layout():
     got_magr = rtn_magr.quantize()
     assert got_magr[0].shape == got_zero[0].shape
     assert not torch.equal(got_magr[0], got_zero[0])
+
+
+def test_magr_zero_calibration_energy_uses_rtn_on_the_source_weight():
+    from gptqmodel.quantization.config import FallbackStrategy
+
+    layer = nn.Linear(4, 1, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[0.5, -1.25, 1.0, 2.0]]))
+    qcfg = GPTQConfig(bits=4, group_size=-1, magr=True, fallback=None, offload_to_disk=False)
+    task = GPTQ(layer, qcfg=qcfg)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(torch.zeros(3, 4), None)
+
+    plain = GPTQ(layer, qcfg=GPTQConfig(bits=4, group_size=-1, fallback=None, offload_to_disk=False))
+    plain.quantizer.configure(perchannel=True)
+    expected = plain._fallback_quantize(FallbackStrategy.RTN, 128)
+    actual = task.quantize()
+
+    assert actual[-1] == 3
+    for value, reference in zip(actual[:4], expected[:4], strict=True):
+        torch.testing.assert_close(value, reference, rtol=0, atol=0)
 
 
 def test_magr_config_rejects_rtn_solver_with_desc_act():
