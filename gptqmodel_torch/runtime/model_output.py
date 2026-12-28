@@ -25,27 +25,6 @@ logger = get_logger(__name__)
 _registered_model_output_types: set[type] = set()
 
 
-def _rename_kwargs_for_bc(kwargs: dict) -> dict:
-    """Rename ``past_key_values``/``cache_params`` to ``cache`` in place."""
-    log_warning = False
-    if "past_key_values" in kwargs:
-        if "cache" not in kwargs:
-            kwargs["cache"] = kwargs.pop("past_key_values")
-            log_warning = True
-        else:
-            raise ValueError("You cannot specify both `cache` and `past_key_values`. use `cache` only.")
-    elif "cache_params" in kwargs:
-        if "cache" not in kwargs:
-            kwargs["cache"] = kwargs.pop("cache_params")
-            log_warning = True
-        else:
-            raise ValueError("You cannot specify both `cache` and `cache_params`. use `cache` only.")
-
-    if log_warning and not is_tracing():
-        logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
-    return kwargs
-
-
 def _model_output_flatten(output: ModelOutput) -> tuple[list[Any], list[str]]:
     return list(output.values()), list(output.keys())
 
@@ -80,18 +59,20 @@ def _register_model_output_pytree_node(output_type: type[ModelOutput]) -> None:
 
 
 class _BCCacheNameMeta(type):
-    """Allow the old ``past_key_values``/``cache_params`` constructor names."""
+    """Allow the old ``past_key_values`` constructor name."""
 
     def __setattr__(cls, name, value):
-        if name == "__init__" and all(
-            deprecated not in getattr(cls, "__dataclass_fields__", {})
-            for deprecated in ("past_key_values", "cache_params")
-        ):
+        if name == "__init__" and "past_key_values" not in getattr(cls, "__dataclass_fields__", {}):
             init = value
 
             @functools.wraps(init)
             def __init__(self, *args, **kwargs):
-                _rename_kwargs_for_bc(kwargs)
+                if "past_key_values" in kwargs:
+                    if "cache" in kwargs:
+                        raise ValueError("Specify only one of `cache` and `past_key_values`.")
+                    kwargs["cache"] = kwargs.pop("past_key_values")
+                    if not is_tracing():
+                        logger.warning_once("`past_key_values` is deprecated. Use `cache` instead.")
                 init(self, *args, **kwargs)
 
             value = __init__
@@ -193,13 +174,7 @@ class ModelOutput(OrderedDict, metaclass=_BCCacheNameMeta):
     @property
     def past_key_values(self):
         if not is_tracing():
-            logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
-        return self.cache
-
-    @property
-    def cache_params(self):
-        if not is_tracing():
-            logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
+            logger.warning_once("`past_key_values` is deprecated. Use `cache` instead.")
         return self.cache
 
     def __setitem__(self, key, value):
@@ -225,9 +200,9 @@ class ModelOutput(OrderedDict, metaclass=_BCCacheNameMeta):
         return super().get(self._replace_old_cache_name(key), default)
 
     def _replace_old_cache_name(self, key: str) -> str:
-        if key in ("past_key_values", "cache_params") and key not in getattr(self, "__dataclass_fields__", {}):
+        if key == "past_key_values" and key not in getattr(self, "__dataclass_fields__", {}):
             if not is_tracing():
-                logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
+                logger.warning_once("`past_key_values` is deprecated. Use `cache` instead.")
             return "cache"
         return key
 

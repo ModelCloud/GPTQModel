@@ -60,12 +60,12 @@ def _assert_quantized_forward_uses_eager(mamba):
     _qmodel_with_mamba(mamba).monkey_patch()
 
     hidden_states = torch.zeros(1, 2, 64)
-    cache_params = object()
+    cache = object()
     attention_mask = torch.ones(1, 2)
 
     result = mamba(
         hidden_states,
-        cache=cache_params,
+        cache=cache,
         attention_mask=attention_mask,
     )
 
@@ -73,7 +73,7 @@ def _assert_quantized_forward_uses_eager(mamba):
     assert mamba.path == "eager"
     assert mamba.eager_call == {
         "hidden_states": hidden_states,
-        "cache": cache_params,
+        "cache": cache,
         "attention_mask": attention_mask,
     }
 
