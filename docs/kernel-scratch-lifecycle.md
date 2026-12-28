@@ -1223,6 +1223,22 @@ and autograd. The uniform 1D path still delegates its dense fallback to the
 shared Torch decoder; that path was not changed here.
 [Tests](../tests/kernels/test_sinq_tiled_scratch.py)
 
+## SealKV encode scratch
+
+SealKV's CUDA trellis encoder shares one flat normalized plane and one flat
+backtrace plane per device, stream, head width and dtype across key, value and
+trace shapes.  The planes are used only by ordered launches on their stream;
+growing a plane drops its cached views and the layer's encode pointer cache.
+The rotation pointer cache keeps a staging call's operands only while `_stage`
+runs and clears that slot before returning; steady decode reuses the layer's
+dense tail storage.  Chunked prefill seals directly from the dense tail and
+incoming rows instead of concatenating the full update.  On a Qwen3-8B-shaped
+layer (batch 1, eight KV heads, width 128, K4V2), retained encode scratch fell
+from 35 MiB to 18 MiB, and the peak of an 8,192-token chunk after a 384-token
+prefix fell from 54.92 MiB to 21.29 MiB.  See
+[SealKV encode scratch and chunked staging](turboquant.md#sealkv-encode-scratch-and-chunked-staging)
+and `scripts/benchmark_sealkv_memory.py`.
+
 ## Humming conversion and wider-activation staging
 
 Humming owns the packed layout, so `post_init()` converts a GPTQ, AWQ, FP8 or
@@ -1433,3 +1449,6 @@ and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
+- A SealKV encode scratch pair is keyed by device, stream, head width and
+  dtype.  Its views and encode pointer cache are dropped when a plane grows,
+  and the rotation pointer cache is cleared when a staging call returns.
