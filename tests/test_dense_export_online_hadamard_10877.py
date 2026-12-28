@@ -108,7 +108,7 @@ def _packed_tensors(module: TorchLinear, prefix: str) -> dict[str, torch.Tensor]
     }
 
 
-def test_in_memory_dequantize_folds_constant_online_hadamard(tmp_path, device):
+def test_in_memory_dequantize_folds_constant_online_hadamard(device):
     module = _constant_down_projection(device)
     model = _wrap_down_projection(module)
     _setup_rotation_online_had(model, "hadamard", dtype=torch.float32)
@@ -121,6 +121,25 @@ def test_in_memory_dequantize_folds_constant_online_hadamard(tmp_path, device):
     dense = dense_model.layers[0].mlp.down_proj(x)
     torch.testing.assert_close(dense, runtime, rtol=0, atol=1e-4)
     torch.testing.assert_close(dense, torch.full_like(dense, 28.0), rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float64])
+def test_in_memory_export_rounds_after_folding(device, dtype):
+    module = _constant_down_projection(device)
+    module.qweight[:4].fill_(0x77777777)
+    module.qweight[4:].fill_(0x11111111)
+    scale = 0.333251953125
+    module.scales.fill_(scale)
+    model = _wrap_down_projection(module)
+    _setup_rotation_online_had(model, "hadamard", dtype=torch.float32)
+
+    # Each half is constant. Only the sum and difference of the two halves
+    # survive the normalized Walsh transform.
+    expected = torch.zeros((32, 64), dtype=dtype, device=device)
+    expected[:, 0] = 4 * (7 + 1) * scale
+    expected[:, 32] = 4 * (7 - 1) * scale
+    dequantize_in_memory(model, dtype=dtype)
+    torch.testing.assert_close(model.layers[0].mlp.down_proj.weight, expected, rtol=0, atol=0)
 
 
 def test_disk_dequantize_folds_constant_online_hadamard(tmp_path, device):

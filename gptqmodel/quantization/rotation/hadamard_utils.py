@@ -339,13 +339,14 @@ def _online_hadamard_scale(width: int, dtype: torch.dtype) -> float:
     return torch.tensor(width, dtype=dtype, device="cpu").sqrt().reciprocal().item()
 
 
-def matmul_hadU_cuda(X, hadK, K):
+def matmul_hadU_cuda(X, hadK, K, *, portable=False):
     n = X.shape[-1]
     scale = _online_hadamard_scale(n, torch.get_default_dtype())
+    transform = _TorchHadamardTransform.hadamard_transform if portable else _hadamard_with_grad
     if K == 1:
-        return _hadamard_with_grad(X.contiguous(), scale)
+        return transform(X.contiguous(), scale)
     original = X.reshape(-1, K, n // K).contiguous()
-    transformed = _hadamard_with_grad(original, scale)
+    transformed = transform(original, scale)
     # The mixed-width factor must preserve the carrier's forward dtype.
     with torch.autocast(transformed.device.type, enabled=False):
         factor = hadK.to(transformed)
@@ -435,12 +436,12 @@ def fold_online_hadamard_weight(
     work = weight.to(work_dtype)
 
     def _apply_transpose(x: torch.Tensor) -> torch.Tensor:
-        if K == 1:
-            return matmul_hadU_cuda(x, None, 1)
         # ``matmul_hadU_cuda`` applies the factor on the leading axis of the
         # mixed width. Transposing that factor yields ``T.T`` while the
-        # symmetric Walsh part stays unchanged.
-        return matmul_hadU_cuda(x, had_K.T, K)
+        # symmetric Walsh part stays unchanged. The native Walsh path
+        # supports up to FP32, so a wide export uses the portable transform.
+        factor = had_K.T if K != 1 else None
+        return matmul_hadU_cuda(x, factor, K, portable=x.dtype == torch.float64)
 
     if online_full_had:
         folded = _apply_transpose(work.T.contiguous()).T

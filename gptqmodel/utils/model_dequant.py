@@ -3488,11 +3488,9 @@ def dequantize_model(
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
     fmt = detect_format(src, config)
-    rotation_fold = _resolve_dense_export_rotation(config, quant_cfg)
-    if rotation_fold is not None and fmt != "gptq":
-        raise ValueError(
-            f"Dense export cannot fold model-wide rotation for `{fmt}` checkpoints."
-        )
+    # Only GPTQ exposes model-wide rotation. Other decoders own any local
+    # transform, including MACaQ checkpoints that store it as `rotation`.
+    rotation_fold = _resolve_dense_export_rotation(config, quant_cfg) if fmt == "gptq" else None
     vptq_shapes = read_vptq_weight_shapes(src) if fmt == FORMAT.VPTQ.value else None
     macaq_config = QuantizeConfig.from_quant_config(quant_cfg) if fmt == METHOD.MACAQ.value else None
     raw_e4m3_scales = (
