@@ -27,6 +27,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.twla import (
     TRITS_PER_WORD,
+    _apply_kronecker_owned,
     apply_kronecker,
     quantize_activation,
     unpack_trits,
@@ -44,6 +45,13 @@ from ._compile_support import COMPILE_LEVEL
 
 # Only these tuning families use the fused launch.
 TWLA_FUSED_FAMILIES = ("ada", "blackwell", "rdna4")
+
+#: Column tile for the portable dequantization and forward weight builders.
+#: A 4096-wide group previously materialized several full FP32 weight copies
+#: at once; building one bounded tile at a time keeps the transient small
+#: without changing any elementwise value or the single-GEMM reduction order.
+_TWLA_WEIGHT_TILE = 512
+_TWLA_FORWARD_TILE_THRESHOLD = 1024
 
 
 @lru_cache(maxsize=1)
@@ -455,12 +463,25 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     @torch.no_grad()
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         """Return the decoded ternary weight in its rotated coordinate frame."""
-        codes = unpack_trits(self.qweight, self.in_features)
-        scales = self.scales.to(torch.float32)
-        shifts = self.shifts.to(torch.float32)
-        g_idx = self.g_idx.long()
-        weight = codes.to(torch.float32) * scales[g_idx].t() + shifts[g_idx].t()
-        return weight if dtype is None else weight.to(dtype)
+        out_dtype = torch.float32 if dtype is None else dtype
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=out_dtype,
+            device=self.qweight.device,
+        )
+        for start in range(0, self.in_features, _TWLA_WEIGHT_TILE):
+            end = min(start + _TWLA_WEIGHT_TILE, self.in_features)
+            width = end - start
+            codes = unpack_trits(
+                self.qweight[start // TRITS_PER_WORD : end // TRITS_PER_WORD],
+                width,
+            )
+            groups = self.g_idx[start:end].long()
+            tile = codes.to(torch.float32)
+            tile.mul_(self.scales[groups].to(torch.float32).t())
+            tile.add_(self.shifts[groups].to(torch.float32).t())
+            weight[:, start:end] = tile
+        return weight
 
     @torch.no_grad()
     def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
@@ -469,12 +490,21 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         Activation quantization and bias are separate forward operations.
         """
         decode_dtype = torch.float64 if dtype == torch.float64 else torch.float32
-        weight = self.dequantize_weight(dtype=decode_dtype)
         if self._kotms_enabled:
-            left = self.twla_l.to(device=weight.device, dtype=weight.dtype)
-            right = self.twla_r.to(device=weight.device, dtype=weight.dtype)
-            with fp32_epilogue_context(weight.device.type):
-                weight = apply_kronecker(weight, left.mT, right.mT)
+            device = self.qweight.device
+            left = self.twla_l.to(device=device, dtype=decode_dtype)
+            right = self.twla_r.to(device=device, dtype=decode_dtype)
+            with fp32_epilogue_context(device.type):
+                # The decoded tensor is a private copy consumed by this call;
+                # releasing it after the first factor frees one weight-sized
+                # buffer before the second product allocates its result.
+                weight = _apply_kronecker_owned(
+                    self.dequantize_weight(dtype=decode_dtype),
+                    left.mT,
+                    right.mT,
+                )
+        else:
+            weight = self.dequantize_weight(dtype=decode_dtype)
         return weight if dtype is None else weight.to(dtype)
 
     def _can_use_fused(self, x: torch.Tensor) -> bool:
@@ -528,11 +558,16 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 # A finite FP16 input can rotate to an out-of-range FP16
                 # coefficient even when the final linear result fits.
                 rotation_dtype = torch.float32 if x.dtype == torch.float16 else x.dtype
-                x_flat = apply_kronecker(
-                    x_flat.to(dtype=rotation_dtype),
-                    self.twla_l.to(dtype=rotation_dtype),
-                    self.twla_r.to(dtype=rotation_dtype),
-                )
+                left = self.twla_l.to(dtype=rotation_dtype)
+                right = self.twla_r.to(dtype=rotation_dtype)
+                if rotation_dtype != x.dtype:
+                    # ``to`` produced a private FP32 copy for the FP16 input;
+                    # consume it instead of keeping a third rotated buffer.
+                    x_flat = _apply_kronecker_owned(
+                        x_flat.to(dtype=rotation_dtype), left, right
+                    )
+                else:
+                    x_flat = apply_kronecker(x_flat, left, right)
             if self._act_bits_int < 16:
                 x_flat = quantize_activation(
                     x_flat,
@@ -575,13 +610,39 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             width = end - start
             if width <= 0:
                 continue
-            words = self.qweight[start // TRITS_PER_WORD : end // TRITS_PER_WORD]
-            codes = unpack_trits(words, width)
-            weight = (
-                codes.to(torch.float32).t()
-                * self.scales[group].to(torch.float32).unsqueeze(0)
-                + self.shifts[group].to(torch.float32).unsqueeze(0)
-            )
+            scale = self.scales[group].to(torch.float32).unsqueeze(0)
+            shift = self.shifts[group].to(torch.float32).unsqueeze(0)
+            if width <= _TWLA_FORWARD_TILE_THRESHOLD:
+                codes = unpack_trits(
+                    self.qweight[start // TRITS_PER_WORD : end // TRITS_PER_WORD],
+                    width,
+                )
+                weight = codes.to(torch.float32).t()
+                weight.mul_(scale)
+                weight.add_(shift)
+            else:
+                # The per-channel form spans the whole input width. Build its
+                # transposed [out, width] weight one bounded column tile at a
+                # time, then pass the same transposed view the old expression
+                # produced so the GEMM arithmetic is unchanged.
+                weight_t = torch.empty(
+                    (self.out_features, width), dtype=dtype, device=x.device
+                )
+                for tile_start in range(0, width, _TWLA_WEIGHT_TILE):
+                    tile_end = min(tile_start + _TWLA_WEIGHT_TILE, width)
+                    codes = unpack_trits(
+                        self.qweight[
+                            (start + tile_start) // TRITS_PER_WORD :
+                            (start + tile_end) // TRITS_PER_WORD
+                        ],
+                        tile_end - tile_start,
+                    )
+                    tile = codes.to(torch.float32).t()
+                    tile.mul_(scale)
+                    tile.add_(shift)
+                    weight_t[:, tile_start:tile_end] = tile.t()
+                weight = weight_t.t()
+                del weight_t
             output.add_(torch.matmul(x[:, start:end].to(dtype), weight.to(dtype)))
             del codes, weight
         if self.bias is not None:

@@ -53,6 +53,12 @@ log = setup_logger()
 #: Number of ternary codes packed into one INT32 word.
 TRITS_PER_WORD = 16
 
+#: Upper bound on the INT32 decode scratch allocated per unpack call on CUDA.
+#: Unpacking one whole 4096-wide layer at once expands every two-bit lane
+#: through a full-width INT32 tensor; tiling the output rows keeps the
+#: transient bounded while preserving the exact decoded values.
+_UNPACK_TILE_BYTES = 8 * 1024 * 1024
+
 #: Ternary codes are stored as ``trit + 1`` in ``{0, 1, 2}``; code 3 is unused.
 TERNARY_OFFSET = 1
 
@@ -178,6 +184,32 @@ def apply_kronecker(x: torch.Tensor, left: torch.Tensor, right: torch.Tensor) ->
     x2 = x.reshape(-1, dim_l, dim_r)
     x2 = torch.matmul(torch.matmul(left, x2), right)
     return x2.reshape(shape)
+
+
+def _apply_kronecker_owned(
+    x: torch.Tensor, left: torch.Tensor, right: torch.Tensor
+) -> torch.Tensor:
+    """Apply ``left @ V @ right`` and release the owned ``x`` after use.
+
+    ``x`` must be a private tensor the caller is done with: the first
+    intermediate is released before the second matmul allocates its result,
+    so the peak stays at two activation-sized buffers instead of three.
+    """
+
+    dim_l = left.shape[0]
+    dim_r = right.shape[0]
+    if x.shape[-1] != dim_l * dim_r:
+        raise ValueError(
+            f"Kronecker transform expects {dim_l * dim_r} input features, got {x.shape[-1]}"
+        )
+    shape = x.shape
+    x2 = x.reshape(-1, dim_l, dim_r)
+    first = torch.matmul(left, x2)
+    # ``x``/``x2`` are consumed: dropping both before the second product
+    # returns their storage to the allocator for the output allocation.
+    del x2
+    del x
+    return torch.matmul(first, right).reshape(shape)
 
 
 def rotate_second_moment(
@@ -823,18 +855,57 @@ def unpack_trits(qweight: torch.Tensor, in_features: int) -> torch.Tensor:
         raise ValueError(
             f"qweight has {qweight.shape[0]} words, expected {words} for in_features={in_features}"
         )
-    packed = qweight.t().to(torch.int64)
-    shifts = torch.arange(TRITS_PER_WORD, device=qweight.device, dtype=torch.int64) * 2
-    codes = (packed.unsqueeze(-1) >> shifts) & 3
-    codes = codes.reshape(qweight.shape[1], in_features)
-    return (codes - TERNARY_OFFSET).to(torch.int8)
+    out_features = qweight.shape[1]
+    result = torch.empty(
+        (out_features, in_features), dtype=torch.int8, device=qweight.device
+    )
+    if words == 0 or out_features == 0:
+        return result
+    # A 2-bit lane fits in INT32; the old INT64 expansion tripled the
+    # transient memory. Masking and subtracting in place keeps one scratch
+    # tensor, and the final copy narrows directly into the INT8 result.
+    shift_dtype = torch.int32 if qweight.dtype == torch.int32 else torch.int64
+    shifts = torch.arange(TRITS_PER_WORD, device=qweight.device, dtype=shift_dtype) * 2
+    target = result.view(out_features, words, TRITS_PER_WORD)
+    if qweight.device.type == "cuda":
+        # Bound the INT32 lane expansion on CUDA; CPU pays too much launch
+        # overhead per tile for the smaller peak to win.
+        element_bytes = qweight.element_size()
+        chunk_rows = max(
+            1, _UNPACK_TILE_BYTES // (words * TRITS_PER_WORD * element_bytes)
+        )
+        chunk_rows = min(out_features, chunk_rows)
+        for start in range(0, out_features, chunk_rows):
+            stop = min(start + chunk_rows, out_features)
+            codes = qweight[:, start:stop].unsqueeze(-1) >> shifts
+            codes.bitwise_and_(3)
+            codes.sub_(TERNARY_OFFSET)
+            target[start:stop].copy_(codes.permute(1, 0, 2))
+        return result
+    codes = qweight.unsqueeze(-1) >> shifts
+    codes.bitwise_and_(3)
+    codes.sub_(TERNARY_OFFSET)
+    target.copy_(codes.permute(1, 0, 2))
+    return result
 
 
 def _round_activation_groups(groups, minimum, scale, levels):
+    """Round a view of the owned activation buffer in place.
+
+    ``groups`` is a view of the local FP32 working copy (or of a fresh
+    selected copy), never of the caller's input. Each arithmetic step reuses
+    the previous allocation so one activation-sized temporary replaces four.
+    """
+
     zero = torch.round(-minimum / scale).unsqueeze(-1)
     scale = scale.unsqueeze(-1)
-    codes = torch.round(groups / scale + zero).clamp_(0.0, levels)
-    return (codes - zero) * scale
+    groups.div_(scale)
+    groups.add_(zero)
+    groups.round_()
+    groups.clamp_(0.0, levels)
+    groups.sub_(zero)
+    groups.mul_(scale)
+    return groups
 
 
 @torch.no_grad()
@@ -925,8 +996,9 @@ def quantize_activation(
     # the per-group span in FP64 and narrow only the scale.
     step = (xmax.double() - xmin.double()) / levels
     scale = step.clamp_min(eps).to(wide.dtype)
-    dequant = _round_activation_groups(grouped, xmin, scale, levels)
     small_step = step < eps
+    precise = None
+    selected = None
     if bool(small_step.any()):
         selected = small_step.nonzero(as_tuple=True)
         minimum = xmin[selected].double()
@@ -938,6 +1010,8 @@ def quantize_activation(
             grouped[selected].double(), minimum, torch.where(constant, 1.0, precise_scale), levels,
         )
         precise = torch.where(constant.unsqueeze(-1), minimum.unsqueeze(-1), precise)
+    dequant = _round_activation_groups(grouped, xmin, scale, levels)
+    if selected is not None:
         dequant[selected] = precise.to(dequant.dtype)
     # Rounding the integer offset to the nearest code can place an endpoint up
     # to half a step outside the source range.  At the dtype maximum that
