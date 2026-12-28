@@ -9,7 +9,7 @@ from einops import rearrange, repeat
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..runtime import GenerationMixin, deprecate_kwarg
+from ..runtime import GenerationMixin
 from ..runtime import initialization as init
 from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from .modeling_deepseek import DeepseekV2ForCausalLM
@@ -100,7 +100,7 @@ class DeepseekVLV2ModelBase(TypedModelBase):
     config_class = DeepseekVLV2Config
     base_model_prefix = "deepseek_vl_v2"
     _no_split_modules = []
-    _skip_keys_device_placement = "past_key_values"
+    _skip_keys_device_placement = "cache"
     _supports_sdpa = True  # dispatched to the text decoder; the vision tower has its own attention
 
 
@@ -332,7 +332,6 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
             for parameter in module._tile_parameters():
                 init.normal_(parameter, std=std)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -358,13 +357,12 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             labels=labels,
             use_cache=use_cache,
             **kwargs,
         )
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
@@ -378,7 +376,7 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
     ):
         model_inputs = super().prepare_inputs_for_generation(
             input_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             is_first_iteration=is_first_iteration,
             **kwargs,
@@ -415,8 +413,8 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
             outputs = self(
                 inputs_embeds=inputs_embeds[:, start:end],
                 attention_mask=None if attention_mask is None else attention_mask[:, :end],
-                past_key_values=cache,
+                cache=cache,
                 use_cache=True,
             )
-            cache = outputs.past_key_values
+            cache = outputs.cache
         return inputs_embeds, cache

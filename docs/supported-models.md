@@ -26,8 +26,10 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
+| [Florence-2](#florence-2) | `florence2` |
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
+| [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -147,6 +149,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
@@ -203,7 +206,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
-| TrOCR | `trocr` |
+| [TrOCR line OCR](#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
@@ -608,6 +611,33 @@ flowchart LR
     H --> O["Kosmos2Processor post_process_generation"]
 ```
 
+### Florence-2
+
+Load the Florence Community Base or Base FT safetensors checkpoint. The
+processor assembles image slots and task prompts and uses Tokenicer for
+encoding and decoding. GPTQ and plain AWQ quantize ten BART decoder
+projections per layer. The image tower and BART encoder retain floating-point
+weights. The original Microsoft release uses a separate DaViT tensor layout.
+[Base](https://huggingface.co/florence-community/Florence-2-base) · [Base FT](https://huggingface.co/florence-community/Florence-2-base-ft)
+
+```python
+from gptqmodel import GPTQModel
+from PIL import Image
+
+model = GPTQModel.load("florence-community/Florence-2-base-ft", device="cuda:0")
+image = Image.open("photo.png").convert("RGB")
+task = "<OD>"
+batch = model.processor(images=image, text=task).to("cuda:0")
+ids = model.generate(**batch, max_new_tokens=64)
+text = model.processor.decode(ids[0], skip_special_tokens=False)
+print(model.processor.post_process_generation(text=text, task=task, image_size=image.size))
+```
+
+For quantization, pass processor-prepared rows with `decoder_input_ids`
+or `labels` containing target token IDs. Decode caption and OCR output as
+text. Object detection returns image coordinates using the original image
+dimensions.
+
 ### Kosmos-2.5 OCR and Markdown
 
 Load the official sharded safetensors checkpoint with `GPTQModel.load`. Use
@@ -659,6 +689,31 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### TrOCR line OCR
+
+Load the original TrOCR image-to-text safetensors with `GPTQModel.load`.
+GPT-QModel selects the native line OCR pipeline when the released
+`vision-encoder-decoder` config contains a ViT encoder and a TrOCR decoder.
+The `trocr` model type continues to select a standalone causal decoder.
+[Base Printed](https://huggingface.co/microsoft/trocr-base-printed) · [Base Handwritten](https://huggingface.co/microsoft/trocr-base-handwritten)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/trocr-base-printed", device="cuda:0")
+batch = model.processor(images=Image.open("line.png").convert("RGB"), return_tensors="pt")
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=64)
+lines = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+For GPTQ or AWQ calibration, call the processor with a line image and its
+transcript as `text`. The processor returns image pixels and target labels.
+Both methods pack the decoder's self-attention, cross-attention and MLP
+projections. The ViT encoder and tied token embedding and output head stay
+dense. Tokenicer loads the released RoBERTa tokenizer files and encodes and
+decodes text.
 
 ### Donut
 
@@ -838,6 +893,34 @@ flowchart LR
     Y["Decoder input IDs or shifted labels"] --> D
     D --> H["Independent T5 language modeling head"]
 ```
+
+### InstructBLIP FLAN-T5 XL
+
+The Q-Former sees the instruction through a separate Tokenicer BERT tokenizer.
+Its learned image queries attend to the vision features and supply a prefix to
+the FLAN-T5 encoder. GPTQ and plain AWQ target the 264 T5 decoder projections.
+The vision encoder, Q-Former, language projection, T5 encoder, token table
+and untied head stay dense. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+inputs = model.processor(
+    images=Image.open("photo.jpg").convert("RGB"),
+    text="How many birds are visible?",
+    return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=16)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use the processor with an empty instruction string to request an unprompted
+caption. For calibration, pass processed image-instruction pairs with target
+`labels` or explicit `decoder_input_ids`. Saved checkpoints include the
+language tokenizer and the separate `qformer_tokenizer/` assets.
+
 
 ### PaliGemma and PaliGemma 2
 
@@ -1145,6 +1228,25 @@ GPTQ and plain AWQ pack six linears per acoustic encoder block. The
 waveform frontend, position convolution, and CTC head stay in floating
 point by default. Calibrate with one processed waveform per row.
 Processor calls also accept `text` to prepare labels for CTC loss.
+
+### LASR CTC
+
+LASR CTC accepts 16 kHz mono audio. The processor computes log-mel frames
+and uses Tokenicer for text. GPTQ and plain AWQ pack eight projections per
+encoder block. The convolutional subsampler, depthwise convolutions and CTC
+head retain their dense weights.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("samwell/medasr-ghana")
+inputs = model.processor(audio=waveform, sampling_rate=16000).to(model.device)
+ids = model.generate(**inputs)
+text = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+The public Ghana and Ghana v2 checkpoints both use safetensors.
+[Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
 
 ### Wav2Vec2-BERT CTC
 

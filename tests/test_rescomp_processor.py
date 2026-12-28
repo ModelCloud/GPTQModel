@@ -27,6 +27,7 @@ from gptqmodel.quantization.config import (
     CalibrationConfig,
     GPTAQConfig,
     GPTQConfig,
+    MagRConfig,
     ResCompConfig,
 )
 from gptqmodel.quantization.gptq import GPTQ
@@ -118,6 +119,28 @@ def test_dynamic_rescomp_conflicts_with_run_level_gptaq():
         offload_to_disk=False,
         gptaq=GPTAQConfig(alpha=0.25),
         dynamic={r".*\.q$": {"rescomp": {"alpha": 1.0, "beta": 1.0}}},
+    )
+    with pytest.raises(ValueError, match="rescomp"):
+        clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
+
+
+def test_dynamic_rescomp_conflicts_with_run_level_magr():
+    config = GPTQConfig(
+        bits=4,
+        offload_to_disk=False,
+        magr=MagRConfig(),
+        dynamic={r".*\.q$": {"rescomp": {"alpha": 1.0, "beta": 1.0}}},
+    )
+    with pytest.raises(ValueError, match="rescomp"):
+        clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
+
+
+def test_dynamic_magr_conflicts_with_run_level_rescomp():
+    config = GPTQConfig(
+        bits=4,
+        offload_to_disk=False,
+        rescomp=ResCompConfig(),
+        dynamic={r".*\.q$": {"magr": {"alpha": 0.5}}},
     )
     with pytest.raises(ValueError, match="rescomp"):
         clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")

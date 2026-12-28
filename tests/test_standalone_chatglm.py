@@ -11,8 +11,6 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
-
 
 _PROMPTS = ((1, 7, 4, 6, 9), (1, 7, 4, 6, 8, 11, 19), (5, 18, 34, 1))
 _NEW_TOKENS = 4
@@ -25,6 +23,7 @@ _NEW_TOKENS = 4
 def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_format, wide, device):
     from safetensors.torch import load_file
 
+    from gptqmodel import ShardConfig
     from tests.test_chatglm_local_port import _model, _poison
 
     source = tmp_path / "source"

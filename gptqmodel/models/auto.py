@@ -256,6 +256,7 @@ from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
 from .definitions.cohere_asr_v2 import CohereAsrV2QModel  # noqa: E402
 from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
+from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
@@ -378,7 +379,9 @@ from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
+from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
+from .definitions.instructblip import InstructBlipQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -399,6 +402,7 @@ from .definitions.hubert import HubertCTCQModel  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.lasr import LasrCTCQModel  # noqa: E402
 from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
 from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
@@ -501,7 +505,9 @@ MODEL_MAP = {
     "blip": BlipQModel,
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
+    "florence2": Florence2QModel,
     "blip-2": Blip2QModel,
+    "instructblip": InstructBlipQModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,
@@ -534,6 +540,7 @@ MODEL_MAP = {
     "hubert": HubertCTCQModel,
     "unispeech": UniSpeechCTCQModel,
     "wav2vec2": Wav2Vec2CTCQModel,
+    "lasr_ctc": LasrCTCQModel,
     "wav2vec2-bert": Wav2Vec2BertCTCQModel,
     "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
     "wavlm": WavLMCTCQModel,
@@ -566,6 +573,7 @@ MODEL_MAP = {
     "longt5": LongT5QModel,
     "m2m_100": M2M100QModel,
     "trocr": TrOCRQModel,
+    "trocr_vision": TrOCRVisionQModel,
     "vaultgemma": VaultGemmaQModel,
     "whisper": WhisperDecoderQModel,
     "xglm": XGLMQModel,

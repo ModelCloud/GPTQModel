@@ -1031,6 +1031,41 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         if flips != 1:
             raise AssertionError(f"expected one PairSwap row update, got {flips}")
 
+    magr_thread = threading.local()
+    magr_worker_lock = threading.Lock()
+    magr_workers_ready = threading.Barrier(THREADS, timeout=30)
+    magr_worker_count = 0
+
+    def magr_eigensolve_and_prox() -> None:
+        from gptqmodel.quantization.magr import magr_preprocess
+        from gptqmodel.utils.p2p import safe_move_to
+
+        nonlocal magr_worker_count
+        if not hasattr(magr_thread, "device"):
+            with magr_worker_lock:
+                index = magr_worker_count
+                magr_worker_count += 1
+            magr_thread.device = torch.device("cuda", index % 2)
+            magr_thread.stream = torch.cuda.Stream(device=magr_thread.device)
+            # Distinct exact weights let the test detect cross-worker results.
+            magr_thread.value = float(index + 4)
+
+        device = magr_thread.device
+        torch.cuda.set_device(device)
+        with torch.cuda.stream(magr_thread.stream):
+            for dtype in (torch.float32, torch.float64):
+                weight = torch.full((8, 129), magr_thread.value, dtype=dtype, device=device)
+                hessian = torch.eye(129, dtype=dtype, device=device)
+                magr_workers_ready.wait()
+                actual = magr_preprocess(
+                    weight, hessian, alpha=2.0, iterations=3, group_size=16, work_dtype=dtype,
+                )
+                # H=I resets each gradient step to the source. The optimal
+                # clip reduces each equal magnitude by alpha / group width.
+                expected = torch.full((8, 129), magr_thread.value - 0.125, dtype=dtype)
+                expected[:, -1] = magr_thread.value - 2.0
+                torch.testing.assert_close(safe_move_to(actual, "cpu"), expected, rtol=0, atol=0)
+
     quantease_thread = threading.local()
     quantease_device_lock = threading.Lock()
     quantease_worker_count = 0
@@ -1880,6 +1915,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Tensor.index_select row gather": embedding_row_gather,
         "Tensor.numpy strided visibility rows": strided_visibility_rows,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
+        "MagR eigensolve and grouped prox": magr_eigensolve_and_prox,
         "QuantEase coordinate sweep": quantease_coordinate_sweep,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
@@ -2017,6 +2053,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "MACaQ Triton W4A4",
                 "MACaQ compiled flips ROCm",
                 "ADMM-Q eigensolve and rank update",
+                "MagR eigensolve and grouped prox",
                 "QuantEase coordinate sweep",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
@@ -2066,6 +2103,7 @@ def run_child(name: str) -> int:
             return 0
     if name in {
         "ADMM-Q eigensolve and rank update",
+        "MagR eigensolve and grouped prox",
         "QuantEase coordinate sweep",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",

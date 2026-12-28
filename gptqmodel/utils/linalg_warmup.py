@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 log = setup_logger()
 
 _GLOBAL_WARMUP_LOCK = threading.Lock()
+_EIGVALSH_READY = False
 
 _LINEAR_PREWARM_LOCK = threading.Lock()
 _LINEAR_PREWARM_RUNNING: Set[Tuple[str, str, str]] = set()
@@ -97,6 +98,20 @@ def _run_cholesky_and_eigh(device: torch.device, dtype: torch.dtype) -> None:
         return
 
     torch.linalg.eigh(spd)
+
+
+def torch_linalg_eigvalsh(matrix: torch.Tensor) -> torch.Tensor:
+    """Initialize the CUDA eigensolver once before calling it from workers."""
+    global _EIGVALSH_READY
+    if matrix.device.type == "cuda" and not _EIGVALSH_READY:
+        # Concurrent first calls can race in PyTorch's process-wide lazy
+        # linalg wrapper. Share the existing lock with the worker prewarm.
+        with _GLOBAL_WARMUP_LOCK:
+            if not _EIGVALSH_READY:
+                seed = torch.eye(2, dtype=matrix.dtype, device=matrix.device)
+                torch.linalg.eigvalsh(seed)
+                _EIGVALSH_READY = True
+    return torch.linalg.eigvalsh(matrix)
 
 
 def _run_svd(device: torch.device, dtype: torch.dtype) -> None:
@@ -555,4 +570,5 @@ __all__ = [
     "kick_torch_linear_prewarm",
     "kick_torch_quantize_prewarm",
     "run_torch_linalg_warmup",
+    "torch_linalg_eigvalsh",
 ]

@@ -1,0 +1,12 @@
+GPT-QModel independently implements the Florence-2 DaViT image tower and
+multimodal projector using its native BART components. Tokenicer owns the
+checkpoint tokenizer.
+
+Architecture:
+  Florence-2: Advancing a Unified Representation for a Variety of Vision Tasks, https://arxiv.org/abs/2311.06242
+  DaViT: Dual Attention Vision Transformers, https://arxiv.org/abs/2204.03645
+
+Released checkpoint layouts and behavior:
+  florence-community/Florence-2-base at 00921df66db728a9ceb750f5eca43e5c203a2051
+  florence-community/Florence-2-base-ft at 0b03b6f15a4a211370fb204aee4e7dd48887ea37
+  Transformers 5.26.0 Florence-2 for separate parity tests

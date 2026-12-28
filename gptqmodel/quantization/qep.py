@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..models.moe_lifecycle import is_all_token_expert_replay
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
@@ -29,7 +31,7 @@ def corrected_weight(weight, gram, input_delta, residual_delta, *, alpha, beta, 
         damped.diagonal().add_(energy * damp)
         # Factor before allocating the projection-sized RHS. The undamped Gram
         # is reused by GPTQ, but its private damped copy is dead after Cholesky.
-        factor = torch.linalg.cholesky(damped)
+        factor = linalg_dispatch("cholesky", damped)
         del damped
         rhs = (input_delta.T @ weight.T).mul_(alpha)
         if residual_delta is not None:

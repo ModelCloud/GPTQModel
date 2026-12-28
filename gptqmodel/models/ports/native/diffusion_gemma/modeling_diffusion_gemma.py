@@ -11,6 +11,7 @@ from ...runtime import DynamicCache
 from ...runtime import create_bidirectional_mask, create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -31,7 +32,6 @@ from ..gemma4.modeling_gemma4 import (
     Gemma4VisionModel,
 )
 from ..gemma4_unified.modeling_gemma4_unified import (
-    Gemma4UnifiedMultimodalEmbedder,
     Gemma4UnifiedTextMLP,
     Gemma4UnifiedTextRotaryEmbedding,
     _multimodal_masks,

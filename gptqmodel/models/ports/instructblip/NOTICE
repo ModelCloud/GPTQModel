@@ -1,0 +1,9 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+Independent implementation of image-to-text InstructBLIP FLAN-T5 as
+described in "InstructBLIP: Towards General-purpose Vision-Language Models
+with Instruction Tuning" (https://arxiv.org/abs/2305.06500). It reuses the
+package-owned BLIP-2 vision and language bridge and adds instruction tokens
+to the Q-Former. Transformer 5.26 is used as an external validation reference.
+Checkpoint: https://huggingface.co/Salesforce/instructblip-flan-t5-xl

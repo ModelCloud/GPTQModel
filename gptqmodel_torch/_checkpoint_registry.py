@@ -207,6 +207,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],
+    "gptqmodel.models.ports.florence2.configuration.Florence2Config": [
+        "florence2"
+    ],
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
         "fuyu"
     ],
@@ -266,6 +269,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.instella.InstellaConfig": [
         "instella"
+    ],
+    "gptqmodel.models.ports.instructblip.configuration.InstructBlipConfig": [
+        "instructblip"
     ],
     "gptqmodel.models.ports.intern_s2_preview.configuration_interns2_preview.InternS2PreviewConfig": [
         "intern_s2_preview"
@@ -815,6 +821,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
     ],
+    "gptqmodel.models.ports.trocr_vision.configuration.TrOCRImageTextConfig": [
+        "trocr_vision"
+    ],
     "gptqmodel.models.ports.unispeech.configuration.UniSpeechConfig": [
         "unispeech"
     ],
@@ -833,6 +842,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"
+    ],
+    "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
+        "lasr_ctc"
     ],
     "gptqmodel.models.ports.wav2vec2_bert.configuration.Wav2Vec2BertConfig": [
         "wav2vec2-bert"

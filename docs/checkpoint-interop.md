@@ -418,6 +418,34 @@ and float32. Only a checkpoint that declares none of them falls back to
 bfloat16. An fp16 GPTQ checkpoint therefore dequantizes to `dtype=float16` with F16
 tensors instead of being rewritten as bf16 (#4455).
 
+### Quantized GPTQ token embeddings
+
+GPT-QModel saves packed embedding prefixes in
+`quantization_config.meta.embedding_modules`. Each prefix names the owner of
+a saved `.qweight` tensor. An empty list declares that the checkpoint has no
+packed embeddings. Module replacement saves preserve the prefixes of input
+tables in copied shards. Quantized reload resolves runtime and published
+owners before it builds the packed embedding slots.
+
+See the [embedding resolution proposal](gptq-embedding-resolution.md) for structural lookup in legacy checkpoints.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Identify packed embeddings | All packed GPTQ modules used the linear layout | Use saved prefixes and fall back to decoder paths and known embedding names for older checkpoints |
+| Decode the table | Linear transpose produced `[hidden, vocab]` or failed on packed padding | Trim padding with `g_idx` and `scales` and publish `[vocab, hidden]` |
+| Resume a dense export | A completed shard could retain the old layout | Rebuild shards written by an older layout version or with different embedding metadata |
+
+```mermaid
+flowchart TD
+    A["dequantize_model"] --> B{"_declared_gptq_embedding_prefixes"}
+    B -- declared --> D{"convert_gptq_file matches prefix"}
+    B -- absent --> C["_resolve_legacy_dense_export_embedding_fn"]
+    B -- malformed --> F["Raise ValueError"]
+    C --> D
+    D -- embedding --> E["Trim padding and write vocab by hidden"]
+    D -- linear --> G["Apply linear export orientation"]
+```
+
 ### Fused MLP and expert projections
 
 Defuser splits a Transformers 5.26 fused `gate_up_proj` or 3-D expert bank

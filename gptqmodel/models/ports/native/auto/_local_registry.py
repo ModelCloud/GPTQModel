@@ -27,9 +27,14 @@ def _entries(names):
 _FAMILIES = {
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",
+    "florence2": "florence2.configuration.Florence2",
+    "florence_vision": "florence2.configuration.Florence2Vision",
     "blip-2": "blip2.configuration.Blip2",
     "blip_2_qformer": "blip2.configuration.Blip2QFormer",
     "blip_2_vision_model": "blip2.configuration.Blip2Vision",
+    "instructblip": "instructblip.configuration.InstructBlip",
+    "instructblip_qformer": "instructblip.configuration.InstructBlipQFormer",
+    "instructblip_vision_model": "instructblip.configuration.InstructBlipVision",
     "blip_text_model": "blip.configuration.BlipText",
     "blip_vision_model": "blip.configuration.BlipVision",
     "dory": "dory.Dory",
@@ -128,6 +133,8 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "lasr_ctc": "lasr.configuration.LasrCTCConfig",
+    "lasr_encoder": "lasr.configuration.LasrEncoderConfig",
     "wav2vec2-bert": "wav2vec2_bert.configuration.Wav2Vec2BertConfig",
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
@@ -173,6 +180,7 @@ CONFIG = vendored.CONFIG | _entries({
     "emu3_text_model": "emu3.Emu3TextConfig",
     "Emu3": "emu3.Emu3TextConfig",
     "trocr": "seq_decoders.TrOCRConfig",
+    "trocr_vision": "trocr_vision.configuration.TrOCRImageTextConfig",
     "plbart": "seq_decoders.PLBartConfig",
     "pegasus": "seq_decoders.PegasusConfig",
     "mvp": "seq_decoders.MvpConfig",
@@ -297,10 +305,13 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
+    "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
+    "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "donut": "donut.modeling.DonutForConditionalGeneration",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
@@ -335,6 +346,7 @@ CTC = _entries({
     "hubert": "hubert.modeling.HubertForCTC",
     "unispeech": "unispeech.modeling.UniSpeechForCTC",
     "wav2vec2": "wav2vec2.modeling.Wav2Vec2ForCTC",
+    "lasr_ctc": "lasr.modeling.LasrForCTC",
     "wav2vec2-bert": "wav2vec2_bert.modeling.Wav2Vec2BertForCTC",
     "wav2vec2-conformer": "wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",
     "wavlm": "wavlm.modeling.WavLMForCTC",
@@ -343,10 +355,13 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
+    "florence2": "florence2.processing.Florence2Processor",
     "blip-2": "blip2.processing.Blip2Processor",
+    "instructblip": "instructblip.processing.InstructBlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
@@ -357,6 +372,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "hubert": "hubert.processing.HubertProcessor",
     "unispeech": "unispeech.processing.UniSpeechProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
+    "lasr_ctc": "lasr.processing.LasrProcessor",
     "wav2vec2-bert": "wav2vec2_bert.processing.Wav2Vec2BertProcessor",
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructProcessor",
@@ -388,9 +404,9 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
+    "apertus1p5", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "kosmos-2", "kosmos-2.5", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -408,10 +424,13 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "trocr_vision": "trocr_vision.processing.TrOCRImageProcessor",
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
+    "florence2": "florence2.processing.Florence2ImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
+    "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
@@ -436,6 +455,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "unispeech": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "lasr_ctc": "lasr.processing.LasrFeatureExtractor",
     "wav2vec2-bert": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "wav2vec2-conformer": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wavlm": "wav2vec2.processing.Wav2Vec2FeatureExtractor",

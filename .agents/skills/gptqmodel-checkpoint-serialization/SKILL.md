@@ -49,7 +49,10 @@ and placement policy in GPT-QModel. Follow the
 6. For [dense export](../gptqmodel-regression-test-design/references/model-ports.md#dense-export-to-a-stock-model),
    trace a decoded projection through orientation, cross-shard assembly and
    stock reload. Check that resume rebuilds shards written with an obsolete
-   key or layout version.
+   key or layout version. Bind the resume manifest to every effective decode
+   setting—checkpoint format, bits, group size, per-module overrides, dynamic
+   rules in their first-match order, and the merged legacy sidecar—and test a
+   config change, a sidecar-only change, and an unchanged reuse control.
 
 Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py`,
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /
