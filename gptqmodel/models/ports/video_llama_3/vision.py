@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Per-frame vision attention over packed, block-major image patches."""
 
+from itertools import pairwise
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.activations import ACT2FN
-
 from ..model_entry import TypedModelBase
 from ..native._qwen2_vision import apply_rotary_pos_emb_vision
+from ..native.clip.modeling_clip import CLIPMLP
 from ..native.qwen2.modeling_qwen2 import eager_attention_forward
 from ..rotary import SPLIT_HALF, RotaryEmbedding, default_rotary_frequencies
 from ..runtime import (
@@ -19,6 +20,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    get_vision_position_ids,
     merge_with_config_defaults,
 )
 from .checkpoint import normalized_state, vision_checkpoint_key
@@ -58,26 +60,22 @@ class VideoLlama3VisionAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, config.hidden_size)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
-    def forward(self, hidden, frame_lengths, position_embeddings):
+    def forward(self, hidden, frame_lengths, position_embeddings, output_attentions=True):
         q, k, v = (projection(hidden).unflatten(-1, (self.heads, -1)) for projection in (self.q, self.k, self.v))
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         frames = zip(*(state.transpose(0, 1).unsqueeze(0).split(frame_lengths, dim=2) for state in (q, k, v)))
-        outputs, weights = zip(*(attention(
-            self, *frame, None, dropout=self.dropout if self.training else 0.0, scaling=self.scaling, is_causal=False,
-        ) for frame in frames))
-        return self.out(torch.cat(outputs, dim=1).reshape_as(hidden)), weights
-
-
-class VideoLlama3VisionMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
-        self.activation = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden):
-        return self.down(self.activation(self.up(hidden)))
+        outputs, weights = [], []
+        for frame in frames:
+            context, probabilities = attention(
+                self, *frame, None, dropout=self.dropout if self.training else 0.0, scaling=self.scaling, is_causal=False,
+            )
+            outputs.append(context)
+            if output_attentions:
+                weights.append(probabilities)
+            # Release the previous frame before computing the next score matrix.
+            del probabilities
+        return self.out(torch.cat(outputs, dim=1).reshape_as(hidden)), tuple(weights) if output_attentions else None
 
 
 class VideoLlama3VisionLayer(GradientCheckpointingLayer):
@@ -86,10 +84,10 @@ class VideoLlama3VisionLayer(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = VideoLlama3VisionAttention(config)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.mlp = VideoLlama3VisionMLP(config)
+        self.mlp = CLIPMLP(config)
 
-    def forward(self, hidden, frame_lengths, position_embeddings):
-        delta, _ = self.self_attn(self.input_layernorm(hidden), frame_lengths, position_embeddings)
+    def forward(self, hidden, frame_lengths, position_embeddings, output_attentions=False):
+        delta, _ = self.self_attn(self.input_layernorm(hidden), frame_lengths, position_embeddings, output_attentions)
         hidden = hidden + delta
         return hidden + self.mlp(self.post_attention_layernorm(hidden))
 
@@ -143,21 +141,23 @@ class VideoLlama3VisionModel(TypedModelBase):
         channels = self.config.num_channels
         if pixel_values.shape != (sum(frame_lengths), channels * patch * patch):
             raise ValueError("Pixel values do not match the packed patch grid")
+        boundaries = kwargs.get("cu_seqlens")
+        if boundaries is not None:
+            if boundaries.ndim != 1 or boundaries.dtype not in (torch.int32, torch.int64):
+                raise ValueError("cu_seqlens must be an integer vector of patch boundaries")
+            offsets = boundaries.tolist()
+            frame_lengths = tuple(end - start for start, end in pairwise(offsets))
+            if not frame_lengths or offsets[0] != 0 or offsets[-1] != len(pixel_values) or min(frame_lengths) < 1:
+                raise ValueError("cu_seqlens must partition all packed patches into nonempty sequences")
+        positions = get_vision_position_ids(grid_thw, merge_sizes, kwargs=kwargs)
+        if positions.shape != (len(pixel_values), 2):
+            raise ValueError("Vision position_ids must supply two coordinates per patch")
         patches = pixel_values.reshape(-1, channels, patch, patch).to(self.patch_embedding.weight)
         hidden = self.patch_embedding(patches).flatten(1)
-
-        coordinates = []
-        for frames, height, width, merge in geometry:
-            # Rasterize the block grid first, followed by the offsets in each block.
-            row, column = torch.meshgrid(
-                torch.arange(height, device=hidden.device), torch.arange(width, device=hidden.device), indexing="ij",
-            )
-            spatial = torch.stack((row, column), dim=-1)
-            spatial = spatial.reshape(height // merge, merge, width // merge, merge, 2)
-            coordinates.append(spatial.transpose(1, 2).reshape(-1, 2).repeat(frames, 1))
-        angles = self.rotary_embeddings(hidden, torch.cat(coordinates))
+        angles = self.rotary_embeddings(hidden, positions.to(hidden.device))
+        output_attentions = kwargs.get("output_attentions", self.config.output_attentions)
         for layer in self.layers:
-            hidden = layer(hidden, frame_lengths, angles)
+            hidden = layer(hidden, frame_lengths, angles, output_attentions)
         hidden = self.final_layernorm(hidden)
 
         pooled = []
