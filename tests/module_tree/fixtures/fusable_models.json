@@ -112,6 +112,10 @@
       "definition": "Florence2QModel",
       "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
     },
+    "pp_chart2table": {
+      "definition": "PPChart2TableQModel",
+      "reason": "PP-Chart2Table's media-conditioned projection fusion remains unqualified."
+    },
     "pp_formulanet": {
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."

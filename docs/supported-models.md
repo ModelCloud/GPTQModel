@@ -174,6 +174,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PaddleOCR-VL | `paddleocr_vl` |
+| [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
@@ -728,6 +729,32 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### PP-Chart2Table
+
+Load the published [PaddlePaddle PP-Chart2Table safetensors](https://huggingface.co/PaddlePaddle/PP-Chart2Table_safetensors)
+to extract table text from Chinese and English charts. The checkpoint's template supplies
+the chart instruction and image placeholders. Tokenicer renders the template and decodes
+the generated text.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-Chart2Table_safetensors", device="cuda:0")
+with Image.open("chart.png") as image:
+    prompt = [{"role": "user", "content": [{"type": "image", "image": image}]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=256, do_sample=False)
+tables = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+Pass a list of prompts with `processor_kwargs={"padding": True}` to batch charts. Use processor-shaped
+rows containing `input_ids`, `attention_mask` and `pixel_values` for calibration.
+GPTQ and plain AWQ pack the language decoder's seven attention and MLP projections
+per layer. The image tower, projector, and tied embedding and output weights stay dense.
 
 ### PP-FormulaNet
 

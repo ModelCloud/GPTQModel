@@ -382,6 +382,7 @@ from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
+from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
@@ -511,6 +512,7 @@ MODEL_MAP = {
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
     "florence2": Florence2QModel,
+    "pp_chart2table": PPChart2TableQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,

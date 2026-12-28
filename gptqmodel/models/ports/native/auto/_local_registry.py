@@ -29,6 +29,7 @@ _FAMILIES = {
     "blip": "blip.configuration.Blip",
     "florence2": "florence2.configuration.Florence2",
     "florence_vision": "florence2.configuration.Florence2Vision",
+    "pp_chart2table": "pp_chart2table.configuration.PPChart2Table",
     "pp_formulanet": "pp_formulanet.configuration.PPFormulaNet",
     "pp_formulanet_text": "pp_formulanet.configuration.PPFormulaNetText",
     "pp_formulanet_vision": "pp_formulanet.configuration.PPFormulaNetVision",
@@ -224,6 +225,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
     "canary": "canary.modeling.CanaryModel",
     "idefics": "idefics.modeling.IdeficsModel",
     "idefics3": "idefics3.modeling.Idefics3Model",
@@ -324,6 +326,7 @@ _CONDITIONAL = _entries({
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
     "udop": "udop.modeling.UdopForConditionalGeneration",
+    "pp_chart2table": "pp_chart2table.modeling.PPChart2TableForConditionalGeneration",
     "pp_formulanet": "pp_formulanet.modeling.PPFormulaNetForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
@@ -381,6 +384,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "blip": "blip.processing.BlipProcessor",
     "florence2": "florence2.processing.Florence2Processor",
     "udop": "udop.processing.UdopProcessor",
+    "pp_chart2table": "pp_chart2table.processing.PPChart2TableProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
@@ -431,7 +435,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
     "inkling2", "inkling2_loop", "jev",
-    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_formulanet",
+    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -458,6 +462,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "blip": "blip.processing.BlipImageProcessor",
     "florence2": "florence2.processing.Florence2ImageProcessor",
     "udop": "udop.processing.UdopImageProcessor",
+    "pp_chart2table": "pp_chart2table.processing.PPChart2TableImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",

@@ -712,6 +712,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.plamo3.Plamo3Config": [
         "plamo3"
     ],
+    "gptqmodel.models.ports.pp_chart2table.configuration.PPChart2TableConfig": [
+        "pp_chart2table"
+    ],
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
