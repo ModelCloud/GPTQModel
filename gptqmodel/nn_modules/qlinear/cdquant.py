@@ -414,10 +414,12 @@ class CDQuantLinear(WeightOnlyQuantLinear):
                     y = y + self.bias[start:stop]
                 chunks.append(y)
                 del weight
+        del flat
         if len(chunks) == 1:
             out = chunks[0]
         else:
             out = torch.cat(chunks, dim=-1)
+        del chunks
         return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
 
     def extra_repr(self) -> str:
