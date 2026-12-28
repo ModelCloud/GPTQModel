@@ -32,7 +32,7 @@ from ..models.module_plan import _model_module_plan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, Qronos, QuantEase, ResComp, VQRound
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, Qronos, QuantEase, ResComp, SignRound, VQRound
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -445,6 +445,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = ADMMQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.QUANTEASE:
             tmp = QuantEase(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.SIGNROUND:
+            tmp = SignRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.VQROUND:
             tmp = VQRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.TSGO:
@@ -605,6 +607,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         the activations before both ``H`` and ``dXXT`` (#5855).
         """
 
+        if type(task) is SignRound:
+            # SignRound keeps its own calibration row reservoir, so siblings
+            # with the same input still capture their own rows.
+            return None
         if type(task) in (GPTQ, ADMMQ, QuantEase, VQRound):
             return ("gptq", task.columns, *self._hessian_accumulation_settings(task))
         if isinstance(task, QEP) and task.lpcd is None:
@@ -1383,6 +1389,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if model.quantize_config.method not in (
             METHOD.ADMMQ,
             METHOD.QUANTEASE,
+            METHOD.SIGNROUND,
             METHOD.VQROUND,
             METHOD.OSTQUANT,
             METHOD.TSGO,
@@ -1454,6 +1461,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "admmq"
         if qcfg.method == METHOD.QUANTEASE:
             return "quantease"
+        if qcfg.method == METHOD.SIGNROUND:
+            return "signround"
         if qcfg.method == METHOD.VQROUND:
             return "vqround"
         if qcfg.method == METHOD.TSGO:

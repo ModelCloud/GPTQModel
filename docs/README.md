@@ -24,6 +24,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)
 - [OSTQuant weight quantization](ostquant.md)
@@ -111,6 +112,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tetra 2-bit block quantization](tetra.md)
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
+- [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)

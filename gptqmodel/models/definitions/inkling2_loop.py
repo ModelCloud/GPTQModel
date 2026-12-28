@@ -574,9 +574,9 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             "inputs_embeds": layer_input[0],
             "attention_mask": padding_mask,
             "position_ids": additional_inputs.get("position_ids"),
+            "cache": additional_inputs.get("cache"),
             "layer_idx": getattr(self_attn, "layer_idx", None),
         }
-        mask_kwargs["past_key_values"] = additional_inputs.get("past_key_values")
         additional_inputs["attention_mask"] = mask_factory(**mask_kwargs)
         return additional_inputs
 

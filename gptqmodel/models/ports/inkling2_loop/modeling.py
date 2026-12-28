@@ -59,7 +59,6 @@ from ..runtime import (
     create_causal_mask,
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     find_first_full_attention_index,
     slice_logits_to_keep,
 )
@@ -237,7 +236,6 @@ class Inkling2LoopTextModel(Inkling2LoopModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -266,7 +264,7 @@ class Inkling2LoopTextModel(Inkling2LoopModelBase):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
             }
             attention_mask = {
@@ -313,7 +311,7 @@ class Inkling2LoopTextModel(Inkling2LoopModelBase):
 
         hidden_states = run_inkling2_layers(self, self.config, inputs_embeds, run)
         return MoeModelOutputWithPast(
-            last_hidden_state=hidden_states, past_key_values=cache
+            last_hidden_state=hidden_states, cache=cache
         )
 
 
@@ -343,7 +341,6 @@ class Inkling2LoopForCausalLM(Inkling2LoopModelBase, GenerationMixin):
         self.logit_softcap = Inkling2LoopSoftcap(config.final_logit_softcapping)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -360,7 +357,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -376,7 +373,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopModelBase, GenerationMixin):
         return Inkling2LoopCausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             router_logits=outputs.router_logits,
@@ -438,7 +435,6 @@ class Inkling2LoopModel(Inkling2LoopModelBase):
             )
         return mask
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -470,14 +466,14 @@ class Inkling2LoopModel(Inkling2LoopModelBase):
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
         )
         return Inkling2LoopModelOutputWithPast(
             last_hidden_state=outputs.last_hidden_state,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             router_logits=outputs.router_logits,
@@ -507,7 +503,6 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixi
     ):
         return self.model.get_image_features(pixel_values, image_grid_thw, **kwargs)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -528,7 +523,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixi
             image_grid_thw=image_grid_thw,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -544,7 +539,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixi
         return Inkling2LoopCausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             router_logits=outputs.router_logits,

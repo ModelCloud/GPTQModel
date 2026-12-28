@@ -11,6 +11,7 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [SignRound](signround.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [VQRound](vqround.md)      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -29,6 +30,7 @@ reference inventories, not a promise that every combination works on every devic
 | [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | [FITQ](fitq.md)            | ✅          | x | x | x | x             |
 | [CDQuant](cdquant.md)      | ✅          | x | x | x | x             |
+| [ReCast](recast.md)        | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
@@ -51,7 +53,7 @@ reference inventories, not a promise that every combination works on every devic
 
 † GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
 
-ADMM-Q and QuantEase export ordinary GPTQ checkpoints (`quant_method: gptq`)
+ADMM-Q, QuantEase, and SignRound export ordinary GPTQ checkpoints (`quant_method: gptq`)
 with their internal method recorded for provenance, so external runtimes consume
 them as GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
@@ -147,6 +149,7 @@ which can mix precisions inside a merged module.
 | `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with a native CPU encoder (AVX2/AVX-512 when available), SM80+ CUDA, gfx1200/gfx1201 ROCm, `BACKEND.MLX` on Apple Silicon (direct and YAQA layouts), and Torch fallback |
 | `METHOD.SINQ` (`sinq`) | `FORMAT.SINQ` (`sinq`) | `BACKEND.GPTQ_TORCH` (portable Torch decode; CPU, NVIDIA CUDA, and AMD ROCm), `BACKEND.MLX` for uniform 1D tiling on Apple Silicon |
 | `METHOD.CDQUANT` (`cdquant`) | `FORMAT.CDQUANT` (`cdquant`) | `BACKEND.CDQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |
 | `METHOD.FP8` | `FORMAT.FP8` | `BACKEND.FP8_TORCH` |
 | `METHOD.BITSANDBYTES` | `FORMAT.BITSANDBYTES` | `BACKEND.BITSANDBYTES` |

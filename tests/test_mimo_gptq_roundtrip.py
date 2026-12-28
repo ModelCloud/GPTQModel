@@ -432,7 +432,7 @@ def test_mimo_cpu_gptq_roundtrip(
         step = reloaded.model(
             input_ids=ids[:, -1:],
             use_cache=True,
-            past_key_values=prefill.past_key_values,
+            cache=prefill.cache,
         ).logits
     assert torch.isfinite(full).all()
     torch.testing.assert_close(step, full[:, -1:], atol=0.02, rtol=0.02)

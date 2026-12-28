@@ -19,6 +19,7 @@
 * **Tetra** by Pier-Jean Malandrino (Scub) introduced the 24-weight, 48-bit Leech-lattice codebook built from three Golay octads and a 64-state trellis, with a shared rank table and two gain levels. GPT-QModel implements the codec, rotation and GPTQ-style block pass clean-room from the paper in `gptqmodel/quantization/tetra_codec.py` and `gptqmodel/quantization/tetra.py`; no code was copied from the reference implementation. [Paper](https://arxiv.org/abs/2609.35465) · [Tetra guide](tetra.md)
 * **FITQ** (Fewest-Instruction Trellis Quantization) by Morrowmake defines the weight format, its seven integer-only trellis code types and the normative decoder ([specification](https://github.com/Morrowmake/fitq), CC BY 4.0; reference decoder Apache-2.0). GPT-QModel implements the decoder from `FORMAT.md` and its own encoder, since the format's converter is unpublished.
 * **CDQuant** by Pranav Ajit Nair and Arun Sai Suggala introduced greedy coordinate descent for low-bit LLM weight quantization. GPT-QModel independently implements the method from the published research. [Paper](https://arxiv.org/abs/2406.17542) · [GPT-QModel guide](cdquant.md)
+* **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
 * **SINQ** by Lorenz K. Muller, Philippe Bich, Jiawei Zhuang, Ahmet Celik, Luca Benfenati, and Lukas Cavigelli introduced the Sinkhorn-normalized calibration-free weight quantization used by GPT-QModel's `gptqmodel/quantization/sinq.py`. The implementation is clean-room from the paper; no code was copied from the authors' Apache-2.0 reference repository. The optional NF4 codebook is the NormalFloat4 table from **QLoRA** (Dettmers et al., [arXiv:2305.14314](https://arxiv.org/abs/2305.14314)); the optional NF3 codebook is the 3-bit asymmetric floating-point table from **AFPQ** (Guo et al., [arXiv:2311.01792](https://arxiv.org/abs/2311.01792)). [Paper](https://arxiv.org/abs/2509.22944) · [Reference implementation](https://github.com/huawei-csl/SINQ) · [SINQ guide](sinq.md)
@@ -29,6 +30,7 @@
 * FOEM: Zheng, Xingyu and Qin, Haotong and Li, Yuye and Chu, Haoran and Wang, Jiakai and Guo, Jinyang and Magno, Michele and Liu, Xianglong [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123)
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
 * **Qronos** by Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab introduced the first-code and damped-tail rounding solver used by GPT-QModel's `gptqmodel/quantization/qronos.py`. The implementation is clean-room from the paper; no code was copied from the authors' BSD-3-Clause Brevitas implementation. [Paper](https://arxiv.org/abs/2505.11695v3) · [Reference implementation](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) · [Qronos guide](qronos.md)
+* **SignRound** by Wenhua Cheng, Weiwei Zhang, Haihao Shen, Yiyang Cai, Xin He, Kaokao Lv, and Yi Liu introduced sign-based rounding and clipping optimization. GPT-QModel independently implements the solver in `gptqmodel/quantization/signround.py` for individual linear layers and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.05516v5) · [Reference implementation](https://github.com/intel/auto-round) · [SignRound guide](signround.md)
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
 * **MagR** by Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin introduced the calibration-Hessian weight-magnitude preprocessing used by GPT-QModel's `gptqmodel/quantization/magr.py` before GPTQ or RTN grid fitting. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed repository. [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Reference implementation](https://github.com/AozhongZhang/MagR) · [MagR guide](magr.md)
@@ -66,6 +68,17 @@
   booktitle={NeurIPS 2024 Workshops: Compression},
   year={2024},
   url={https://arxiv.org/abs/2406.17542}
+}
+
+# ReCast
+@misc{yang2026recast,
+  title         = {{ReCast}: Error-Compensating Weight Shaping for Ultra-Low-Bit Quantization},
+  author        = {Yang, Zi and Wang, Naigang and Yin, Penghang},
+  year          = {2026},
+  eprint        = {2612.19368},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  url           = {https://arxiv.org/abs/2612.19368}
 }
 
 # FTQ
@@ -215,6 +228,16 @@
   number={34},
   pages={28883--28891},
   year={2026}
+}
+
+# SignRound
+@misc{cheng2024signround,
+  title={Optimize Weight Rounding via Signed Gradient Descent for the Quantization of LLMs},
+  author={Cheng, Wenhua and Zhang, Weiwei and Shen, Haihao and Cai, Yiyang and He, Xin and Lv, Kaokao and Liu, Yi},
+  year={2024},
+  eprint={2309.05516},
+  archivePrefix={arXiv},
+  url={https://arxiv.org/abs/2309.05516v5}
 }
 
 # QuantEase

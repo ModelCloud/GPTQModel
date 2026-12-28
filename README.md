@@ -37,6 +37,7 @@
 - **Breaking model I/O change**. Use [`GPTQModel.load(src=path)` and `model.save(dst=directory)`](docs/loader-quantized-redirect.md) for both source and packed checkpoints. Use `QuantizeConfig.load(src=directory)` and `config.save(dst=directory)` for quantization settings. Construct native configs with `ModelConfig.build(model_type, **settings)`. [Checkpoint API and asset examples](https://github.com/ModelCloud/GPTQModel/wiki/Checkpoint-API)
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
 - **Tokenization** delegates checkpoint tokenizer initialization, encode/decode, chat templates, and vocabulary conversion to Tokenicer. Existing GPT-QModel tokenizer imports resolve to the upstream providers. [Integration](docs/standalone-transformers-coverage.md#tokenicer-integration) · [Tokenicer](https://github.com/ModelCloud/Tokenicer)
+- **[SignRound](docs/signround.md)** learns rounding offsets and group clipping thresholds for 2–8 bit weights and exports GPTQ checkpoints.
 - **WavLM CTC** adds native speech recognition and GPTQ and AWQ quantization for the Base and Base Plus checkpoints. [WavLM CTC](docs/supported-models.md#wavlm-ctc)
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
@@ -156,6 +157,7 @@ compatible deployment engine.
 | --- | --- |
 | **[GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ)** | Calibration-driven, low-bit weight quantization with mixed precision and broad checkpoint/runtime support. |
 | **[ADMM-Q](docs/admmq.md)** | Hessian-based weight quantization that replaces GPTQ's one-pass column sweep with an ADMM solve over the whole layer, then refines it with PairSwap. Exports standard GPTQ checkpoints. Supports 3–8 bits; 2-bit is not supported. |
+| **[SignRound](docs/signround.md)** | Learned rounding offsets and per-group clipping trained with SignSGD; exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[QuantEase](docs/quantease.md)** | Cyclic coordinate descent over the GPTQ affine grid with optional relaxed rounds. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[VQRound](docs/vqround.md)** | Hessian-aware residual initialization plus vector-quantized adaptive rounding over the GPTQ affine grid. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[OSTQuant](docs/ostquant.md)** | Calibration-time orthogonal and scaling transformations learned with KL-Top distillation, then fused before the ordinary GPTQ solve. Exports standard GPTQ W4A16 checkpoints for Llama/Qwen2. |
@@ -189,6 +191,7 @@ compatible deployment engine.
 | **[Tetra](docs/tetra.md)** | Fixed 2-bit, 24-weight block quantization over the Leech lattice: one 48-bit Golay/trellis word per block with a shared rank table, rotation, two gain levels and a GPTQ-style block pass. |
 | **[FITQ](docs/fitq.md)** | Trellis-coded 16x16 tiles at 2, 2.5, 3, 3.5, 4, 5 or 6 bits per weight in a Hadamard-rotated basis ([format](https://github.com/Morrowmake/fitq)); integer-only decode with no lookup table. GPT-QModel's encoder is a tail-biting beam search inside block LDLQ. Native CUDA/RDNA4 kernels with `backend="fitq_cuda"` and a native CPU decoder with `backend="fitq_cpu"`. |
 | **[CDQuant](docs/cdquant.md)** | Calibrated affine group-grid quantization at 2, 3, or 4 bits per weight. Optimal weight clipping selects each group's scale and offset, then greedy coordinate descent and randomized block coordinate descent refine the codes against the calibration Hessian. Packed FP16 group parameters and unsigned codes load only through `GPTQModel.load`. |
+| **[ReCast](docs/recast.md)** | Block-level weight shaping with fixed-grid rounding and prefix rescaling. Signed and asymmetric modes support 2, 3, or 4 bits per weight. Ternary mode requires `bits=2` and `sym=True`. Load packed `recast-uniform-v1` checkpoints through `GPTQModel.load`. |
 | **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
@@ -826,6 +829,7 @@ details are available in the [citation reference](docs/citations.md).
 | GPT-QModel | ModelCloud.ai and contributors | [Project](https://github.com/ModelCloud/GPTQModel) |
 | [GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ) | Elias Frantar et al., IST-DASLab | [Paper](https://arxiv.org/abs/2210.17323) |
 | [ADMM-Q](docs/admmq.md) | Ryan Lucas et al., MIT | [Paper](https://arxiv.org/abs/2605.11222) · [Code](https://github.com/mazumder-lab/admm-q) |
+| [SignRound](docs/signround.md) | Wenhua Cheng, Weiwei Zhang, Haihao Shen, Yiyang Cai, Xin He, Kaokao Lv, and Yi Liu | [Paper](https://arxiv.org/abs/2309.05516v5) · [Code](https://github.com/intel/auto-round) |
 | [QuantEase](docs/quantease.md) | Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder | [Paper](https://arxiv.org/abs/2309.01885v2) · [Code](https://github.com/linkedin/QuantEase) |
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
 | [TSGO](docs/tsgo.md) | Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, Yongkweon Jeon | [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) |
@@ -854,6 +858,7 @@ details are available in the [citation reference](docs/citations.md).
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
 | [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala, NeurIPS 2024 Compression Workshop | [Paper](https://arxiv.org/abs/2406.17542) |
+| [ReCast](docs/recast.md) | Zi Yang, Naigang Wang, and Penghang Yin | [Paper](https://arxiv.org/abs/2612.19368) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
 | [NF28 / NF57](gptqmodel_ext/nfx/README.md) | [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |

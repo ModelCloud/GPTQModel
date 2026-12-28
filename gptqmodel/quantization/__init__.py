@@ -30,6 +30,7 @@ from .config import (
                      CPTCConfig,
                      CPTCodebookConfig,
                      CDQuantConfig,
+                     ReCastConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -59,6 +60,7 @@ from .config import (
                      QQQConfig,
                      QronosConfig,
                      QuantEaseConfig,
+                     SignRoundConfig,
                      QuantBits,
                      QuantizeConfig,
                      ResCompConfig,
@@ -97,6 +99,7 @@ from .config import (
 )
 from .admmq import ADMMQ
 from .quantease import QuantEase
+from .signround import SignRound
 from .vqround import VQRound
 from .foem import FOEM
 from .g2ptq import G2PTQ

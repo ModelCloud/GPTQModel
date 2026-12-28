@@ -250,3 +250,59 @@ def test_pack_and_reload_dense_gates(checkpoint, tmp_path, quantizer):
         torch.testing.assert_close(packed.model.get_parameter(name), expected.get_parameter(name).to(torch.bfloat16))
     with torch.inference_mode():
         assert packed.generate(**inputs, max_new_tokens=2).size(1) > inputs.input_ids.size(1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@torch.inference_mode()
+def test_idefics_norms_preserve_reference_precision(dtype):
+    from transformers.models.idefics.modeling_idefics import IdeficsRMSNorm
+
+    model = IdeficsForVisionText2Text(IdeficsConfig(**_settings())).eval().model
+    layer = model.layers[0]
+    gated = layer.gated_cross_attn
+    for norm in (
+        layer.input_layernorm, layer.post_attention_layernorm,
+        gated.input_layernorm, gated.post_attention_layernorm,
+        gated.cross_attn.q_norm, gated.cross_attn.k_norm, model.norm,
+    ):
+        width = norm.weight.numel()
+        ref = IdeficsRMSNorm(width, eps=model.config.rms_norm_eps)
+        gain = torch.linspace(0.41, 1.39, width)
+        norm.weight.copy_(gain)
+        ref.weight.copy_(gain)
+        states = torch.linspace(-1.3, 2.9, 3 * width).reshape(1, 3, width).to(dtype)
+        torch.testing.assert_close(norm(states), ref(states), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "device, dtype",
+    [
+        ("cpu", torch.float32),
+        pytest.param("cuda", torch.bfloat16, marks=pytest.mark.skipif(
+            not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(), reason="requires CUDA BF16",
+        )),
+    ],
+)
+@torch.inference_mode()
+def test_idefics_mixed_image_visibility_matches_reference(device, dtype):
+    from transformers import IdeficsConfig as ReferenceConfig
+    from transformers import IdeficsForVisionText2Text as ReferenceModel
+
+    from gptqmodel.models.ports.idefics.checkpoint import normalize_checkpoint_state
+
+    reference_config = ReferenceConfig(**_settings())
+    config = IdeficsConfig(**_settings())
+    reference_config._attn_implementation = config._attn_implementation = "eager"
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(118)
+        reference = ReferenceModel(reference_config).eval()
+        model = IdeficsForVisionText2Text(config).eval()
+        latents = torch.randn(4, 3, 16).to(device=device, dtype=dtype)
+    weights = normalize_checkpoint_state(reference.state_dict(), config)
+    model.load_state_dict(weights, strict=True)
+    model = model.to(device, dtype=dtype)
+    reference = reference.to(device, dtype=dtype)
+    ids = torch.tensor([[1, 33, 5, 33, 7], [1, 2, 2, 5, 9]], device=device)
+    visibility = torch.tensor([[[0, 0], [1, 0], [1, 0], [0, 1], [1, 1]], [[0, 0]] * 5], device=device)
+    opts = {"input_ids": ids, "image_attention_mask": visibility, "perceiver_embeddings": latents, "use_cache": False}
+    torch.testing.assert_close(model(**opts).logits, reference(**opts).logits, atol=0, rtol=0)

@@ -50,7 +50,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -148,7 +147,7 @@ class K2HorizonAttention(nn.Module):
             hidden_states: torch.Tensor,
             position_embeddings: tuple[torch.Tensor, torch.Tensor],
             attention_mask: Optional[torch.Tensor],
-            past_key_values: Optional[Cache] = None,
+            cache: Optional[Cache] = None,
             **kwargs: Unpack[FlashAttentionKwargs],
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         input_shape = hidden_states.shape[:-1]
@@ -188,8 +187,8 @@ class K2HorizonAttention(nn.Module):
             key_states = interleaved_to_split(torch.cat(
                 [split_to_interleaved(key_states), key_states_], dim=-1))
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -312,7 +311,7 @@ class K2HorizonMoVAAttention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: torch.Tensor,
         attention_mask: Optional[torch.Tensor],
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         **kwargs: Unpack[FlashAttentionKwargs],
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         input_shape = hidden_states.shape[:-1]
@@ -369,8 +368,8 @@ class K2HorizonMoVAAttention(nn.Module):
             key_states = interleaved_to_split(torch.cat(
                 [split_to_interleaved(key_states), key_states_], dim=-1))
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -501,7 +500,7 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
             position_embeddings: tuple[torch.Tensor, torch.Tensor],
             attention_mask: Optional[torch.Tensor] = None,
             position_ids: Optional[torch.LongTensor] = None,
-            past_key_values: Optional[Cache] = None,
+            cache: Optional[Cache] = None,
             **kwargs: Unpack[FlashAttentionKwargs],
     ) -> torch.FloatTensor:
         """
@@ -516,9 +515,8 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
                 Whether or not to return the logits of all the routers. They are useful for computing the router loss,
                 and should not be returned during inference.
             use_cache (`bool`, *optional*):
-                If set to `True`, `past_key_values` key value states are returned and can be used to speed up decoding
-                (see `past_key_values`).
-            past_key_values (`Cache`, *optional*): cached past key and value projection states
+                Return the updated key and value states in `cache` for the next decoding step.
+            cache (`Cache`, *optional*): cached past key and value projection states
             position_embeddings (`tuple[torch.FloatTensor, torch.FloatTensor]`, *optional*):
                 Tuple containing the cosine and sine positional embeddings of shape `(batch_size, seq_len, head_dim)`,
                 with `head_dim` being the embedding dimension of each attention head.
@@ -535,7 +533,7 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
             position_embeddings=position_embeddings,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             **kwargs,
         )
 
@@ -642,7 +640,6 @@ class K2HorizonModel(K2HorizonModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
             self,
             input_ids: Optional[torch.LongTensor] = None,
@@ -673,7 +670,7 @@ class K2HorizonModel(K2HorizonModelBase):
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=cache,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -688,7 +685,7 @@ class K2HorizonModel(K2HorizonModelBase):
                 position_embeddings=position_embeddings,
                 attention_mask=causal_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -697,7 +694,7 @@ class K2HorizonModel(K2HorizonModelBase):
 
         return MoeModelOutputWithPast(  # only diff with Mistral is the output type, we need MoE
             last_hidden_state=hidden_states,
-            past_key_values=cache,
+            cache=cache,
         )
 
 
@@ -719,7 +716,6 @@ class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
             self,
             input_ids: Optional[torch.LongTensor] = None,
@@ -766,7 +762,7 @@ class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             output_router_logits=output_router_logits,
@@ -796,7 +792,7 @@ class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
             loss=loss,
             aux_loss=aux_loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             router_logits=outputs.router_logits,
