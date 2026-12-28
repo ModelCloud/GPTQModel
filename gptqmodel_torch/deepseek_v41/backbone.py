@@ -231,7 +231,7 @@ class V41Backbone:
                     if bank.length > first:
                         append_stream(pages, (index, name), bank.storage[:, first:bank.length])
             active_cache = pages
-        return self.backbone_output(logits=logits, past_key_values=active_cache if use_cache else None, mtp_features=features)
+        return self.backbone_output(logits=logits, cache=active_cache if use_cache else None, mtp_features=features)
 
     @torch.no_grad()
     def forward_spec(self, input_ids, main_hidden, start_pos=0, *, cache, temperature=0.0):

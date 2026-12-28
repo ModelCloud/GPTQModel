@@ -25,10 +25,6 @@ class _Output(dict):
     def __getitem__(self, key):
         return self.to_tuple()[key] if isinstance(key, (int, slice)) else super().__getitem__(key)
 
-    @property
-    def past_key_values(self):
-        return self.cache
-
 
 class StandaloneProphetNet(_SourceDecoder):
     family = "prophetnet"

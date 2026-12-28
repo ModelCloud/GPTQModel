@@ -38,6 +38,14 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Standalone decoder outputs
+
+Request a cache with `use_cache=True` and pass `cache=output.cache` on
+the next call. For standalone `DecoderOutput` and `BackboneOutput`,
+`output.cache`, `output["cache"]` and `output[1]` refer to the same
+object when a cache is present. When it is absent, `output.cache` is
+`None` and the mapping and tuple omit the cache.
+
 ## Standalone AWQ projection loading
 
 Standalone AWQ projections determine a range-safe decode dtype from their scales
