@@ -37,7 +37,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -65,7 +64,7 @@ class MiniCPMAttention(nn.Module):
             setattr(self, name, nn.Linear(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         c = self.config
         batch, length, _ = hidden_states.shape
         # The source pretraining_tp simulation only exists on its eager path.
@@ -78,8 +77,8 @@ class MiniCPMAttention(nn.Module):
         q, k, v = projections
         cos, sin = position_embeddings
         q, k = _rotate(q, cos, sin), _rotate(k, cos, sin)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             c._attn_implementation, eager_attention_forward
         )
@@ -101,11 +100,11 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.residual_scale = config.scale_depth / math.sqrt(config.layers_hidden)
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None,
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, position_embeddings=None, **kwargs):
         attention, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-            attention_mask=attention_mask, past_key_values=past_key_values, **kwargs,
+            attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = hidden_states + attention * self.residual_scale
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)) * self.residual_scale
@@ -154,7 +153,6 @@ class MiniCPMModel(MiniCPMModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -164,7 +162,7 @@ class MiniCPMModel(MiniCPMModelBase):
         ):
             raise ValueError("MiniCPM requires a non-offloaded DynamicCache")
         if cache is not None and not use_cache:
-            raise ValueError("past_key_values requires use_cache=True")
+            raise ValueError("cache requires use_cache=True")
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
@@ -175,7 +173,7 @@ class MiniCPMModel(MiniCPMModelBase):
             position_ids = position_ids.unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=cache, position_ids=position_ids,
+            cache=cache, position_ids=position_ids,
         )
         hidden_states = inputs_embeds
         # Source eager attention keeps FP32 RoPE trig; SDPA uses the activation
@@ -190,10 +188,10 @@ class MiniCPMModel(MiniCPMModelBase):
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states, attention_mask=causal_mask, position_ids=position_ids,
-                past_key_values=cache, use_cache=use_cache,
+                cache=cache, use_cache=use_cache,
                 position_embeddings=position_embeddings, **kwargs,
             )
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), cache=cache)
 
 
 class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
@@ -225,11 +223,10 @@ class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
         self.model = value
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                             past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
+                             cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                              **kwargs)
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
         # The original pretraining_tp branch intentionally omits dim_model_base scaling.
@@ -240,5 +237,5 @@ class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)
