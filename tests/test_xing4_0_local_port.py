@@ -163,10 +163,10 @@ def test_independent_full_decoder_equations_and_cache(qlora, bias, interleave, d
         torch.testing.assert_close(full.double(), expected, atol=atol, rtol=0.015 if dtype != torch.float32 else 2e-5)
         first = model(ids[:, :1], use_cache=True)
         other = model(ids[:, :2], use_cache=True)
-        second = model(ids[:, 1:5], past_key_values=first.past_key_values, use_cache=True)
-        last = model(ids[:, 5:], past_key_values=second.past_key_values, use_cache=True)
-        assert other.past_key_values.get_seq_length() == 2
-        assert last.past_key_values.get_seq_length() == 6
+        second = model(ids[:, 1:5], cache=first.cache, use_cache=True)
+        last = model(ids[:, 5:], cache=second.cache, use_cache=True)
+        assert other.cache.get_seq_length() == 2
+        assert last.cache.get_seq_length() == 6
         torch.testing.assert_close(second.logits, full[:, 1:5], atol=atol, rtol=0.015)
         torch.testing.assert_close(last.logits, full[:, 5:], atol=atol, rtol=0.015)
 
@@ -446,7 +446,7 @@ def test_multihead_multishared_hyperconnection_variants_and_left_padded_cache(he
         expected = source_oracle(model, ids, positions=positions, keep=keep)
         torch.testing.assert_close(output.logits[keep.bool()].double(), expected[keep.bool()], atol=4e-7, rtol=3e-5)
         first = model(ids[:, :3], attention_mask=keep[:, :3], position_ids=positions[:, :3], use_cache=True)
-        last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], past_key_values=first.past_key_values)
+        last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], cache=first.cache)
         torch.testing.assert_close(last.logits, output.logits[:, 3:], atol=4e-7, rtol=3e-5)
         embedded = model(inputs_embeds=model.model.token_embedding(ids), attention_mask=keep,
                          position_ids=positions, use_cache=False)

@@ -14,7 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Portable original Ling / Ling 2.0 / 2.6 with Transformers 5 cache/generation APIs."""
+"""Portable original Ling / Ling 2.0 / 2.6 with native caching and generation."""
 
 import math
 from dataclasses import dataclass
@@ -43,7 +43,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -219,10 +218,10 @@ class DenseAttention(nn.Module):
         q, k = apply_rotary(q, k, positions)
         return q, k, v
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         q, k, v = self.project(hidden_states, position_embeddings)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         out, weights = attention_interface(self.config)(
             self, q, k, v, attention_mask, scaling=self.head_dim ** -0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
@@ -254,7 +253,7 @@ class MLAttention(nn.Module):
         if scaling.get("mscale_all_dim", 0) and scaling["factor"] > 1:
             self.scaling *= (0.1 * scaling["mscale_all_dim"] * math.log(scaling["factor"]) + 1.0) ** 2
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         c = self.config
         batch, length = hidden_states.shape[:2]
         q = self.q(hidden_states) if c.q_lora_rank is None else self.q_b_proj(
@@ -272,8 +271,8 @@ class MLAttention(nn.Module):
         q_rot, k_rot = apply_rotary(q_rot, k_rot, position_embeddings, interleave=c.rope_interleave)
         q = torch.cat((q_pass, q_rot), dim=-1)
         k = torch.cat((k_pass, k_rot.expand(*k_pass.shape[:-1], -1)), dim=-1)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         out, weights = attention_interface(c)(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=c.attention_dropout if self.training else 0.0, **kwargs,
@@ -309,9 +308,9 @@ class LinearAttention(DenseAttention):
         )
         self.register_buffer("slope", slope, persistent=False)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         q, k, v = self.project(hidden_states, position_embeddings)
-        state = None if past_key_values is None else past_key_values.get_recurrent_state(self.layer_idx)
+        state = None if cache is None else cache.get_recurrent_state(self.layer_idx)
         if state is None:
             state = torch.zeros(
                 q.shape[0], self.num_heads, self.head_dim, self.head_dim, device=q.device, dtype=torch.float32,
@@ -327,11 +326,11 @@ class LinearAttention(DenseAttention):
             outputs.append(torch.einsum("bhd,bhdv->bhv", q[:, :, token].float(), state) * self.head_dim ** -0.5)
         out = torch.stack(outputs, dim=1).to(hidden_states.dtype).reshape(*hidden_states.shape[:-1], -1)
         out = self.g_norm(out) * self.g_proj(hidden_states).sigmoid()
-        if past_key_values is not None:
-            if is_dispatch_cache(past_key_values):
-                past_key_values.update_recurrent_state(state, self.layer_idx)
+        if cache is not None:
+            if is_dispatch_cache(cache):
+                cache.update_recurrent_state(state, self.layer_idx)
             else:
-                past_key_values.update_recurrent_state(state, self.layer_idx, num_new_tokens=q.shape[2])
+                cache.update_recurrent_state(state, self.layer_idx, num_new_tokens=q.shape[2])
         return self.out(out), None
 
 
@@ -413,13 +412,13 @@ class LingLayer(GradientCheckpointingLayer):
             self.eh_proj = nn.Linear(2 * config.hidden_size, config.hidden_size, bias=False)
             self.final_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, input_embeds=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, input_embeds=None, **kwargs):
         if self.is_mtp:
             hidden_states = self.eh_proj(torch.cat((self.enorm(input_embeds), self.hnorm(hidden_states)), dim=-1))
         residual = hidden_states
         out, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-            attention_mask=attention_mask, past_key_values=past_key_values, **kwargs,
+            attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = residual + out
         out = self.mlp(self.post_attention_layernorm(hidden_states))
@@ -516,7 +515,6 @@ class BailingModel(BailingModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
         inputs_embeds=None, use_cache=None, **kwargs,
@@ -541,7 +539,7 @@ class BailingModel(BailingModelBase):
             active_cache = BailingCache(self.config)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=hidden, attention_mask=attention_mask,
-            past_key_values=active_cache, position_ids=position_ids,
+            cache=active_cache, position_ids=position_ids,
         )
         if active_cache is not None:
             active_cache.incomplete = True
@@ -559,7 +557,7 @@ class BailingModel(BailingModelBase):
             linear = isinstance(layer.self_attn, LinearAttention)
             hidden = layer(
                 hidden, position_embeddings=mla_positions if isinstance(layer.self_attn, MLAttention) else positions,
-                attention_mask=attention_mask if linear else causal_mask, past_key_values=active_cache, input_embeds=embeds,
+                attention_mask=attention_mask if linear else causal_mask, cache=active_cache, input_embeds=embeds,
             )
             if idx == self.config.layers_hidden - 1:
                 hidden = self.norm(hidden)
@@ -569,7 +567,7 @@ class BailingModel(BailingModelBase):
         if active_cache is not None:
             active_cache.incomplete = False
         return BailingModelOutput(
-            last_hidden_state=main_hidden, past_key_values=active_cache, mtp_hidden_states=mtp_hidden or None,
+            last_hidden_state=main_hidden, cache=active_cache, mtp_hidden_states=mtp_hidden or None,
         )
 
 
@@ -626,7 +624,7 @@ class BailingForCausalLM(BailingModelBase, GenerationMixin):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, labels=None, logits_to_keep=0, **kwargs):
         output = self.model(input_ids=input_ids, attention_mask=attention_mask, **kwargs)
-        cache = output.past_key_values
+        cache = output.cache
         if cache is not None:
             cache.incomplete = True
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
@@ -649,7 +647,7 @@ class BailingForCausalLM(BailingModelBase, GenerationMixin):
                 mtp_loss.append(self.loss_function(prediction, shifted, self.config.vocab))
                 loss = loss + self.config.mtp_loss_scaling_factor * mtp_loss[-1]
         result = BailingCausalLMOutput(
-            loss=loss, logits=logits, past_key_values=output.past_key_values,
+            loss=loss, logits=logits, cache=output.cache,
             hidden_states=output.hidden_states, attentions=output.attentions, router_logits=output.router_logits,
             mtp_logits=mtp_logits or None, mtp_loss=tuple(mtp_loss) or None,
         )

@@ -39,7 +39,6 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -149,7 +148,7 @@ class GRINMoEAttention(nn.Module):
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = GRINMoERotaryEmbedding(config)
 
-    def forward(self, hidden_states, attention_mask, position_ids, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask, position_ids, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         query = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
         key = self.k(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
@@ -157,8 +156,8 @@ class GRINMoEAttention(nn.Module):
         cos, sin = self.rotary_emb(value, position_ids)
         query = query * cos + rotate_half(query) * sin
         key = key * cos + rotate_half(key) * sin
-        if past_key_values is not None:
-            key, value = past_key_values.update(key, value, self.layer_idx)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -177,12 +176,12 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None,
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, **kwargs):
         residual = hidden_states
         hidden_states, _ = self.self_attn(
             self.input_layernorm(hidden_states), attention_mask, position_ids,
-            past_key_values=past_key_values, **kwargs,
+            cache=cache, **kwargs,
         )
         hidden_states = residual + hidden_states
         residual = hidden_states
@@ -226,7 +225,6 @@ class GRINMoEModel(GRINMoEModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs) -> MoeModelOutputWithPast:
         if (input_ids is None) == (inputs_embeds is None):
@@ -269,11 +267,11 @@ class GRINMoEModel(GRINMoEModelBase):
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states, attention_mask=causal_mask, position_ids=position_ids,
-                past_key_values=cache, use_cache=use_cache, **kwargs,
+                cache=cache, use_cache=use_cache, **kwargs,
             )
         hidden_states = self.norm(hidden_states)
         return MoeModelOutputWithPast(
-            last_hidden_state=hidden_states, past_key_values=cache if use_cache else None,
+            last_hidden_state=hidden_states, cache=cache if use_cache else None,
         )
 
 
@@ -306,14 +304,13 @@ class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
         self.model = decoder
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, output_router_logits=None,
                 logits_to_keep=0, **kwargs) -> MoeCausalLMOutputWithPast:
         output_router_logits = self.config.output_router_logits if output_router_logits is None else output_router_logits
         outputs = self.model(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
+            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
             output_router_logits=output_router_logits, **kwargs,
         )
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
@@ -329,6 +326,6 @@ class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
             if loss is not None:
                 loss = loss + self.config.router_aux_loss_coef * aux_loss.to(loss.device)
         return MoeCausalLMOutputWithPast(
-            loss=loss, aux_loss=aux_loss, logits=logits, past_key_values=outputs.past_key_values,
+            loss=loss, aux_loss=aux_loss, logits=logits, cache=outputs.cache,
             hidden_states=outputs.hidden_states, attentions=outputs.attentions, router_logits=outputs.router_logits,
         )

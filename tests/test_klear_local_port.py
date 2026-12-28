@@ -183,10 +183,10 @@ def test_cached_continuation_generation_padding_and_causality(implementation, kv
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefix = model(ids[:, :4], attention_mask=mask[:, :4], use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         assert cache.get_seq_length() == 4
         for index in range(4, 6):
-            continued = model(ids[:, index:index + 1], attention_mask=mask[:, :index + 1], past_key_values=cache)
+            continued = model(ids[:, index:index + 1], attention_mask=mask[:, :index + 1], cache=cache)
             torch.testing.assert_close(continued.logits, full[:, index:index + 1], atol=2e-6, rtol=2e-5)
         assert cache.get_seq_length() == 6
         modified = ids.clone()
@@ -250,14 +250,14 @@ def test_invalid_inputs_and_failed_load_do_not_poison_retry(tmp_path, monkeypatc
     restored = loader.load(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
     ids = torch.tensor([[1, 5, 7]])
     with torch.inference_mode():
-        cache = restored(ids[:, :2], use_cache=True).past_key_values
+        cache = restored(ids[:, :2], use_cache=True).cache
         with pytest.raises(ValueError, match="exactly one"):
-            restored(input_ids=ids, inputs_embeds=restored.get_input_embeddings()(ids), past_key_values=cache)
+            restored(input_ids=ids, inputs_embeds=restored.get_input_embeddings()(ids), cache=cache)
         assert cache.get_seq_length() == 2
-        continued = restored(ids[:, 2:], past_key_values=cache).logits
+        continued = restored(ids[:, 2:], cache=cache).logits
         torch.testing.assert_close(continued, model(ids, use_cache=False).logits[:, 2:], atol=2e-6, rtol=2e-5)
         with pytest.raises(TypeError, match="Cache"):
-            restored(ids, past_key_values=((torch.zeros(1), torch.zeros(1)),))
+            restored(ids, cache=((torch.zeros(1), torch.zeros(1)),))
     assert not marker.exists()
 
 

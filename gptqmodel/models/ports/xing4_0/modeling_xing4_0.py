@@ -37,7 +37,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     is_flash_attention_requested,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -243,7 +242,7 @@ class Xing4_0Attention(nn.Module):
             hidden_states: torch.Tensor,
             position_embeddings: tuple[torch.Tensor, torch.Tensor],
             attention_mask: torch.Tensor | None,
-            past_key_values: Cache | None = None,
+            cache: Cache | None = None,
             **kwargs: Unpack[FlashAttentionKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
         batch_size, seq_length = hidden_states.shape[:-1]
@@ -275,8 +274,8 @@ class Xing4_0Attention(nn.Module):
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         if is_flash_attention_requested(self.config) and self.qk_head_dim != self.v_head_dim:
             value_states = F.pad(value_states, [0, self.qk_head_dim - self.v_head_dim])
@@ -361,7 +360,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
             hidden_states: torch.Tensor,
             attention_mask: torch.Tensor | None = None,
             position_ids: torch.LongTensor | None = None,
-            past_key_values: Cache | None = None,
+            cache: Cache | None = None,
             use_cache: bool | None = False,
             position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
             **kwargs: Unpack[TransformersKwargs],
@@ -373,7 +372,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
             hidden_states=collapsed,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=use_cache,
             position_embeddings=position_embeddings,
             **kwargs,
@@ -438,7 +437,6 @@ class Xing4_0Model(Xing4_0ModelBase):
     @merge_with_config_defaults
     @capture_outputs
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
             self,
             input_ids: torch.LongTensor | None = None,
@@ -466,7 +464,7 @@ class Xing4_0Model(Xing4_0ModelBase):
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=cache,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -478,7 +476,7 @@ class Xing4_0Model(Xing4_0ModelBase):
                 attention_mask=causal_mask,
                 position_embeddings=position_embeddings,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -486,7 +484,7 @@ class Xing4_0Model(Xing4_0ModelBase):
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache,
+            cache=cache,
         )
 
 
@@ -506,7 +504,6 @@ class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
             self,
             input_ids: torch.LongTensor | None = None,
@@ -523,7 +520,7 @@ class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -539,7 +536,7 @@ class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
