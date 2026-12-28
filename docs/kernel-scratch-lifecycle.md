@@ -681,6 +681,51 @@ flowchart TD
 - `DevCtx::get_num_sms` is called on every kernel launch; after the first query
   per device it reads an atomic instead of taking the `DevCtx` mutex.
 
+## CPTC and FITQ encoder scratch
+
+CPTC and FITQ encode independent blocks or rings and write only the final
+packed payload. Their Viterbi/beam backpointers and cost tables are per-unit
+scratch, so allocating them for every block or ring in one call made peak
+memory scale with the whole matrix instead of a bounded working set.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["CPTC encode / cptc_cpu::encode / fitq_encode"] --> O2["allocate back/cost scratch for every unit"]
+        O2 --> O3["one kernel launch over all units"]
+    end
+    subgraph NEW["After"]
+        N1["CPTC encode / cptc_cpu::encode / fitq_encode"] --> N2["size chunk from scratch budget"]
+        N2 --> N3["allocate back/cost scratch for chunk"]
+        N3 --> N4["launch kernel with offset input/output pointers"]
+        N4 --> N5{"more units?"}
+        N5 -- "yes" --> N3
+        N5 -- "no" --> N6["return packed payload"]
+    end
+```
+
+| Encoder | Before | After |
+| --- | --- | --- |
+| CPTC CUDA | `back[blocks, length, prefixes]` and optional `global_cost[blocks, 2, cost_stride]` for every block | Block chunks sized to a 128 MiB scratch budget (at least one block); `back` and `global_cost` sized for the current chunk |
+| CPTC CPU | `back[rows, length, prefixes]` and `costs[rows, 2, prefixes]` for every row | Row chunks sized to a 256 MiB scratch budget (at least one row) |
+| FITQ CUDA | `backptr[rings * steps * keep]` int32 for every ring | Ring chunks sized to a 64 MiB backpointer budget (at least one ring) |
+
+Each chunk launches the same kernel with offset input/output pointers and a
+reused scratch allocation on the same stream. Blocks and rings are independent,
+so the concatenated output is bit-identical to a single unchunked launch; the
+regression compares the full call with chunk-boundary calls.
+
+Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta):
+
+| Encoder call | Before | After |
+| --- | --- | --- |
+| CPTC CUDA, 512 blocks x 128 values, 4 bits, depth 16 | 256.5 MiB | 128.5 MiB |
+| CPTC CPU, 192 rows x 128 values, 1 bit, depth 16 | 816.1 MiB | 255.1 MiB |
+| FITQ CUDA, 512 rings x 256 values, t4 keep=1024 | 128.2 MiB | 64.2 MiB |
+
+Inference kernels are unchanged.
+[Tests](../tests/kernels/test_cptc_fitq_scratch.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
