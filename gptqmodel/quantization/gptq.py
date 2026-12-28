@@ -4586,12 +4586,12 @@ class GPTQ:
                                         lambda values: self.quantizer.quantize(
                                             values.unsqueeze(1)
                                         ).flatten(),
+                                        update_weight=True,
                                     )
                                     Q1[:, i] = q_col
-                                    if self.columns > 1:
-                                        W[:, 1:] = tail
-                                        if count > 1:
-                                            W1[:, 1:count] = tail[:, : count - 1]
+                                    if count > 1:
+                                        W1[:, 1:count] = tail[:, : count - 1]
+                                    del tail
                                     delta = Err1[:, i]
                                     torch.sub(W[:, 0], q_col, out=delta)
                                     Losses1[:, i] = delta.square() / d.square()

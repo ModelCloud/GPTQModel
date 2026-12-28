@@ -21,6 +21,10 @@ from .gptaq import GPTAQ
 from .gptq import GPTQ
 
 
+# Bound each temporary in the first-column update to about 4 MiB in FP32.
+_TAIL_TILE_ELEMENTS = 1 << 20
+
+
 def _validate_spectral_iterations(iterations: int) -> int:
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
         raise ValueError("Qronos: `iterations` must be an integer >= 1.")
@@ -176,12 +180,31 @@ def _quantize_column(
     return quantized.reshape(rows).to(device=values.device, dtype=values.dtype)
 
 
+def _correct_tail(
+    weight: torch.Tensor,
+    error: torch.Tensor,
+    delta: Optional[torch.Tensor],
+    factor: torch.Tensor,
+) -> torch.Tensor:
+    # Solve for the update about the source weights. Applying the inverse to
+    # (H_TT + damping * I) @ w_T would amplify rounding in near-null directions.
+    # The first row of the inverse factor already encodes the response to q0.
+    tail = weight[:, 1:] - error.unsqueeze(1) * factor[0, 1:]
+    if delta is not None:
+        tail_factor = factor[1:, 1:]
+        rhs = weight @ delta[1:, :].T
+        tail.add_(rhs.matmul(tail_factor.T).matmul(tail_factor))
+    return tail
+
+
 def _solve_first_column(
     weight: torch.Tensor,
     h00: torch.Tensor,
     delta: Optional[torch.Tensor],
     factor: torch.Tensor,
     quantize_column: Callable[[torch.Tensor], torch.Tensor],
+    *,
+    update_weight: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     rows, columns = weight.shape
     q_arg = weight[:, 0]
@@ -191,16 +214,18 @@ def _solve_first_column(
     if columns == 1:
         return q_col, weight[:, :0].clone()
 
-    # Solve for the update about the source weights. Applying the inverse to
-    # (H_TT + damping * I) @ w_T would amplify rounding in near-null directions.
-    # The first row of the inverse factor already encodes the response to q0.
     error = (weight[:, 0] - q_col) / factor[0, 0]
-    tail = weight[:, 1:] - error.unsqueeze(1) * factor[0, 1:]
-    if delta is not None:
-        tail_factor = factor[1:, 1:]
-        rhs = weight @ delta[1:, :].T
-        tail.add_(rhs.matmul(tail_factor.T).matmul(tail_factor))
-    return q_col, tail
+    if not update_weight:
+        return q_col, _correct_tail(weight, error, delta, factor)
+
+    # Output rows are independent. Read each tile's original weights before
+    # writing its corrected tail back to the block pass's working weight.
+    tile_rows = max(1, _TAIL_TILE_ELEMENTS // (columns - 1))
+    for start in range(0, rows, tile_rows):
+        end = min(start + tile_rows, rows)
+        tile = weight[start:end]
+        tile[:, 1:].copy_(_correct_tail(tile, error[start:end], delta, factor))
+    return q_col, weight[:, 1:]
 
 
 def qronos_first_column(
