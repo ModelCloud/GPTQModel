@@ -366,7 +366,7 @@ def test_fp8_bias_free_cuda_out_of_range_weights_stay_wide(monkeypatch):
     assert torch.isfinite(output).all()
 
 
-def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign):
+def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign, code):
     module = TorchFP8Linear(
         bits=8,
         group_size=-1,
@@ -380,7 +380,7 @@ def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign):
         weight_scale_semantics=semantics,
     )
     module.weight.zero_()
-    module.weight[:, 0] = 16.0 if bias_sign < 0 else -16.0
+    module.weight[:, 0] = -bias_sign * code
     module.weight_scale_inv.fill_(2.0**exp if semantics == "multiplier" else 2.0**(-exp))
     module.bias.fill_(bias_sign * 2.0 ** (exp + 4))
     return module.eval()
@@ -392,8 +392,9 @@ def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign):
 ])
 @pytest.mark.parametrize("semantics", ["multiplier", "inverse"])
 @pytest.mark.parametrize("method", ["tensor", "row"])
+@pytest.mark.parametrize("code", [16, 32])
 @pytest.mark.parametrize("exp,bias_sign", [(123, -1.0), (123, 1.0), (120, -1.0)])
-def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, method, exp, bias_sign):
+def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, method, exp, bias_sign, code):
     """Scaled FP32 product overflowing before bias cancellation keeps BF16 finite."""
     if device == "cuda" and (
         not torch.cuda.is_bf16_supported()
@@ -402,10 +403,10 @@ def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, metho
         pytest.skip("Lean BF16 FP8 GEMM unavailable on this device")
     k = n = 64
     bias_mag = 2.0 ** (exp + 4)
-    module = _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign).to(device)
+    module = _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign, code).to(device)
 
     x = torch.zeros((1, k), device=device, dtype=torch.bfloat16)
-    x[0, 0] = 2.0
+    x[0, 0] = 32.0 / code
     expected = torch.full((1, n), (-bias_sign) * bias_mag, device=device, dtype=torch.bfloat16)
 
     with torch.inference_mode():
@@ -417,13 +418,14 @@ def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, metho
     assert torch.equal(output, expected)
 
 
-def test_fp8_cpu_inductor_recovers_nonfinite_epilogue():
-    module = _fp8_bias_cancellation_module(64, 32, "row", "inverse", 123, -1.0)
+@pytest.mark.parametrize("code", [16, 32])
+def test_fp8_cpu_inductor_recovers_nonfinite_epilogue(code):
+    module = _fp8_bias_cancellation_module(64, 32, "row", "inverse", 123, -1.0, code)
     module.optimize(fullgraph=True)
     x = torch.zeros((2, 64), dtype=torch.bfloat16)
     with torch.inference_mode():
         for activation, expected in ((1.0, 0.0), (2.0, 2.0**127)):
-            x[:, 0] = activation
+            x[:, 0] = activation * 16 / code
             result = module(x)
             assert module._compiled_forward is not None
             assert torch.equal(result, torch.full((2, 32), expected, dtype=torch.bfloat16))

@@ -66,7 +66,9 @@ exceeds the FP32 range. With a bias, the BF16 epilogue restores the unscaled
 product, applies the weight scale and adds the bias in FP64 before rounding to
 BF16. A product such as `2**128` can then cancel with a bias of `-2**127`.
 The CPU FP32 fallback retries a nonfinite bias-added BF16 result with a
-temporary FP64 reduction over the decoded weights.
+fresh FP64 decode from the stored FP8 codes, followed by FP64 reduction
+and bias addition. Reusing a decoded FP32 weight would preserve any infinity
+introduced by scaling before the reduction.
 
 Block scales vary per `(block_row, block_col)` and cannot be factored out of
 the reduction. Those cast the exact codes to the activation dtype and divide

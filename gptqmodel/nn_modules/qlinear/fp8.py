@@ -39,12 +39,7 @@ from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear, empty_linear_output
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import (
-    autocast_active,
-    fp32_epilogue_context,
-    matmul_fp32_reduce,
-    recover_nonfinite_cpu_linear,
-)
+from ._numerics import autocast_active, fp32_epilogue_context, matmul_fp32_reduce
 
 
 log = setup_logger()
@@ -1493,6 +1488,20 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
         return torch.cat((large_part, small_part), dim=0), restore
 
+    def _recover_cpu_bf16(self, output: torch.Tensor, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+        # The decoded FP32 weight itself may already be infinite. Retry from
+        # the stored codes so scaling, reduction and bias all stay in FP64.
+        def retry(out, x, bias):
+            scale = self._expanded_scale_inv(target_device=x.device, target_dtype=torch.float64)
+            codes = self.weight.to(device=x.device, dtype=torch.float64)
+            weight = codes * scale if self.weight_scale_semantics == "multiplier" else codes / scale
+            return torch.nn.functional.linear(x.double(), weight, bias.double()).to(out.dtype)
+
+        finite = torch.isfinite(output).all()
+        if dynamo_is_compiling():
+            return torch.cond(finite, lambda out, x, bias: out.clone(), retry, (output, x, bias))
+        return output if bool(finite) else retry(output, x, bias)
+
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -1521,7 +1530,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     output = output + bias
                 output = output.to(x_flat.dtype)
                 if bias is not None and x_flat.device.type == "cpu" and x_flat.dtype == torch.bfloat16:
-                    return recover_nonfinite_cpu_linear(output, x_flat, weight, bias, weight_transposed=True)
+                    return self._recover_cpu_bf16(output, x_flat, bias)
                 return output
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
