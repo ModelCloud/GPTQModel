@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.vision_windows import (
-    decomposed_relative_position,
+    decomposed_relative_position_attention,
     partition_vision_windows,
     restore_vision_windows,
 )
@@ -27,6 +27,7 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.output_capturing import _active_collector
 from ..speech_to_text.modeling import Speech2TextMLP
 from .configuration import PPFormulaNetConfig, PPFormulaNetVisionConfig
 
@@ -44,17 +45,31 @@ class PPFormulaNetVisionAttention(nn.Module):
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * extent - 1, self.head_dim)) if config.use_rel_pos else None
         self.rel_pos_w = nn.Parameter(torch.zeros(2 * extent - 1, self.head_dim)) if config.use_rel_pos else None
 
-    def forward(self, hidden):
+    def forward(self, hidden, output_attentions=None):
         batch, height, width, channels = hidden.shape
         cells = height * width
         projected = self.fused_qkv(hidden).view(batch, cells, 3, self.heads, self.head_dim)
         q, k, v = projected.permute(2, 0, 3, 1, 4).flatten(1, 2).unbind()
-        scores = (q * self.scaling) @ k.transpose(-1, -2)
-        if self.rel_pos_h is not None:
-            grid = (height, width)
-            scores = scores + decomposed_relative_position(q, self.rel_pos_h, self.rel_pos_w, grid, grid)
-        weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
-        state = self.dropout(weights) @ v
+        if output_attentions is None:
+            collector = _active_collector.get()
+            need_weights = bool(collector and "attentions" in collector)
+        else:
+            need_weights = bool(output_attentions)
+        state, weights = decomposed_relative_position_attention(
+            q,
+            k,
+            v,
+            batch=batch,
+            heads=self.heads,
+            grid=(height, width),
+            scaling=self.scaling,
+            rel_pos_h=self.rel_pos_h,
+            rel_pos_w=self.rel_pos_w,
+            dropout_p=self.dropout.p,
+            training=self.training,
+            softmax_dtype=torch.float32,
+            return_weights=need_weights,
+        )
         state = state.reshape(batch, self.heads, cells, self.head_dim).transpose(1, 2)
         return self.out(state.reshape(batch, height, width, channels)), weights
 

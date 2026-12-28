@@ -7,8 +7,11 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-
-from gptqmodel_torch.vision_windows import decomposed_relative_position, partition_vision_windows, restore_vision_windows
+from gptqmodel_torch.vision_windows import (
+    decomposed_relative_position_attention,
+    partition_vision_windows,
+    restore_vision_windows,
+)
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -20,6 +23,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
+from ...runtime.output_capturing import _active_collector
 from ..auto import NativeModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
 from .configuration_got_ocr2 import GotOcr2Config, GotOcr2VisionConfig
@@ -77,23 +81,26 @@ class GotOcr2VisionAttention(nn.Module):
         b, h, w, d = hidden_states.shape
         qkv = self.fused_qkv(hidden_states).reshape(b, h * w, 3, self.heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv.reshape(3, b * self.heads, h * w, self.head_dim).unbind()
-        bias = None
-        if self.rel_pos_h is not None:
-            bias = decomposed_relative_position(q, self.rel_pos_h, self.rel_pos_w, (h, w), (h, w))
-        if self.dispatch_sdpa:
-            values = F.scaled_dot_product_attention(
-                q.view(b, self.heads, h * w, -1),
-                k.view(b, self.heads, h * w, -1),
-                v.view(b, self.heads, h * w, -1),
-                attn_mask=None if bias is None else bias.view(b, self.heads, h * w, h * w),
-            )
-            weights = None
+        if output_attentions is None:
+            collector = _active_collector.get()
+            need_weights = bool(collector and "attentions" in collector)
         else:
-            scores = (q * (self.head_dim**-0.5)) @ k.transpose(-1, -2)
-            if bias is not None:
-                scores = scores + bias
-            weights = scores.softmax(-1)
-            values = F.dropout(weights, p=self.config.attention_dropout, training=self.training) @ v
+            need_weights = bool(output_attentions)
+        values, weights = decomposed_relative_position_attention(
+            q,
+            k,
+            v,
+            batch=b,
+            heads=self.heads,
+            grid=(h, w),
+            scaling=self.head_dim**-0.5,
+            rel_pos_h=self.rel_pos_h,
+            rel_pos_w=self.rel_pos_w,
+            dropout_p=self.config.attention_dropout,
+            training=self.training,
+            use_sdpa=self.dispatch_sdpa,
+            return_weights=need_weights,
+        )
         out = values.reshape(b, self.heads, h, w, self.head_dim).permute(0, 2, 3, 1, 4).reshape(b, h, w, d)
         return self.proj(out), weights
 
