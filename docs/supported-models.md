@@ -139,6 +139,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
+| [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
@@ -838,6 +839,31 @@ waveform and target transcript or translation per calibration row.
 The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
+
+### SeamlessM4T v1 speech-to-text
+
+The Medium and Large releases support 16 kHz mono speech recognition and
+speech-to-text translation. Both use the CC BY-NC 4.0 checkpoint license and
+ship legacy PyTorch ZIP weights. Enable `auto_bin_to_safetensor` for the first
+load so DataShoal converts the original weights and caches the safetensors
+file. [Medium checkpoint](https://huggingface.co/facebook/hf-seamless-m4t-medium) · [Large checkpoint](https://huggingface.co/facebook/hf-seamless-m4t-large)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/hf-seamless-m4t-medium", auto_bin_to_safetensor=True)
+inputs = model.processor(waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, tgt_lang="fra", max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten text decoder linears per block. The Conformer
+speech encoder and its downsampling adapter retain their checkpoint
+precision. For calibration, use one processed waveform per row and set
+`decoder_input_ids` from `model.processor.tokenizer(text_target=translation,
+tgt_lang="fra", return_tensors="pt").input_ids`. The target language must
+match the translation in each row. The packed checkpoint contains the
+speech-to-text path.
 
 <a id="wav2vec2-ctc"></a>
 

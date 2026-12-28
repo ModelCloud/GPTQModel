@@ -59,11 +59,11 @@ class SpeechSubsampler(nn.Module):
 
 
 class Speech2TextMLP(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, activation_function=None):
         super().__init__()
         self.up = nn.Linear(config.hidden_size, config.intermediate_size)
         self.down = nn.Linear(config.intermediate_size, config.hidden_size)
-        self.activation = ACT2FN[config.activation_function]
+        self.activation = ACT2FN[config.activation_function if activation_function is None else activation_function]
         self.dropout = nn.Dropout(config.activation_dropout)
 
     def forward(self, hidden):
@@ -79,11 +79,11 @@ class Speech2TextLayer(GradientCheckpointingLayer):
             "is_decoder": config.is_causal, "config": config, "layer_idx": index,
         }
         self.self_attn = BartAttention(**attention, is_causal=config.is_causal)
-        self.input_layernorm = nn.LayerNorm(width)
+        self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if config.is_causal:
             self.cross_attn = BartAttention(**attention)
-            self.cross_attn_layer_norm = nn.LayerNorm(width)
-        self.pre_mlp_layernorm = nn.LayerNorm(width)
+            self.cross_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
         self.dropout = nn.Dropout(config.dropout)
 
@@ -110,7 +110,7 @@ class Speech2TextStack(TypedModelBase):
         super().__init__(config)
         self.layers = nn.ModuleList(Speech2TextLayer(config, index) for index in range(config.layers_hidden))
         self.position_embedding = self.build_position_embedding(config)
-        self.final_layernorm = nn.LayerNorm(config.hidden_size)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.dropout)
         self.embedding_scale = math.sqrt(config.hidden_size) if config.scale_embedding else 1.0
 

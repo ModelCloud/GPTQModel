@@ -101,8 +101,11 @@ class Wav2Vec2ConformerConvolution(nn.Module):
         self.activation = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.conformer_conv_dropout)
 
-    def forward(self, state):
-        state = F.glu(self.up_conv(self.layernorm(state).transpose(1, 2)), dim=1)
+    def forward(self, state, attention_mask=None):
+        state = self.layernorm(state)
+        if attention_mask is not None:
+            state = state.masked_fill(~attention_mask[:, :, None].bool(), 0)
+        state = F.glu(self.up_conv(state.transpose(1, 2)), dim=1)
         state = self.activation(self.batchnorm(self.depth_conv(state)))
         return self.dropout(self.down_conv(state)).transpose(1, 2)
 
@@ -121,11 +124,11 @@ class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
         self.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.dropout = nn.Dropout(config.dropout)
 
-    def forward(self, state, attention_mask=None, position_embeddings=None, **kwargs):
+    def forward(self, state, attention_mask=None, position_embeddings=None, conv_attention_mask=None, **kwargs):
         state = state + 0.5 * self.dropout(self.mlp_before(self.mlp_before_layernorm(state)))
         attn, _ = self.self_attn(self.self_attn_layer_norm(state), position_embeddings, attention_mask)
         state = state + self.dropout(attn)
-        state = state + self.conv(state)
+        state = state + self.conv(state, conv_attention_mask)
         state = state + 0.5 * self.dropout(self.mlp(self.mlp_layernorm(state)))
         return self.final_layernorm(state)
 

@@ -18,6 +18,7 @@ class FairseqStackConfig(ModelingConfig):
     layerdrop: float = 0.0
     scale_embedding: bool = True
     init_std: float = 0.02
+    layer_norm_eps: float = 1e-5
     is_causal: bool = False
     vocab_size: int = 10000
     use_cache: bool = True

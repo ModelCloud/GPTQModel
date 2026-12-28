@@ -257,6 +257,7 @@
     "cohere_asr_v2": "CohereAsrV2QModel",
     "moonshine": "MoonshineQModel",
     "moonshine_streaming": "MoonshineStreamingQModel",
+    "seamless_m4t": "SeamlessM4TQModel",
     "speech_to_text": "Speech2TextQModel",
     "data2vec-audio": "Data2VecAudioCTCQModel",
     "unispeech-sat": "UniSpeechSatCTCQModel",
