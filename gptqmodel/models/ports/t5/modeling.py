@@ -25,7 +25,7 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     create_causal_mask,
     merge_with_config_defaults,
 )
@@ -137,6 +137,9 @@ class T5Attention(nn.Module):
             attention_mask = create_position_bias_mask(relative_bias.to(query), attention_mask, False, query, key)
         elif attention_mask is not None and attention_mask.dtype == torch.bool:
             attention_mask = create_position_bias_mask(query.new_zeros(()), attention_mask, False, query, key)
+        if not self.is_causal:
+            # Decoder defaults must not restrict the vision encoder or cross-attention.
+            kwargs["is_causal"] = False
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attention)
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
@@ -272,7 +275,7 @@ class T5Encoder(T5Stack):
         return BaseModelOutput(last_hidden_state=self.run_layers(hidden, mask, **kwargs))
 
     def _prepare_attention_mask(self, hidden, attention_mask):
-        return create_bidirectional_mask(self.config, hidden, attention_mask)
+        return create_bidirectional_padding_mask(self.config, hidden, attention_mask)
 
 
 class T5Decoder(T5Stack):
@@ -287,7 +290,7 @@ class T5Decoder(T5Stack):
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache())
         self_cache = None if cache is None else cache.self_attention_cache
         mask = create_causal_mask(self.config, inputs_embeds, attention_mask, self_cache, allow_is_causal_skip=False)
-        memory_mask = create_bidirectional_mask(
+        memory_mask = create_bidirectional_padding_mask(
             self.config, inputs_embeds, memory_attention_mask, encoder_hidden_states=memory,
         )
         hidden = self.run_layers(
