@@ -3381,6 +3381,15 @@
       }
     }
   },
+  "pp_ocrv5_mobile_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "prophetnet": {
     "default": {
       "spec": {"overrides": {"architectures": ["ProphetNetForCausalLM"]}},

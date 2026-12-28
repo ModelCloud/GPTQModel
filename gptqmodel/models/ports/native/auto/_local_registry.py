@@ -32,6 +32,8 @@ _FAMILIES = {
     "pp_chart2table": "pp_chart2table.configuration.PPChart2Table",
     "fast_vlm": "fastvlm.configuration.FastVlm",
     "pp_formulanet": "pp_formulanet.configuration.PPFormulaNet",
+    "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRec",
+    "pp_lcnet_v3": "pp_ocrv5_mobile_rec.configuration.PPLCNetV3",
     "pp_formulanet_text": "pp_formulanet.configuration.PPFormulaNetText",
     "pp_formulanet_vision": "pp_formulanet.configuration.PPFormulaNetVision",
     "blip-2": "blip2.configuration.Blip2",
@@ -391,6 +393,9 @@ CTC = _entries({
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
+TEXT_RECOGNITION = _entries({
+    "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.modeling.PPOCRV5MobileRecForTextRecognition",
+})
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
@@ -404,6 +409,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "pp_chart2table": "pp_chart2table.processing.PPChart2TableProcessor",
     "fast_vlm": "native.llava.processing_llava.LlavaProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
+    "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
     "instructblipvideo": "instructblip.processing.InstructBlipVideoProcessor",
@@ -457,7 +463,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "instructblip": "instructblip.processing.InstructBlipVideoVideoProcessor",
@@ -486,6 +492,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "pp_chart2table": "pp_chart2table.processing.PPChart2TableImageProcessor",
     "fast_vlm": "native.clip.image_processing_clip.CLIPImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
+    "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "instructblipvideo": "blip2.processing.Blip2ImageProcessor",

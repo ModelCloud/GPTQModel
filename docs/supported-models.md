@@ -178,6 +178,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
+| [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
 | [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
@@ -816,6 +817,27 @@ spacing. Build calibration rows from processor `pixel_values` and Tokenicer
 `labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
 feed-forward projections per decoder layer. The image encoder, token
 embedding and language-model head use dense weights.
+
+### PP-OCRv5 mobile recognition
+
+Load PaddlePaddle's PP-OCRv5 mobile recognition safetensors to read cropped
+text lines. The processor returns recognized text and its CTC confidence.
+[PP-OCRv5 mobile recognition checkpoint](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_safetensors)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_mobile_rec_safetensors", device="cuda:0")
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image, return_tensors="pt").to("cuda:0")
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Pass processor `pixel_values` as calibration rows. Four-bit GPTQ and plain
+AWQ with the Torch backend and `group_size=-1` pack the four attention and
+feed-forward projections in each SVTR layer. The PP-LCNetV3 feature extractor,
+bridge convolutions and character classifier retain dense weights.
 
 ### TrOCR line OCR
 

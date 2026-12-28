@@ -124,6 +124,10 @@
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
     },
+    "pp_ocrv5_mobile_rec": {
+      "definition": "PPOCRV5MobileRecQModel",
+      "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."
