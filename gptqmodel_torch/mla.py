@@ -4,6 +4,8 @@
 
 import torch
 
+from .nn import stable_expert_indices
+
 
 def expand_mla_key_value(projected, position_key, heads, key_width, value_width):
     batch, _, length, _ = position_key.shape
@@ -19,11 +21,13 @@ def rotate_complex_pairs(x, frequencies):
 
 def _expert_indices(scores, count, stable):
     if stable:
-        return scores.argsort(dim=-1, descending=True, stable=True)[..., :count]
+        return stable_expert_indices(scores, count)
     return scores.topk(count, dim=-1, sorted=False).indices
 
 
-def grouped_expert_indices(scores, groups, keep, top_k, *, stable=False, inactive_score=0):
+def grouped_expert_indices(scores, groups, keep, top_k, *, stable=False, inactive_score=-torch.inf):
+    if keep == groups:
+        return _expert_indices(scores, top_k, stable)
     grouped = scores.reshape(-1, groups, scores.size(-1) // groups)
     ranking = grouped.topk(min(2, grouped.size(-1)), dim=-1).values.sum(-1)
     retained = _expert_indices(ranking, keep, stable)
@@ -33,7 +37,7 @@ def grouped_expert_indices(scores, groups, keep, top_k, *, stable=False, inactiv
 
 
 def deepseek_v3_topk(
-    logits, correction_bias, groups, keep, top_k, normalize, scale, *, stable=False, inactive_score=0,
+    logits, correction_bias, groups, keep, top_k, normalize, scale, *, stable=False, inactive_score=-torch.inf,
     corrected_weights=False,
 ):
     probabilities = logits.sigmoid()

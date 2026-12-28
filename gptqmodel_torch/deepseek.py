@@ -120,7 +120,7 @@ class _RoutedMLP(nn.Module):
     expert_class = _MLP
     shared_expert_class = None
     wide_expert_sum = False
-    inactive_router_score = 0
+    inactive_router_score = -torch.inf
     router_bias_path = "router.e_score_correction_bias"
     stable_routing = False
     softmax_routing = False
@@ -169,10 +169,6 @@ class _RoutedMLP(nn.Module):
         result = apply_experts(tokens, self.experts, selected, weights, accumulation_dtype=accumulation_dtype)
         result = result.to(tokens.dtype).reshape_as(hidden)
         return result if self.shared_experts is None else result + self.shared_experts(hidden)
-
-
-class _GlmRoutedMLP(_RoutedMLP):
-    inactive_router_score = float("-inf")
 
 
 def _fp32_router_keys(model, *, layers="model.layers"):

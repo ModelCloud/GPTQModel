@@ -68,13 +68,7 @@ class Dots1Attention(DenseGqaAttention):
 
 
 class Dots1TopkRouter(mla.DeepseekV3TopkRouter):
-    def __init__(self, config):
-        super().__init__(config)
-        self.top_k = config.experts_per_token
-        self.num_group = config.n_group
-        self.topk_group = config.topk_group
-        self.norm_topk_prob = config.norm_topk_prob
-        self.routed_scaling_factor = config.routed_scaling_factor
+    pass
 
 
 class Dots1MoE(mla.DeepseekV3MoE):

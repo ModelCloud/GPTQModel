@@ -165,7 +165,9 @@ def select_multimodal_rotary(table, sections):
 
 def stable_expert_indices(scores, top_k):
     """Break equal expert scores by ascending expert index."""
-    return scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+    order = scores.argsort(dim=-1, descending=True, stable=True)
+    # A sliced view would pin the full permutation throughout expert execution.
+    return order if top_k == scores.size(-1) else order[..., :top_k].clone()
 
 
 def laguna_route(projection, correction_bias, top_k, softcap, normalize):

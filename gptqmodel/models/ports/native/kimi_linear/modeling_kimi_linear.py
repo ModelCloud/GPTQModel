@@ -172,25 +172,7 @@ class KimiLinearDeltaAttention(nn.Module):
 
 
 class KimiLinearTopkRouter(DeepseekV3TopkRouter):
-    def forward(self, hidden_states):
-        cfg = self.config
-        logits = F.linear(hidden_states.reshape(-1, cfg.hidden_size).float(), self.weight.float())
-        scores = logits.sigmoid()
-        grouped = (scores + self.e_score_correction_bias).reshape(logits.size(0), cfg.expert_group, -1)
-        rank = grouped.topk(2, -1).values.sum(-1)
-        keep = torch.zeros_like(rank, dtype=torch.bool).scatter_(
-            1, rank.topk(cfg.topk_group, sorted=False).indices, True
-        )
-        ids = (
-            grouped.masked_fill(~keep.unsqueeze(-1), 0)
-            .reshape_as(scores)
-            .topk(cfg.experts_per_token, sorted=False)
-            .indices
-        )
-        weights = scores.gather(-1, ids)
-        if cfg.moe_renormalize:
-            weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
-        return logits, weights * cfg.routed_scaling_factor, ids
+    pass
 
 
 class KimiLinearMoE(nn.Module):

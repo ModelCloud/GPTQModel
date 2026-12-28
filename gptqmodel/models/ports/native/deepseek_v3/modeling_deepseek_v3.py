@@ -190,12 +190,18 @@ class DeepseekV3Experts(nn.Module):
 
 
 class DeepseekV3TopkRouter(nn.Module):
-    inactive_router_score = 0
+    inactive_router_score = -torch.inf
 
     def __init__(self, config):
         super().__init__()
         self.config = config
         self.num_experts = config.n_routed_experts
+        selection = typed_selection(config)
+        self.num_group = selection.groups
+        self.topk_group = selection.selected_groups
+        self.top_k = selection.experts_per_token
+        self.norm_topk_prob = selection.normalize_weights
+        self.routed_scaling_factor = selection.scale
         self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, dtype=torch.float32))
         self.register_buffer("e_score_correction_bias", torch.zeros(self.num_experts, dtype=torch.float32))
 
