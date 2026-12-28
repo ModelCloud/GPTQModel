@@ -15,11 +15,7 @@ and a definition without lifecycle hooks rejects bypass instead of falling back.
 """
 
 import copy
-import os
 import types
-
-
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import pytest
 import torch

@@ -23,8 +23,8 @@ def test_klear_correction_ranks_but_does_not_reweight(normalize):
     # The checkpoint correction remains FP32 even for reduced-precision activation.
     moe.expert_bias = torch.tensor([0.9, -0.25, 0.0, -0.8])
     logits = torch.tensor([0.2, 1.5, -0.7, 2.0], dtype=torch.bfloat16)
-    moe.gate.weight.zero_()
-    moe.gate.weight[:, 0] = logits
+    moe.router.weight.zero_()
+    moe.router.weight[:, 0] = logits
     for index in range(4):
         moe.experts[index] = nn.Linear(4, 4, bias=False, dtype=torch.bfloat16)
         moe.experts[index].weight.copy_(torch.eye(4) * (index + 1))

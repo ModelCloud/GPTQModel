@@ -401,3 +401,19 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
         with torch.inference_mode():
             torch.testing.assert_close(restored.model(ids, use_cache=False).logits, before, rtol=0, atol=0)
         model = restored
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_tied_routing_preserves_expert_order_and_branch_mix(device):
+    from gptqmodel.models.ports.klear.modeling_klear import KlearSparseMoeBlock
+
+    block = KlearSparseMoeBlock(tiny_config(num_experts=4)).to(device).eval()
+    block.router.weight.zero_()
+    hidden = torch.randn(2, 3, 16, device=device)
+    mix = block.coefficient(hidden).softmax(-1)
+    routed = (block.experts[0](hidden) + block.experts[1](hidden)) * 0.5
+    expected = routed * mix[..., :1] + block.shared_experts(hidden) * mix[..., 1:]
+    torch.testing.assert_close(block(hidden)[0], expected)

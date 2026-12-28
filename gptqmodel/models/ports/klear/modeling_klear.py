@@ -8,6 +8,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.mixtral import apply_experts, biased_sigmoid_route
+
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen3_moe.modeling_qwen3_moe import (
@@ -73,18 +75,10 @@ class KlearSparseMoeBlock(nn.Module):
         residual = hidden_states
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
         router_logits = F.linear(flat.float(), self.router.weight.float())
-        probabilities = torch.sigmoid(router_logits)
-        selected = torch.topk(probabilities + self.expert_bias.unsqueeze(0), self.top_k, dim=-1).indices
-        weights = probabilities.gather(-1, selected)
-        if self.norm_topk_prob:
-            weights = weights / weights.sum(-1, keepdim=True)
-        weights = weights.to(flat.dtype)
-        result = torch.zeros_like(flat)
-        mask = F.one_hot(selected, self.num_experts).permute(2, 1, 0)
-        for expert_idx in torch.greater(mask.sum((-1, -2)), 0).nonzero().flatten():
-            slot, token = torch.where(mask[expert_idx])
-            expert_output = self.experts[expert_idx](flat[token]) * weights[token, slot, None]
-            result.index_add_(0, token, expert_output.to(flat.dtype))
+        weights, selected = biased_sigmoid_route(
+            router_logits, self.expert_bias, self.top_k, normalize=self.norm_topk_prob
+        )
+        result = apply_experts(flat, self.experts, selected, weights.to(flat.dtype))
         coefficient = self.coefficient(residual).softmax(-1)
         result = result.reshape_as(residual) * coefficient[..., :1]
         result = result + self.shared_experts(residual) * coefficient[..., 1:]

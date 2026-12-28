@@ -38,7 +38,10 @@ def sparsemixer(scores, jitter_eps, training, top_k=2):
             if slot:
                 # SparseMixer redraws its midpoint sample after selecting the next expert.
                 sample.uniform_()
-            full = (selected == best) | (sample > 0.75)
+            # SparseMixer chooses the midpoint from the rounded distribution.
+            # In FP16/BF16 the largest logits can yield tied probabilities.
+            winner = probabilities.argmax(dim=-1, keepdim=True)
+            full = (selected == winner) | (sample > 0.75)
             weight = PhimoeMultiplier.apply(
                 scores, weight, selected, probabilities, torch.where(full, 1.0, 0.3333).to(weight.dtype)
             )
