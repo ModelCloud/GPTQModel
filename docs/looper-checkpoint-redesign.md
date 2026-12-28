@@ -348,9 +348,14 @@ references; the next layer receives the saved continuation.
 
 SIGINT/SIGTERM handlers only set a stop request. The next boundary checkpoints
 and raises CheckpointStopped; workers drain before the lease is released.
-Native compiler/JIT libraries can temporarily overwrite process signal
-dispositions; the session reinstalls its captured handler while active so a
-restored default disposition cannot turn a requested stop into a process kill.
+
+On ROCm, checkpoint entry waits for the load-time accelerator prewarms and
+in-flight device pool work before installing SIGINT/SIGTERM handlers. When HIP
+first loads a kernel, COMGR can save and restore the process signal
+dispositions. Completing that work first keeps it from restoring a disposition
+saved before checkpoint entry. The caller owns both signals during the wait
+and regains them when the checkpoint session exits.
+
 SIGKILL requires no handler and loses work after the last committed cursor.
 
 Partial Hessians and unfinished subsets are deliberately not committed. On a

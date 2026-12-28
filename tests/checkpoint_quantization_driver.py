@@ -58,7 +58,6 @@ def main():
             "run",
             "baseline",
             "term",
-            "term-clobber",
             "int",
             "kill-before",
             "kill-after",
@@ -330,23 +329,6 @@ def main():
             os.kill(
                 os.getpid(), signal.SIGINT if args.mode == "int" else signal.SIGTERM
             )
-        if index == 0 and args.mode == "term-clobber":
-            import ctypes
-            import time
-
-            libc = ctypes.CDLL(None)
-            libc.sigaction.argtypes = [
-                ctypes.c_int,
-                ctypes.c_void_p,
-                ctypes.c_void_p,
-            ]
-            libc.sigaction.restype = ctypes.c_int
-            default = ctypes.create_string_buffer(256)
-            assert libc.sigaction(int(signal.SIGTERM), default, None) == 0
-            # Give the checkpoint session a chance to notice the native
-            # overwrite before the signal arrives.
-            time.sleep(0.1)
-            os.kill(os.getpid(), signal.SIGTERM)
         if index == 1 and args.mode == "kill-before":
             os.kill(os.getpid(), signal.SIGKILL)
         if index == 1 and args.mode == "error":

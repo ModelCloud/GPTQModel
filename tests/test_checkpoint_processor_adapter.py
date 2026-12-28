@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-import ctypes
-import os
 import signal
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +8,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
+import gptqmodel
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper import checkpoint as checkpoint_module
 from gptqmodel.looper import gptq_checkpoint
@@ -139,79 +137,41 @@ def test_checkpoint_session_restores_run_state_after_failure(tmp_path):
     assert shared.offload_to_disk_path == str(offload_root)
 
 
-def _libc_sigaction():
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.sigaction.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
-    libc.sigaction.restype = ctypes.c_int
-    return libc
-
-
-def _sigaction_handler(libc, sig):
-    action = ctypes.create_string_buffer(256)
-    assert libc.sigaction(int(sig), None, action) == 0
-    return ctypes.c_void_p.from_buffer(action).value or 0
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX signal dispositions")
+@pytest.mark.parametrize("rocm", [True, False])
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
-def test_checkpoint_session_keeps_signal_handlers_after_native_clobber(
-    tmp_path, sig
+def test_checkpoint_session_drains_rocm_warmups_before_installing_handlers(
+    tmp_path, monkeypatch, rocm, sig
 ):
-    libc = _libc_sigaction()
-    previous = signal.getsignal(sig)
-
-    def sentinel(signum, frame):
-        pass
-
-    signal.signal(sig, sentinel)
-    try:
-        model = SimpleNamespace(
-            quantize_config=SimpleNamespace(
-                offload_to_disk=True,
-                offload_to_disk_path=str(tmp_path),
-            )
+    model = SimpleNamespace(
+        quantize_config=SimpleNamespace(
+            offload_to_disk=True,
+            offload_to_disk_path=str(tmp_path),
         )
+    )
+    previous = signal.getsignal(sig)
+    handler_during_warmup = []
 
-        class DummyExtension:
-            def __init__(self, config, adapter):
-                self.store = SimpleNamespace(root=Path(config.path))
+    def finish_prewarm(device, *, timeout):
+        assert device == "cuda"
+        assert timeout is None
+        handler_during_warmup.append(signal.getsignal(sig))
 
-            def __enter__(self):
-                return self
+    def finish_pool_work():
+        handler_during_warmup.append(signal.getsignal(sig))
 
-            def __exit__(self, *args):
-                return False
+    monkeypatch.setattr(gptq_checkpoint, "IS_ROCM", rocm)
+    monkeypatch.setattr(gptq_checkpoint, "await_torch_linear_prewarm", finish_prewarm)
+    monkeypatch.setattr(
+        gptqmodel, "_DEVICE_THREAD_POOL", SimpleNamespace(wait=finish_pool_work)
+    )
 
-        with (
-            patch.object(checkpoint_module, "CheckpointExtension", DummyExtension),
-            gptq_checkpoint.checkpoint_session(
-                CheckpointConfig(), model
-            ),
-        ):
-            installed = _sigaction_handler(libc, sig)
-            assert installed > 1  # neither SIG_DFL nor SIG_IGN
-            assert signal.getsignal(sig).__name__ == "request_stop"
-            # Native compiler/JIT code can overwrite process signal
-            # dispositions directly.
-            default = ctypes.create_string_buffer(256)
-            assert libc.sigaction(int(sig), default, None) == 0
-            assert _sigaction_handler(libc, sig) == 0
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                if _sigaction_handler(libc, sig) == installed:
-                    break
-                time.sleep(0.005)
-            else:
-                pytest.fail("checkpoint signal handler was not reinstalled")
+    with gptq_checkpoint.checkpoint_session(CheckpointConfig(), model) as extension:
+        assert handler_during_warmup == ([previous, previous] if rocm else [])
+        assert signal.getsignal(sig) is not previous
+        signal.raise_signal(sig)
+        assert extension._stop_requested
 
-        assert signal.getsignal(sig) is sentinel
-        # The guard must stop when the session ends and leave the caller's
-        # handler alone rather than re-installing the session handler forever.
-        assert libc.sigaction(int(sig), default, None) == 0
-        time.sleep(0.05)
-        assert _sigaction_handler(libc, sig) == 0
-    finally:
-        signal.signal(sig, previous)
+    assert signal.getsignal(sig) is previous
 
 
 def test_checkpoint_identity_includes_method_specific_settings():
