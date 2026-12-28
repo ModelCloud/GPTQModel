@@ -180,6 +180,14 @@ class MiniCPMV4_6ImageProcessor(TorchvisionBackend):
     ) -> BatchFeature:
         return super().preprocess(images, **kwargs)
 
+    def _overview_size(self, image, grid, scale_resolution, patch_size, downsample_mode, **options):
+        return self.find_best_resize(
+            image.shape[-2:], scale_resolution, patch_size, downsample_mode, allow_upscale=grid is None,
+        )
+
+    def _refine_slices(self, image, grid, slices, scale_resolution, patch_size, downsample_mode, **options):
+        return slices
+
     def _preprocess(
         self,
         images: list["torch.Tensor"],
@@ -213,18 +221,13 @@ class MiniCPMV4_6ImageProcessor(TorchvisionBackend):
             image_patches = [image]
             if do_resize:
                 # Always resize source image
-                source_h, source_w = self.find_best_resize(
-                    image_size,
-                    scale_resolution,
-                    patch_size,
-                    downsample_mode=downsample_mode,
-                    allow_upscale=(best_grid is None),
+                source_h, source_w = self._overview_size(
+                    image, best_grid, scale_resolution, patch_size, downsample_mode, **kwargs,
                 )
                 source_img = self.resize(image, size=SizeDict(height=source_h, width=source_w), resample=resample)
 
                 # Collect all patches for this image: [source, *slices]
                 image_patches = [source_img]
-                patch_height = patch_width = 0
                 if best_grid is not None:
                     refine_h, refine_w = self.get_refine_size(
                         image_size,
@@ -239,7 +242,9 @@ class MiniCPMV4_6ImageProcessor(TorchvisionBackend):
                     grid_y, grid_x = best_grid
                     patch_height, patch_width = refine_height // grid_y, refine_width // grid_x
                     slice_patches = divide_to_patches(refine_img, (patch_height, patch_width))
-                    image_patches.extend(slice_patches)
+                    image_patches.extend(self._refine_slices(
+                        image, best_grid, slice_patches, scale_resolution, patch_size, downsample_mode, **kwargs,
+                    ))
 
             # Group patches by shape and batch rescale + normalize
             grouped_patches, grouped_index = group_images_by_shape(image_patches, disable_grouping=disable_grouping)
@@ -251,14 +256,10 @@ class MiniCPMV4_6ImageProcessor(TorchvisionBackend):
                 processed_grouped[shape] = stacked
             processed_patches = reorder_images(processed_grouped, grouped_index)
 
-            image_pv = [self.reshape_by_patch(processed_patches[0], patch_size)]
-            image_ts = [[source_h // patch_size, source_w // patch_size]]
-            for processed_slice in processed_patches[1:]:
-                image_pv.append(self.reshape_by_patch(processed_slice, patch_size))
-                image_ts.append([patch_height // patch_size, patch_width // patch_size])
-
-            per_image_pixel_values.append(image_pv)
-            per_image_target_sizes.append(image_ts)
+            per_image_pixel_values.append([self.reshape_by_patch(patch, patch_size) for patch in processed_patches])
+            per_image_target_sizes.append([
+                [patch.shape[-2] // patch_size, patch.shape[-1] // patch_size] for patch in processed_patches
+            ])
             all_grids.append(best_grid if best_grid is not None else [0, 0])
 
         all_pv = [pv for sublist in per_image_pixel_values for pv in sublist]

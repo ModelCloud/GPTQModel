@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **408 registered model types**: **75 qualified** and **333 not
+accounts for all **409 registered model types**: **75 qualified** and **334 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -373,6 +373,7 @@ layout alone does not authorize it.
 | `mimo_v2_flash` | `MimoV2FlashQModel` | Native Transformers implementation; fusion executor is not qualified for its fused 3-D routed-expert layout. |
 | `minicpm` | `MiniCPMGPTQ` | Package-owned original MiniCPM scaled decoder and w1/w3/w2 MoE; fusion executor has not been qualified. |
 | `minicpm5_moe` | `MiniCPM5MoeQModel` | Definition does not opt this model type into projection fusion. |
+| `minicpm_ocr` | `MiniCPMOcrQModel` | MiniCPM-OCR recognition with a native hybrid decoder; fusion executor has not been qualified. |
 | `minicpm_sala` | `MiniCPMSALAQModel` | Package-owned MiniCPM-SALA hybrid full/Lightning decoder with sparse block selection; fusion executor has not been qualified. |
 | `minicpmo` | `MiniCPMOQModel` | Package-owned MiniCPM-o multimodal Qwen/vision/audio/TTS binding; fusion executor has not been qualified. |
 | `minicpmv` | `MiniCPMVQModel` | Package-owned legacy MiniCPM-V wrapper with versioned decoder/vision/resampler layouts; fusion executor has not been qualified. |

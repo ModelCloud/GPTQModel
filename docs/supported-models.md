@@ -138,6 +138,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
+| [MiniCPM-OCR 1.0](#minicpm-ocr-10) | `minicpm_ocr` |
 | MiniCPM5 MoE | `minicpm5_moe` |
 | MiniCPM-SALA | `minicpm_sala` |
 | MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl`, `minimax_m3_vl_text` |
@@ -769,6 +770,60 @@ processor emits 256 image placeholders for each 1024×1024 image. Set
 pack the 168 Qwen2 decoder projections. Calibration accepts processor rows with
 `input_ids`, `attention_mask` and `pixel_values`. The vision tower, projector,
 and tied embedding and output weight stay dense.
+
+### MiniCPM-OCR 1.0
+
+Load the [published OpenBMB MiniCPM-OCR checkpoint](https://huggingface.co/openbmb/MiniCPM-OCR-1.0/tree/883ca368d17335b9ce5aa6fef4d000ef0684fcaa)
+to recognize text from document images or crops. The model uses the
+`minicpm_ocr` checkpoint type. Tokenicer renders the chat template, tokenizes the
+prompt, and decodes the output. The image processor uses torchvision, available
+in the existing `gptqmodel[media]` and `gptqmodel[video]` extras.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("openbmb/MiniCPM-OCR-1.0", device="cuda:0")
+with Image.open("document.png") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Read the text in this image."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+        return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), do_sample=False, max_new_tokens=128)
+text = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+The published processor uses 4× spatial merging and a 448-pixel resize target.
+Pass `processor_kwargs={"small_image_upsize": "never"}` to keep small images
+near their original resolution, or select `"adaptive"` for glyph-sensitive
+resizing with the OpenCV dependency in `gptqmodel[video]`. Use the same
+`downsample_mode="16x"` for the processor and `generate` to select 16× merging.
+The port covers image recognition. OpenBMB ships page layout detection and
+aggregation in its separate OCR SDK.
+
+GPTQ and AWQ pack the 150 quantizable Qwen3.5 decoder projections.
+Calibration accepts image conversations or processor batches with `input_ids`,
+`attention_mask`, `pixel_values`, and `target_sizes`. The vision tower, spatial
+mergers, tied embedding and output weight, and DeltaNet recurrence controls stay
+dense.
+
+```mermaid
+flowchart LR
+    A["MiniCPMOcrProcessor"] --> B["_overview_size and _refine_slices"]
+    B -->|"always or never"| C["Packed patches and target sizes"]
+    B -->|"adaptive"| D["_glyph_resolution"]
+    D --> C
+    D -. "OpenCV missing" .-> E["ImportError"]
+    C --> F["MiniCPMOcrForConditionalGeneration"]
+    F --> G["Native mixed decoder and cache"]
+    G --> H["Tokenicer decode"]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class E error
+```
 
 ### PP-Chart2Table
 

@@ -237,6 +237,7 @@ from .definitions.minicpm3 import MiniCpm3QModel  # noqa: E402
 from .definitions.minicpm_sala import MiniCPMSALAQModel  # noqa: E402
 from .definitions.minicpm_o import MiniCPMOQModel  # noqa: E402
 from .definitions.minicpmv import MiniCPMVQModel  # noqa: E402
+from .definitions.minicpm_ocr import MiniCPMOcrQModel  # noqa: E402
 from .definitions.minicpmv_4_6 import MiniCPMV4_6QModel  # noqa: E402
 from .definitions.minimax_m2 import MiniMaxM2GPTQ, MiniMaxQModel  # noqa: E402
 from .definitions.minimax_m3_vl import MiniMaxM3VLGPTQ  # noqa: E402
@@ -745,6 +746,7 @@ MODEL_MAP = {
     "minicpm_sala": MiniCPMSALAQModel,
     "minicpmo": MiniCPMOQModel,
     "minicpmv": MiniCPMVQModel,
+    "minicpm_ocr": MiniCPMOcrQModel,
     "minicpmv4_6": MiniCPMV4_6QModel,
     "minimax": MiniMaxQModel,
     "minimax_m2": MiniMaxM2GPTQ,
