@@ -2751,6 +2751,281 @@ def convert_nf12_file(
 
 
 
+# Keep transient GPTQ decode storage proportional to one bounded tile rather
+# than to a full module. Spans stay aligned to the 32-row/column block boundary
+# shared by the 3-bit and planar packed layouts.
+_GPTQ_DEQUANT_CHUNK_ELEMENTS = 512 * 1024
+_GPTQ_DEQUANT_CHUNK_ALIGNMENT = 32
+
+
+def _gptq_chunk_span(axis_length: int, other_length: int) -> int:
+    axis_length = max(1, int(axis_length))
+    other_length = max(1, int(other_length))
+    target = max(
+        _GPTQ_DEQUANT_CHUNK_ALIGNMENT,
+        _GPTQ_DEQUANT_CHUNK_ELEMENTS // other_length,
+    )
+    aligned = max(
+        _GPTQ_DEQUANT_CHUNK_ALIGNMENT,
+        (target // _GPTQ_DEQUANT_CHUNK_ALIGNMENT) * _GPTQ_DEQUANT_CHUNK_ALIGNMENT,
+    )
+    return min(axis_length, aligned)
+
+
+def _gptq_unpack_row_chunk(
+    qweight: torch.Tensor,
+    bits: int,
+    planar: bool,
+    start: int,
+    stop: int,
+) -> torch.Tensor:
+    if bits == 3 and not planar:
+        rows_per_block = 32
+        words_per_block = 3
+    elif bits in PLANAR_BITS or (planar and bits == 3):
+        rows_per_block = 32
+        words_per_block = bits
+    else:
+        pack_bits = qweight.element_size() * 8
+        if pack_bits % bits:
+            raise ValueError(
+                f"Unsupported packed row width {pack_bits} for {bits}-bit GPTQ weights"
+            )
+        rows_per_block = pack_bits // bits
+        words_per_block = 1
+
+    first_block = start // rows_per_block
+    last_block = (stop + rows_per_block - 1) // rows_per_block
+    packed = qweight[
+        first_block * words_per_block : last_block * words_per_block
+    ]
+    unpacked = unpack_rows(packed, bits, planar=planar)
+    offset = start - first_block * rows_per_block
+    return unpacked[offset : offset + (stop - start)]
+
+
+def _gptq_unpack_col_chunk(
+    qzeros: torch.Tensor,
+    bits: int,
+    planar: bool,
+    start: int,
+    stop: int,
+) -> torch.Tensor:
+    if bits == 3 and not planar:
+        cols_per_block = 32
+        words_per_block = 3
+    elif bits in PLANAR_BITS or (planar and bits == 3):
+        cols_per_block = 32
+        words_per_block = bits
+    else:
+        pack_bits = qzeros.element_size() * 8
+        if pack_bits % bits:
+            raise ValueError(
+                f"Unsupported packed column width {pack_bits} for {bits}-bit GPTQ zero points"
+            )
+        cols_per_block = pack_bits // bits
+        words_per_block = 1
+
+    first_block = start // cols_per_block
+    last_block = (stop + cols_per_block - 1) // cols_per_block
+    packed = qzeros[:, first_block * words_per_block : last_block * words_per_block]
+    unpacked = unpack_cols(packed, bits, planar=planar)
+    offset = start - first_block * cols_per_block
+    return unpacked[:, offset : offset + (stop - start)]
+
+
+def _gptq_store_chunk(
+    output: torch.Tensor,
+    chunk: torch.Tensor,
+    start: int,
+    stop: int,
+    *,
+    in_out_layout: bool,
+    axis: str,
+) -> None:
+    if chunk.dtype != output.dtype:
+        chunk = chunk.to(output.dtype)
+    if axis == "rows":
+        if in_out_layout:
+            output[start:stop, :].copy_(chunk)
+        else:
+            output[:, start:stop].copy_(chunk.t())
+    else:
+        if in_out_layout:
+            output[:, start:stop].copy_(chunk)
+        else:
+            output[start:stop, :].copy_(chunk.t())
+
+
+def _decode_gptq_module(
+    prefix: str,
+    buf: Dict[str, torch.Tensor],
+    *,
+    bits: int,
+    planar: bool,
+    target_dtype: torch.dtype,
+    decode_dtype: torch.dtype,
+    codebook: str,
+    sinq: bool,
+    is_embedding: bool,
+    transpose_weight: Callable[[str], bool] | None,
+    fold_online_rotation: Callable[[str, torch.Tensor], torch.Tensor] | None,
+    config: dict,
+) -> torch.Tensor:
+    qweight = buf["qweight"]
+    qzeros = buf["qzeros"]
+    scales = buf["scales"]
+    g_idx = buf["g_idx"].to(torch.long)
+    if not sinq and _uses_gptq_v1_qzeros(config) and not planar:
+        qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
+
+    total_rows = int(g_idx.numel())
+    out_features = int(scales.shape[1])
+    name = f"{prefix}.weight"
+    in_out_layout = is_embedding or (
+        transpose_weight is not None and bool(transpose_weight(name))
+    )
+    output_dtype = (
+        target_dtype
+        if torch.empty(0, dtype=target_dtype).is_floating_point()
+        else decode_dtype
+    )
+    output_shape = (
+        (total_rows, out_features)
+        if in_out_layout
+        else (out_features, total_rows)
+    )
+    output = torch.empty(output_shape, dtype=output_dtype, device="cpu")
+
+    sinq_scale = None
+    sinq_tile_rows = None
+    if sinq:
+        from ..nn_modules.qlinear.sinq import validate_sinq_scale
+
+        column_scale = buf["sinq_scale"]
+        if column_scale.ndim == 1:
+            validate_sinq_scale(column_scale, total_rows, f"{prefix}.sinq_scale")
+            sinq_scale = column_scale.to(decode_dtype)
+        else:
+            default_group_size = int((config or {}).get("group_size", -1))
+            sinq_tile_rows = _gptq_module_int(
+                config, prefix, "group_size", default_group_size
+            )
+            if sinq_tile_rows <= 0:
+                sinq_tile_rows = total_rows
+            validate_sinq_scale(
+                column_scale,
+                total_rows,
+                f"{prefix}.sinq_scale",
+                out_features=out_features,
+                tile_rows=sinq_tile_rows,
+            )
+            sinq_scale = column_scale.to(decode_dtype)
+
+    scales_decoded = scales.to(decode_dtype)
+    levels = None
+    if codebook != "uniform":
+        from ..quantization.sinq import codebook_tensor
+
+        levels = codebook_tensor(codebook, device=qweight.device).to(decode_dtype)
+
+    if fold_online_rotation is None:
+        zeros = unpack_cols(qzeros, bits, planar=planar)
+        zeros = zeros[:, :out_features]
+        zeros_decoded = zeros.to(decode_dtype)
+        if codebook != "uniform":
+            zero_source = buf["sinq_zero"].to(decode_dtype)
+        else:
+            zero_source = zeros_decoded
+
+        chunk_rows = _gptq_chunk_span(total_rows, out_features)
+        for start in range(0, total_rows, chunk_rows):
+            stop = min(start + chunk_rows, total_rows)
+            codes = _gptq_unpack_row_chunk(qweight, bits, planar, start, stop)
+            g_chunk = g_idx[start:stop]
+            scales_chunk = scales_decoded[g_chunk]
+            zeros_chunk = zero_source[g_chunk]
+            if levels is not None:
+                clamped = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
+                weight_chunk = (levels[clamped] - zeros_chunk) * scales_chunk
+            else:
+                weight_chunk = (
+                    codes.to(decode_dtype) - zeros_chunk
+                ) * scales_chunk
+            if sinq_scale is not None:
+                if sinq_scale.ndim == 1:
+                    weight_chunk.mul_(sinq_scale[start:stop].unsqueeze(1))
+                else:
+                    for row_tile in range(sinq_scale.shape[0]):
+                        col_start = row_tile * sinq_tile_rows
+                        col_stop = min(col_start + sinq_tile_rows, out_features)
+                        if col_start >= col_stop:
+                            break
+                        weight_chunk[:, col_start:col_stop].mul_(
+                            sinq_scale[row_tile, start:stop].unsqueeze(1)
+                        )
+            _gptq_store_chunk(
+                output,
+                weight_chunk,
+                start,
+                stop,
+                in_out_layout=in_out_layout,
+                axis="rows",
+            )
+        return output
+
+    chunk_cols = _gptq_chunk_span(out_features, total_rows)
+    sinq_zero_decoded = (
+        buf["sinq_zero"].to(decode_dtype) if codebook != "uniform" else None
+    )
+    for start in range(0, out_features, chunk_cols):
+        stop = min(start + chunk_cols, out_features)
+        codes = unpack_rows(qweight[:, start:stop], bits, planar=planar)
+        codes = codes[:total_rows]
+        zeros = _gptq_unpack_col_chunk(
+            qzeros, bits, planar, start, stop
+        ).to(decode_dtype)
+        g = g_idx
+        scales_chunk = scales_decoded[:, start:stop][g]
+        if sinq_zero_decoded is not None:
+            zeros_chunk = sinq_zero_decoded[:, start:stop][g]
+        else:
+            zeros_chunk = zeros[g]
+        if levels is not None:
+            clamped = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
+            weight_chunk = (levels[clamped] - zeros_chunk) * scales_chunk
+        else:
+            weight_chunk = (
+                codes.to(decode_dtype) - zeros_chunk
+            ) * scales_chunk
+        if sinq_scale is not None:
+            if sinq_scale.ndim == 1:
+                weight_chunk.mul_(sinq_scale.unsqueeze(1))
+            else:
+                for row_tile in range(sinq_scale.shape[0]):
+                    tile_start = row_tile * sinq_tile_rows
+                    tile_stop = min(tile_start + sinq_tile_rows, out_features)
+                    overlap_start = max(tile_start, start)
+                    overlap_stop = min(tile_stop, stop)
+                    if overlap_start >= overlap_stop:
+                        if tile_start >= stop:
+                            break
+                        continue
+                    weight_chunk[
+                        :, overlap_start - start : overlap_stop - start
+                    ].mul_(sinq_scale[row_tile].unsqueeze(1))
+        weight_chunk = fold_online_rotation(prefix, weight_chunk)
+        _gptq_store_chunk(
+            output,
+            weight_chunk,
+            start,
+            stop,
+            in_out_layout=in_out_layout,
+            axis="columns",
+        )
+    return output
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2810,7 +3085,8 @@ def convert_gptq_file(
             elif not (sinq and field == "qzeros_format"):
                 tensors[key] = finalize_for_save(tensor, target_dtype)
 
-    for prefix, buf in module_buffers.items():
+    for prefix in list(module_buffers):
+        buf = module_buffers.pop(prefix)
         # The shard that carries the packed payload emits the one dense weight;
         # a shard holding only a companion buffer must not duplicate it.
         owns_module = "qweight" in buf
@@ -2821,11 +3097,6 @@ def convert_gptq_file(
         if not owns_module:
             LOG.debug("GPTQ module '%s' is emitted by the shard that owns its qweight", prefix)
             continue
-
-        qweight = buf["qweight"]
-        qzeros = buf["qzeros"]
-        scales = buf["scales"]
-        g_idx = buf["g_idx"].to(torch.long)
 
         name = f"{prefix}.weight"
         is_embedding = embedding_prefix is not None and embedding_prefix(prefix)
@@ -2851,66 +3122,21 @@ def convert_gptq_file(
         # 5/6/7-bit only exists planar with v2 zero semantics, so the format
         # label is not trusted for those widths (it may be missing entirely).
         planar = format_value == "gptq_p" or bits in PLANAR_BITS
-        if not sinq and _uses_gptq_v1_qzeros(config) and not planar:
-            qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
-        weight_int = unpack_rows(qweight, bits, planar=planar)
-        zeros = unpack_cols(qzeros, bits, planar=planar)
-        if sinq or is_embedding:
-            # Group indices and affine scales describe the logical dimensions.
-            # Unpacking the last word can expose padding on both matrix axes.
-            weight_int = weight_int[:g_idx.numel()]
-            zeros = zeros[:, :scales.shape[1]]
-
-        scales_full = scales.to(decode_dtype)[g_idx]
-        if codebook != "uniform":
-            from ..quantization.sinq import codebook_tensor
-
-            levels = codebook_tensor(codebook, device=weight_int.device).to(decode_dtype)
-            codes = weight_int.to(torch.int64).clamp_(0, levels.numel() - 1)
-            zero_full = buf["sinq_zero"].to(decode_dtype)[g_idx]
-            weight = (levels[codes] - zero_full) * scales_full
-        else:
-            zeros_full = zeros.to(decode_dtype)[g_idx]
-            weight = (weight_int.to(decode_dtype) - zeros_full) * scales_full
-        if sinq:
-            from ..nn_modules.qlinear.sinq import validate_sinq_scale
-
-            column_scale = buf["sinq_scale"]
-            out_features = scales.shape[1]
-            if column_scale.ndim == 1:
-                validate_sinq_scale(
-                    column_scale, g_idx.numel(), f"{prefix}.sinq_scale"
-                )
-                weight.mul_(column_scale.to(decode_dtype).unsqueeze(1))
-            else:
-                default_group_size = int((config or {}).get("group_size", -1))
-                tile_rows = _gptq_module_int(
-                    config, prefix, "group_size", default_group_size
-                )
-                if tile_rows <= 0:
-                    tile_rows = g_idx.numel()
-                validate_sinq_scale(
-                    column_scale,
-                    g_idx.numel(),
-                    f"{prefix}.sinq_scale",
-                    out_features=out_features,
-                    tile_rows=tile_rows,
-                )
-                for row_tile in range(column_scale.shape[0]):
-                    start = row_tile * tile_rows
-                    stop = min(start + tile_rows, out_features)
-                    if start >= stop:
-                        break
-                    weight[:, start:stop].mul_(
-                        column_scale[row_tile].to(decode_dtype).unsqueeze(1)
-                    )
-        if fold_online_rotation is not None:
-            weight = fold_online_rotation(prefix, weight)
-        if is_embedding:
-            # Embeddings publish the decoded ``[vocab, hidden]`` rows directly.
-            tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, None)
-        else:
-            tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
+        tensors[name] = _decode_gptq_module(
+            prefix,
+            buf,
+            bits=bits,
+            planar=planar,
+            target_dtype=target_dtype,
+            decode_dtype=decode_dtype,
+            codebook=codebook,
+            sinq=sinq,
+            is_embedding=is_embedding,
+            transpose_weight=transpose_weight,
+            fold_online_rotation=fold_online_rotation,
+            config=config,
+        )
+        del buf
         LOG.debug(
             "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
             prefix,
