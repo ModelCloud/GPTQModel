@@ -100,6 +100,17 @@ class _HummingKernelMixin:
         else:
             replace_parameter(self, name, tensor)
 
+    def _humming_drop_tensor(self, name: str) -> None:
+        """Release a checkpoint tensor once humming's operands exist."""
+
+        tensor = getattr(self, name, None)
+        if isinstance(tensor, torch.Tensor):
+            self._humming_replace(name, tensor.new_empty(0))
+
+    def _humming_release_tensors(self, *names: str) -> None:
+        for name in names:
+            self._humming_drop_tensor(name)
+
     def _humming_install(
         self,
         *,
@@ -162,9 +173,14 @@ class _HummingKernelMixin:
 
         input_dtype = x.dtype
         # The native ABI reads one contiguous [M, K] activation.
-        input_2d = x.reshape(-1, x.shape[-1]).contiguous()
+        input_2d = x.reshape(-1, x.shape[-1])
         if input_2d.dtype != self.compute_dtype:
-            input_2d = input_2d.to(self.compute_dtype)
+            # One copy covers both the dtype cast and the contiguous layout.
+            input_2d = input_2d.to(
+                dtype=self.compute_dtype, memory_format=torch.contiguous_format
+            )
+        else:
+            input_2d = input_2d.contiguous()
 
         zero_point = None
         if self.has_zero_point and self.HUMMING_ZERO_POINT_ATTR is not None:
@@ -179,8 +195,10 @@ class _HummingKernelMixin:
             bias=self.bias,
             locks=self.locks,
         )
+        del input_2d
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
+        del output
         if result.dtype != input_dtype:
             result = result.to(input_dtype)
         if self.adapter is not None:
@@ -416,6 +434,9 @@ class HummingLinear(_HummingKernelMixin, GPTQQuantLinear):
             out_features=self.out_features,
             dtype=self.compute_dtype,
             device=device,
+            release_sources=lambda: self._humming_release_tensors(
+                "qweight", "scales", "qzeros", "g_idx"
+            ),
         )
 
         self._humming_install(
@@ -586,6 +607,9 @@ class AwqHummingLinear(_HummingKernelMixin, AWQuantLinear):
             out_features=self.out_features,
             dtype=self.compute_dtype,
             device=device,
+            release_sources=lambda: self._humming_release_tensors(
+                "qweight", "scales", "qzeros"
+            ),
         )
 
         self._humming_install(
@@ -825,6 +849,9 @@ class HummingFP8Linear(_HummingKernelMixin, WeightOnlyQuantLinear):
             out_features=self.out_features,
             dtype=self.compute_dtype,
             device=device,
+            release_sources=lambda: self._humming_release_tensors(
+                "weight", "weight_scale_inv"
+            ),
         )
 
         self._humming_install(
@@ -1016,6 +1043,9 @@ class HummingMXFP4Linear(_HummingKernelMixin, WeightOnlyQuantLinear):
             out_features=self.out_features,
             dtype=self.compute_dtype,
             device=device,
+            release_sources=lambda: self._humming_release_tensors(
+                "W_packed", "W_scales"
+            ),
         )
 
         self._humming_install(
