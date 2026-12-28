@@ -23,7 +23,7 @@ def test_shared_cpp_capacity_and_overflow(tmp_path):
 
 int main() {
   const int64_t rows[] = {0,1,8,16,17,32,64,128,512,2048};
-  const int64_t expected[] = {0,540672,540672,540672,1081344,1081344,
+  const int64_t expected[] = {0,270336,270336,270336,1081344,1081344,
                              2162688,2162688,2162688,2162688};
   for (int i=0; i<10; ++i) {
     const auto both = marlin::marlin_scratch_sizes_checked(rows[i],28672,132,256,true,true);
@@ -32,6 +32,12 @@ int main() {
     const auto off = marlin::marlin_scratch_sizes_checked(rows[i],28672,132,256,false,false);
     assert(std::get<0>(off)==0 && std::get<1>(off)==0);
   }
+  // M <= 16 caps the reduction tile at thread_n=128; wider caller limits
+  // and M > 16 keep the requested thread_n.
+  const auto narrow = marlin::marlin_scratch_sizes_checked(16,28672,132,64,true,false);
+  assert(std::get<0>(narrow)==132*16*64);
+  const auto wide_m = marlin::marlin_scratch_sizes_checked(17,28672,132,256,true,false);
+  assert(std::get<0>(wide_m)==132*32*256);
   const auto padded = marlin::marlin_scratch_sizes_checked(17,320,132,256,true,true);
   assert(std::get<1>(padded)==5440);
   const auto wide = marlin::marlin_scratch_sizes_checked(100000,100000,132,256,true,true);
