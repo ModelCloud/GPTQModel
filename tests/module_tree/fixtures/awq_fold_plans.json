@@ -4152,6 +4152,15 @@
       }
     }
   },
+  "sew": {
+    "default": {
+      "layers": {
+        "sew.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "wavlm": {
     "default": {
       "layers": {

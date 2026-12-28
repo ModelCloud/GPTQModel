@@ -274,6 +274,7 @@
     "unispeech-sat": "UniSpeechSatCTCQModel",
     "hubert": "HubertCTCQModel",
     "unispeech": "UniSpeechCTCQModel",
+    "sew": "SEWCTCQModel",
     "wavlm": "WavLMCTCQModel",
     "wav2vec2": "Wav2Vec2CTCQModel",
     "wav2vec2-bert": "Wav2Vec2BertCTCQModel",
@@ -5061,6 +5062,17 @@
     },
     "UniSpeechCTCQModel/gptq": {
       "layers": ["unispeech.encoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SEWCTCQModel/gptq": {
+      "layers": ["sew.encoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
