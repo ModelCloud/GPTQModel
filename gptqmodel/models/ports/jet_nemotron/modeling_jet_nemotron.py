@@ -13,7 +13,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.utils.triton_jit import jit
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary_pos_emb_cast
 
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import eager_attention_forward
@@ -27,7 +29,6 @@ from ..runtime import (
     DynamicSlidingWindowLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
     ModelBase,
     OutputRecorder,
     can_return_tuple,
@@ -59,7 +60,8 @@ def _triton_bf16_mm(a, b):
             right.to(torch.bfloat16).to(torch.float32),
         )
 
-    if a.device.type != "cuda" or a.numel() == 0 or b.numel() == 0:
+    needs_grad = torch.is_grad_enabled() and (a.requires_grad or b.requires_grad)
+    if needs_grad or a.device.type != "cuda" or a.numel() == 0 or b.numel() == 0:
         return fallback(a, b)
     try:
         import triton
@@ -69,7 +71,7 @@ def _triton_bf16_mm(a, b):
 
     global _TRITON_MM_KERNEL
     if _TRITON_MM_KERNEL is None:
-        @triton.jit
+        @jit
         def kernel(
             A,
             B,
@@ -241,52 +243,50 @@ class JetSlidingWindowLayer(DynamicSlidingWindowLayer):
     """Keep the newest W rotated keys and raw values, including the newest token."""
 
     def update(self, key_states, value_states, *args, **kwargs):
-        if not self.is_initialized:
-            self.lazy_initialization(key_states, value_states)
-        self.cumulative_length += key_states.shape[-2]
-        full_key_states = torch.cat([self.keys, key_states], dim=-2)
-        full_value_states = torch.cat([self.values, value_states], dim=-2)
-        retained = self.sliding_window
-        if not self.record_past:
-            self.keys = full_key_states[:, :, -retained:, :]
-            self.values = full_value_states[:, :, -retained:, :]
-            return full_key_states, full_value_states
-        self.keys = full_key_states
-        self.values = full_value_states
-        num_visible = max(retained - 1, 0) + key_states.shape[-2]
-        return full_key_states[:, :, -num_visible:, :], full_value_states[:, :, -num_visible:, :]
+        visible, _ = self.get_mask_sizes(key_states.size(-2))
+        if not self.record_past and self.cumulative_length >= self.sliding_window:
+            # The oldest retained token falls outside the first new query's window.
+            self.keys = self.keys[..., 1:, :]
+            self.values = self.values[..., 1:, :]
+        keys, values = DynamicLayer.update(self, key_states, value_states, *args, **kwargs)
+        self.cumulative_length += key_states.size(-2)
+        if not self.record_past and self.keys.size(-2) > self.sliding_window:
+            self._compact_tail()
+        start = keys.size(-2) - visible
+        return keys[..., start:, :], values[..., start:, :]
+
+    def _compact_tail(self):
+        self.keys = self.keys[..., -self.sliding_window:, :].clone()
+        self.values = self.values[..., -self.sliding_window:, :].clone()
 
     def crop(self, tokens_to_remove):
         if not self.is_initialized:
-            super().crop(tokens_to_remove)
-            return
+            return super().crop(tokens_to_remove)
         if tokens_to_remove > 0:
-            raise RuntimeError("Sliding cache can only be cropped by passing a negative token count")
-        remove = abs(tokens_to_remove)
-        if remove == 0:
-            self.keys = self.keys[:, :, -self.sliding_window:, :]
-            self.values = self.values[:, :, -self.sliding_window:, :]
-            return
-        keep = max(self.sliding_window - remove, 0)
-        self.keys = self.keys[:, :, -(keep + remove) : -remove, :]
-        self.values = self.values[:, :, -(keep + remove) : -remove, :]
-        self.cumulative_length -= remove
+            raise ValueError("Sliding cache can only be cropped by passing a negative token count")
+        remove = -tokens_to_remove
+        length = self.cumulative_length - remove
+        if length < 0 or self.keys.size(-2) - remove < min(length, self.sliding_window):
+            raise ValueError("Cannot crop past the retained Jet-Nemotron sliding window")
+        if remove:
+            self.keys = self.keys[..., :-remove, :]
+            self.values = self.values[..., :-remove, :]
+            if length == 0:
+                self.reset()
+                return
+        if remove or self.keys.size(-2) > self.sliding_window:
+            self._compact_tail()
+        self.cumulative_length = length
 
 
 class JetNemotronCache(DynamicCache):
     """Hybrid cache with Jet conv/recurrent states and window-wide SWA retention."""
 
-    def __init__(self, config):
-        super().__init__(config=config)
+    def __init__(self, config, *, offloading=False):
+        super().__init__(config=config, offloading=offloading)
         for index, layer_type in enumerate(config.layer_types):
             if layer_type == "sliding_attention":
                 self.layers[index] = JetSlidingWindowLayer(sliding_window=config.sliding_window)
-            elif layer_type == "linear_attention" and not isinstance(self.layers[index], LinearAttentionLayer):
-                self.layers[index] = LinearAttentionLayer()
-            elif layer_type == "full_attention" and not isinstance(self.layers[index], DynamicLayer):
-                self.layers[index] = DynamicLayer()
-            elif layer_type not in ("linear_attention", "full_attention", "sliding_attention"):
-                raise ValueError(f"Unsupported Jet-Nemotron layer type: {layer_type}")
 
 
 class JetNemotronRMSNorm(LlamaRMSNorm):
@@ -318,11 +318,6 @@ class JetNemotronMLP(nn.Module):
         return self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))
 
 
-def _rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
-
-
 class JetNemotronAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -348,10 +343,7 @@ class JetNemotronAttention(nn.Module):
         k = k_proj.view(batch, length, -1, self.head_dim).transpose(1, 2)
         v = v_proj.view(batch, length, -1, self.head_dim).transpose(1, 2)
         cos, sin = position_embeddings
-        cos = cos[:, None, :, :]
-        sin = sin[:, None, :, :]
-        q = (q.to(torch.float32) * cos + _rotate_half(q.to(torch.float32)) * sin).to(q.dtype)
-        k = (k.to(torch.float32) * cos + _rotate_half(k.to(torch.float32)) * sin).to(k.dtype)
+        q, k = apply_rotary_pos_emb_cast(q, k, cos, sin)
         if cache is not None:
             if self.layer_type == "sliding_attention":
                 k, v = cache.update(k, v, self.layer_idx)
@@ -451,8 +443,8 @@ class JetNemotronMixer(nn.Module):
 
         q = F.silu(q_raw).to(torch.float32)
         k = F.silu(k_raw).to(torch.float32)
-        q = q / (q.square().sum(-1, keepdim=True).sqrt() + 1e-6)
-        k = k / (k.square().sum(-1, keepdim=True).sqrt() + 1e-6)
+        q = q / (torch.linalg.vector_norm(q, dim=-1, keepdim=True) + 1e-6)
+        k = k / (torch.linalg.vector_norm(k, dim=-1, keepdim=True) + 1e-6)
 
         w1 = F.silu(self.dynamic_conv1d.kernel_generator.input(hidden_states))
         taps = self.dynamic_conv1d.kernel_generator.output(w1).view(
@@ -467,9 +459,13 @@ class JetNemotronMixer(nn.Module):
 
         previous_conv = None
         state = None
+        history_length = 0
         if cache is not None:
             previous_conv = cache.get_conv_state(self.layer_idx)
             state = cache.get_recurrent_state(self.layer_idx)
+            cache_layer = cache.layers[self.layer_idx]
+            if cache_layer.record_past:
+                history_length = cache_layer.recurrent_states_to_keep
         if previous_conv is None:
             previous_conv = torch.zeros(
                 batch,
@@ -478,6 +474,8 @@ class JetNemotronMixer(nn.Module):
                 dtype=hidden_states.dtype,
                 device=hidden_states.device,
             )
+        elif previous_conv.size(-1) < self.conv_size:
+            previous_conv = F.pad(previous_conv, (self.conv_size - previous_conv.size(-1), 0))
         windows = self._conv_windows(previous_conv, values.transpose(1, 2))
         values_conv = self._conv_values(taps, windows)
 
@@ -497,7 +495,7 @@ class JetNemotronMixer(nn.Module):
         log_decay = -aexp * F.softplus(a.to(torch.float32) + dt_bias)
         beta = torch.sigmoid(b).to(torch.float32)
 
-        if self.config.jet_mode == "chunk" and length > 64 and bool(mask.all()):
+        if self.config.jet_mode == "chunk" and length > 64 and not history_length and bool(mask.all()):
             chunk_q = q.to(hidden_states.dtype).to(torch.float32)
             chunk_k = k.to(hidden_states.dtype).to(torch.float32)
             chunk_values = values_conv.to(hidden_states.dtype)
@@ -506,53 +504,35 @@ class JetNemotronMixer(nn.Module):
             read, state = _chunk_delta_rule(
                 chunk_q, chunk_k, chunk_values, chunk_decay, chunk_beta, state
             )
-            read = read.to(hidden_states.dtype).to(torch.float32)
-            rms = read * torch.rsqrt(
-                read.square().mean(-1, keepdim=True) + self.norm.eps
-            )
-            gated = rms * norm_weight * F.silu(g.to(torch.float32))
-            gated = gated.to(hidden_states.dtype)
-            if cache is not None:
-                cache.update_conv_state(
-                    values.transpose(1, 2), self.layer_idx, conv_kernel_size=self.conv_size
-                )
-                cache.update_recurrent_state(state, self.layer_idx)
-            return self.out(gated.reshape(batch, length, self.value_dim))
-
-        out = torch.zeros(
-            batch, length, self.value_dim, dtype=hidden_states.dtype, device=hidden_states.device
-        )
-        scale = self.head_dim ** -0.5
-        for batch_idx in range(batch):
-            current = state[batch_idx]
+        else:
+            states = []
+            reads = []
+            scale = self.head_dim ** -0.5
             for token in range(length):
-                if not mask[batch_idx, token]:
-                    continue
-                token_decay = torch.exp(log_decay[batch_idx, token])
-                token_beta = beta[batch_idx, token]
-                p = token_decay[:, None, None] * current
-                pk = (p * k[batch_idx, token, :, :, None]).sum(-2)
-                delta = values_conv[batch_idx, token] - pk
-                current = p + token_beta[:, None, None] * (
-                    k[batch_idx, token, :, :, None] * delta[:, None, :]
-                )
-                read_q = q[batch_idx, token] * scale
-                read = (current * read_q[:, :, None]).sum(-2)
-                read = read.to(hidden_states.dtype).to(torch.float32)
-                rms = read * torch.rsqrt(
-                    read.square().mean(-1, keepdim=True) + self.norm.eps
-                )
-                gsilu = F.silu(g[batch_idx, token].to(torch.float32))
-                gated = rms * norm_weight * gsilu
-                out[batch_idx, token] = gated.reshape(self.value_dim).to(hidden_states.dtype)
-            state[batch_idx] = current
+                valid = mask[:, token, None, None]
+                token_key = k[:, token, :, :, None]
+                decayed = log_decay[:, token, :, None, None].exp() * state
+                delta = values_conv[:, token] - (decayed * token_key).sum(-2)
+                updated = decayed + beta[:, token, :, None, None] * (token_key * delta.unsqueeze(-2))
+                state = torch.where(valid.unsqueeze(-1), updated, state)
+                if history_length and token >= length - history_length - 1:
+                    states.append(state)
 
+                read_q = q[:, token, :, :, None] * scale
+                reads.append((state * read_q).sum(-2).masked_fill(~valid, 0))
+            read = torch.stack(reads, dim=1)
+            if states:
+                state = states
+
+        read = read.to(hidden_states.dtype).to(torch.float32)
+        rms = read * torch.rsqrt(read.square().mean(-1, keepdim=True) + self.norm.eps)
+        gated = (rms * norm_weight * F.silu(g.to(torch.float32))).to(hidden_states.dtype)
         if cache is not None:
             cache.update_conv_state(
                 values.transpose(1, 2), self.layer_idx, conv_kernel_size=self.conv_size
             )
             cache.update_recurrent_state(state, self.layer_idx)
-        return self.out(out)
+        return self.out(gated.reshape(batch, length, self.value_dim))
 
 
 class JetNemotronDecoderLayer(GradientCheckpointingLayer):
@@ -662,31 +642,23 @@ class JetNemotronModel(JetNemotronPreTrainedModel):
         cos, sin = self.rotary_emb(hidden_states, position_ids)
         position_embeddings = (cos, sin)
 
-        linear_mask = None
-        if attention_mask is not None:
-            linear_mask = attention_mask[:, -hidden_states.shape[1] :]
-        masks = {}
-        for layer_type in set(self.config.layer_types):
-            if layer_type == "linear_attention":
-                masks[layer_type] = linear_mask
-            elif layer_type == "full_attention":
-                masks[layer_type] = create_causal_mask(
-                    self.config,
-                    hidden_states,
-                    attention_mask,
-                    cache,
-                    position_ids=position_ids,
-                )
-            elif layer_type == "sliding_attention":
-                masks[layer_type] = create_sliding_window_causal_mask(
-                    self.config,
-                    hidden_states,
-                    attention_mask,
-                    cache,
-                    position_ids=position_ids,
-                )
-            else:
-                raise ValueError(f"Unsupported layer type: {layer_type}")
+        masks = attention_mask
+        if not isinstance(masks, dict):
+            masks = {}
+            for layer_type in set(self.config.layer_types):
+                if layer_type == "linear_attention":
+                    masks[layer_type] = (
+                        attention_mask if attention_mask is not None and attention_mask.ndim == 2 else None
+                    )
+                else:
+                    build_mask = (
+                        create_sliding_window_causal_mask
+                        if layer_type == "sliding_attention"
+                        else create_causal_mask
+                    )
+                    masks[layer_type] = build_mask(
+                        self.config, hidden_states, attention_mask, cache, position_ids=position_ids
+                    )
 
         for layer, layer_type in zip(self.layers, self.config.layer_types, strict=True):
             hidden_states = layer(
@@ -728,6 +700,24 @@ class JetNemotronForCausalLM(JetNemotronPreTrainedModel, GenerationMixin):
             else {}
         )
         self.post_init()
+
+    def _prepare_cache_for_generation(
+        self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length
+    ):
+        implementation = generation_config.cache_implementation
+        if (
+            model_kwargs.get("cache") is not None
+            or not generation_config.use_cache
+            or implementation not in (None, "dynamic", "offloaded")
+        ):
+            return super()._prepare_cache_for_generation(
+                generation_config, model_kwargs, generation_mode, batch_size, max_cache_length
+            )
+
+        cache = JetNemotronCache(self.config, offloading=implementation == "offloaded")
+        if generation_config.is_assistant:
+            cache.activate_past_recording(recurrent_states_to_keep=generation_config.num_assistant_tokens)
+        model_kwargs["cache"] = cache
 
     @can_return_tuple
     def forward(

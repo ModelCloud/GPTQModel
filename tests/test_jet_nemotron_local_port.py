@@ -12,14 +12,17 @@ from pathlib import Path
 
 import pytest
 import torch
+from accelerator_gates import requires_nvidia_cuda
 from safetensors.torch import load_file, save_file
 
 from gptqmodel.models.definitions.jet_nemotron import JetNemotronQModel
 from gptqmodel.models.ports.jet_nemotron import (
+    JetNemotronCache,
     JetNemotronConfig,
     JetNemotronForCausalLM,
 )
 from gptqmodel.models.ports.jet_nemotron.checkpoint import release_names
+from gptqmodel.models.ports.jet_nemotron.modeling_jet_nemotron import _triton_bf16_mm
 from gptqmodel.models.ports.runtime import GenerationConfig
 
 
@@ -70,7 +73,11 @@ def _assert_tol(actual, expected, atol):
 
 
 def _gpu_fixture_replay_available() -> bool:
-    return torch.cuda.is_available() and importlib.util.find_spec("flash_attn") is not None
+    return (
+        requires_nvidia_cuda()
+        and torch.cuda.is_bf16_supported()
+        and importlib.util.find_spec("flash_attn") is not None
+    )
 
 
 @pytest.mark.skipif(not _gpu_fixture_replay_available(), reason="fixture replay requires CUDA BF16 and FlashAttention 2")
@@ -597,6 +604,123 @@ def test_causal_mask_window_rollover_and_isolated_requests():
         torch.testing.assert_close(first_other.logits, repeated.logits, atol=0, rtol=0)
         again = model(input_ids=ids, attention_mask=mask, use_cache=False)
         torch.testing.assert_close(first.logits, again.logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("window", [1, 4])
+def test_generation_retains_only_compact_window(window):
+    config = _tiny_config()
+    config.sliding_window = window
+    model = JetNemotronForCausalLM(config).eval()
+    ids = torch.arange(3, 23).unsqueeze(0)
+    with torch.inference_mode():
+        generated = model.generate(
+            input_ids=ids, max_new_tokens=3, eos_token_id=None,
+            return_dict_in_generate=True, use_cache=True,
+        )
+        direct = model(generated.sequences[:, :-1], use_cache=True)
+
+    for cache in (direct.cache, generated.cache):
+        layer = cache.layers[2]
+        for actual, expected in zip(
+            (layer.keys, layer.values), (direct.cache.layers[2].keys, direct.cache.layers[2].values), strict=True
+        ):
+            assert actual.size(-2) == window
+            assert actual.untyped_storage().nbytes() == actual.numel() * actual.element_size()
+            torch.testing.assert_close(actual, expected)
+
+
+def test_static_generation_matches_dynamic_on_left_padded_prompt():
+    torch.manual_seed(38)
+    model = JetNemotronForCausalLM(_tiny_config()).eval()
+    ids = torch.tensor([[2, 2, 3, 5, 7, 11, 13, 17, 19], [2, 3, 5, 7, 11, 13, 17, 19, 23]])
+    kwargs = {
+        "attention_mask": ids.ne(2),
+        "max_new_tokens": 4,
+        "eos_token_id": None,
+        "return_dict_in_generate": True,
+        "output_logits": True,
+    }
+    dynamic = model.generate(ids, **kwargs)
+    static = model.generate(ids, cache_implementation="static", **kwargs)
+
+    torch.testing.assert_close(static.sequences, dynamic.sequences)
+    for actual, expected in zip(static.logits, dynamic.logits, strict=True):
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("cache_source", ["direct", "generation"])
+def test_hybrid_cache_rolls_back_multiple_tokens(cache_source):
+    torch.manual_seed(39)
+    model = JetNemotronForCausalLM(_tiny_config()).eval()
+    ids = torch.arange(3, 16).unsqueeze(0)
+    with torch.inference_mode():
+        if cache_source == "generation":
+            generated = model.generate(
+                input_ids=ids[:, :8], max_new_tokens=1, return_dict_in_generate=True, use_cache=True
+            )
+            cache = generated.cache
+        else:
+            cache = model(ids[:, :8], use_cache=True).cache
+
+        # Verify a three-token proposal, retaining the first token only.
+        cache.activate_past_recording(recurrent_states_to_keep=3)
+        model(ids[:, 8:11], cache=cache, use_cache=True)
+        cache.crop(-2)
+        reference = model(ids[:, :9], use_cache=True).cache
+        assert [cache.get_seq_length(i) for i in range(3)] == [9, 9, 9]
+        torch.testing.assert_close(cache.get_conv_state(0), reference.get_conv_state(0))
+        torch.testing.assert_close(cache.get_recurrent_state(0), reference.get_recurrent_state(0))
+        torch.testing.assert_close(cache.layers[2].keys, reference.layers[2].keys)
+        torch.testing.assert_close(cache.layers[2].values, reference.layers[2].values)
+
+        actual = model(ids[:, 11:], cache=cache, use_cache=True)
+        expected = model(torch.cat((ids[:, :9], ids[:, 11:]), dim=1), use_cache=False)
+        torch.testing.assert_close(actual.logits, expected.logits[:, -2:], atol=1e-5, rtol=1e-5)
+
+
+def test_recording_cache_continues_after_one_token_prefill():
+    model = JetNemotronForCausalLM(_tiny_config()).eval()
+    ids = torch.tensor([[3, 5, 7]])
+    cache = JetNemotronCache(model.config)
+    cache.activate_past_recording(recurrent_states_to_keep=2)
+
+    with torch.inference_mode():
+        model(ids[:, :1], cache=cache, use_cache=True)
+        actual = model(ids[:, 1:], cache=cache, use_cache=True)
+        expected = model(ids, use_cache=False)
+
+    torch.testing.assert_close(actual.logits, expected.logits[:, 1:])
+
+
+def test_recurrent_loss_backward_with_padding():
+    torch.manual_seed(41)
+    model = JetNemotronForCausalLM(_tiny_config()).train()
+    ids = torch.tensor([[2, 5, 7, 11], [13, 17, 19, 23]])
+    mask = torch.tensor([[0, 1, 1, 1], [1, 1, 1, 1]])
+    output = model(ids, attention_mask=mask, labels=ids.masked_fill(~mask.bool(), -100), use_cache=False)
+    output.loss.backward()
+
+    mixer = model.model.layers[0].self_attn
+    for projection in (mixer.q, mixer.k, mixer.v, mixer.gate):
+        grad = projection.weight.grad
+        assert grad is not None
+        assert torch.isfinite(grad).all()
+        assert torch.count_nonzero(grad)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_chunk_state_product_preserves_gradients_after_inference():
+    torch.manual_seed(43)
+    left = torch.randn(2, 1, 16, 24, device="cuda", requires_grad=True)
+    right = torch.randn(1, 3, 24, 40, device="cuda", requires_grad=True)
+    with torch.no_grad():
+        native = _triton_bf16_mm(left, right)
+    reference = left.bfloat16().float() @ right.bfloat16().float()
+    torch.testing.assert_close(native, reference, atol=1e-5, rtol=1e-5)
+    expected = torch.autograd.grad(reference.square().mean(), (left, right))
+    actual = torch.autograd.grad(_triton_bf16_mm(left, right).square().mean(), (left, right))
+    for grad, reference_grad in zip(actual, expected, strict=True):
+        torch.testing.assert_close(grad, reference_grad)
 
 
 def test_fused_recurrent_and_padded_long_prompt_paths():
