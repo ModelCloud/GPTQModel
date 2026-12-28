@@ -361,7 +361,122 @@ def test_fully_masked_attention_is_finite(checkpoint):
     assert torch.isfinite(out.logits).all()
 
 
-def test_generation_fixture_matches_expected_tokens(checkpoint):
+def test_disabled_sliding_window_uses_full_attention():
+    config = json.loads((ROOT / "config.json").read_text()) | {"use_sliding_window": False}
+    model = IQuestQ1ForCausalLM(IQuestQ1Config(**config)).eval()
+    ids = torch.tensor([[3, 4, 5, 6, 7]])
+    with torch.inference_mode():
+        output = model(ids, use_cache=False, output_attentions=True)
+    assert (output.attentions[2][..., -1, 0] > 0).all()
+
+
+def test_configured_embed_scale_and_router_dtype():
+    from gptqmodel_torch.iquest_q1 import StandaloneIQuestQ1
+
+    config = json.loads((ROOT / "config.json").read_text()) | {
+        "embed_scale": 2.0,
+        "moe_router_dtype": "bf16",
+    }
+    model = IQuestQ1ForCausalLM(IQuestQ1Config(**config)).eval()
+    standalone = StandaloneIQuestQ1(config)
+    ids = torch.tensor([[3, 4]])
+    with torch.inference_mode():
+        expected = model(inputs_embeds=model.get_input_embeddings()(ids) * 2, use_cache=False)
+        actual = model(ids, use_cache=False, output_router_logits=True)
+        torch.testing.assert_close(actual.logits, expected.logits)
+        assert actual.router_logits[0].dtype == torch.bfloat16
+        torch.testing.assert_close(standalone.embed(ids), standalone.token_embedding(ids) * 2)
+
+
+def test_dynamic_cache_continuation_past_sliding_window(checkpoint):
+    from gptqmodel.models.ports.runtime import DynamicCache
+
+    model = _load_port(checkpoint)
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9]])
+    mask = torch.tensor([[0, 1, 1, 1, 1, 1, 1]])
+    cache = DynamicCache(config=model.config)
+    with torch.inference_mode():
+        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, -1:]
+        model(ids[:, :-1], attention_mask=mask[:, :-1], cache=cache, use_cache=True)
+        actual = model(ids[:, -1:], attention_mask=mask, cache=cache, use_cache=True).logits
+    torch.testing.assert_close(actual, expected, atol=0.03125, rtol=0.02)
+
+
+def test_cache_reuse_after_cropping_to_empty(checkpoint):
+    model = _load_port(checkpoint)
+    ids = torch.tensor([[3, 4]])
+    with torch.inference_mode():
+        cache = model(ids, use_cache=True).cache
+        cache.crop(-ids.size(1))
+        cache.batch_repeat_interleave(2)
+        actual = model(ids.repeat(2, 1), cache=cache, use_cache=True).logits
+        expected = model(ids.repeat(2, 1), use_cache=False).logits
+    torch.testing.assert_close(actual, expected)
+
+
+def test_logits_to_keep_slices_before_projection(checkpoint):
+    model = _load_port(checkpoint)
+    ids = torch.tensor([[3, 4, 5, 6, 7]])
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits[:, -1:]
+        original_head = model.get_output_embeddings()
+        projected_lengths = []
+
+        class RecordingHead(torch.nn.Module):
+            def forward(self, hidden_states):
+                projected_lengths.append(hidden_states.size(1))
+                return torch.nn.functional.linear(
+                    hidden_states.float(), original_head.weight.float()
+                )
+
+        model.set_output_embeddings(RecordingHead())
+        actual = model(ids, use_cache=False, logits_to_keep=1).logits
+    assert projected_lengths == [1]
+    torch.testing.assert_close(actual, expected)
+
+
+def test_tokenizer_does_not_register_a_global_filter():
+    from tokenicer.compat.runtime.chat_templates import compile_jinja_template
+
+    tokenizer = MODEL_MAP["iquest_q1"].loader.load_tokenizer(str(ROOT))
+    cases = json.loads((ROOT / "tokenizer_cases.json").read_text())["chat_cases"]
+    case = next(
+        case for case in cases
+        if any(
+            isinstance(call.get("function", call).get("arguments"), str)
+            for message in case["messages"]
+            for call in message.get("tool_calls", [])
+        )
+    )
+    assert tokenizer.apply_chat_template(
+        case["messages"], case["tools"], tokenize=False, **case["kwargs"]
+    ) == case["rendered"]
+    assert "fromjson" not in compile_jinja_template(tokenizer.chat_template).environment.filters
+    assert tokenizer.apply_chat_template(
+        [case["messages"], case["messages"]], case["tools"], tokenize=False, **case["kwargs"]
+    ) == [case["rendered"], case["rendered"]]
+    assert tokenizer.apply_chat_template(
+        case["messages"], None, None, "{{ messages[0].role }}", tokenize=False
+    ) == case["messages"][0]["role"]
+
+
+def test_tiled_attention_matches_diagnostic_forward(checkpoint, monkeypatch):
+    from gptqmodel_torch import iquest_q1_attention
+
+    model = _load_port(checkpoint)
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9]])
+    mask = torch.ones((1, 2, 7, 7), dtype=torch.bool)
+    mask[:, :, 1, :] = False
+    mask[:, 0, :, 0] = False
+    with torch.inference_mode():
+        expected = model(ids, attention_mask=mask, use_cache=False, output_attentions=True).logits
+        monkeypatch.setattr(iquest_q1_attention, "_SCORE_TILE_ELEMENTS", 28)
+        actual = model(ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=0.03125, rtol=0.02)
+
+
+@pytest.mark.parametrize("cache_implementation", [None, "offloaded"])
+def test_generation_fixture_matches_expected_tokens(checkpoint, cache_implementation):
     if not torch.cuda.is_available():
         pytest.skip("BF16 generation fixture requires CUDA")
     model = _load_port(checkpoint, device="cuda")
@@ -371,10 +486,33 @@ def test_generation_fixture_matches_expected_tokens(checkpoint):
         max_new_tokens=4,
         do_sample=False,
         use_cache=True,
+        cache_implementation=cache_implementation,
         pad_token_id=0,
         eos_token_id=0,
     )
     assert generated[0, ids.shape[1]:].tolist() == [47, 47, 47, 36]
+
+
+def test_cached_rotary_across_devices(checkpoint):
+    if torch.cuda.device_count() < 2:
+        pytest.skip("requires two accelerator devices")
+    from gptqmodel.weight_loader.hooks import AlignDevicesHook, add_hook_to_module
+
+    model = _load_port(checkpoint, device="cuda:0")
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9]], device="cuda:0")
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits[:, -1:]
+        layer = model.model.layers[1]
+        add_hook_to_module(
+            layer, AlignDevicesHook(execution_device="cuda:1", io_same_device=True, place_submodules=True)
+        )
+        add_hook_to_module(
+            model.get_output_embeddings(), AlignDevicesHook(execution_device="cuda:1", io_same_device=True)
+        )
+        cache = model(ids[:, :-1], use_cache=True).cache
+        assert cache.key_positions[1].device == torch.device("cuda:1")
+        actual = model(ids[:, -1:], cache=cache, use_cache=True).logits
+    torch.testing.assert_close(actual, expected, atol=0.03125, rtol=0.02)
 
 
 def test_direct_generation_defaults():

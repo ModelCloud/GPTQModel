@@ -54,11 +54,11 @@ class IQuestQ1QModel(BaseQModel):
                 "sink_key:!",
                 "out:1",
             ),
-            "attn_out_norm": ("attn_out_norm:!:norm",),
+            "post_self_attn_layernorm": ("post_self_attn_layernorm:!:norm",),
             "post_attention_layernorm": (
                 "post_attention_layernorm:!:norm",
             ),
-            "ffn_out_norm": ("ffn_out_norm:!:norm",),
+            "post_feedforward_layernorm": ("post_feedforward_layernorm:!:norm",),
             "mlp:moe:?": {
                 "router": ("router:!",),
                 "experts": {
@@ -80,6 +80,8 @@ class IQuestQ1QModel(BaseQModel):
             name = "model.embed_tokens." + name[len(prefix) :]
         name = name.replace(".input_layernorm.", ".attention_norm.")
         name = name.replace(".post_attention_layernorm.", ".feed_forward_norm.")
+        name = name.replace(".post_self_attn_layernorm.", ".attn_out_norm.")
+        name = name.replace(".post_feedforward_layernorm.", ".ffn_out_norm.")
         for source, target in (
             ("q", "q_proj"),
             ("k", "k_proj"),

@@ -191,9 +191,6 @@ def _join_adjacent_jinja_literals(source):
     return "".join(parts) if combined else source
 
 
-_FROMJSON_FILTER = pcre.compile(r"(?<=\|)\s*fromjson\b")
-
-
 def _replace_fromjson_filter(source):
     """Map the package ``fromjson`` filter to Tokenicer's parse-only ``tojson`` name.
 
@@ -202,7 +199,22 @@ def _replace_fromjson_filter(source):
     filter name keeps the same structural checks while accepting the package
     chat-template environment.
     """
-    return _FROMJSON_FILTER.sub(" tojson", source)
+    from jinja2 import Environment, TemplateSyntaxError
+
+    if "fromjson" not in source:
+        return source
+    parts = []
+    previous_was_pipe = False
+    try:
+        for _, kind, value in Environment(keep_trailing_newline=True).lex(source):
+            if previous_was_pipe and kind == "name" and value == "fromjson":
+                value = "tojson"
+            parts.append(value)
+            if kind != "whitespace":
+                previous_was_pipe = kind == "operator" and value == "|"
+    except TemplateSyntaxError:
+        return source
+    return "".join(parts)
 
 
 def _inspect_template(source, origin):

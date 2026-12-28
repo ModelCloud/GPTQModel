@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import torch
+
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.iquest_q1 import IQuestQ1QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -82,9 +84,9 @@ def test_every_checkpoint_owned_weight_has_an_owner():
 
     for path in (
         "input_layernorm",
-        "attn_out_norm",
+        "post_self_attn_layernorm",
         "post_attention_layernorm",
-        "ffn_out_norm",
+        "post_feedforward_layernorm",
         "self_attn.q_norm",
         "self_attn.k_norm",
         "self_attn.sink_key",
@@ -95,7 +97,7 @@ def test_every_checkpoint_owned_weight_has_an_owner():
         assert "!" in spec.flags, path
     assert "norm" in plan.find("input_layernorm").flags
     assert "norm" in plan.find("self_attn.q_norm").flags
-    assert "norm" in plan.find("ffn_out_norm").flags
+    assert "norm" in plan.find("post_feedforward_layernorm").flags
     assert plan.find("self_attn.q").quantize
     assert plan.find("mlp.experts.7.down").quantize
 
@@ -139,3 +141,22 @@ def test_plan_has_single_dense_and_moe_owners():
     assert plan.find("mlp").capture_only
     assert plan.is_moe("mlp")
     assert plan.is_expert("mlp.experts.0.gate")
+
+
+def test_full_release_meta_inventory():
+    config = IQuestQ1Config(**json.loads((FIXTURE / "release_config.json").read_text()))
+    released = json.loads((FIXTURE / "release_index.json").read_text())
+    with torch.device("meta"):
+        model = IQuestQ1ForCausalLM(config)
+
+    names = set()
+    state = model.state_dict()
+    for name in state:
+        if name.endswith((".experts.gate", ".experts.up")):
+            names.add(name.rsplit(".", 1)[0] + ".fc")
+        elif name.endswith(".experts.down"):
+            names.add(name.rsplit(".", 1)[0] + ".proj")
+        else:
+            names.add(IQuestQ1QModel.dense_export_key(name))
+    assert names == set(released["weight_map"])
+    assert sum(2 * tensor.numel() for tensor in state.values()) == released["metadata"]["total_size"]

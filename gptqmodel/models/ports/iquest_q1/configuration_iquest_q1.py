@@ -10,6 +10,8 @@ from typing import Any
 
 import torch
 
+from gptqmodel_torch.model_config import normalize_iquest_q1_router_dtype
+
 from ..configuration import ModelingConfig
 
 
@@ -59,29 +61,6 @@ def _boolean(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"`{name}` must be a boolean, got {value!r}")
     return value
-
-
-def _normalize_router_dtype(value: Any) -> str:
-    if isinstance(value, torch.dtype):
-        name = str(value).removeprefix("torch.")
-    elif isinstance(value, str):
-        name = value.strip().lower().removeprefix("torch.")
-    else:
-        raise ValueError(f"`moe_router_dtype` must name a floating torch dtype, got {value!r}")
-
-    aliases = {
-        "fp32": "float32",
-        "float32": "float32",
-        "fp16": "float16",
-        "float16": "float16",
-        "bf16": "bfloat16",
-        "bfloat16": "bfloat16",
-    }
-    normalized = aliases.get(name)
-    if normalized is None:
-        raise ValueError(f"`moe_router_dtype` must be fp32, fp16, or bf16, got {value!r}")
-
-    return normalized
 
 
 def _layer_list(value: Any, name: str) -> list[str]:
@@ -384,7 +363,7 @@ class IQuestQ1Config(ModelingConfig):
         attention_dropout = _finite_number(
             attention_dropout, "attention_dropout", nonnegative=True
         )
-        moe_router_dtype = _normalize_router_dtype(moe_router_dtype)
+        moe_router_dtype = normalize_iquest_q1_router_dtype(moe_router_dtype)
         shared_kv_num_layers = _nonnegative_int(
             shared_kv_num_layers, "shared_kv_num_layers"
         )
@@ -503,7 +482,7 @@ class IQuestQ1Config(ModelingConfig):
             raise ValueError("IQuest-Q1 only supports `silu`")
         if self.attention_bias is not False:
             raise ValueError("IQuest-Q1 attention must be bias-free")
-        _normalize_router_dtype(self.moe_router_dtype)
+        normalize_iquest_q1_router_dtype(self.moe_router_dtype)
         _layer_list(self.first_layers_types, "first_layers_types")
         _layer_list(self.hybrid_layers_types_block, "hybrid_layers_types_block")
         _layer_list(self.last_layers_types, "last_layers_types")

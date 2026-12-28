@@ -417,7 +417,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
-| IQuest-Q1 | `iquest_q1` |
+| [IQuest-Q1](docs/transformers5-model-ports.md#iquest-q1-hybrid-attention-and-retained-cache) | `iquest_q1` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |

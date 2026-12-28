@@ -10,12 +10,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import repeat_kv
 from .checkpoint import CheckpointIndexView
 from .dimensions import model_dimensions
+from .iquest_q1_attention import attention_context
 from .llama import _MLP, _StandaloneDecoder, packed_linear
 from .llama_layers import Float32GainRMSNorm
-from .model_config import _positive_float, _positive_int, attention_head_dim
+from .model_config import _positive_float, _positive_int, attention_head_dim, normalize_iquest_q1_router_dtype
 from .model_nodes import describe_text_model
 from .nn import apply_rotary_prefix, rotary_cos_sin
 from .outputs import DecoderOutput
@@ -84,6 +84,8 @@ def iquest_q1_config(config):
         raise ValueError("use_over_encoding must be a boolean")
     if use_over_encoding:
         raise NotImplementedError("IQuest-Q1 over-encoding is not implemented")
+    if config.get("shared_kv_num_layers", 0) or config.get("num_mtp_layers", 0) or config.get("attention_dropout", 0):
+        raise NotImplementedError("IQuest-Q1 requires independent KV layers, zero MTP layers and zero attention dropout")
 
     layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     hidden = _positive_int(config.get("hidden_size"), "hidden_size")
@@ -113,8 +115,8 @@ def iquest_q1_config(config):
     use_sliding = config.get("use_sliding_window", True)
     if type(use_sliding) is not bool:
         raise ValueError("use_sliding_window must be a boolean")
-    layer_types = _iq_layer_types(config, layers)
     if use_sliding:
+        layer_types = _iq_layer_types(config, layers)
         sliding_window = _positive_int(config.get("sliding_window", 4096), "sliding_window")
     else:
         sliding_window = None
@@ -122,6 +124,7 @@ def iquest_q1_config(config):
     config["use_sliding_window"] = use_sliding
     config["sliding_window"] = sliding_window
     config["layer_types"] = layer_types
+    config["moe_router_dtype"] = normalize_iquest_q1_router_dtype(config.get("moe_router_dtype", "fp32"))
 
     enable_sink = config.get("enable_sink_attention", True)
     if type(enable_sink) is not bool:
@@ -219,33 +222,6 @@ def iquest_q1_config(config):
     return config
 
 
-def _resize_4d_mask(mask, batch, heads, queries, keys):
-    if mask.ndim != 4:
-        raise ValueError("4-D attention masks must have shape [batch, heads, query, key]")
-    if mask.shape[0] not in (1, batch):
-        raise ValueError(f"4-D attention mask batch {mask.shape[0]} does not match {batch}")
-    if mask.shape[1] not in (1, heads):
-        raise ValueError(f"4-D attention mask heads {mask.shape[1]} does not match {heads}")
-    if mask.shape[2] not in (1, queries):
-        raise ValueError(
-            f"4-D attention mask query length {mask.shape[2]} does not match {queries}"
-        )
-    if mask.shape[3] not in (1, keys):
-        raise ValueError(
-            f"4-D attention mask key length {mask.shape[3]} does not match {keys}"
-        )
-    permitted = mask.bool() if mask.dtype == torch.bool else mask == 0
-    if mask.shape[0] == 1:
-        permitted = permitted.expand(batch, -1, -1, -1)
-    if mask.shape[1] == 1:
-        permitted = permitted.expand(-1, heads, -1, -1)
-    if mask.shape[2] == 1:
-        permitted = permitted.expand(-1, -1, queries, -1)
-    if mask.shape[3] == 1:
-        permitted = permitted.expand(-1, -1, -1, keys)
-    return permitted
-
-
 class _IQuestQ1Cache:
     def __init__(self):
         self.layers = {}
@@ -335,38 +311,6 @@ class _IQuestQ1Attention(nn.Module):
         else:
             self.register_parameter("sink_key", None)
 
-    def _sink_heads(self):
-        head_ids = torch.arange(self.heads, device=self.sink_key.device)
-        return self.sink_key[head_ids // self.repeats]
-
-    def _allowed(
-        self, query_positions, key_positions, mask, batch, queries, keys
-    ):
-        allowed = key_positions.unsqueeze(1) <= query_positions.unsqueeze(2)
-        if self.window is not None:
-            allowed = allowed & (
-                query_positions.unsqueeze(2) - key_positions.unsqueeze(1) < self.window
-            )
-        allowed = allowed.unsqueeze(1).expand(batch, self.heads, queries, keys)
-        if mask is None:
-            return allowed
-        if isinstance(mask, torch.Tensor) and mask.ndim == 2:
-            if mask.shape != (batch, keys):
-                raise ValueError(
-                    "2-D attention_mask must have shape "
-                    f"[{batch}, {keys}], got {tuple(mask.shape)}"
-                )
-            return allowed & mask.to(device=allowed.device).bool()[
-                :, None, None, :
-            ].expand_as(allowed)
-        if isinstance(mask, torch.Tensor) and mask.ndim == 4:
-            return allowed & _resize_4d_mask(
-                mask.to(device=allowed.device), batch, self.heads, queries, keys
-            )
-        raise ValueError(
-            "attention_mask must be a 2-D padding mask or a 4-D attention mask"
-        )
-
     def forward(self, hidden, rotations, mask, cache, positions):
         batch, length, _ = hidden.shape
         q = self.q(hidden).view(batch, length, self.heads, self.head_dim)
@@ -385,38 +329,11 @@ class _IQuestQ1Attention(nn.Module):
             k, v, key_positions = cache.update(k, v, self.index, positions)
         else:
             key_positions = positions
-        allowed = self._allowed(
-            positions, key_positions, mask, batch, length, key_positions.shape[-1]
+        context = attention_context(
+            q, k, v, positions, key_positions, mask,
+            window=self.window, scale=self.scale, sink_key=self.sink_key,
         )
-        keys = repeat_kv(k, self.repeats)
-        values = repeat_kv(v, self.repeats)
-        scores = torch.matmul(q.float(), keys.float().transpose(-2, -1)) * self.scale
-        masked_scores = scores.masked_fill(~allowed, float("-inf"))
-        lse = torch.logsumexp(masked_scores, dim=-1)
-        row_max = masked_scores.max(dim=-1, keepdim=True).values
-        max_finite = torch.isfinite(row_max)
-        safe_max = torch.where(max_finite, row_max, torch.zeros_like(row_max))
-        probabilities = torch.exp(masked_scores - safe_max)
-        probabilities = torch.where(
-            max_finite, probabilities, torch.zeros_like(probabilities)
-        )
-        denominator = probabilities.sum(dim=-1, keepdim=True)
-        safe_denominator = torch.where(
-            denominator > 0, denominator, torch.ones_like(denominator)
-        )
-        rounded_probabilities = probabilities.to(hidden.dtype).float()
-        pre = torch.matmul(rounded_probabilities, values.float()) / safe_denominator
-        pre = torch.where(denominator > 0, pre, torch.zeros_like(pre)).to(hidden.dtype)
-        if self.enable_sink:
-            sink = self._sink_heads().float()
-            sink_logits = (
-                (q.float() * sink.unsqueeze(0).unsqueeze(2)).sum(dim=-1) * self.scale
-            )
-            phi = torch.sigmoid(lse - sink_logits)
-        else:
-            phi = torch.ones_like(lse)
-        context = (pre.float() * phi.unsqueeze(-1)).to(hidden.dtype)
-        context = context.transpose(1, 2).reshape(batch, length, -1)
+        context = context.transpose(1, 2).reshape(batch, length, self.heads * self.head_dim)
         return self.out(context)
 
 
@@ -447,16 +364,17 @@ class _IQuestQ1MoE(nn.Module):
         self.hidden_size = config["hidden_size"]
         self.num_experts = count
         self.router = nn.Linear(self.hidden_size, count, bias=False)
+        self.router_dtype = getattr(torch, config["moe_router_dtype"])
         self.experts = nn.ModuleList(
             _IQuestQ1Expert(config, group) for _ in range(count)
         )
 
     def forward(self, hidden):
-        logits = F.linear(hidden.float(), self.router.weight.float())
+        logits = F.linear(hidden.to(self.router_dtype), self.router.weight.to(self.router_dtype))
         order = torch.argsort(logits, dim=-1, descending=True, stable=True)
         top = order[:, : self.top_k]
         selected = logits.gather(-1, top)
-        weights = torch.softmax(selected, dim=-1)
+        weights = torch.softmax(selected, dim=-1, dtype=torch.float32)
         flat = hidden.reshape(-1, self.hidden_size)
         tokens = flat.shape[0]
         selected_count = top.shape[-1]
@@ -495,7 +413,7 @@ class _IQuestQ1Layer(nn.Module):
         eps = config.get("rms_norm_eps", 1e-6)
         width = config["hidden_size"]
         self.input_layernorm = Float32GainRMSNorm(width, eps)
-        self.attn_out_norm = Float32GainRMSNorm(width, eps)
+        self.post_self_attn_layernorm = Float32GainRMSNorm(width, eps)
         self.post_attention_layernorm = Float32GainRMSNorm(width, eps)
         self.attn_scale = (
             config["first_layer_attn_out_scale"]
@@ -513,7 +431,7 @@ class _IQuestQ1Layer(nn.Module):
         else:
             self.mlp = _IQuestQ1MoE(config, group)
         if index == 0:
-            self.ffn_out_norm = Float32GainRMSNorm(width, config.get("rms_norm_eps", 1e-6))
+            self.post_feedforward_layernorm = Float32GainRMSNorm(width, config.get("rms_norm_eps", 1e-6))
 
     def forward(self, hidden, rotations, mask, cache):
         if isinstance(rotations, dict):
@@ -528,7 +446,7 @@ class _IQuestQ1Layer(nn.Module):
         attention = self.self_attn(
             attention_input, layer_rotations, mask, cache, positions
         )
-        attention = self.attn_out_norm(attention) * self.attn_scale
+        attention = self.post_self_attn_layernorm(attention) * self.attn_scale
         if self.index == 0:
             residual = hidden + attention
         else:
@@ -536,7 +454,7 @@ class _IQuestQ1Layer(nn.Module):
         ffn_input = self.post_attention_layernorm(residual)
         mlp = self.mlp(ffn_input)
         if self.index == 0:
-            mlp = self.ffn_out_norm(mlp) * self.ffn_scale
+            mlp = self.post_feedforward_layernorm(mlp) * self.ffn_scale
         else:
             mlp = mlp * self.ffn_scale
         return residual + mlp
@@ -554,7 +472,8 @@ class StandaloneIQuestQ1(_StandaloneDecoder):
         super().__init__(config)
         self.max_positions = config["max_position_embeddings"]
         self.enable_lm_head_fp32 = config["enable_lm_head_fp32"]
-        self.logit_scale = float(config["logit_scale"])
+        self.logit_scale = config["logit_scale"]
+        self.embed_scale = config["embed_scale"]
         self.attn_out_scale = float(config["attn_out_scale"])
         self.ffn_out_scale = float(config["ffn_out_scale"])
         self.first_attn_scale = float(config["first_layer_attn_out_scale"])
@@ -581,6 +500,10 @@ class StandaloneIQuestQ1(_StandaloneDecoder):
             inv = 1.0 / rope["theta"] ** exponent
             result[kind] = rotary_cos_sin(position_ids, inv, dtype)
         return result
+
+    def embed(self, input_ids):
+        hidden = super().embed(input_ids)
+        return hidden * self.embed_scale if self.embed_scale != 1.0 else hidden
 
     def project_logits(self, hidden):
         if self.enable_lm_head_fp32:
@@ -742,6 +665,8 @@ def _checkpoint_to_runtime(name):
         name = "model.token_embedding." + name[len("model.embed_tokens.") :]
     name = name.replace(".attention_norm.", ".input_layernorm.")
     name = name.replace(".feed_forward_norm.", ".post_attention_layernorm.")
+    name = name.replace(".attn_out_norm.", ".post_self_attn_layernorm.")
+    name = name.replace(".ffn_out_norm.", ".post_feedforward_layernorm.")
     name = name.replace(".self_attn.q_proj.", ".self_attn.q.")
     name = name.replace(".self_attn.k_proj.", ".self_attn.k.")
     name = name.replace(".self_attn.v_proj.", ".self_attn.v.")
@@ -759,6 +684,8 @@ def _runtime_to_checkpoint(name):
         name = "model.embed_tokens." + name[len("model.token_embedding.") :]
     name = name.replace(".input_layernorm.", ".attention_norm.")
     name = name.replace(".post_attention_layernorm.", ".feed_forward_norm.")
+    name = name.replace(".post_self_attn_layernorm.", ".attn_out_norm.")
+    name = name.replace(".post_feedforward_layernorm.", ".ffn_out_norm.")
     for source, target in (
         ("q", "q_proj"),
         ("k", "k_proj"),

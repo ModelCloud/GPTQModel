@@ -7,9 +7,12 @@ from a behavioral specification (configuration fields, tensor names and shapes, 
 observable numerical behavior of the model), not from the original source code.
 
 The implementation is compatible with the format of the published IQuestLab/IQuest-Q1
-checkpoints: it reads the same config.json fields and state-dict keys. Model weights and
-tokenizer assets are not part of this repository and remain under the terms their
-publisher distributes them with.
+checkpoints at revision 5c21b0630586ef77d38cff1094b8cf37a417fcd8. The behavioral
+fixture was captured with vllm-iquest-q1 0.1.1 and vLLM 0.30.0 and cross-checked
+against SGLang revision 286042aafb91db688e226d264a2781d3927d56d0. The repository
+includes released tokenizer assets and synthetic fixture weights under
+tests/fixtures/cleanroom/iquest_q1. The trained model weights remain with their
+publisher.
 
 The released model and tokenizer assets carry the Modified MIT License, Copyright (c)
 2026 IQuest Research. Commercial products or services using the model must display

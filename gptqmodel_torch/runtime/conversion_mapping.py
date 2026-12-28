@@ -3123,6 +3123,8 @@ def _build_checkpoint_conversion_mapping():
         WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding."),
         WeightRenaming(r"\.attention_norm\.", ".input_layernorm."),
         WeightRenaming(r"\.feed_forward_norm\.", ".post_attention_layernorm."),
+        WeightRenaming(r"\.attn_out_norm\.", ".post_self_attn_layernorm."),
+        WeightRenaming(r"\.ffn_out_norm\.", ".post_feedforward_layernorm."),
         WeightRenaming(r"\.self_attn\.q_proj\.", ".self_attn.q."),
         WeightRenaming(r"\.self_attn\.k_proj\.", ".self_attn.k."),
         WeightRenaming(r"\.self_attn\.v_proj\.", ".self_attn.v."),

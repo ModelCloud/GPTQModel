@@ -782,16 +782,31 @@ architectures, kernels or trained checkpoints by analogy.
 
 ## IQuest-Q1 hybrid attention and retained cache
 
-IQuest-Q1 alternates full and sliding attention layers and keeps the released
-per-layer schedule. Sliding layers retain earlier cache entries and mask them by
-explicit query/key positions (`q - k < sliding_window`), rather than truncating
-the cache. The cache supports crop, batch select, batch repeat and reset with
-the same visibility rules as uncached prefill. A two-dimensional padding mask
-covers the cached prefix and current tokens; four-dimensional boolean/additive
-masks compose with causal and sliding visibility. Fully masked rows produce zero
-context and finite logits. Learned per-KV-head sink keys contribute a FP32 sink
-weight and zero sink value. The port and standalone decoder share this cache and
-mask contract.
+IQuest-Q1 follows the released schedule for full and sliding attention. Its
+default cache retains key positions through crop, batch select, batch repeat
+and reset. A caller-provided sliding `DynamicCache` supplies the retained
+prefix offset used to align the keys and padding mask. The sliding visibility
+rule is `q - k < sliding_window`. Two-dimensional padding masks cover the
+cached prefix and current tokens. Four-dimensional masks compose with causal
+and sliding visibility. A learned key per KV head contributes an FP32 sink
+weight with zero sink value. Fully masked rows produce zero context.
+
+| Stage | Initial port | Current port |
+| --- | --- | --- |
+| Eager attention | Allocated scores for every query at once and expanded K and V to all query heads. | Evaluates query tiles against grouped K and V. Explicit diagnostic and attention-weight requests still materialize the full attention matrix. |
+| Sliding cache supplied by a caller | Constructed key positions for the entire prefix. | Uses `DynamicCache.get_mask_sizes` to align the retained prefix and mask. |
+| Logit selection | Projected all tokens before slicing. | Projects the requested hidden-state rows. Loss and diagnostics use the full projection. |
+
+```mermaid
+flowchart TD
+    A["IQuestQ1Attention.forward"] --> B["Align cached K/V, positions and mask"]
+    B --> C{"Attention weights or diagnostics requested?"}
+    C -->|Yes| D["Compute full scores and reported tensors"]
+    C -->|No| E["attention_context uses grouped K/V and query tiles"]
+    F["StandaloneIQuestQ1.forward"] --> E
+    D --> G["Output projection"]
+    E --> G
+```
 
 ## Step-3.5-Flash attention and routed experts
 

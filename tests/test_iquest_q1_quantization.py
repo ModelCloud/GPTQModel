@@ -142,9 +142,9 @@ def test_quantization_round_trip_preserves_exclusions(
         excluded = _excluded_snapshot(wrapper, expected)
         for name in (
             "model.layers.0.input_layernorm.weight",
-            "model.layers.0.attn_out_norm.weight",
+            "model.layers.0.post_self_attn_layernorm.weight",
             "model.layers.0.post_attention_layernorm.weight",
-            "model.layers.0.ffn_out_norm.weight",
+            "model.layers.0.post_feedforward_layernorm.weight",
             "model.layers.0.self_attn.q_norm.weight",
             "model.layers.0.self_attn.k_norm.weight",
             "model.layers.0.self_attn.sink_key",

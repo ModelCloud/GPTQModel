@@ -9,6 +9,11 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.iquest_q1_attention import (
+    attention_context,
+    attention_visibility,
+    prepare_attention_mask,
+)
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 
@@ -20,7 +25,9 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -46,8 +53,8 @@ def _put_diag(diagnostics, key: str, value: torch.Tensor) -> None:
 class IQuestQ1Cache(DynamicCache):
     """Dynamic cache retaining all entries plus per-key positions."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, *, offloading=False):
+        super().__init__(offloading=offloading)
         self.key_positions: dict[int, torch.Tensor] = {}
 
     def update(
@@ -89,7 +96,12 @@ class IQuestQ1Cache(DynamicCache):
         super().crop(tokens_to_remove)
         if tokens_to_remove:
             for layer_idx, positions in list(self.key_positions.items()):
-                self.key_positions[layer_idx] = positions[:, :tokens_to_remove]
+                remaining = self.get_seq_length(layer_idx)
+                if remaining:
+                    self.key_positions[layer_idx] = positions[:, :remaining]
+                else:
+                    self.layers[layer_idx].reset()
+                    del self.key_positions[layer_idx]
 
     def reset(self) -> None:
         super().reset()
@@ -131,47 +143,13 @@ class IQuestQ1RMSNorm(nn.Module):
         return (normed * self.weight.float()).to(hidden_states.dtype)
 
 
-def _resize_mask(
-    mask: torch.Tensor, batch: int, heads: int, queries: int, keys: int
-) -> torch.Tensor:
-    if mask.ndim != 4:
-        raise ValueError(
-            "4-D attention masks must have shape [batch, heads, query, key]"
-        )
-    if mask.shape[0] not in (1, batch):
-        raise ValueError(
-            f"4-D attention mask batch {mask.shape[0]} does not match {batch}"
-        )
-    if mask.shape[1] not in (1, heads):
-        raise ValueError(
-            f"4-D attention mask heads {mask.shape[1]} does not match {heads}"
-        )
-    if mask.shape[2] not in (1, queries):
-        raise ValueError(
-            f"4-D attention mask query length {mask.shape[2]} does not match {queries}"
-        )
-    if mask.shape[3] not in (1, keys):
-        raise ValueError(
-            f"4-D attention mask key length {mask.shape[3]} does not match {keys}"
-        )
-    permitted = mask.bool() if mask.dtype == torch.bool else mask == 0
-    if mask.shape[0] == 1:
-        permitted = permitted.expand(batch, -1, -1, -1)
-    if mask.shape[1] == 1:
-        permitted = permitted.expand(-1, heads, -1, -1)
-    if mask.shape[2] == 1:
-        permitted = permitted.expand(-1, -1, queries, -1)
-    if mask.shape[3] == 1:
-        permitted = permitted.expand(-1, -1, -1, keys)
-    return permitted
-
-
 class IQuestQ1Attention(nn.Module):
     def __init__(self, config: IQuestQ1Config, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
+        self.window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.num_heads = config.attention_heads
         self.num_key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
@@ -213,59 +191,19 @@ class IQuestQ1Attention(nn.Module):
         )
         return self.sink_key[head_ids // groups]
 
-    def _allowed_mask(
-        self,
-        query_positions: torch.Tensor,
-        key_positions: torch.Tensor,
-        attention_mask,
-    ) -> torch.Tensor:
-        batch = query_positions.shape[0]
-        queries = query_positions.shape[1]
-        keys = key_positions.shape[1]
-        allowed = key_positions.unsqueeze(1) <= query_positions.unsqueeze(2)
-        if self.layer_type == "sliding_attention":
-            window = self.config.sliding_window
-            allowed = allowed & (
-                (query_positions.unsqueeze(2) - key_positions.unsqueeze(1)) < window
-            )
-        allowed = allowed.unsqueeze(1).expand(
-            batch, self.num_heads, queries, keys
-        )
-        if attention_mask is None:
-            return allowed
-        if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
-            if attention_mask.shape != (batch, keys):
-                raise ValueError(
-                    "2-D attention_mask must have shape "
-                    f"[{batch}, {keys}], got {tuple(attention_mask.shape)}"
-                )
-            return allowed & attention_mask.to(device=allowed.device).bool()[
-                :, None, None, :
-            ].expand_as(allowed)
-        if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 4:
-            return allowed & _resize_mask(
-                attention_mask.to(device=allowed.device),
-                batch,
-                self.num_heads,
-                queries,
-                keys,
-            )
-        raise ValueError(
-            "attention_mask must be a 2-D padding mask or a 4-D attention mask"
-        )
-
     def forward(
         self,
         hidden_states: torch.Tensor,
         attention_mask=None,
         position_ids: torch.Tensor | None = None,
         cache=None,
-        rotary_emb: PatternRotaryEmbedding | None = None,
+        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         output_attentions: bool = False,
         diagnostics: dict | None = None,
     ):
         batch, seq_len, _ = hidden_states.shape
         prefix = f"layers/{self.layer_idx}/"
+        position_ids = position_ids.to(hidden_states.device)
 
         q_pre = self.q(hidden_states).view(
             batch, seq_len, self.num_heads, self.head_dim
@@ -279,31 +217,29 @@ class IQuestQ1Attention(nn.Module):
         _put_diag(diagnostics, prefix + "q_pre", q_pre)
         _put_diag(diagnostics, prefix + "k_pre", k_pre)
         _put_diag(diagnostics, prefix + "v_pre", v_pre)
-        _put_diag(
-            diagnostics,
-            prefix + "qkv_proj",
-            torch.cat(
-                (
-                    q_pre.reshape(batch, seq_len, -1),
-                    k_pre.reshape(batch, seq_len, -1),
-                    v_pre.reshape(batch, seq_len, -1),
+        if diagnostics is not None:
+            _put_diag(
+                diagnostics,
+                prefix + "qkv_proj",
+                torch.cat(
+                    (
+                        q_pre.reshape(batch, seq_len, -1),
+                        k_pre.reshape(batch, seq_len, -1),
+                        v_pre.reshape(batch, seq_len, -1),
+                    ),
+                    dim=-1,
                 ),
-                dim=-1,
-            ),
-        )
+            )
 
         q_norm = self.q_norm(q_pre)
         k_norm = self.k_norm(k_pre)
         _put_diag(diagnostics, prefix + "q_norm", q_norm)
         _put_diag(diagnostics, prefix + "k_norm", k_norm)
 
-        if (
-            rotary_emb is not None
-            and self.layer_idx not in self.config.no_rope_layers
-        ):
-            cos, sin = rotary_emb(hidden_states, position_ids, self.layer_type)
-            cos = cos.unsqueeze(2)
-            sin = sin.unsqueeze(2)
+        if position_embeddings is not None:
+            cos, sin = position_embeddings
+            cos = cos.to(q_norm.device).unsqueeze(2)
+            sin = sin.to(q_norm.device).unsqueeze(2)
             q_rope = apply_rotary_prefix(
                 q_norm.float(), cos, sin
             ).to(q_norm.dtype)
@@ -327,11 +263,12 @@ class IQuestQ1Attention(nn.Module):
                 k, v = cache.update(k, v, self.layer_idx, positions=position_ids)
                 key_positions = cache.key_positions[self.layer_idx]
             else:
+                _, key_offset = cache.get_mask_sizes(seq_len, self.layer_idx)
                 k, v = cache.update(k, v, self.layer_idx)
                 key_positions = torch.cat(
                     (
                         torch.arange(
-                            past_length, device=position_ids.device, dtype=torch.long
+                            key_offset, past_length, device=position_ids.device, dtype=torch.long
                         )
                         .unsqueeze(0)
                         .expand(batch, -1),
@@ -339,10 +276,30 @@ class IQuestQ1Attention(nn.Module):
                     ),
                     dim=1,
                 )
+                if (
+                    isinstance(attention_mask, torch.Tensor)
+                    and attention_mask.ndim in (2, 4)
+                    and attention_mask.shape[-1] == past_length + seq_len
+                ):
+                    attention_mask = attention_mask[..., key_offset:]
         else:
             key_positions = position_ids
 
-        allowed = self._allowed_mask(position_ids, key_positions, attention_mask)
+        if diagnostics is None and not output_attentions:
+            context = attention_context(
+                q, k, v, position_ids, key_positions, attention_mask,
+                window=self.window, scale=self.scaling, sink_key=self.sink_key,
+            )
+            context = context.transpose(1, 2).reshape(batch, seq_len, self.num_heads * self.head_dim)
+            return self.out(context), None
+
+        keys = key_positions.shape[-1]
+        mask = prepare_attention_mask(
+            attention_mask, batch, self.num_heads, seq_len, keys, q.device
+        )
+        allowed = attention_visibility(position_ids, key_positions, self.window, mask).expand(
+            batch, self.num_heads, seq_len, keys
+        )
         _put_diag(
             diagnostics,
             prefix + "attention_mask",
@@ -406,7 +363,7 @@ class IQuestQ1Attention(nn.Module):
 
         real_weights = base_weights * phi.unsqueeze(-1)
         sink_weight = (1.0 - phi).unsqueeze(-1)
-        weights = torch.cat((real_weights, sink_weight), dim=-1)
+        weights = torch.cat((real_weights, sink_weight), dim=-1) if self.sink_key is not None else real_weights
 
         pre_context = pre_context_flash_fp32.to(v_pre.dtype)
         context_fp32 = pre_context.float() * phi.unsqueeze(-1)
@@ -479,9 +436,10 @@ class IQuestQ1MLP(nn.Module):
 class IQuestQ1Router(nn.Linear):
     def __init__(self, config: IQuestQ1Config):
         super().__init__(config.hidden_size, config.experts, bias=False)
+        self.compute_dtype = getattr(torch, config.moe_router_dtype)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return F.linear(hidden_states.float(), self.weight.float())
+        return F.linear(hidden_states.to(self.compute_dtype), self.weight.to(self.compute_dtype))
 
 
 class IQuestQ1Experts(nn.Module):
@@ -634,7 +592,7 @@ class IQuestQ1MoE(nn.Module):
         order = torch.argsort(router_logits, dim=-1, descending=True, stable=True)
         top_k_index = order[:, : self.config.experts_per_token]
         selected = router_logits.gather(-1, top_k_index)
-        top_k_weights = torch.softmax(selected, dim=-1)
+        top_k_weights = torch.softmax(selected, dim=-1, dtype=torch.float32)
         return top_k_index, top_k_weights
 
     def forward(
@@ -686,12 +644,14 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
+        self.layer_type = config.layer_types[layer_idx]
+        self.use_rope = layer_idx not in config.no_rope_layers
         self.is_dense = layer_idx in config.mlp_only_layers
         self.input_layernorm = IQuestQ1RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
         self.self_attn = IQuestQ1Attention(config, layer_idx)
-        self.attn_out_norm = IQuestQ1RMSNorm(
+        self.post_self_attn_layernorm = IQuestQ1RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
         self.post_attention_layernorm = IQuestQ1RMSNorm(
@@ -702,7 +662,7 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
         else:
             self.mlp = IQuestQ1MoE(config, layer_idx)
         if layer_idx == 0:
-            self.ffn_out_norm = IQuestQ1RMSNorm(
+            self.post_feedforward_layernorm = IQuestQ1RMSNorm(
                 config.hidden_size, eps=config.rms_norm_eps
             )
 
@@ -712,7 +672,7 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
         attention_mask=None,
         position_ids=None,
         cache=None,
-        rotary_emb=None,
+        position_embeddings=None,
         output_attentions: bool = False,
         diagnostics: dict | None = None,
         **kwargs,
@@ -728,11 +688,11 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
             attention_mask=attention_mask,
             position_ids=position_ids,
             cache=cache,
-            rotary_emb=rotary_emb,
+            position_embeddings=position_embeddings,
             output_attentions=output_attentions,
             diagnostics=diagnostics,
         )
-        attn_out_norm = self.attn_out_norm(attn_output)
+        attn_out_norm = self.post_self_attn_layernorm(attn_output)
         _put_diag(diagnostics, prefix + "attn_out_norm", attn_out_norm)
         if self.layer_idx == 0:
             attn_scale = self.config.first_layer_attn_out_scale
@@ -768,7 +728,7 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
         _put_diag(diagnostics, prefix + "mlp_raw", mlp_raw)
 
         if self.layer_idx == 0:
-            ffn_out_norm = self.ffn_out_norm(mlp_raw)
+            ffn_out_norm = self.post_feedforward_layernorm(mlp_raw)
             _put_diag(diagnostics, prefix + "ffn_out_norm", ffn_out_norm)
             ffn_out_scaled = ffn_out_norm * self.config.first_layer_ffn_out_scale
         else:
@@ -788,6 +748,11 @@ class IQuestQ1Model(NativeModelBase):
     _supports_flash_attn = False
     _supports_flex_attn = False
     _no_split_modules = ["IQuestQ1DecoderLayer"]
+    _can_record_outputs = {
+        "hidden_states": IQuestQ1DecoderLayer,
+        "attentions": OutputRecorder(IQuestQ1Attention, index=1),
+        "router_logits": OutputRecorder(IQuestQ1MoE, index=1),
+    }
 
     def __init__(self, config: IQuestQ1Config):
         super().__init__(config)
@@ -795,6 +760,8 @@ class IQuestQ1Model(NativeModelBase):
             raise NotImplementedError(
                 "IQuest-Q1 over-encoding is not implemented in this port"
             )
+        if config.shared_kv_num_layers or config.num_mtp_layers or config.attention_dropout:
+            raise NotImplementedError("IQuest-Q1 requires independent KV layers, zero MTP layers and zero attention dropout")
         self.gradient_checkpointing = False
         self.token_embedding = nn.Embedding(
             config.vocab, config.hidden_size
@@ -812,6 +779,9 @@ class IQuestQ1Model(NativeModelBase):
             config,
             layer_types=list(dict.fromkeys(config.layer_types)),
         )
+        self.rotary_layer_types = tuple(dict.fromkeys(
+            layer.layer_type for layer in self.layers if layer.use_rope
+        ))
         describe_text_model(self)
         self.post_init()
 
@@ -843,6 +813,7 @@ class IQuestQ1Model(NativeModelBase):
         "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
     )
     @merge_with_config_defaults
+    @capture_outputs(tie_last_hidden_states=False)
     def forward(
         self,
         input_ids=None,
@@ -888,6 +859,8 @@ class IQuestQ1Model(NativeModelBase):
             batch_size, seq_len = input_ids.shape
             device = input_ids.device
             hidden_states = self.token_embedding(input_ids)
+            if self.config.embed_scale != 1.0:
+                hidden_states = hidden_states * self.config.embed_scale
         else:
             if not isinstance(inputs_embeds, torch.Tensor):
                 raise ValueError("`inputs_embeds` must be a tensor")
@@ -973,37 +946,28 @@ class IQuestQ1Model(NativeModelBase):
                         "`max_position_embeddings`"
                     )
 
-        if output_hidden_states is None:
-            output_hidden_states = bool(self.config.output_hidden_states)
         if output_attentions is None:
             output_attentions = bool(self.config.output_attentions)
-        if output_router_logits is None:
-            output_router_logits = False
 
-        hidden_states_history = [hidden_states] if output_hidden_states else None
-        all_attentions = [] if output_attentions else None
-        all_router_logits = [] if output_router_logits else None
         _put_diag(
             diagnostics, "model/embedding_output", hidden_states
         )
 
+        position_embeddings = {
+            kind: self.rotary_emb(hidden_states, position_ids, kind)
+            for kind in self.rotary_layer_types
+        }
         for layer in self.layers:
             layer_outputs = layer(
                 hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
                 cache=cache,
-                rotary_emb=self.rotary_emb,
+                position_embeddings=position_embeddings[layer.layer_type] if layer.use_rope else None,
                 output_attentions=output_attentions,
                 diagnostics=diagnostics,
             )
             hidden_states = layer_outputs[0]
-            if output_hidden_states:
-                hidden_states_history.append(hidden_states)
-            if output_attentions and layer_outputs[1] is not None:
-                all_attentions.append(layer_outputs[1])
-            if output_router_logits and layer_outputs[2] is not None:
-                all_router_logits.append(layer_outputs[2])
 
         last_hidden_state = self.norm(hidden_states)
         _put_diag(
@@ -1015,14 +979,18 @@ class IQuestQ1Model(NativeModelBase):
         return MoeModelOutputWithPast(
             last_hidden_state=last_hidden_state,
             cache=cache,
-            hidden_states=tuple(hidden_states_history)
-            if output_hidden_states
-            else None,
-            attentions=tuple(all_attentions) if output_attentions else None,
-            router_logits=tuple(all_router_logits)
-            if output_router_logits
-            else None,
         )
+
+
+class IQuestQ1LMHead(nn.Linear):
+    def __init__(self, config):
+        super().__init__(config.hidden_size, config.vocab, bias=False)
+        self.compute_in_fp32 = config.enable_lm_head_fp32
+
+    def forward(self, hidden_states):
+        if self.compute_in_fp32:
+            return F.linear(hidden_states.float(), self.weight.float())
+        return super().forward(hidden_states)
 
 
 class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
@@ -1041,9 +1009,7 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
         self.gradient_checkpointing = False
         self.model = IQuestQ1Model(config)
         self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(
-            config.hidden_size, config.vocab, bias=False
-        )
+        self.lm_head = IQuestQ1LMHead(config)
         describe_text_model(self)
         self.post_init()
 
@@ -1085,12 +1051,7 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
         )
 
     def _logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        if self.config.enable_lm_head_fp32:
-            logits = F.linear(
-                hidden_states.float(), self.lm_head.weight.float()
-            )
-        else:
-            logits = self.lm_head(hidden_states)
+        logits = self.lm_head(hidden_states)
         if self.config.logit_scale != 1.0:
             logits = logits * self.config.logit_scale
         return logits
@@ -1109,7 +1070,7 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
             and generation_config.use_cache is not False
             and implementation in (None, "dynamic", "offloaded")
         ):
-            model_kwargs["cache"] = IQuestQ1Cache()
+            model_kwargs["cache"] = IQuestQ1Cache(offloading=implementation == "offloaded")
             return
         return super()._prepare_cache_for_generation(
             generation_config,
@@ -1155,15 +1116,21 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
             diagnostics=diagnostics,
         )
         hidden_states = model_output.last_hidden_state
-        all_logits = self._logits(hidden_states)
+        full_logits_required = labels is not None or diagnostics is not None
+        logits_input = (
+            hidden_states
+            if full_logits_required
+            else self._select_positions(hidden_states, logits_to_keep)
+        )
+        logits = self._logits(logits_input)
 
         loss = None
         if labels is not None:
-            if labels.shape[-1] == all_logits.shape[-2]:
-                shift_logits = all_logits[..., :-1, :].contiguous()
+            if labels.shape[-1] == logits.shape[-2]:
+                shift_logits = logits[..., :-1, :].contiguous()
                 shift_labels = labels[..., 1:].contiguous()
             else:
-                shift_logits = all_logits.contiguous()
+                shift_logits = logits.contiguous()
                 shift_labels = labels.contiguous()
             loss = F.cross_entropy(
                 shift_logits.float().view(-1, shift_logits.shape[-1]),
@@ -1173,19 +1140,20 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
 
         if diagnostics is not None:
             diagnostics["model/final_logits_all_tokens"] = _diag_batch(
-                all_logits
+                logits
             )
             diagnostics["model/final_logits_last_token"] = _diag_batch(
-                all_logits[:, -1:, :]
+                logits[:, -1:, :]
             )
             diagnostics["model/logits_input_last_token"] = _diag_batch(
                 hidden_states[:, -1:, :]
             )
 
-        selected = self._select_positions(all_logits, logits_to_keep)
+        if full_logits_required:
+            logits = self._select_positions(logits, logits_to_keep)
         return MoeCausalLMOutputWithPast(
             loss=loss,
-            logits=selected,
+            logits=logits,
             cache=model_output.cache,
             hidden_states=model_output.hidden_states,
             attentions=model_output.attentions,

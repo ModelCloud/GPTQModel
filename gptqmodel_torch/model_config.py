@@ -10,6 +10,31 @@ from .dimensions import embedding_rows, model_dimensions
 from .mla_config import LatentProjectionConfig
 
 
+def normalize_iquest_q1_router_dtype(value) -> str:
+    import torch
+
+    if isinstance(value, torch.dtype):
+        name = str(value).removeprefix("torch.")
+    elif isinstance(value, str):
+        name = value.strip().lower().removeprefix("torch.")
+    else:
+        raise ValueError(f"`moe_router_dtype` must name a floating torch dtype, got {value!r}")
+
+    aliases = {
+        "fp32": "float32",
+        "float32": "float32",
+        "fp16": "float16",
+        "float16": "float16",
+        "bf16": "bfloat16",
+        "bfloat16": "bfloat16",
+    }
+    normalized = aliases.get(name)
+    if normalized is None:
+        raise ValueError(f"`moe_router_dtype` must be fp32, fp16, or bf16, got {value!r}")
+
+    return normalized
+
+
 def rotary_parameters(config):
     """Resolve families where empty current parameters fall back to legacy scaling."""
     return config.get("rope_parameters") or config.get("rope_scaling") or {}
