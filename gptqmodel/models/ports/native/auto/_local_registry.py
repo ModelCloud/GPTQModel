@@ -139,6 +139,7 @@ CONFIG = vendored.CONFIG | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
+    "udop": "udop.configuration.UdopConfig",
     "pix2struct": "pix2struct.configuration.Pix2StructConfig",
     "donut": "donut.configuration.DonutConfig",
     "mt5": "t5.configuration.MT5Config",
@@ -310,6 +311,7 @@ _CONDITIONAL = _entries({
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
+    "udop": "udop.modeling.UdopForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
@@ -360,6 +362,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
     "florence2": "florence2.processing.Florence2Processor",
+    "udop": "udop.processing.UdopProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
@@ -406,7 +409,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "video_llava",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -429,6 +432,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
     "florence2": "florence2.processing.Florence2ImageProcessor",
+    "udop": "udop.processing.UdopImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",

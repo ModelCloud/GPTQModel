@@ -824,6 +824,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.trocr_vision.configuration.TrOCRImageTextConfig": [
         "trocr_vision"
     ],
+    "gptqmodel.models.ports.udop.configuration.UdopConfig": [
+        "udop"
+    ],
     "gptqmodel.models.ports.unispeech.configuration.UniSpeechConfig": [
         "unispeech"
     ],
