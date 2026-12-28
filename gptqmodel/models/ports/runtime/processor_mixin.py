@@ -344,6 +344,9 @@ class ProcessorMixin(PushToHubMixin):
 
         return images, text, videos, audio
 
+    def _image_prompt_token(self):
+        return getattr(self, "image_token", None)
+
     def validate_inputs(
         self,
         images: ImageInput | None = None,
@@ -372,18 +375,18 @@ class ProcessorMixin(PushToHubMixin):
             ):
                 raise ValueError("`text` must be a string or list of strings.")
 
-            if getattr(self, "image_token", None) is not None:
-                n_images_in_text = [sample.count(self.image_token) for sample in text]
+            if (image_token := self._image_prompt_token()) is not None:
+                n_images_in_text = [sample.count(image_token) for sample in text]
                 if images is not None:
                     images = make_flat_list_of_images(images)
                     if sum(n_images_in_text) != len(images):
                         raise ValueError(
-                            f"The total number of {self.image_token} tokens in the prompts should be the same as the number of images passed."
-                            f" Found total {sum(n_images_in_text)} {self.image_token} tokens and {len(images)} images."
+                            f"The total number of {image_token} tokens in the prompts should be the same as the number of images passed."
+                            f" Found total {sum(n_images_in_text)} {image_token} tokens and {len(images)} images."
                         )
                 elif any(n_images_in_text):
                     raise ValueError(
-                        f"Found {sum(n_images_in_text)} {self.image_token} tokens in the text but no images were passed."
+                        f"Found {sum(n_images_in_text)} {image_token} tokens in the text but no images were passed."
                     )
 
             if getattr(self, "video_token", None) is not None:
@@ -485,7 +488,7 @@ class ProcessorMixin(PushToHubMixin):
 
         # Use named regex so we can extract groups later and replace
         token_groups = []
-        if len(images_replacements) > 0 and (image_token := getattr(self, "image_token", None)) is not None:
+        if len(images_replacements) > 0 and (image_token := self._image_prompt_token()) is not None:
             token_groups.append(f"(?P<image>{_UNMARKED}{pcre.escape(image_token)})")
         if len(videos_replacements) > 0 and (video_token := getattr(self, "video_token", None)) is not None:
             token_groups.append(f"(?P<video>{_UNMARKED}{pcre.escape(video_token)})")

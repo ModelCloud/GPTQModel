@@ -1932,7 +1932,16 @@
         ]
       }
     },
-    "qwen2": {
+    "qianfan_ocr": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
+  "qwen2": {
       "spec": {"overrides": {"text_config": {"model_type": "qwen2"}}},
       "layers": {
         "model.layers": [

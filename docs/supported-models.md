@@ -195,6 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Persimmon | `persimmon` |
 | Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
+| Qianfan-OCR | `qianfan_ocr` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
@@ -1366,6 +1367,44 @@ The original checkpoints identify their architecture as LightOnOCR under the
 `mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
 uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
 the image tower, patch merger, and projector stay in floating point.
+
+### Qianfan-OCR
+
+Load `baidu/Qianfan-OCR` with `GPTQModel.load` for document OCR and image
+question answering. The processor crops each image into square tiles, appends
+a thumbnail for multi-tile images, and adds 256 context tokens per tile.
+Set `crop_to_patches=False` to process each image as a single tile. GPTQ and
+AWQ quantize the Qwen3 text decoder's projections and keep the vision tower
+and projector in floating point. [Released checkpoint](https://huggingface.co/baidu/Qianfan-OCR/tree/623bf5d20d446abdb36606aa4547cd0c18886fe5)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("baidu/Qianfan-OCR")
+inputs = model.processor.apply_chat_template(
+    [{"role": "user", "content": [
+        {"type": "image", "image": Image.open("invoice.png")},
+        {"type": "text", "text": "What is the invoice total?"},
+    ]}],
+    add_generation_prompt=True,
+    enable_thinking=False,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+).to(model.model.device)
+output = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Document image] --> B[Image tiles]
+    A --> C[Tokenicer chat template and context IDs]
+    B --> D[Vision tower and projector]
+    D --> E[Qwen3 text decoder]
+    C --> E
+```
 
 ### IDEFICS
 

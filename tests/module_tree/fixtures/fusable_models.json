@@ -3465,6 +3465,10 @@
       "definition": "FunAsrNanoQModel",
       "reason": "SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder."
     },
+    "qianfan_ocr": {
+      "definition": "QianfanOCRQModel",
+      "reason": "Projection fusion qualification is pending for the Qwen3 decoder with Qianfan-OCR image conditioning."
+    },
     "qwen3_asr": {
       "definition": "Qwen3ASRQModel",
       "reason": "Audio-conditioned language decoder. Fused projection execution has not been qualified."

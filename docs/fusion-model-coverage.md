@@ -444,6 +444,7 @@ layout alone does not authorize it.
 | `pp_formulanet` | `PPFormulaNetQModel` | PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified. |
 | `pp_ocrv5_mobile_rec` | `PPOCRV5MobileRecQModel` | PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
 | `prophetnet` | `ProphetNetQModel` | Definition does not opt this model type into projection fusion. |
+| `qianfan_ocr` | `QianfanOCRQModel` | Projection fusion qualification is pending for the Qwen3 decoder with Qianfan-OCR image conditioning. |
 | `qwen` | `QwenQModel` | Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified. |
 | `qwen2_5_vl_text` | `Qwen2_5_VLTextQModel` | Native Transformers 5 Qwen2.5-VL headless text backbone; generation is unsupported and fusion executor has not been qualified. |
 | `qwen2_vl_text` | `Qwen2VLTextQModel` | Native Transformers 5 headless Qwen2VLTextModel feature extraction; generation is unsupported and fusion executor has not been qualified. |
