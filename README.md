@@ -849,7 +849,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
 | [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala, NeurIPS 2024 Compression Workshop | [Paper](https://arxiv.org/abs/2406.17542) |
-| [KronQ](docs/kronq.md) | Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2607.07964) |
+| [KronQ](docs/kronq.md) | Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2607.07964) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
 | [NF28 / NF57](gptqmodel_ext/nfx/README.md) | [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |
