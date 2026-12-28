@@ -106,7 +106,7 @@
     },
     "blip-2": {
       "definition": "Blip2QModel",
-      "reason": "BLIP-2 OPT decoder fusion with image-conditioned input remains unqualified."
+      "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."
     },
     "bloom": {
       "definition": "BloomQModel",
