@@ -234,3 +234,21 @@ def test_dequantize_cpu_backend_model_with_quantized_embedding(kernel_cls, dequa
     assert type(model[0]) is nn.Embedding
     assert type(model[1]) is nn.Linear
     torch.testing.assert_close(model(ids), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_embedding_output_takes_precedence_over_auxiliary_buffer(device):
+    embedding, table = _packed_embedding()
+    embedding.set_embedding_output_dtype(torch.bfloat16)
+    linear, weight = _packed_linear()
+    model = nn.Sequential(embedding, linear).eval()
+    model.register_buffer("auxiliary", torch.ones(1, dtype=torch.float16))
+    model.to(device)
+    ids = torch.tensor([0, VOCAB - 1], device=device)
+    expected = nn.functional.linear(
+        table.to(device, torch.bfloat16)[ids], weight.to(device, torch.bfloat16)
+    )
+
+    torch.testing.assert_close(model(ids), expected, rtol=0, atol=0)
+    dequantize_model(model)
+    torch.testing.assert_close(model(ids), expected, rtol=0, atol=0)
