@@ -142,6 +142,12 @@ def mean_negative_log_likelihood(
             f"score_mask {tuple(score_mask.shape)} does not match "
             f"input_ids {tuple(input_ids.shape)}"
         )
+    if (
+        input_ids.is_floating_point()
+        or input_ids.is_complex()
+        or input_ids.dtype == torch.bool
+    ):
+        raise ValueError(f"input_ids must have an integer dtype, got {input_ids.dtype}")
 
     batch, sequence, vocab = shifted_logits.shape
     row_budget = _nll_tile_rows(vocab)
@@ -160,6 +166,8 @@ def mean_negative_log_likelihood(
                 batch_start:batch_end, sequence_start:sequence_end, :
             ].float()
             tile_targets = targets[batch_start:batch_end, sequence_start:sequence_end]
+            if tile_targets.dtype != torch.long:
+                tile_targets = tile_targets.to(dtype=torch.long)
 
             keep = torch.ones_like(tile_targets, dtype=torch.bool)
             if ignore_index is not None:
@@ -180,6 +188,11 @@ def mean_negative_log_likelihood(
                 keep &= score_mask[
                     batch_start:batch_end, 1 + sequence_start:1 + sequence_end
                 ].bool()
+
+            if (keep & ((tile_targets < 0) | (tile_targets >= vocab))).any():
+                raise ValueError(
+                    f"target token ids must be in [0, {vocab}) for unmasked positions"
+                )
 
             # `cross_entropy` takes classes from dim 1, so flatten the tile's
             # batch and sequence rows. Ignored and padded positions share one

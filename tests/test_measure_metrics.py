@@ -228,6 +228,85 @@ def test_ignore_index_drops_positions():
     assert total > 0
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+@pytest.mark.parametrize("bad_id", [-1, 2], ids=["negative_sentinel", "out_of_range"])
+def test_nll_rejects_out_of_range_unmasked_targets(device, bad_id):
+    logits = torch.zeros(1, 3, 2, device=device)
+    ids = torch.tensor([[0, bad_id, 1]], device=device)
+
+    with pytest.raises(ValueError, match=r"\[0, 2\)"):
+        mean_negative_log_likelihood(logits, ids)
+
+
+def test_nll_explicit_ignore_index_minus_one_excludes_loss_and_count():
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.tensor([[0, -1, 1]])
+
+    total, count = mean_negative_log_likelihood(logits, ids, ignore_index=-1)
+
+    assert count == 1
+    assert total == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+def test_nll_allows_masked_negative_targets():
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.tensor([[0, -1, 1]])
+
+    total_attn, count_attn = mean_negative_log_likelihood(
+        logits, ids, attention_mask=torch.tensor([[1, 0, 1]])
+    )
+    assert (total_attn, count_attn) == (0.0, 0)
+
+    total_score, count_score = mean_negative_log_likelihood(
+        logits, ids, score_mask=torch.tensor([[True, False, True]])
+    )
+    assert count_score == 1
+    assert total_score == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int16, torch.int8, torch.uint8])
+def test_nll_accepts_integral_input_id_dtypes(device, dtype):
+    logits = _logits(batch=2, sequence=5, vocab=16, seed=19).to(device)
+    ids_long = torch.randint(
+        0, 16, (2, 5), generator=torch.Generator().manual_seed(20)
+    ).to(device)
+    ids_other = ids_long.to(dtype=dtype)
+    mask = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]], device=device)
+
+    expected = mean_negative_log_likelihood(logits, ids_long, attention_mask=mask)
+    actual = mean_negative_log_likelihood(logits, ids_other, attention_mask=mask)
+    assert actual[1] == expected[1]
+    assert actual[0] == pytest.approx(expected[0], rel=1e-6)
+
+    if dtype != torch.uint8:
+        ids_signed = ids_long.clone()
+        ids_signed[0, 2] = -100
+        expected_ig = mean_negative_log_likelihood(
+            logits, ids_signed, ignore_index=-100
+        )
+        actual_ig = mean_negative_log_likelihood(
+            logits, ids_signed.to(dtype=dtype), ignore_index=-100
+        )
+        assert actual_ig[1] == expected_ig[1]
+        assert actual_ig[0] == pytest.approx(expected_ig[0], rel=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bool])
+def test_nll_rejects_non_integer_input_id_dtypes(dtype):
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.zeros(1, 3, dtype=dtype)
+
+    with pytest.raises(ValueError, match="integer dtype"):
+        mean_negative_log_likelihood(logits, ids)
+
+
 def test_attention_mask_removes_padded_targets():
     logits = _logits(sequence=4, vocab=8, seed=7)
     ids = torch.randint(0, 8, (2, 4), generator=torch.Generator().manual_seed(8))
