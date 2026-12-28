@@ -756,6 +756,20 @@ class TorchLinear(PackableQuantLinear):
             return decode_dtype_for_scales(scales, bits)
         return None
 
+    def effective_weight(self, *args, **kwargs):
+        """Return the dense weight including any online input rotation."""
+        from ...quantization.rotation.hadamard_utils import fold_online_hadamard_weight
+
+        weight = super().effective_weight(*args, **kwargs)
+        return fold_online_hadamard_weight(
+            weight,
+            online_full_had=self.online_full_had,
+            online_partial_had=self.online_partial_had,
+            had_K=self.had_K,
+            K=self.K,
+            had_dim=self.had_dim,
+        )
+
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the packed weight, preferably in ``dtype``.
 
@@ -2121,7 +2135,7 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
             "Only models loaded using TorchLinear are supported for dequantization. "
             "Please load model using backend=BACKEND.GPTQ_TORCH."
         ),
-        decode_weight=lambda module: module.effective_weight(),
+        decode_weight=lambda module, dtype: module.effective_weight(dtype=dtype),
     )
 
 

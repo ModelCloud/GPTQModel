@@ -402,6 +402,64 @@ def apply_online_hadamard(
         return x.reshape(init_shape)
 
 
+def fold_online_hadamard_weight(
+    weight: torch.Tensor,
+    *,
+    online_full_had: bool,
+    online_partial_had: bool,
+    had_K: Optional[torch.Tensor],
+    K: int,
+    had_dim: int = -1,
+) -> torch.Tensor:
+    """Fold an activation-side online Hadamard transform into a dense weight.
+
+    ``weight`` is an ``[in_features, out_features]`` linear weight. Runtime
+    computes ``(x @ T) @ weight``, so a dense linear that must match it uses
+    ``(T @ weight)`` in the same layout. The online transform ``T`` is
+    orthogonal but not necessarily symmetric or self-inverse: for a mixed
+    width ``K > 1`` the factor and Walsh parts make ``T != T.T``. Folding
+    therefore applies ``T.T`` on the right of the transposed weight, not ``T``.
+    """
+    if not online_full_had and not online_partial_had:
+        return weight
+    if had_K is None and K != 1:
+        return weight
+    if weight.ndim != 2:
+        raise ValueError(f"Expected a 2-D linear weight, got shape {tuple(weight.shape)}")
+
+    work_dtype = (
+        torch.float32
+        if weight.dtype in (torch.float16, torch.bfloat16)
+        else weight.dtype
+    )
+    work = weight.to(work_dtype)
+
+    def _apply_transpose(x: torch.Tensor) -> torch.Tensor:
+        if K == 1:
+            return matmul_hadU_cuda(x, None, 1)
+        # ``matmul_hadU_cuda`` applies the factor on the leading axis of the
+        # mixed width. Transposing that factor yields ``T.T`` while the
+        # symmetric Walsh part stays unchanged.
+        return matmul_hadU_cuda(x, had_K.T, K)
+
+    if online_full_had:
+        folded = _apply_transpose(work.T.contiguous()).T
+    else:
+        if had_dim <= 0 or work.shape[0] % had_dim:
+            raise ValueError(
+                f"Partial Hadamard width {had_dim} does not divide input width "
+                f"{work.shape[0]}."
+            )
+        in_features, out_features = work.shape
+        chunks = work.reshape(-1, had_dim, out_features)
+        folded = (
+            _apply_transpose(chunks.permute(0, 2, 1).contiguous())
+            .permute(0, 2, 1)
+            .reshape(in_features, out_features)
+        )
+    return folded.to(weight.dtype)
+
+
 # def matmul_hadUt_cuda(X, hadK, K):
 #     return matmul_hadU_cuda(X, hadK, K, transpose=True)
 

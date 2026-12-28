@@ -2714,6 +2714,7 @@ def convert_gptq_file(
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
     sinq: bool = False,
     transpose_weight: Callable[[str], bool] | None = None,
+    fold_online_rotation: Callable[[str, torch.Tensor], torch.Tensor] | None = None,
 ) -> Dict[str, torch.Tensor]:
     def _sinq_codebook_name() -> str:
         from ..quantization.sinq import normalize_sinq_codebook
@@ -2835,6 +2836,8 @@ def convert_gptq_file(
                     weight[:, start:stop].mul_(
                         column_scale[row_tile].to(decode_dtype).unsqueeze(1)
                     )
+        if fold_online_rotation is not None:
+            weight = fold_online_rotation(prefix, weight)
         name = f"{prefix}.weight"
         tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
         LOG.debug(
@@ -3106,6 +3109,103 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
         return exported
 
     return _export_key
+
+
+def _resolve_dense_export_rotation(
+    config: Dict[str, Any],
+    quant_cfg: Dict[str, Any],
+) -> Callable[[str, torch.Tensor], torch.Tensor] | None:
+    """Return a decoder hook that folds model-wide rotation into dense weights.
+
+    A rotated GPTQ checkpoint stores weights after the fixed Hadamard transform,
+    while inference re-applies the same transform to the activations of each
+    ``down`` projection. Dense export must fold that transform into those
+    projections' weights so the exported model computes the same function.
+    """
+    rotation = quant_cfg.get("rotation")
+    if rotation is None:
+        return None
+    rotation = str(rotation).strip().lower()
+    if not rotation or rotation == "none":
+        return None
+    if rotation not in {"hadamard", "random"}:
+        raise ValueError(
+            f"Dense export cannot fold unsupported model-wide rotation `{rotation}`."
+        )
+
+    model_type = config.get("model_type") if isinstance(config, dict) else None
+    qmodel_cls = None
+    if model_type:
+        try:
+            from ..models.auto import MODEL_MAP_CASEFOLD
+
+            qmodel_cls = MODEL_MAP_CASEFOLD.get(str(model_type).lower())
+        except Exception:
+            qmodel_cls = None
+    module_tree = getattr(qmodel_cls, "module_tree", None) if qmodel_cls is not None else None
+    if qmodel_cls is None or not module_tree:
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for model type "
+            f"`{model_type!r}`: the model definition is unavailable."
+        )
+
+    from ..models.module_plan import ModulePlan
+
+    plan = ModulePlan.from_tree(module_tree)
+    if not any("down" in spec.roles for spec in plan.specs):
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for model type "
+            f"`{model_type!r}`: its module tree has no down projection."
+        )
+    layer_prefixes = tuple(qmodel_cls.extract_layers_node())
+    if not layer_prefixes:
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for model type "
+            f"`{model_type!r}`: no decoder layer path is declared."
+        )
+
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    from ..quantization.rotation.hadamard_utils import (
+        fold_online_hadamard_weight,
+        get_hadK,
+    )
+
+    def _is_down_projection(prefix: str) -> bool:
+        canonical = canonicalize_checkpoint_key(f"{prefix}.weight")
+        if not canonical.endswith(".weight"):
+            return False
+        canonical = canonical[: -len(".weight")]
+        for layer_prefix in layer_prefixes:
+            if not canonical.startswith(f"{layer_prefix}."):
+                continue
+            relative = canonical[len(layer_prefix) + 1 :]
+            head, separator, remainder = relative.partition(".")
+            if separator and head.isdigit():
+                relative = remainder
+            return "down" in plan.roles(relative)
+        return False
+
+    def _fold(prefix: str, weight: torch.Tensor) -> torch.Tensor:
+        if not _is_down_projection(prefix):
+            return weight
+        in_features = int(weight.shape[0])
+        try:
+            had_K, K = get_hadK(in_features)
+        except AssertionError as exc:
+            raise ValueError(
+                f"Dense export cannot fold rotation for `{prefix}` with "
+                f"in_features={in_features}: no exact Hadamard transform."
+            ) from exc
+        return fold_online_hadamard_weight(
+            weight,
+            online_full_had=True,
+            online_partial_had=False,
+            had_K=had_K,
+            K=K,
+        )
+
+    return _fold
 
 
 def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str], bool] | None:
@@ -3388,6 +3488,11 @@ def dequantize_model(
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
     fmt = detect_format(src, config)
+    rotation_fold = _resolve_dense_export_rotation(config, quant_cfg)
+    if rotation_fold is not None and fmt != "gptq":
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for `{fmt}` checkpoints."
+        )
     vptq_shapes = read_vptq_weight_shapes(src) if fmt == FORMAT.VPTQ.value else None
     macaq_config = QuantizeConfig.from_quant_config(quant_cfg) if fmt == METHOD.MACAQ.value else None
     raw_e4m3_scales = (
@@ -3492,6 +3597,9 @@ def dequantize_model(
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
     resume_identity = _resume_identity(src, files, dtype)
+    if rotation_fold is not None:
+        # Exports written before rotation folding must not be resumed as dense.
+        resume_identity["source"]["online_hadamard_fold"] = "v1"
     if fmt == "nvfp4":
         resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:
@@ -3677,6 +3785,7 @@ def dequantize_model(
                     transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                     sinq=fmt == "sinq",
+                    fold_online_rotation=rotation_fold,
                     preserved_prefixes=("model.mtp.",) if (
                         config.get("model_type") == "mimo_v2"
                         and config.get("mimo_mtp_source_quantization_config")
