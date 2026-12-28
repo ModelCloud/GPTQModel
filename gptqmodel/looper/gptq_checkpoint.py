@@ -34,8 +34,10 @@ from ..utils.checkpoint_paths import (
 )
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.host import to_cpu
+from ..utils.linalg_warmup import await_torch_linear_prewarm
 from ..utils.model import set_module
 from ..utils.offload import _materialize_meta_nonpersistent_buffers
+from ..utils.rocm import IS_ROCM
 from ..utils.tensor import tensor_bytes
 from ..weight_loader import CheckpointSession, safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
@@ -296,6 +298,16 @@ def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_ca
         if size is not None
     }
     with CheckpointExtension(config, QuantizationCheckpointAdapter(), **checkpoint_options) as extension:
+        if IS_ROCM:
+            from .. import _DEVICE_THREAD_POOL
+
+            # COMGR can save and restore process signal dispositions while a
+            # HIP kernel first loads. Drain load-time work before taking over
+            # the signals so that work cannot restore the previous handlers.
+            await_torch_linear_prewarm("cuda", timeout=None)
+            if _DEVICE_THREAD_POOL is not None:
+                _DEVICE_THREAD_POOL.wait()
+
         attempt = tempfile.mkdtemp(prefix="attempt-", dir=extension.store.root)
         # Checkpointed quantization deliberately uses the same disk-offload
         # mechanism as ordinary quantization, but each attempt gets a private
