@@ -66,8 +66,8 @@ class LlavaQwen2Processor(ProcessorMixin):
         if config is None:
             config = LlavaConfig.load(src, **kwargs)
         if tokenizer is None:
-            from ....utils.hf import load_hf_tokenizer
-            tokenizer = load_hf_tokenizer(src, model_config=config,
+            from ....utils.hf import load_tokenizer
+            tokenizer = load_tokenizer(src, model_config=config,
                                           trust_remote_code=False, **kwargs)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         return cls(image_processor_for_config(config), tokenizer, config)

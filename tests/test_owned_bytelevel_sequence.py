@@ -8,7 +8,7 @@ from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import Tokenizer, decoders
 
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_serialized
 
 
@@ -36,7 +36,7 @@ def test_owned_serialized_bytelevel_sequence(tmp_path, monkeypatch, model_type, 
 
     monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: Decoder)
     config = load_model_config(path)
-    actual = load_hf_tokenizer(path, model_config=config)
+    actual = load_tokenizer(path, model_config=config)
     ids = [1, 5, reference.eos_token_id] * 64
     for skip in (False, True):
         assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(ids, skip_special_tokens=skip)
@@ -44,7 +44,7 @@ def test_owned_serialized_bytelevel_sequence(tmp_path, monkeypatch, model_type, 
 
     options = {"text_pair": "ab a", "return_offsets_mapping": True, "return_special_tokens_mask": True}
     assert actual("a ab", **options).data == reference("a ab", **options).data
-    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_file=graph_path)
+    explicit = load_tokenizer(path, model_config=config, tokenizer_file=graph_path)
     assert type(explicit) is TokenizersBackend
     assert explicit.decode(ids) == reference.decode(ids)
     raw = actual.backend_tokenizer

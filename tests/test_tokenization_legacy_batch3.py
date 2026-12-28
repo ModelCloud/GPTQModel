@@ -91,11 +91,11 @@ def test_code_llama_tokenizer_class_resolution():
 def test_code_llama_tokenizer_matches_framework(tmp_path):
     from transformers import CodeLlamaTokenizer as FrameworkCodeLlamaTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_code_llama import CodeLlamaTokenizer
 
     path = _write_codellama_checkpoint(tmp_path / "code_llama")
-    package_tokenizer = load_hf_tokenizer(
+    package_tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package_tokenizer) is CodeLlamaTokenizer
@@ -131,7 +131,7 @@ def test_code_llama_tokenizer_matches_framework(tmp_path):
     (serialized / "config.json").write_text(
         json.dumps({"model_type": "code_llama"}), encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is CodeLlamaTokenizer
@@ -140,11 +140,11 @@ def test_code_llama_tokenizer_matches_framework(tmp_path):
 
 @pytest.mark.parametrize("declared", [None, "CodeLlamaTokenizerFast"])
 def test_code_llama_loads_without_declared_slow_class(tmp_path, declared):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_code_llama import CodeLlamaTokenizer
 
     path = _write_codellama_checkpoint(tmp_path / "code_llama", declared=declared)
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is CodeLlamaTokenizer
@@ -171,7 +171,7 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockTransformers())
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization._tokenizer_classes import (
     package_tokenizer_class_from_name,
     tokenizer_class_from_name,
@@ -182,7 +182,7 @@ for name in ("CodeLlamaTokenizer", "CodeLlamaTokenizerFast"):
     assert package_tokenizer_class_from_name(name) is CodeLlamaTokenizer
     assert tokenizer_class_from_name(name) is CodeLlamaTokenizer
 
-tokenizer = load_hf_tokenizer(
+tokenizer = load_tokenizer(
     sys.argv[1], local_files_only=True, return_tokenicer=True
 ).tokenizer
 assert type(tokenizer) is CodeLlamaTokenizer

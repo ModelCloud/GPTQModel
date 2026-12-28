@@ -721,7 +721,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
     monkeypatch.setattr(loader.CheckpointSource, "load", classmethod(lambda cls, **_kwargs: None))
@@ -822,7 +822,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
 
@@ -894,7 +894,7 @@ def test_model_loader_source_forwards_dtype_kwarg(monkeypatch):
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: FakeConfig())
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
 
     instance = DummyQModel._load_source(
@@ -979,7 +979,7 @@ def test_model_loader_source_normalizes_direct_gguf_path(monkeypatch):
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1076,7 +1076,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1185,7 +1185,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1286,7 +1286,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1371,7 +1371,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1465,7 +1465,7 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
 

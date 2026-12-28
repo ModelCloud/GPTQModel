@@ -376,7 +376,7 @@ def test_batch10_tokenizers_load_without_transformers(tmp_path):
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer
-        from gptqmodel.utils.hf import load_hf_tokenizer
+        from gptqmodel.utils.hf import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
         from gptqmodel_torch.tokenization.legacy import legacy_tokenizer_class
 
@@ -393,7 +393,7 @@ def test_batch10_tokenizers_load_without_transformers(tmp_path):
         for path, expected in zip(sys.argv[1::2], sys.argv[2::2]):
             for tokenizer in (
                 NativeTokenizer.load(path),
-                load_hf_tokenizer(path, local_files_only=True),
+                load_tokenizer(path, local_files_only=True),
             ):
                 assert type(tokenizer).__name__ == expected, (type(tokenizer), expected)
                 if expected == "MarkupLMTokenizer":

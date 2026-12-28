@@ -377,11 +377,11 @@ def test_esmc_serialized_tokenizer_round_trip(tmp_path):
 
 
 def test_esmfold2_model_type_uses_esmc_tokenizer(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization import legacy_esmc
 
     path = _write_esmc_checkpoint(tmp_path / "esmfold2", model_type="esmfold2")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is legacy_esmc.EsmcTokenizer
@@ -397,10 +397,10 @@ def test_esmfold2_model_type_uses_esmc_tokenizer(tmp_path):
         ("esmc", "legacy_esmc"),
     ),
 )
-def test_load_hf_tokenizer_routes_batch6_to_package(
+def test_load_tokenizer_routes_batch6_to_package(
     tmp_path, model_type, expected_module
 ):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     if model_type == "canine":
         path = _write_canine_checkpoint(tmp_path / model_type)
@@ -411,7 +411,7 @@ def test_load_hf_tokenizer_routes_batch6_to_package(
     else:
         path = _write_esmc_checkpoint(tmp_path / model_type)
 
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__module__ == (
@@ -440,7 +440,7 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockTransformers())
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization import _tokenizer_classes
 
 expected = {
@@ -457,7 +457,7 @@ for name, module in expected.items():
 
 paths = dict(zip(("canine", "clvp", "esm", "esmc"), sys.argv[1:]))
 tokenizers = {
-    name: load_hf_tokenizer(
+    name: load_tokenizer(
         path, local_files_only=True, return_tokenicer=True
     ).tokenizer
     for name, path in paths.items()

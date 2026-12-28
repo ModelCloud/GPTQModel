@@ -21,7 +21,7 @@ from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import DynamicCache, StaticCache
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, ExpertsRoutingOverride, MoEConfig, QuantizeConfig
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
 
 @pytest.fixture(autouse=True)
@@ -320,7 +320,7 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     expected = backend.encode(text, add_special_tokens=False).ids
     native = AutoTokenizer.from_pretrained(tmp_path, config=config, trust_remote_code=False)
     assert native.encode(text, add_special_tokens=False) == expected
-    loaded = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
+    loaded = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
     assert loaded.encode(text, add_special_tokens=False) == expected
     public = GPTQModel.load(str(tmp_path), quant=None, device="cpu", dtype=torch.float32,
                            trust_remote_code=False, attn_implementation="eager")

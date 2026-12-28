@@ -83,10 +83,10 @@ class LasrProcessor(MoonshineProcessor):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
 
         if tokenizer is None:
             if config is None:
                 config = cls.config_class.load(src, **kwargs)
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         return cls(cls.feature_extractor_class.load(src, **kwargs), tokenizer)

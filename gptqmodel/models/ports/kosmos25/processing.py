@@ -32,12 +32,12 @@ class Kosmos25Processor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
 
         if config is None:
             config = Kosmos25Config.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         return cls(Kosmos25ImageProcessor.load(src, **kwargs), tokenizer, num_image_tokens=config.latent_query_num)
 
     def save(self, dst, **kwargs):

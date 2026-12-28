@@ -429,7 +429,7 @@ def test_batch12_tokenizers_load_without_transformers(tmp_path):
         sys.modules["sacremoses"] = fake
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer, _tokenizer_by_name
-        from gptqmodel.utils.hf import load_hf_tokenizer
+        from gptqmodel.utils.hf import load_tokenizer
         from gptqmodel_torch.tokenization import legacy
         from gptqmodel_torch.tokenization._tokenizer_classes import (
             package_tokenizer_class_from_name,
@@ -457,7 +457,7 @@ def test_batch12_tokenizers_load_without_transformers(tmp_path):
         for key, path in paths.items():
             for tokenizer in (
                 NativeTokenizer.load(path),
-                load_hf_tokenizer(path, local_files_only=True),
+                load_tokenizer(path, local_files_only=True),
             ):
                 assert type(tokenizer).__name__ == expected[key], (
                     type(tokenizer),

@@ -9,7 +9,7 @@ from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, proce
 
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization import deepseek, owned_bytelevel
 
 
@@ -39,7 +39,7 @@ def test_deepseek_release_bytelevel_bos_defaults(tmp_path, config_class, monkeyp
     }), encoding="utf-8")
 
     def load(**kwargs):
-        return load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True, **kwargs)
+        return load_tokenizer(tmp_path, model_config=config, local_files_only=True, **kwargs)
 
     text = "hello"
     ids = [0, 1, 2, 2, 3]
@@ -73,7 +73,7 @@ def test_deepseek_release_bytelevel_bos_defaults(tmp_path, config_class, monkeyp
     destination = tmp_path / "saved"
     default.save(destination)
     config.save(destination)
-    saved = load_hf_tokenizer(destination, model_config=config, local_files_only=True)
+    saved = load_tokenizer(destination, model_config=config, local_files_only=True)
     assert saved.encode(text) == [4, *ids]
 
     # The saved-graph encoder does not need the native decoder, so the owned

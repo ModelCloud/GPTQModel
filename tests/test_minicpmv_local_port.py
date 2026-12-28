@@ -209,7 +209,7 @@ def test_temporal_pooling_images_and_chat(tmp_path, batch_mode):
 
 
 def test_tokenizer_asset_failure_repair_and_subfolder(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     folder = tmp_path / "weights"
     folder.mkdir()
@@ -223,14 +223,14 @@ def test_tokenizer_asset_failure_repair_and_subfolder(tmp_path):
     contents = (folder / "tokenizer.json").read_bytes()
     (folder / "tokenizer.json").write_text("{")
     with pytest.raises(json.JSONDecodeError, match="Expecting property"):
-        load_hf_tokenizer(str(tmp_path), subfolder="weights", model_config=config)
+        load_tokenizer(str(tmp_path), subfolder="weights", model_config=config)
     (folder / "tokenizer.json").write_bytes(contents)
-    tokenizer = load_hf_tokenizer(str(tmp_path), subfolder="weights", model_config=config)
+    tokenizer = load_tokenizer(str(tmp_path), subfolder="weights", model_config=config)
     assert tokenizer.encode("hello image") == [10, 11]
     metadata["tokenizer_class"] = "UnqualifiedForeignTokenizer"
     (folder / "tokenizer_config.json").write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="Unqualified MiniCPM-V tokenizer"):
-        load_hf_tokenizer(str(folder), model_config=config)
+        load_tokenizer(str(folder), model_config=config)
 
 
 def test_invalid_architecture_and_media_fail_then_retry():

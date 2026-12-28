@@ -15,7 +15,7 @@ from torch import nn
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel.weight_loader import translate as translate_module
 from gptqmodel_torch.tokenization import Tokenicer
 
@@ -386,7 +386,7 @@ def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_config
 
 
 @pytest.mark.parametrize("bypass", [False, True])
-def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, bypass):
+def test_load_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, bypass):
     if bypass:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     else:
@@ -401,7 +401,7 @@ def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, byp
 
     monkeypatch.setattr(Tokenicer, "load", staticmethod(fake_load))
 
-    loaded = load_hf_tokenizer(
+    loaded = load_tokenizer(
         "/tmp/model",
         model_config=model_config,
         trust_remote_code=True,

@@ -182,7 +182,7 @@ class DeepseekVLV2Processor(ProcessorMixin):
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         import json
 
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from ....utils.hub import cached_file
         from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 
@@ -193,7 +193,7 @@ class DeepseekVLV2Processor(ProcessorMixin):
         }
         config = config or DeepseekVLV2Config.load(src, **cls._component_options(hub))
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 str(src),
                 model_config=config,
                 config=config,

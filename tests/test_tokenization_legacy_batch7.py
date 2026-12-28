@@ -146,11 +146,11 @@ def _assert_parity(package, framework, texts=("ab", "a b", "hello world!")):
 def test_byt5_tokenizer_matches_framework(tmp_path):
     from transformers import ByT5Tokenizer as FrameworkByT5Tokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_byt5 import ByT5Tokenizer
 
     path = _write_byt5(tmp_path / "byt5")
-    package = load_hf_tokenizer(
+    package = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package) is ByT5Tokenizer
@@ -175,11 +175,11 @@ def test_byt5_tokenizer_matches_framework(tmp_path):
 def test_dia_tokenizer_matches_framework(tmp_path):
     from transformers import DiaTokenizer as FrameworkDiaTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_dia import DiaTokenizer
 
     path = _write_dia(tmp_path / "dia")
-    package = load_hf_tokenizer(
+    package = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package) is DiaTokenizer
@@ -195,11 +195,11 @@ def test_dia_tokenizer_matches_framework(tmp_path):
 def test_herbert_tokenizer_matches_framework(tmp_path):
     from transformers import HerbertTokenizer as FrameworkHerbertTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_herbert import HerbertTokenizer
 
     path = _write_herbert(tmp_path / "herbert")
-    package = load_hf_tokenizer(
+    package = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package) is HerbertTokenizer
@@ -211,7 +211,7 @@ def test_herbert_tokenizer_matches_framework(tmp_path):
     serialized.mkdir()
     framework.save_pretrained(str(serialized))
     (serialized / "config.json").write_text(json.dumps({"model_type": "herbert"}))
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is HerbertTokenizer
@@ -221,11 +221,11 @@ def test_herbert_tokenizer_matches_framework(tmp_path):
 def test_nougat_tokenizer_matches_framework(tmp_path):
     from transformers import NougatTokenizer as FrameworkNougatTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_nougat import NougatTokenizer
 
     path = _write_nougat(tmp_path / "nougat")
-    package = load_hf_tokenizer(
+    package = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package) is NougatTokenizer
@@ -237,7 +237,7 @@ def test_nougat_tokenizer_matches_framework(tmp_path):
     serialized.mkdir()
     framework.save_pretrained(str(serialized))
     (serialized / "config.json").write_text(json.dumps({"model_type": "nougat"}))
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is NougatTokenizer
@@ -309,7 +309,7 @@ def test_nougat_postprocessing_matches_framework(tmp_path):
     ),
 )
 def test_legacy_provider_loads_from_model_type(tmp_path, model_type, class_name):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     if model_type == "byt5":
         path = _write_byt5(tmp_path / model_type)
@@ -321,7 +321,7 @@ def test_legacy_provider_loads_from_model_type(tmp_path, model_type, class_name)
         path = _write_nougat(tmp_path / model_type, model_type=model_type)
     (path / "tokenizer_config.json").unlink()
 
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__name__ == class_name

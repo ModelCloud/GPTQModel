@@ -21,12 +21,12 @@ class PPFormulaNetProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, config=None, tokenizer=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
 
         if tokenizer is None:
             if config is None:
                 config = PPFormulaNetConfig.load(src, **kwargs)
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         return cls(PPFormulaNetImageProcessor.load(src, **kwargs), tokenizer)
 
     def save(self, dst, **kwargs):

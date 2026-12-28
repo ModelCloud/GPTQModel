@@ -97,14 +97,14 @@ def test_native_assets_round_trip(tmp_path):
 
 def test_definition_tokenizer_auth(tmp_path):
     from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import Qwen2AudioConfig
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
     tokenizer = build_wordlevel_tokenizer()
     tokenizer.save(dst=tmp_path)
     config = Qwen2AudioConfig()
     config.save(dst=tmp_path)
-    local = load_hf_tokenizer(tmp_path, model_config=config, token="fixture-credential")
+    local = load_tokenizer(tmp_path, model_config=config, token="fixture-credential")
     assert local.get_vocab() == tokenizer.get_vocab()
 
 

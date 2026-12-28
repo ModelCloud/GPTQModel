@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ....utils.hf import load_hf_tokenizer
+from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration_step_robotics import StepRoboticsConfig
@@ -185,7 +185,7 @@ class Step3VLProcessor(ProcessorMixin):
                     src, **cls._component_options(transport)
                 )
             if config is not None:
-                tokenizer = load_hf_tokenizer(
+                tokenizer = load_tokenizer(
                     str(src),
                     model_config=config,
                     trust_remote_code=False,

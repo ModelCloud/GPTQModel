@@ -803,7 +803,7 @@ def test_saved_generation_sampling_presence_and_multiple_eos_policies(tmp_path):
 def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, monkeypatch, trust, bypass):
     import hashlib
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     port = Path(__file__).parents[1] / "gptqmodel/models/ports/raon1_mini"
     reference = json.loads(read_port_asset(port / "tokenizer_reference.json"))
@@ -819,7 +819,7 @@ def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, 
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    tok = load_hf_tokenizer(str(tmp_path), model_config=config, trust_remote_code=trust)
+    tok = load_tokenizer(str(tmp_path), model_config=config, trust_remote_code=trust)
     for row in reference["cases"]:
         assert tok.encode(row["text"], add_special_tokens=False) == row["ids"]
         assert tok.decode(row["ids"], skip_special_tokens=False) == row["decoded"]
@@ -833,7 +833,7 @@ def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, 
     for cycle in range(2):
         target = tmp_path / f"tokenizer{cycle}"
         tok.save(target)
-        tok = load_hf_tokenizer(str(target), model_config=config, trust_remote_code=trust)
+        tok = load_tokenizer(str(target), model_config=config, trust_remote_code=trust)
         for row in reference["cases"]:
             assert tok.encode(row["text"], add_special_tokens=False) == row["ids"]
     assert not marker.exists()

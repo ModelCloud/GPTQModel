@@ -27,7 +27,7 @@ from gptqmodel.models.ports.interns1.processing_interns1 import InternS1Processo
 from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer, bytes_to_unicode
 from gptqmodel.models.ports.interns1.video_processing_interns1 import InternS1VideoProcessor
 from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2 import GotOcr2ImageProcessor
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -405,9 +405,9 @@ def test_owned_tokenizer_missing_science_asset_fails_then_same_path_retries(toke
     content = path.read_bytes()
     path.unlink()
     with pytest.raises(RuntimeError, match=asset):
-        load_hf_tokenizer(str(tokenizer_assets), model_config=config)
+        load_tokenizer(str(tokenizer_assets), model_config=config)
     path.write_bytes(content)
-    tokenizer = load_hf_tokenizer(str(tokenizer_assets), model_config=config)
+    tokenizer = load_tokenizer(str(tokenizer_assets), model_config=config)
     assert tokenizer.decode(tokenizer("<IUPAC>carbon acid</IUPAC>")["input_ids"]) == "<IUPAC>carbon acid</IUPAC>"
 
 

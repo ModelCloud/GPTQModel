@@ -186,7 +186,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
     import numpy as np
     from PIL import Image
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     shutil.copytree(public_bundle, tmp_path, dirs_exist_ok=True)
     marker = tmp_path / "EXECUTED"
@@ -198,7 +198,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
         (tmp_path / name).write_text(json.dumps(values))
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
-    tokenizer = load_hf_tokenizer(str(tmp_path), model_config=config, trust_remote_code=trust)
+    tokenizer = load_tokenizer(str(tmp_path), model_config=config, trust_remote_code=trust)
     processor = Ernie4_5_VLMoeQModel.loader.load_processor(str(tmp_path), config=config, tokenizer=tokenizer,
                                                        trust_remote_code=trust)
     assert processor.tokenizer is tokenizer

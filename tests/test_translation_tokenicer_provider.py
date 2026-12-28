@@ -6,7 +6,7 @@ import json
 import pytest
 from transformers.tokenization_python import PythonBackend
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization.engines import SentencePieceProcessor
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import (
     CONTROL,
@@ -40,7 +40,7 @@ def _provider(path, family):
         (path / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
     else:
         _sentencepiece(path / "sentencepiece.bpe.model", ["▁hello", "▁world", "▁!"])
-    return load_hf_tokenizer(str(path), return_tokenicer=True, local_files_only=True)
+    return load_tokenizer(str(path), return_tokenicer=True, local_files_only=True)
 
 
 @pytest.mark.parametrize("family", ["marian", "plbart"])

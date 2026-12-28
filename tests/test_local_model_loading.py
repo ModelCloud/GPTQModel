@@ -16,8 +16,8 @@ from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_defini
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.hf import (
     has_native_model_port_support,
-    load_hf_tokenizer,
     load_model_config,
+    load_tokenizer,
     resolve_trust_remote_code,
 )
 from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
@@ -71,12 +71,12 @@ def test_native_model_with_custom_tokenizer_reports_missing_bypass(tmp_path, mon
     }))
     config = load_model_config(tmp_path)
     with pytest.raises(RemoteCodeSecurityError, match=BYPASS_ENV):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
 
     from tests.test_internlm_local_port import _write_tokenizer
 
     _write_tokenizer(tmp_path)
-    assert load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+    assert load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
 
 
 @pytest.mark.parametrize("subfolder", ["", "selected"])

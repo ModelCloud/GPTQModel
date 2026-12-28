@@ -10,7 +10,7 @@ from ..native.ernie4_5_vl_moe.processing_ernie4_5_vl_moe import Ernie4_5_VLMoePr
 class ErnieVLProcessor(Ernie4_5_VLMoeProcessor):
     @classmethod
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from ..native.ernie4_5_vl_moe.image_processing_pil_ernie4_5_vl_moe import Ernie4_5_VLMoeImageProcessorPil
         from ..native.ernie4_5_vl_moe.video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
         from .configuration_ernie_vl import ErnieVLConfig
@@ -20,7 +20,7 @@ class ErnieVLProcessor(Ernie4_5_VLMoeProcessor):
         if config is None:
             config = ErnieVLConfig.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         image_values, _ = Ernie4_5_VLMoeImageProcessorPil.get_image_processor_dict(src, **kwargs)
         if "shortest_edge" not in image_values.get("size", {}):
             image_values["size"] = {

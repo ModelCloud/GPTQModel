@@ -128,14 +128,14 @@ class GraniteDoclingProcessor(ProcessorMixin):
 
     @classmethod
     def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from .configuration import GraniteDoclingConfig
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None) or GraniteDoclingConfig.load(
             src, **cls._component_options(kwargs)
         )
-        tokenizer = kwargs.pop("tokenizer", None) or load_hf_tokenizer(
+        tokenizer = kwargs.pop("tokenizer", None) or load_tokenizer(
             str(src), model_config=config, trust_remote_code=False, **kwargs
         )
         processor_dict.update(

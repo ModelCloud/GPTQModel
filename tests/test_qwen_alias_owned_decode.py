@@ -7,7 +7,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.native.auto import NativeTokenizer
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 
 
@@ -26,7 +26,7 @@ def test_qwen_alias_uses_owned_decode_with_vendored_provider(tmp_path, monkeypat
             return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
-    tokenizer = load_hf_tokenizer(path, model_config=config)
+    tokenizer = load_tokenizer(path, model_config=config)
     reference = VendoredQwen2Tokenizer.load(path)
     assert type(tokenizer) is tokenization_qwen2.Qwen2Tokenizer
     options = {"return_offsets_mapping": True, "return_special_tokens_mask": True}

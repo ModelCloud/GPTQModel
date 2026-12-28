@@ -8,7 +8,7 @@ from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, proce
 
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.omniasr.tokenization_omniasr import TokenizersBackend as OmniASRTokenizer
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import Tokenicer, saved_graph_encode
 from gptqmodel_torch.tokenization.legacy_bert import BertTokenizer
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
@@ -50,7 +50,7 @@ def test_deepseek_release_bytelevel_uses_the_saved_graph(tmp_path):
         "clean_up_tokenization_spaces": False,
     }), encoding="utf-8")
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     _assert_native_encode(tokenizer, "hello" * 80)
 
@@ -107,7 +107,7 @@ def test_llama_bytelevel_tokenizer_adopts_the_owned_saved_graph(tmp_path):
     backend.decoder = decoders.ByteLevel()
     backend.save(str(tmp_path / "tokenizer.json"))
 
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(tmp_path),
         model_config=load_model_config(str(tmp_path)),
         local_files_only=True,

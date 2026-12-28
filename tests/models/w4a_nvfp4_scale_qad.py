@@ -185,7 +185,7 @@ def train_scales(
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     torch.manual_seed(seed)
     random.seed(seed)
@@ -212,7 +212,7 @@ def train_scales(
         for name, module in quantized.items()
     }
 
-    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
+    tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids(tokenizer, calibration, rows, sequence_length)
     validation = _calibration_ids(
         tokenizer, calibration, validation_rows, sequence_length, partition="selection",

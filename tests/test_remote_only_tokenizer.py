@@ -82,7 +82,7 @@ def test_remote_only_tokenizer_needs_trust_and_bypass(tmp_path, monkeypatch, con
     path = _checkpoint(tmp_path, config)
 
     with pytest.raises(RemoteCodeSecurityError, match="GPTQ_BYPASS_SAFETY_CHECKS=1"):
-        hf.load_hf_tokenizer(src=str(path), model_config=config, trust_remote_code=trust)
+        hf.load_tokenizer(src=str(path), model_config=config, trust_remote_code=trust)
 
     assert len(warnings) == 1
     assert config.model_type in warnings[0] and "trust_remote_code=True" in warnings[0]
@@ -93,7 +93,7 @@ def test_remote_only_tokenizer_loads_with_both_consents(tmp_path, monkeypatch, c
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     path = _checkpoint(tmp_path, config)
 
-    tokenizer = hf.load_hf_tokenizer(src=str(path), model_config=config, trust_remote_code=True)
+    tokenizer = hf.load_tokenizer(src=str(path), model_config=config, trust_remote_code=True)
 
     assert type(tokenizer).__name__ == "RemoteOnlyTokenizer"
     assert tokenizer("ab")["input_ids"][-2:] == [3, 4]
@@ -108,6 +108,6 @@ def test_other_package_owned_models_never_use_checkpoint_tokenizer_code(tmp_path
     path = _checkpoint(tmp_path, config, module="tokenization_never_imported")
 
     with pytest.raises(Exception) as error:
-        hf.load_hf_tokenizer(src=str(path), model_config=config, trust_remote_code=True)
+        hf.load_tokenizer(src=str(path), model_config=config, trust_remote_code=True)
     assert not isinstance(error.value, RemoteCodeSecurityError)
     assert not any(name.endswith("tokenization_never_imported") for name in sys.modules)

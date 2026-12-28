@@ -45,11 +45,11 @@ def trace_heldout(checkpoint: Path, variant: str, calibration: Path, output: Pat
     partitions, data = load_calibration_artifact(calibration)
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     from .w4a_nvfp4_norm_qat import _calibration_ids
 
-    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
+    tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids(tokenizer, calibration, rows, sequence_length, partition="selection")
     positions = [probe_positions(len(ids), probes) for ids in samples]
     backend = BACKEND.GPTQ_TRITON if variant == "w4a16" else BACKEND.GPTQ_W4A_NVFP4

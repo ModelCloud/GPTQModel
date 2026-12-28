@@ -73,7 +73,7 @@ def test_loader_does_not_pass_offload_state_dict_by_default(tmp_path, monkeypatc
 
     monkeypatch.setattr(loader_module, "load_weights", mock_load_checkpoint)
     monkeypatch.setattr(loader_module, "get_model_local_path", lambda path, **kw: str(path))
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *args, **kw: None)
+    monkeypatch.setattr(loader_module, "load_tokenizer", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "get_checkpoints", lambda *args, **kw: (False, str(ckpt_dir / "model.safetensors"), "model"))
     monkeypatch.setattr(loader_module, "make_quant", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "validate_checkpoint_qweights", lambda *args, **kw: None)
@@ -125,7 +125,7 @@ def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(loader_module, "load_weights", mock_load_checkpoint)
     monkeypatch.setattr(loader_module, "get_model_local_path", lambda path, **kw: str(path))
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *args, **kw: None)
+    monkeypatch.setattr(loader_module, "load_tokenizer", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "get_checkpoints", lambda *args, **kw: (False, str(ckpt_dir / "model.safetensors"), "model"))
     monkeypatch.setattr(loader_module, "make_quant", lambda *args, **kw: None)
     monkeypatch.setattr(loader_module, "validate_checkpoint_qweights", lambda *args, **kw: None)

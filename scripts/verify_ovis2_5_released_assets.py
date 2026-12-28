@@ -18,7 +18,7 @@ from tokenizers import AddedToken, Tokenizer
 
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.processing_ovis2_5 import Ovis2_5Processor
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 
 
 def verify(assets):
@@ -28,7 +28,7 @@ def verify(assets):
     for filename, sha256 in reference["assets"].items():
         assert hashlib.sha256((assets / filename).read_bytes()).hexdigest() == sha256, filename
     config = Ovis2_5_Config(**json.loads((port / "release_2B_config.json").read_text()))
-    tokenizer = load_hf_tokenizer(str(assets), config=config, trust_remote_code=False, local_files_only=True)
+    tokenizer = load_tokenizer(str(assets), config=config, trust_remote_code=False, local_files_only=True)
     # Independent Rust BPE oracle plus the source JSON's additional-special-token metadata.
     # In this release <image>/<video> are added by metadata, absent from tokenizer.json.
     raw = Tokenizer.from_file(str(assets / "tokenizer.json"))

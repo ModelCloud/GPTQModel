@@ -564,7 +564,7 @@ def _write_original_tokenizer_metadata(path, eos_token="<eom>"):
 @pytest.mark.parametrize("eos_token", ["<|endoftext|>", "<eom>"])
 def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, monkeypatch, trust, bypass, eos_token):
     from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     model = _model()
     model.save(tmp_path)
@@ -590,7 +590,7 @@ def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, mo
         assert (tmp_path / name).read_bytes() == data, name
     native = loaded.tokenizer
     native.save(tmp_path / "saved-tokenizer")
-    normalized = load_hf_tokenizer(tmp_path / "saved-tokenizer", model_config=model.config,
+    normalized = load_tokenizer(tmp_path / "saved-tokenizer", model_config=model.config,
                                     trust_remote_code=trust)
     for text in texts:
         assert normalized.encode(text) == native.encode(text)
@@ -599,8 +599,8 @@ def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, mo
     (tmp_path / "vocab.json").write_text("invalid JSON")
     # Tokenizers' Rust BPE reader exposes this native parse failure as Exception.
     with pytest.raises(Exception, match="Error while initializing BPE"):
-        load_hf_tokenizer(tmp_path, model_config=model.config, trust_remote_code=trust)
+        load_tokenizer(tmp_path, model_config=model.config, trust_remote_code=trust)
     (tmp_path / "vocab.json").write_bytes(original["vocab.json"])
-    repaired = load_hf_tokenizer(tmp_path, model_config=model.config, trust_remote_code=trust)
+    repaired = load_tokenizer(tmp_path, model_config=model.config, trust_remote_code=trust)
     for text in texts:
         assert repaired.encode(text) == native.encode(text)

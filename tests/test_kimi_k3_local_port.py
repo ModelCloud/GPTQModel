@@ -26,7 +26,7 @@ from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiLinearForCau
 from gptqmodel.models.ports.kimi_k3.tokenization_kimi import TikTokenTokenizer
 from gptqmodel.models.ports.native.kimi_linear.configuration_kimi_linear import KimiLinearConfig as NativeConfig
 from gptqmodel.models.ports.native.kimi_linear.modeling_kimi_linear import KimiLinearForCausalLM as NativeModel
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -71,7 +71,7 @@ def test_native_linear_real_tokenizer_contractions_match_pinned_source(tmp_path,
         mergeable_ranks=load_tiktoken_bpe(str(asset / "tiktoken.model")),
         special_tokens={},
     )
-    actual = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+    actual = load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     texts = ["it's", "I'm sure we'll see it's fine", "DON'T can't shouldn't they've I'd", "你好 1234!\n"]
     for text in texts:
         expected = oracle.encode_ordinary(text)
@@ -80,16 +80,16 @@ def test_native_linear_real_tokenizer_contractions_match_pinned_source(tmp_path,
         assert actual.decode(expected) == text
     assert len(actual.encode(texts[1])) == 6
     actual.save(tmp_path)
-    retry = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+    retry = load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     assert retry.encode(texts[1]) == oracle.encode_ordinary(texts[1])
     assert retry.encode("[BOS][EOS]") == [163584, 163585]
     assert retry.decode([163584, 163585]) == "[BOS][EOS]"
     assert retry.num_reserved_special_tokens == 258
     (tmp_path / "tiktoken.model").write_text("invalid-bpe")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     copyfile(asset / "tiktoken.model", tmp_path / "tiktoken.model")
-    repaired = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+    repaired = load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     assert repaired.encode(texts[1]) == oracle.encode_ordinary(texts[1])
     tools = [
         {
@@ -891,9 +891,9 @@ def test_owned_tokenizer_public_load_bad_asset_retry_and_xtml(tmp_path, monkeypa
     original_bytes = vocab.read_bytes()
     vocab.write_text("malformed asset")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     vocab.write_bytes(original_bytes)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     assert type(tokenizer) is TikTokenTokenizer
     text = "A\x00é世界<|open|>"
     assert tokenizer.decode(tokenizer.encode(text)) == text
@@ -965,14 +965,14 @@ def test_pinned_real_tokenizer_asset_ids_and_public_default_deny(tmp_path):
     marker = hostile_checkpoint(tmp_path, config)
     copyfile(asset, tmp_path / "tiktoken.model")
     copyfile(asset.parent / "tokenizer_config.json", tmp_path / "tokenizer_config.json")
-    real = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
+    real = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
     assert type(real) is TikTokenTokenizer and real.pad_token_id == 163839
     assert real.encode("Hello, 世界!") == [19180, 11, 220, 2243, 0]
     (tmp_path / "tiktoken.model").write_text("corrupt pinned vocabulary")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
     copyfile(asset, tmp_path / "tiktoken.model")
-    repaired = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
+    repaired = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
     assert repaired.encode("Hello, 世界!") == real.encode("Hello, 世界!")
     assert not marker.exists()
 

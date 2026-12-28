@@ -11,7 +11,7 @@ from ...utils.backend import BACKEND, PROFILE, normalize_backend
 from ...utils.hf import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     get_config_selection_kwargs,
-    load_hf_tokenizer,
+    load_tokenizer,
     normalize_torch_dtype_kwarg,
 )
 from ...utils.model import MODALITY
@@ -128,11 +128,11 @@ class DeepSeekV41FlashQModel(BaseQModel):
         )
         if explicit_tokenizer is not None:
             # Same validation and pad-token repair as a checkpoint tokenizer.
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 explicit_tokenizer, model_config=model.config, trust_remote_code=tokenizer_trust,
             )
         else:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
             )
         model.initialize_engram(tokenizer)

@@ -230,7 +230,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         # strings never participate in model, codec or processor selection.
         if args:
             raise TypeError("Pass processor options by keyword")
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from .configuration_lfm3_omni import Lfm3OmniConfig
         from .feature_extraction_lfm3_omni import Lfm3OmniFeatureExtractor
         from .image_processing_lfm3_vl import Lfm3VlImageProcessor
@@ -243,7 +243,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         processor_dict, options = cls.get_processor_dict(src, **kwargs)
         if tokenizer is None:
             config = config or Lfm3OmniConfig.load(src, **kwargs)
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src, config=config, model_config=config, trust_remote_code=False, **kwargs
             )
         components = {"tokenizer": tokenizer}

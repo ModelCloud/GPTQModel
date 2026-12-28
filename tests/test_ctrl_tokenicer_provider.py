@@ -6,7 +6,7 @@ import json
 import pytest
 
 from gptqmodel.models.ports.ctrl import CTRLConfig
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 
 
 def _checkpoint(path):
@@ -21,7 +21,7 @@ def _checkpoint(path):
 
 
 def _load(path):
-    return load_hf_tokenizer(str(path), model_config=CTRLConfig())
+    return load_tokenizer(str(path), model_config=CTRLConfig())
 
 
 def test_ctrl_normal_provider_uses_toke_nicer_for_ids(tmp_path, monkeypatch):

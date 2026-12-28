@@ -141,11 +141,11 @@ def test_legacy_batch16_class_resolution():
 def test_speech2text_matches_framework(tmp_path):
     from transformers import Speech2TextTokenizer as FrameworkSpeech2TextTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_speech2text import Speech2TextTokenizer
 
     path = _speech2text_checkpoint(tmp_path / "speech2text")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is Speech2TextTokenizer
@@ -169,7 +169,7 @@ def test_speech2text_matches_framework(tmp_path):
 
     saved = tmp_path / "saved_speech2text"
     tokenizer.save(saved)
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(saved), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is Speech2TextTokenizer
@@ -203,11 +203,11 @@ def test_tapas_matches_framework(tmp_path):
     pd = pytest.importorskip("pandas")
     from transformers import TapasTokenizer as FrameworkTapasTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_tapas import TapasTokenizer
 
     path = _tapas_checkpoint(tmp_path / "tapas")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is TapasTokenizer
@@ -263,7 +263,7 @@ def test_tapas_matches_framework(tmp_path):
 
     saved = tmp_path / "saved_tapas"
     tokenizer.save(saved)
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(saved), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is TapasTokenizer

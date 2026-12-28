@@ -143,13 +143,13 @@ class DonutProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, config=None, tokenizer=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from ..nougat.processing import NougatImageProcessor, NougatProcessor
 
         if tokenizer is None:
             if config is None:
                 config = DonutConfig.load(src, **kwargs)
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         image_processor = DonutImageProcessor.load(src, **kwargs)
         if cls is DonutProcessor and isinstance(image_processor, NougatImageProcessor):
             return NougatProcessor(image_processor, tokenizer)
