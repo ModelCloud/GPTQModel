@@ -48,6 +48,9 @@ def _logits(batch=2, sequence=5, vocab=16, seed=0):
     return torch.randn(batch, sequence, vocab, generator=torch.Generator().manual_seed(seed))
 
 
+_TOP_K_DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
 def _grades(pass_bound="<=0.02", warn_bound="<=0.05"):
     return GradedThresholdConfig(
         grades={MetricGrades.PASS: pass_bound, MetricGrades.WARN: warn_bound,
@@ -543,6 +546,41 @@ def test_topk_overlap_counts_partial_matches():
     assert topk_overlap(reference, candidate, k=4) == pytest.approx(0.75)
 
 
+@pytest.mark.parametrize("device", _TOP_K_DEVICES)
+@pytest.mark.parametrize("vocab", [8, 128, 32000])
+def test_topk_overlap_k1_matches_argmax_on_ties(device, vocab):
+    reference = torch.zeros(1, 1, vocab, device=device)
+    candidate = reference.clone()
+    candidate[..., 0] = 1.0
+
+    assert reference.argmax(-1).item() == 0
+    assert topk_overlap(reference, candidate, k=1) == 1.0
+    assert topk_overlap_sum(reference, candidate, k=1) == (1.0, 1)
+
+
+@pytest.mark.parametrize("device", _TOP_K_DEVICES)
+def test_topk_overlap_k_gt_1_breaks_boundary_ties_by_lowest_index(device):
+    reference = torch.zeros(1, 1, 8, device=device)
+    candidate = reference.clone()
+    candidate[..., :2] = 1.0
+
+    # The lowest-index tie rule selects {0, 1} on both sides. Native topk on
+    # CPU can instead select {6, 5} for the all-zero row and return 0.0.
+    assert topk_overlap(reference, candidate, k=2) == 1.0
+    assert topk_overlap_sum(reference, candidate, k=2) == (1.0, 1)
+
+
+@pytest.mark.parametrize("device", _TOP_K_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64, torch.int64])
+def test_topk_overlap_ties_follow_lowest_index_across_dtypes(device, dtype):
+    reference = torch.zeros(1, 1, 8, dtype=dtype, device=device)
+    candidate = reference.clone()
+    candidate[..., :2] = 1.0
+
+    assert topk_overlap(reference, candidate, k=1) == 1.0
+    assert topk_overlap(reference, candidate, k=2) == 1.0
+
+
 def test_metric_guards():
     reference = _logits(vocab=8)
     with pytest.raises(ValueError, match="shapes differ"):
@@ -756,23 +794,39 @@ def test_topk_overlap_workspace_is_bounded_by_the_vocabulary():
         for entry in profile.key_averages()
         if entry.key in ("aten::eq", "aten::scatter_", "aten::gather")
     )
-    # 8 positions x 256 x 256 float compares would be 2 MiB.
-    assert allocated < 8 * 512 * 4
+    # Deterministic top-k keeps a row x k int64 index workspace. A
+    # positions x k x k comparison would be 512 KiB bool (2 MiB float).
+    assert allocated < 8 * 512 * 16
 
 
-def test_topk_overlap_k1_does_not_allocate_a_vocabulary_mask():
-    """The default top-1 path compares indices directly, not a [..., vocab] mask (#7893)."""
-
+@pytest.mark.parametrize("tied", [False, True], ids=["random", "tied_maxima"])
+def test_topk_overlap_k1_does_not_allocate_vocabulary_scratch(tied):
     vocab = 4096
     logits = torch.rand(1, 8, vocab)
+    if tied:
+        logits[..., (0, vocab - 1)] = 1.0
     with torch.profiler.profile(
         activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
     ) as profile:
         assert topk_overlap(logits, logits, k=1) == 1.0
-    allocated = sum(
-        entry.cpu_memory_usage
-        for entry in profile.key_averages()
-        if entry.key in ("aten::eq", "aten::scatter_", "aten::gather")
-    )
-    # A vocabulary mask would be 8 positions x 4096 bool entries (32 KiB).
-    assert allocated < vocab
+    # Even a one-row vocabulary mask would require `vocab` bytes.
+    assert max(event.cpu_memory_usage for event in profile.events()) < vocab
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_topk_overlap_boundary_tie_scratch_is_tiled(dtype):
+    reference = torch.zeros(35, 2, 32768, dtype=dtype).transpose(0, 1)
+    candidate = torch.zeros_like(reference)
+    candidate[..., :2] = 1
+    candidate[1, -1, 1] = 0
+    candidate[1, -1, 2] = 1
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        total, count = topk_overlap_sum(reference, candidate, k=2)
+
+    assert (total, count) == (69.5, 70)
+    # Reselecting tied rows or sorting FP64 rows uses int64 scratch, bounded to
+    # a tile even when every row ties at the selection boundary.
+    assert max(event.cpu_memory_usage for event in profile.events()) < reference.numel() * 8
