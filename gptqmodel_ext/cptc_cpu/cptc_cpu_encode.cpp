@@ -258,8 +258,13 @@ at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, int64_t b
   if (rows == 0) {
     return path;
   }
-  auto back = at::empty({rows, length, prefixes}, blocks.options().dtype(at::kByte));
-  auto costs = at::empty({rows, 2, prefixes}, blocks.options());
+  constexpr int64_t kScratchBudgetBytes = 256LL << 20;
+  const int64_t scratch_per_row =
+      int64_t(length) * prefixes + 2 * int64_t(prefixes) * sizeof(float);
+  const int64_t row_chunk = std::min<int64_t>(
+      rows, std::max<int64_t>(1, kScratchBudgetBytes / std::max<int64_t>(1, scratch_per_row)));
+  auto back = at::empty({row_chunk, length, prefixes}, blocks.options().dtype(at::kByte));
+  auto costs = at::empty({row_chunk, 2, prefixes}, blocks.options());
   const float* input = blocks.const_data_ptr<float>();
   const float* codebook = decoded.const_data_ptr<float>();
   int32_t* out = path.data_ptr<int32_t>();
@@ -267,13 +272,18 @@ at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, int64_t b
   float* cost_ptr = costs.data_ptr<float>();
   const RowFn fn = row_fn(static_cast<int>(bits));
   const StepFn step = select_step(static_cast<int>(bits), resolve_isa(isa));
-  const int64_t grain = std::max<int64_t>(1, rows / (at::get_num_threads() * 8));
-  at::parallel_for(0, rows, grain, [&](int64_t begin, int64_t end) {
-    for (int64_t row = begin; row < end; ++row) {
-      fn(input + row * length, codebook, out + row * length,
-         back_ptr + row * length * prefixes, cost_ptr + row * 2 * prefixes, length, prefixes, step);
-    }
-  });
+  const int64_t threads = std::max<int64_t>(1, at::get_num_threads());
+  for (int64_t start = 0; start < rows; start += row_chunk) {
+    const int64_t count = std::min<int64_t>(row_chunk, rows - start);
+    const int64_t grain = std::max<int64_t>(1, count / (threads * 8));
+    at::parallel_for(0, count, grain, [&](int64_t begin, int64_t end) {
+      for (int64_t offset = begin; offset < end; ++offset) {
+        const int64_t row = start + offset;
+        fn(input + row * length, codebook, out + row * length,
+           back_ptr + offset * length * prefixes, cost_ptr + offset * 2 * prefixes, length, prefixes, step);
+      }
+    });
+  }
   return path;
 }
 

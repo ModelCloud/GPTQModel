@@ -12,6 +12,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <tuple>
@@ -30,6 +31,7 @@ constexpr int kWarp = 32;
 constexpr int kPerLane = 4;
 constexpr int kMaxSteps = 64;
 constexpr int kRingValues = 256;
+constexpr int64_t kBackptrBudgetBytes = 64LL << 20;
 
 __constant__ uint32_t kSyAv[4] = {0x229C08B7u, 0x1721C301u, 0x1CBE79B1u, 0xEF93FDEDu};
 __constant__ uint32_t kK0[4] = {0xA4B0A0D3u, 0x56A38BFBu, 0x67BC822Du, 0xED744423u};
@@ -490,7 +492,10 @@ std::tuple<at::Tensor, at::Tensor> fitq_encode(const at::Tensor& targets, int64_
   auto words = at::empty({rings, p.words_total}, targets.options().dtype(at::kInt));
   auto q = at::empty({rings, n_values}, targets.options().dtype(at::kByte));
   if (rings == 0) return {words, q};
-  auto backptr = at::empty({rings * n_steps * p.keep}, targets.options().dtype(at::kInt));
+  const int64_t backptr_bytes_per_ring = int64_t(n_steps) * p.keep * sizeof(uint32_t);
+  const int64_t ring_chunk = std::max<int64_t>(
+      1, std::min<int64_t>(rings, kBackptrBudgetBytes / backptr_bytes_per_ring));
+  auto backptr = at::empty({ring_chunk * n_steps * p.keep}, targets.options().dtype(at::kInt));
 
   const size_t smem = static_cast<size_t>(p.keep) * 8 + static_cast<size_t>(p.n_cand) * 8 + n_values * 4;
   const at::cuda::CUDAGuard guard(targets.device());
@@ -505,9 +510,16 @@ std::tuple<at::Tensor, at::Tensor> fitq_encode(const at::Tensor& targets, int64_
       C10_CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<const void*>(kernel), cudaFuncAttributeMaxDynamicSharedMemorySize,
                                           static_cast<int>(smem)));
     }
-    kernel<<<static_cast<unsigned>(rings), threads, smem, stream>>>(
-        targets.data_ptr<float>(), words.data_ptr<int32_t>(), q.data_ptr<uint8_t>(),
-        reinterpret_cast<uint32_t*>(backptr.data_ptr<int32_t>()), p);
+    const float* target_ptr = targets.data_ptr<float>();
+    int32_t* word_ptr = words.data_ptr<int32_t>();
+    uint8_t* q_ptr = q.data_ptr<uint8_t>();
+    auto* back_ptr = reinterpret_cast<uint32_t*>(backptr.data_ptr<int32_t>());
+    for (int64_t start = 0; start < rings; start += ring_chunk) {
+      const int64_t count = std::min<int64_t>(ring_chunk, rings - start);
+      kernel<<<static_cast<unsigned>(count), threads, smem, stream>>>(
+          target_ptr + start * n_values, word_ptr + start * p.words_total,
+          q_ptr + start * n_values, back_ptr, p);
+    }
   };
   switch ((wide ? 3 : 0) + p.family) {
     case 0: launch(fitq_encode_kernel<kThreads, 0>, kThreads); break;
