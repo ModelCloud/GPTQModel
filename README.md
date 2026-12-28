@@ -41,6 +41,7 @@
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
 - **BLIP-2 OPT** adds native image captioning and image question answering for the 2.7B and COCO checkpoints with GPTQ and AWQ decoder quantization. [BLIP-2 OPT](docs/supported-models.md#blip-2-opt)
+- **InstructBLIP FLAN-T5 XL** adds instruction-conditioned image question answering and captioning with native GPTQ and AWQ decoder quantization. [InstructBLIP](docs/supported-models.md#instructblip-flan-t5-xl)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
@@ -358,6 +359,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Kosmos-2 grounded captioning](docs/supported-models.md#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Kosmos-2.5 OCR and Markdown](docs/supported-models.md#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](docs/supported-models.md#blip-2-opt) and [FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl) | `blip-2` |
+| [InstructBLIP FLAN-T5 XL](docs/supported-models.md#instructblip-flan-t5-xl) | `instructblip` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |

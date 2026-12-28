@@ -28,6 +28,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
+| [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -838,6 +839,34 @@ flowchart LR
     Y["Decoder input IDs or shifted labels"] --> D
     D --> H["Independent T5 language modeling head"]
 ```
+
+### InstructBLIP FLAN-T5 XL
+
+The Q-Former sees the instruction through a separate Tokenicer BERT tokenizer.
+Its learned image queries attend to the vision features and supply a prefix to
+the FLAN-T5 encoder. GPTQ and plain AWQ target the 264 T5 decoder projections.
+The vision encoder, Q-Former, language projection, T5 encoder, token table
+and untied head stay dense. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+inputs = model.processor(
+    images=Image.open("photo.jpg").convert("RGB"),
+    text="How many birds are visible?",
+    return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=16)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use the processor with an empty instruction string to request an unprompted
+caption. For calibration, pass processed image-instruction pairs with target
+`labels` or explicit `decoder_input_ids`. Saved checkpoints include the
+language tokenizer and the separate `qformer_tokenizer/` assets.
+
 
 ### PaliGemma and PaliGemma 2
 

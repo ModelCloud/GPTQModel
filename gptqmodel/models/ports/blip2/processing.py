@@ -13,6 +13,7 @@ class Blip2ImageProcessor(BlipImageProcessor):
 
 class Blip2Processor(ProcessorMixin):
     valid_processor_kwargs = BlipProcessingOptions
+    config_class = Blip2Config
 
     def __init__(self, image_processor, tokenizer, num_query_tokens, image_token_id=None, **kwargs):
         super().__init__(image_processor, tokenizer, **kwargs)
@@ -24,7 +25,7 @@ class Blip2Processor(ProcessorMixin):
     @classmethod
     def load(cls, src, config=None, **kwargs):
         if config is None:
-            config = Blip2Config.load(src, **cls._component_options(kwargs))
+            config = cls.config_class.load(src, **cls._component_options(kwargs))
         kwargs["num_query_tokens"] = config.num_query_tokens
         kwargs["image_token_id"] = config.image_token_id
         return super().load(src, config=config, **kwargs)
@@ -40,6 +41,7 @@ class Blip2Processor(ProcessorMixin):
         if text is not None:
             prompts = [text] if isinstance(text, str) else text
             text_options["return_token_type_ids"] = False
+            inputs.update(self._query_tokens(prompts, text_options))
             if prefix_image and text_options.get("max_length") is not None:
                 remaining = text_options["max_length"] - self.num_query_tokens
                 if remaining <= 0:
@@ -56,3 +58,6 @@ class Blip2Processor(ProcessorMixin):
         if images is not None:
             inputs.update(self.image_processor(images, **options["images_kwargs"]))
         return BatchFeature(inputs, tensor_type=return_tensors)
+
+    def _query_tokens(self, prompts, text_options):
+        return {}

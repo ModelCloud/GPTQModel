@@ -267,6 +267,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.instella.InstellaConfig": [
         "instella"
     ],
+    "gptqmodel.models.ports.instructblip.configuration.InstructBlipConfig": [
+        "instructblip"
+    ],
     "gptqmodel.models.ports.intern_s2_preview.configuration_interns2_preview.InternS2PreviewConfig": [
         "intern_s2_preview"
     ],

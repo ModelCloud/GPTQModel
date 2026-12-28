@@ -1617,6 +1617,16 @@
       }
     }
   },
+  "instructblip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "intern_s2_preview": {
     "default": {
       "layers": {

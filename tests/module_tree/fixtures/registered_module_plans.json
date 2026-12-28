@@ -4,6 +4,7 @@
     "kosmos-2": "Kosmos2QModel",
     "kosmos-2.5": "Kosmos25QModel",
     "blip-2": "Blip2QModel",
+    "instructblip": "InstructBlipQModel",
     "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
     "blt": "BltQModel",
     "xlnet": "XLNetDecoderQModel",
@@ -1492,6 +1493,47 @@
         ["mlp:!"],
         ["mlp.key", "mlp.receptance"],
         ["mlp.value"]
+      ]
+    },
+    "InstructBlipQModel/gptq": {
+      "layers": [
+        "language_model.decoder.layers"
+      ],
+      "blocks": [
+        [
+          "input_layernorm:!"
+        ],
+        [
+          "self_attn.q",
+          "self_attn.k",
+          "self_attn.v",
+          "self_attn.relative_attention_bias:!"
+        ],
+        [
+          "self_attn.out"
+        ],
+        [
+          "cross_attn_layer_norm:!"
+        ],
+        [
+          "cross_attn.q"
+        ],
+        [
+          "cross_attn.k",
+          "cross_attn.v"
+        ],
+        [
+          "cross_attn.out"
+        ],
+        [
+          "pre_mlp_layernorm:!"
+        ],
+        [
+          "mlp.up"
+        ],
+        [
+          "mlp.down"
+        ]
       ]
     },
     "T5QModel/gptq": {

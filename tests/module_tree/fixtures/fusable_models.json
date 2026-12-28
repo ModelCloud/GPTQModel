@@ -112,6 +112,10 @@
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."
     },
+    "instructblip": {
+      "definition": "InstructBlipQModel",
+      "reason": "InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified."
+    },
     "bloom": {
       "definition": "BloomQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
