@@ -703,6 +703,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],
+    "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
+        "pp_formulanet"
+    ],
     "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig": [
         "qwen"
     ],

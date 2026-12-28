@@ -725,6 +725,29 @@ image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
 
+### PP-FormulaNet
+
+The PaddlePaddle PP-FormulaNet L and Plus L safetensors checkpoints recognize
+LaTeX formulas from images. Load the released checkpoints through `GPTQModel.load`.
+[L](https://huggingface.co/PaddlePaddle/PP-FormulaNet-L_safetensors) · [Plus L](https://huggingface.co/PaddlePaddle/PP-FormulaNet_plus-L_safetensors)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-FormulaNet_plus-L_safetensors", device="cuda:0")
+with Image.open("equation.png") as image:
+    batch = model.processor(images=image)
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=128)
+latex = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+`batch_decode` returns the original Tokenicer-decoded LaTeX, including its
+spacing. Build calibration rows from processor `pixel_values` and Tokenicer
+`labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
+feed-forward projections per decoder layer. The image encoder, token
+embedding and language-model head use dense weights.
+
 ### TrOCR line OCR
 
 Load the original TrOCR image-to-text safetensors with `GPTQModel.load`.

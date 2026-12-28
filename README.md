@@ -46,6 +46,7 @@
 - **InstructBLIP FLAN-T5 XL** adds instruction-conditioned image question answering and captioning with native GPTQ and AWQ decoder quantization. [InstructBLIP](docs/supported-models.md#instructblip-flan-t5-xl)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **PP-FormulaNet L and Plus L** add native image-to-LaTeX recognition with GPTQ and AWQ decoder quantization. [PP-FormulaNet](docs/supported-models.md#pp-formulanet)
 - **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
 - **Nougat** adds native scientific document OCR for the Small and Base releases with GPTQ and AWQ decoder quantization. [Nougat](docs/supported-models.md#nougat)
@@ -543,6 +544,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
+| [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
