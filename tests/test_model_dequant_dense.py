@@ -823,7 +823,9 @@ def test_resume_rebuilds_when_the_export_key_vocabulary_changes(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     (source / "model.safetensors").write_bytes(b"stub")
-    identity = _resume_identity(source, ["model.safetensors"], torch.float16)
+    identity = _resume_identity(
+        source, ["model.safetensors"], torch.float16, decode_config={}, format_name="gptq"
+    )
     assert identity["export_key_vocabulary"] != "published"
 
     out = tmp_path / "dense"
@@ -993,7 +995,9 @@ def test_dequantize_qwen3_moe_publishes_gate_and_rebuilds_stale_resume(tmp_path)
     stale_shard.pop("model.layers.0.mlp.gate.weight")
     stale_shard["model.layers.0.mlp.router.weight"] = torch.zeros_like(marked_gate)
     save_file(stale_shard, str(out / "model.safetensors"))
-    old_identity = _resume_identity(source, ["model.safetensors"], torch.float32)
+    old_identity = _resume_identity(
+        source, ["model.safetensors"], torch.float32, decode_config=cfg_dict, format_name="gptq"
+    )
     old_identity["export_key_vocabulary"] = "published"
     _write_resume_manifest(out, old_identity, ["model.safetensors"])
 
