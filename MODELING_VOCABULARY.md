@@ -701,6 +701,7 @@ buffer, scaling, or phase plumbing.
 | --- | --- |
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
+| `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |

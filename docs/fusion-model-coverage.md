@@ -329,6 +329,7 @@ layout alone does not authorize it.
 | `kolibri1` | `Kolibri1QModel` | Definition does not opt this model type into projection fusion. |
 | `kolibri1_1` | `Kolibri1_1QModel` | Definition does not opt this model type into projection fusion. |
 | `kosmos-2` | `Kosmos2QModel` | Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization. |
+| `kosmos-2.5` | `Kosmos25QModel` | Kosmos-2.5 keeps split decoder projections around its normalized expanded activations. |
 | `laguna` | `LagunaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `lara_mini` | `LaraMiniQModel` | Definition does not opt this model type into projection fusion. |
 | `lfm2_moe` | `LFM2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |

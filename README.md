@@ -350,6 +350,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](docs/supported-models.md#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](docs/supported-models.md#kosmos-2-grounded-captioning) | `kosmos-2` |
+| [Kosmos-2.5 OCR and Markdown](docs/supported-models.md#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](docs/supported-models.md#blip-2-opt) and [FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl) | `blip-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |

@@ -376,6 +376,7 @@ from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
+from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
@@ -498,6 +499,7 @@ MODEL_MAP = {
     "git": GitQModel,
     "blip": BlipQModel,
     "kosmos-2": Kosmos2QModel,
+    "kosmos-2.5": Kosmos25QModel,
     "blip-2": Blip2QModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
