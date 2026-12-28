@@ -71,9 +71,9 @@ class _DummyQwen3SelfAttention(nn.Module):
 class _DummyQwen3MoeExpert(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.gate_proj = nn.Linear(4, 2, bias=False)
-        self.up_proj = nn.Linear(4, 2, bias=False)
-        self.down_proj = nn.Linear(2, 4, bias=False)
+        self.gate = nn.Linear(4, 2, bias=False)
+        self.up = nn.Linear(4, 2, bias=False)
+        self.down = nn.Linear(2, 4, bias=False)
 
 
 class _DummyQwen3MoeLayer(nn.Module):
@@ -83,13 +83,13 @@ class _DummyQwen3MoeLayer(nn.Module):
         self.self_attn = nn.Module()
         self.self_attn.q_norm = nn.LayerNorm(4)
         self.self_attn.k_norm = nn.LayerNorm(4)
-        self.self_attn.q_proj = nn.Linear(4, 4, bias=False)
-        self.self_attn.k_proj = nn.Linear(4, 4, bias=False)
-        self.self_attn.v_proj = nn.Linear(4, 4, bias=False)
-        self.self_attn.o_proj = nn.Linear(4, 4, bias=False)
+        self.self_attn.q = nn.Linear(4, 4, bias=False)
+        self.self_attn.k = nn.Linear(4, 4, bias=False)
+        self.self_attn.v = nn.Linear(4, 4, bias=False)
+        self.self_attn.out = nn.Linear(4, 4, bias=False)
         self.post_attention_layernorm = nn.LayerNorm(4)
         self.mlp = nn.Module()
-        self.mlp.gate = nn.Linear(4, 2, bias=False)
+        self.mlp.router = nn.Linear(4, 2, bias=False)
         self.mlp.experts = nn.ModuleList([_DummyQwen3MoeExpert(), _DummyQwen3MoeExpert()])
 
 
@@ -424,17 +424,17 @@ def test_qwen3_moe_awq_scaling_node_preserves_root_feature_name():
     layer = _DummyQwen3MoeLayer()
     root_feature = torch.full((1, 3, 4), -999.0)
     features = {
-        "self_attn.q_proj": torch.randn(1, 3, 4),
-        "self_attn.k_proj": torch.randn(1, 3, 4),
-        "self_attn.v_proj": torch.randn(1, 3, 4),
-        "self_attn.o_proj": torch.randn(1, 3, 4),
+        "self_attn.q": torch.randn(1, 3, 4),
+        "self_attn.k": torch.randn(1, 3, 4),
+        "self_attn.v": torch.randn(1, 3, 4),
+        "self_attn.out": torch.randn(1, 3, 4),
         "mlp": root_feature,
     }
     for expert_index in range(2):
         prefix = f"mlp.experts.{expert_index}"
-        features[f"{prefix}.gate_proj"] = torch.randn(1, 3, 4)
-        features[f"{prefix}.up_proj"] = torch.randn(1, 3, 4)
-        features[f"{prefix}.down_proj"] = torch.randn(1, 3, 2)
+        features[f"{prefix}.gate"] = torch.randn(1, 3, 4)
+        features[f"{prefix}.up"] = torch.randn(1, 3, 4)
+        features[f"{prefix}.down"] = torch.randn(1, 3, 2)
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
     gate_up_node = next(node for node in nodes if len(node["layers"]) == 4)

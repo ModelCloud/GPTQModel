@@ -220,7 +220,7 @@ def test_eora_export_alpha_pattern_matches_peft_module_scale(tmp_path):
 
     from peft import LoraConfig as PeftLoraConfig
 
-    peft_config = PeftLoraConfig.load(str(tmp_path))
+    peft_config = PeftLoraConfig.from_pretrained(str(tmp_path))
     assert (
         peft_config.alpha_pattern["model.layers.1.*"]
         / peft_config.rank_pattern["model.layers.1.*"]
