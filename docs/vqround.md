@@ -98,7 +98,11 @@ ordering as GPTQ and restores column order and `g_idx` before packing.
 
 K-means uses evenly spaced seeding, lowest-index tie resolution, and retains
 the previous centroid for an empty cluster, so repeated runs on the same
-device are identical. `codebook_size` must not exceed the number of vectors
+device are identical. On CPU and CUDA, the centroid update groups assigned
+rows by centroid within each tile and accumulates their sums in FP64 before
+dividing by integer counts. The update buffers contain the assigned vectors
+and labels, with a separate sum and count per centroid.
+`codebook_size` must not exceed the number of vectors
 `ceil(numel / vector_dim)`; a smaller `vector_dim` or a larger layer raises
 that limit.
 
