@@ -8,6 +8,21 @@ import torch
 import torch.nn as nn
 
 
+def _quantized_module_device(module: nn.Module) -> torch.device:
+    """Resolve the device without assuming the packed checkpoint buffer is resident."""
+
+    qweight = getattr(module, "qweight", None)
+    if isinstance(qweight, torch.Tensor):
+        return qweight.device
+    for tensor in module.buffers():
+        if isinstance(tensor, torch.Tensor):
+            return tensor.device
+    for tensor in module.parameters():
+        if isinstance(tensor, torch.Tensor):
+            return tensor.device
+    return torch.device("cpu")
+
+
 def dequantize_quantized_model(
     model: nn.Module,
     dtype: Optional[torch.dtype],
@@ -35,7 +50,7 @@ def dequantize_quantized_model(
 
         # Preserve the quantized layer's device. The meta shell avoids
         # allocating dense parameters that are immediately replaced below.
-        device = module.qweight.device
+        device = _quantized_module_device(module)
         new_module = nn.Linear(
             module.in_features,
             module.out_features,

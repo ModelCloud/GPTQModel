@@ -15,11 +15,12 @@ import torch.nn.functional as F
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
-from ...nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear, unpack_qzero_lanes
+from ...nn_modules.qlinear import GPTQQuantLinear, unpack_qzero_lanes
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.torch import dynamo_is_compiling
 from ._compile_support import COMPILE_LEVEL
+from ._dequantize_model import dequantize_quantized_model
 from ._numerics import autocast_active
 from ._runtime_cache import tensor_cache_key
 
@@ -1283,32 +1284,18 @@ class TorchInt8Linear(GPTQQuantLinear):
         return int8_module(x.contiguous(), bias=bias)
 
 
-def dequantize_model(model: nn.Module):
-    for name, module in model.named_modules():
-        if isinstance(module, BaseQuantLinear) and not isinstance(module, TorchInt8Linear):
-            raise ValueError(
-                "Only models loaded using TorchInt8Linear are supported "
-                "for dequantization. Please load model using backend=BACKEND.GPTQ_TORCH_INT8 or "
-                "use the dequantizer for the model's packed backend."
-            )
-
-        if isinstance(module, TorchInt8Linear):
-            new_module = nn.Linear(module.in_features, module.out_features, bias=module.bias is not None)
-            new_module.weight = nn.Parameter(module.dequantize_weight().T.detach().to("cpu", torch.float16))
-            if module.bias is not None:
-                new_module.bias = torch.nn.Parameter(module.bias.detach().to("cpu", torch.float16))
-
-            parent = model
-            if "." in name:
-                parent_name, module_name = name.rsplit(".", 1)
-                parent = dict(model.named_modules())[parent_name]
-            else:
-                module_name = name
-
-            setattr(parent, module_name, new_module)
-
-    del model.config.quantization_config
-    return model
+def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
+    return dequantize_quantized_model(
+        model,
+        dtype,
+        quantized_type=TorchInt8Linear,
+        unsupported_backend_message=(
+            "Only models loaded using TorchInt8Linear are supported "
+            "for dequantization. Please load model using backend=BACKEND.GPTQ_TORCH_INT8 or "
+            "use the dequantizer for the model's packed backend."
+        ),
+        decode_weight=lambda module, dtype: module.dequantize_weight(),
+    )
 
 
 __all__ = [
