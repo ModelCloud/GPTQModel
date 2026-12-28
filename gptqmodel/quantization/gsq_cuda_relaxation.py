@@ -78,7 +78,7 @@ __device__ __forceinline__ float load_choice(const void* values, int offset, int
     return fp32 ? ((const float*)values)[offset] : from_bf16(((const unsigned short*)values)[offset]);
 }
 
-__global__ void gsq_forward(
+__global__ void cutlass_gsq_forward(
     const void* logits, const float* scales, const float* initial,
     const unsigned char* valid, const void* uniform,
     float* output, float* probability, float* expected,
@@ -132,7 +132,7 @@ __global__ void gsq_forward(
     output[i] = value*scale;
 }
 
-__global__ void gsq_backward(
+__global__ void cutlass_gsq_backward(
     const float* grad_output, const float* probability,
     const float* expected, const float* scales,
     void* grad_logits, float* scale_terms,
@@ -161,7 +161,7 @@ __global__ void gsq_backward(
     }
 }
 
-__global__ void gsq_scale_reduce(
+__global__ void cutlass_gsq_scale_reduce(
     const float* terms, float* grad_scales, int rows, int columns, int groups, int group_size)
 {
     int lane = threadIdx.x % warpSize;
@@ -181,7 +181,7 @@ __global__ void gsq_scale_reduce(
     if (lane == 0) grad_scales[index] = sum;
 }
 
-__global__ void gsq_rms_norm(
+__global__ void cutlass_gsq_rms_norm(
     const unsigned short* input, const unsigned short* weight, unsigned short* output,
     int rows, int columns, float epsilon)
 {
@@ -209,7 +209,7 @@ __global__ void gsq_rms_norm(
 }
 '''
 
-_KERNEL_NAMES = (b'gsq_forward', b'gsq_backward', b'gsq_scale_reduce', b'gsq_rms_norm')
+_KERNEL_NAMES = (b'cutlass_gsq_forward', b'cutlass_gsq_backward', b'cutlass_gsq_scale_reduce', b'cutlass_gsq_rms_norm')
 _HIP_LIBRARIES = ('libhiprtc.so.7', 'libhiprtc.so')
 _HIP_RUNTIME_LIBRARIES = ('libamdhip64.so.7', 'libamdhip64.so')
 _HIP_LIBRARY_DIRS = (
@@ -272,7 +272,7 @@ def _boxes(args):
     return boxes
 
 
-# Thread-block sizes for the reductions.  ``gsq_scale_reduce`` derives its warp
+# Thread-block sizes for the reductions.  ``cutlass_gsq_scale_reduce`` derives its warp
 # count from ``blockDim.x / warpSize``, so the block size must stay a multiple
 # of the target wavefront (64 on CDNA, 32 on RDNA).  128 divides both.  The RMS
 # norm kernel needs exactly 256 because of its 256-entry shared reduction tree.
@@ -285,7 +285,7 @@ def _warp_multiple_block(block, warp_size):
 
     128 is already a multiple of both 64 (CDNA) and 32 (RDNA/NVIDIA), so this is
     a no-op on every supported target; it exists so a future non-power-of-two
-    wavefront cannot silently drop a partial warp in ``gsq_scale_reduce``.
+    wavefront cannot silently drop a partial warp in ``cutlass_gsq_scale_reduce``.
     """
     if warp_size <= 0:
         return block

@@ -193,7 +193,7 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
 // independent Q columns across blocks and use a per-matrix global workspace
 // when the factor cannot fit in shared memory.
 template <typename T, bool Shared, bool Fused, int Groups = kColumnsPerBlock, int Slots = 0>
-__global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
+__global__ void cutlass_factor_kernel(const T* input, T* workspace, T* coefficients,
                               T* q, T* r, int rows, int columns, int q_columns) {
   extern __shared__ double storage[];
   const int matrix_size = rows * columns;
@@ -257,7 +257,7 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
 }
 
 template <typename T, int RowsPerLane>
-__global__ void form_q_kernel(const T* workspace, const T* coefficients, T* q,
+__global__ void cutlass_form_q_kernel(const T* workspace, const T* coefficients, T* q,
                               int rows, int columns, int q_columns) {
   const int column = blockIdx.y * kColumnsPerBlock + threadIdx.x / kLanes;
   if (column >= q_columns) {
@@ -277,14 +277,14 @@ void launch_compact_factor(const T* input, T* packed, T* tau, T* r, int batch, i
   if (packed_bytes <= 64 * 1024) {
 #if !defined(__HIP_PLATFORM_AMD__)
     if (packed_bytes > 48 * 1024) {
-      C10_CUDA_CHECK(cudaFuncSetAttribute(factor_kernel<T, true, false, Groups>,
+      C10_CUDA_CHECK(cudaFuncSetAttribute(cutlass_factor_kernel<T, true, false, Groups>,
                                           cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024));
     }
 #endif
-    factor_kernel<T, true, false, Groups><<<batch, Groups * kLanes, packed_bytes, stream>>>(
+    cutlass_factor_kernel<T, true, false, Groups><<<batch, Groups * kLanes, packed_bytes, stream>>>(
         input, packed, tau, nullptr, r, rows, columns, q_columns);
   } else {
-    factor_kernel<T, false, false, Groups><<<batch, Groups * kLanes, 0, stream>>>(
+    cutlass_factor_kernel<T, false, false, Groups><<<batch, Groups * kLanes, 0, stream>>>(
         input, packed, tau, nullptr, r, rows, columns, q_columns);
   }
 }
@@ -294,16 +294,16 @@ void launch_form_q(const T* packed, const T* tau, T* output, int batch, int rows
                              int columns, int q_columns, cudaStream_t stream) {
   const dim3 grid(batch, (q_columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
   if (rows <= 64) {
-    form_q_kernel<T, 2><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 2><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   } else if (rows <= 128) {
-    form_q_kernel<T, 4><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 4><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   } else if (rows <= 256) {
-    form_q_kernel<T, 8><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 8><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   } else {
-    form_q_kernel<T, 16><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 16><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   }
 }
@@ -352,10 +352,10 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix, bool complete) {
     if (fused) {
       const size_t storage_bytes = packed_bytes + pivots * sizeof(scalar_t);
       if (rows <= 32) {
-        factor_kernel<scalar_t, true, true, kColumnsPerBlock, 1><<<batch, kThreads, storage_bytes, stream>>>(
+        cutlass_factor_kernel<scalar_t, true, true, kColumnsPerBlock, 1><<<batch, kThreads, storage_bytes, stream>>>(
             input, nullptr, nullptr, q_output, r_output, rows, columns, q_columns);
       } else {
-        factor_kernel<scalar_t, true, true, kColumnsPerBlock, 2><<<batch, kThreads, storage_bytes, stream>>>(
+        cutlass_factor_kernel<scalar_t, true, true, kColumnsPerBlock, 2><<<batch, kThreads, storage_bytes, stream>>>(
             input, nullptr, nullptr, q_output, r_output, rows, columns, q_columns);
       }
     } else {
@@ -383,7 +383,7 @@ constexpr size_t kPanelSharedBytes = 64 * 1024;
 constexpr size_t kPanelSharedBytes = 48 * 1024;
 #endif
 
-__global__ void panel_kernel(double* work, double* tau, double* gram,
+__global__ void cutlass_panel_kernel(double* work, double* tau, double* gram,
                              int n, int offset, int width, int gram_stride) {
   extern __shared__ double storage[];
   const int rows = n - offset;
@@ -441,7 +441,7 @@ __global__ void panel_kernel(double* work, double* tau, double* gram,
 // The reflectors stay in the lower triangle of `work`; their implicit unit
 // diagonal and zero upper triangle are supplied here instead of storing a
 // second copy of V for every panel.
-__global__ void wy_kernel(const double* gram, int gram_stride, const double* tau,
+__global__ void cutlass_wy_kernel(const double* gram, int gram_stride, const double* tau,
                           const double* vectors, int vector_stride, double* w,
                           int update_stride, int width, int span) {
   extern __shared__ double triangular[];
@@ -489,7 +489,7 @@ __device__ double load_vector(const double* vectors, int stride, int column, int
 }
 
 template <bool VectorsImplicit, bool UpdateImplicit>
-__global__ void apply_wy_kernel(double* matrix, const double* vectors, int vector_stride,
+__global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, int vector_stride,
                                 const double* update, int update_stride,
                                 int leading, int span, int width) {
   constexpr double kWyScaleThreshold = 0x1p960;
@@ -567,7 +567,7 @@ template <bool VectorsImplicit, bool UpdateImplicit>
 void apply_panel(at::Tensor& matrix, const double* vectors, int vector_stride,
                  const double* update, int update_stride, int width,
                  at::cuda::CUDAStream stream) {
-  apply_wy_kernel<VectorsImplicit, UpdateImplicit><<<matrix.size(0), kThreads, 0, stream>>>(
+  cutlass_apply_wy_kernel<VectorsImplicit, UpdateImplicit><<<matrix.size(0), kThreads, 0, stream>>>(
       matrix.mutable_data_ptr<double>(), vectors, vector_stride, update, update_stride,
       matrix.stride(0), matrix.size(1), width);
 }
@@ -575,7 +575,7 @@ void apply_panel(at::Tensor& matrix, const double* vectors, int vector_stride,
 // Replace the transposed factor `work` with its contiguous upper triangle.
 // Each pair is visited once: the upper entry takes the lower entry's value and
 // the lower entry is cleared, with no extra full-size tensor.
-__global__ void transpose_triu_kernel(double* work, int n) {
+__global__ void cutlass_transpose_triu_kernel(double* work, int n) {
   const int row = blockIdx.y * blockDim.y + threadIdx.y;
   const int column = blockIdx.x * blockDim.x + threadIdx.x;
   if (row < column && column < n) {
@@ -625,11 +625,11 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     auto* panel_update = update_data + update_offsets[panel];
     const size_t panel_bytes = (n - offset) * width * sizeof(double);
     const size_t shared_bytes = panel_bytes <= kPanelSharedBytes ? panel_bytes : 0;
-    panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
+    cutlass_panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
         work_data, tau_data + tau_offset, gram_data + gram_offset,
         n, offset, width, kPanelColumns);
     // Build the WY factor H0 ... Hk = I - V T V^T with W = V T^T.
-    wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
+    cutlass_wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
         gram_data + gram_offset, kPanelColumns, tau_data + tau_offset,
         work_data + work_offset, n, panel_update, span, width, span);
     if (span > width) {
@@ -654,7 +654,7 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   }
   constexpr int tile = 16;
   const dim3 transpose_grid((n + tile - 1) / tile, (n + tile - 1) / tile);
-  transpose_triu_kernel<<<transpose_grid, dim3(tile, tile), 0, stream>>>(work_data, n);
+  cutlass_transpose_triu_kernel<<<transpose_grid, dim3(tile, tile), 0, stream>>>(work_data, n);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {q_transpose.transpose(0, 1), work};
 }

@@ -42,15 +42,15 @@ EXL3_MOE_COOP_INST_DECL_H(3)
     { \
         using namespace exl3_moe_coop_ns; \
         const int smem = smem_a_bytes<K, true>(Hi); \
-        if (wide) return { (void*) exl3_moe_coop_a_kernel<K, 2, true, true>, smem }; \
-        return { (void*) exl3_moe_coop_a_kernel<K, 2, false, true>, smem }; \
+        if (wide) return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 2, true, true>, smem }; \
+        return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 2, false, true>, smem }; \
     } \
     MoeCoopKernel exl3_moe_coop_kernel_b_h##K(bool wide) \
     { \
         using namespace exl3_moe_coop_ns; \
         const int smem = smem_b_bytes<K, true>(); \
-        if (wide) return { (void*) exl3_moe_coop_b_kernel<K, 2, true, true>, smem }; \
-        return { (void*) exl3_moe_coop_b_kernel<K, 2, false, true>, smem }; \
+        if (wide) return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 2, true, true>, smem }; \
+        return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 2, false, true>, smem }; \
     }
 
 // Body of an instance file
@@ -61,15 +61,15 @@ EXL3_MOE_COOP_INST_DECL_H(3)
         const int smem = smem_a_bytes<K>(Hi); \
         if (wide) switch (cb) \
         { \
-            case 0: return { (void*) exl3_moe_coop_a_kernel<K, 0, true>, smem }; \
-            case 1: return { (void*) exl3_moe_coop_a_kernel<K, 1, true>, smem }; \
-            default: return { (void*) exl3_moe_coop_a_kernel<K, 2, true>, smem }; \
+            case 0: return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 0, true>, smem }; \
+            case 1: return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 1, true>, smem }; \
+            default: return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 2, true>, smem }; \
         } \
         switch (cb) \
         { \
-            case 0: return { (void*) exl3_moe_coop_a_kernel<K, 0, false>, smem }; \
-            case 1: return { (void*) exl3_moe_coop_a_kernel<K, 1, false>, smem }; \
-            default: return { (void*) exl3_moe_coop_a_kernel<K, 2, false>, smem }; \
+            case 0: return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 0, false>, smem }; \
+            case 1: return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 1, false>, smem }; \
+            default: return { (void*) cutlass_exl3_moe_coop_a_kernel<K, 2, false>, smem }; \
         } \
     } \
     MoeCoopKernel exl3_moe_coop_kernel_b_k##K(int cb, bool wide) \
@@ -78,14 +78,14 @@ EXL3_MOE_COOP_INST_DECL_H(3)
         const int smem = smem_b_bytes<K>(); \
         if (wide) switch (cb) \
         { \
-            case 0: return { (void*) exl3_moe_coop_b_kernel<K, 0, true>, smem }; \
-            case 1: return { (void*) exl3_moe_coop_b_kernel<K, 1, true>, smem }; \
-            default: return { (void*) exl3_moe_coop_b_kernel<K, 2, true>, smem }; \
+            case 0: return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 0, true>, smem }; \
+            case 1: return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 1, true>, smem }; \
+            default: return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 2, true>, smem }; \
         } \
         switch (cb) \
         { \
-            case 0: return { (void*) exl3_moe_coop_b_kernel<K, 0, false>, smem }; \
-            case 1: return { (void*) exl3_moe_coop_b_kernel<K, 1, false>, smem }; \
-            default: return { (void*) exl3_moe_coop_b_kernel<K, 2, false>, smem }; \
+            case 0: return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 0, false>, smem }; \
+            case 1: return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 1, false>, smem }; \
+            default: return { (void*) cutlass_exl3_moe_coop_b_kernel<K, 2, false>, smem }; \
         } \
     }

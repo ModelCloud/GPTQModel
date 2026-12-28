@@ -126,7 +126,7 @@ NFX_DEVICE void nfx_group57_fast(const uint8_t* __restrict__ g,
 // output offset in eight-value units, so no row/column division is needed and
 // the eight results become two 16-byte stores (NF28) or four (NF57).
 
-__global__ void decode28_kernel(const uint8_t* __restrict__ packed,
+__global__ void cutlass_decode28_kernel(const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint32_t> escapes, uint32_t exp_base,
                                 int64_t groups, float* __restrict__ out) {
   const int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -140,7 +140,7 @@ __global__ void decode28_kernel(const uint8_t* __restrict__ packed,
                        __uint_as_float(bits[6]), __uint_as_float(bits[7]));
 }
 
-__global__ void decode57_kernel(const uint8_t* __restrict__ packed,
+__global__ void cutlass_decode57_kernel(const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint64_t> escapes, uint32_t exp_base,
                                 int64_t groups, uint64_t* __restrict__ out) {
   const int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -159,7 +159,7 @@ __global__ void decode57_kernel(const uint8_t* __restrict__ packed,
 
 // Generic fallback for tiny buffers where the aligned NF57 window would run
 // past the allocation.
-__global__ void decode57_generic_kernel(const uint8_t* __restrict__ packed,
+__global__ void cutlass_decode57_generic_kernel(const uint8_t* __restrict__ packed,
                                         NfxEscapes<uint64_t> escapes, uint32_t exp_base,
                                         int64_t groups, uint64_t* __restrict__ out) {
   const int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -293,7 +293,7 @@ NFX_DEVICE T finish_dot(T dot, T bias, const T* input, const uint8_t* row,
 
 #if !defined(__HIP_PLATFORM_AMD__)
 // One lane handles one encoded group, so a 512-thread block covers K=4096.
-__global__ void gemv28_4096_kernel(const float* x, const uint8_t* packed,
+__global__ void cutlass_gemv28_4096_kernel(const float* x, const uint8_t* packed,
                                    NfxEscapes<uint32_t> escapes, uint32_t exp_base,
                                    const float* bias, float* out) {
   const int group = threadIdx.x;
@@ -329,7 +329,7 @@ __global__ void gemv28_4096_kernel(const float* x, const uint8_t* packed,
 // K axis one group at a time.
 
 template <int MT>
-__global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __restrict__ packed,
+__global__ void cutlass_linear28_kernel(const float* __restrict__ x, const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint32_t> escapes, uint32_t exp_base,
                                 const float* __restrict__ bias, int64_t m_rows, int64_t n_cols,
                                 int64_t k, float* __restrict__ out) {
@@ -398,7 +398,7 @@ __global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __re
 }
 
 template <int MT, bool FAST>
-__global__ void linear57_kernel(const double* __restrict__ x, const uint8_t* __restrict__ packed,
+__global__ void cutlass_linear57_kernel(const double* __restrict__ x, const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint64_t> escapes, uint32_t exp_base,
                                 const double* __restrict__ bias,
                                 int64_t m_rows, int64_t n_cols, int64_t k,
@@ -479,7 +479,7 @@ torch::Tensor nfx_decode28(torch::Tensor packed, torch::Tensor escapes, int64_t 
   const int64_t groups = n * (k / NFX_GROUP);
   if (groups == 0) return out;
   const int blocks = checked_blocks(ceil_div(groups, threads));
-  decode28_kernel<<<blocks, (int)threads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+  cutlass_decode28_kernel<<<blocks, (int)threads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
       packed.data_ptr<uint8_t>(), NfxEscapes<uint32_t>{reinterpret_cast<const uint32_t*>(escapes.data_ptr<int32_t>()), escapes.size(0)},
       (uint32_t)exp_base, groups, out.data_ptr<float>());
   NFX_CHECK(cudaGetLastError());
@@ -498,11 +498,11 @@ torch::Tensor nfx_decode57_bits(torch::Tensor packed, torch::Tensor escapes, int
   const int64_t total_bytes = packed.numel();
   auto* dst = reinterpret_cast<uint64_t*>(out.data_ptr<int64_t>());
   if (total_bytes >= 64) {
-    decode57_kernel<<<blocks, (int)threads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+    cutlass_decode57_kernel<<<blocks, (int)threads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
         packed.data_ptr<uint8_t>(), NfxEscapes<uint64_t>{reinterpret_cast<const uint64_t*>(escapes.data_ptr<int64_t>()), escapes.size(0)},
         (uint32_t)exp_base, groups, dst);
   } else {
-    decode57_generic_kernel<<<blocks, (int)threads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+    cutlass_decode57_generic_kernel<<<blocks, (int)threads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
         packed.data_ptr<uint8_t>(), NfxEscapes<uint64_t>{reinterpret_cast<const uint64_t*>(escapes.data_ptr<int64_t>()), escapes.size(0)},
         (uint32_t)exp_base, groups, dst);
   }
@@ -535,7 +535,7 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   auto* op = out.data_ptr<float>();
 #if !defined(__HIP_PLATFORM_AMD__)
   if (short_gemv && n_cols == 4096 && !requested_threads.has_value()) {
-    gemv28_4096_kernel<<<checked_blocks(n_cols), 512, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+    cutlass_gemv28_4096_kernel<<<checked_blocks(n_cols), 512, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
         xp, pp, esc, (uint32_t)exp_base, bp, op);
     NFX_CHECK(cudaGetLastError());
     return out;
@@ -545,7 +545,7 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   do {                                                                                       \
     const size_t shmem = (size_t)(MT) * (size_t)threads * sizeof(float);                     \
     TORCH_CHECK(shmem <= 48u * 1024u, "MT x threads exceeds the 48 KiB shared limit");       \
-    linear28_kernel<MT><<<checked_blocks(blocks), (int)threads, shmem, c10::cuda::getCurrentCUDAStream().stream()>>>(xp, pp, esc,                   \
+    cutlass_linear28_kernel<MT><<<checked_blocks(blocks), (int)threads, shmem, c10::cuda::getCurrentCUDAStream().stream()>>>(xp, pp, esc,                   \
                                                               (uint32_t)exp_base, bp, m_rows, \
                                                               n_cols, k, op);                \
   } while (0)
@@ -592,7 +592,7 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   do {                                                                                           \
     const size_t shmem = (size_t)(MT) * (size_t)threads * sizeof(double);                        \
     TORCH_CHECK(shmem <= 48u * 1024u, "MT x threads exceeds the 48 KiB shared limit");           \
-    linear57_kernel<MT, FAST><<<checked_blocks(blocks), (int)threads, shmem, c10::cuda::getCurrentCUDAStream().stream()>>>(                             \
+    cutlass_linear57_kernel<MT, FAST><<<checked_blocks(blocks), (int)threads, shmem, c10::cuda::getCurrentCUDAStream().stream()>>>(                             \
         xp, pp, esc, (uint32_t)exp_base, bp, m_rows, n_cols, k, op);                              \
   } while (0)
   if (total_bytes >= 64) {

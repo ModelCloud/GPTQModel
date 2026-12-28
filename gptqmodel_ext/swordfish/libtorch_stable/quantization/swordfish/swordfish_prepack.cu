@@ -38,7 +38,7 @@ namespace {
 // the flat Marlin layout (two words each at 8-bit). Writes are perfectly
 // coalesced; reads are tile-sized runs from 4 Marlin rows.
 template <int kTileInt32>
-__global__ void retile_marlin_to_blocks(const int32_t* __restrict__ marlin,
+__global__ void cutlass_retile_marlin_to_blocks(const int32_t* __restrict__ marlin,
                                         int32_t* __restrict__ out,
                                         int64_t num_kb, int64_t size_n) {
   constexpr int kWords = 4 * kTileInt32;
@@ -87,11 +87,11 @@ torch::stable::Tensor swordfish_prepack_B(
 
   dim3 grid(nb, kb);
   if (num_bits == 8) {
-    retile_marlin_to_blocks<256><<<grid, kBlockInt32, 0, stream>>>(
+    cutlass_retile_marlin_to_blocks<256><<<grid, kBlockInt32, 0, stream>>>(
         reinterpret_cast<const int32_t*>(marlin_flat.const_data_ptr()),
         reinterpret_cast<int32_t*>(out.mutable_data_ptr()), kb, size_n);
   } else {
-    retile_marlin_to_blocks<128><<<grid, kBlockInt32, 0, stream>>>(
+    cutlass_retile_marlin_to_blocks<128><<<grid, kBlockInt32, 0, stream>>>(
         reinterpret_cast<const int32_t*>(marlin_flat.const_data_ptr()),
         reinterpret_cast<int32_t*>(out.mutable_data_ptr()), kb, size_n);
   }

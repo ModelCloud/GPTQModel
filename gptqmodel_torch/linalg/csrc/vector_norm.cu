@@ -100,7 +100,7 @@ __device__ Acc accumulate(const Vector<T>* input, int begin, int count, int step
 }
 
 template <bool Max, typename T, typename Out, typename Acc>
-__global__ void row_norm(const T* input, Out* output, int vectors) {
+__global__ void cutlass_row_norm(const T* input, Out* output, int vectors) {
   const int64_t row = blockIdx.x;
   const auto* data = reinterpret_cast<const Vector<T>*>(input) + row * vectors;
   const Acc sum = reduce_block<Max>(accumulate<Max, T, Acc>(data, threadIdx.x, vectors, kThreads));
@@ -129,7 +129,7 @@ __device__ bool needs_wide_sum(float sum, int width) {
 }
 
 template <typename T, bool Vectorized>
-__global__ void range_safe_row_norm(
+__global__ void cutlass_range_safe_row_norm(
     const T* input, double* output, int width, int64_t row_stride, int64_t column_stride) {
   __shared__ float row_sum;
   const auto* row = input + static_cast<int64_t>(blockIdx.x) * row_stride;
@@ -173,7 +173,7 @@ __device__ Acc accumulate_column_major(
 }
 
 template <typename T, int RowsPerBlock, int Threads = kThreads, bool Split = false>
-__global__ void range_safe_column_major_norm(
+__global__ void cutlass_range_safe_column_major_norm(
     const T* input, double* output, int rows, int width, int64_t column_stride,
     const float* partial_sums, int tiles) {
   constexpr int Partitions = Threads / RowsPerBlock;
@@ -231,7 +231,7 @@ __global__ void range_safe_column_major_norm(
 // A column tile owns disjoint FP32 partials. The second launch combines
 // those partials before deciding whether the full row needs FP64 arithmetic.
 template <typename T, int RowsPerBlock, int Tile>
-__global__ void split_column_major_norm(
+__global__ void cutlass_split_column_major_norm(
     const T* input, float* partial, int rows, int width, int64_t column_stride) {
   constexpr int Partitions = kThreads / RowsPerBlock;
   __shared__ float shared[Partitions][RowsPerBlock];
@@ -260,11 +260,11 @@ void launch_split_norm(const at::Tensor& x, at::Tensor& out, int rows, int width
   const int tiles = 1 + (width - 1) / Tile;
   auto partial = at::empty({tiles, rows}, x.options().dtype(at::kFloat));
   const dim3 grid(1 + (rows - 1) / RowsPerBlock, tiles);
-  split_column_major_norm<T, RowsPerBlock, Tile><<<grid, kThreads, 0, stream>>>(
+  cutlass_split_column_major_norm<T, RowsPerBlock, Tile><<<grid, kThreads, 0, stream>>>(
       x.const_data_ptr<T>(), partial.mutable_data_ptr<float>(), rows, width, column_stride);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   constexpr int FinishRows = 8;
-  range_safe_column_major_norm<T, FinishRows, kThreads, true><<<1 + (rows - 1) / FinishRows, kThreads, 0, stream>>>(
+  cutlass_range_safe_column_major_norm<T, FinishRows, kThreads, true><<<1 + (rows - 1) / FinishRows, kThreads, 0, stream>>>(
       x.const_data_ptr<T>(), out.mutable_data_ptr<double>(), rows, width, column_stride,
       partial.const_data_ptr<float>(), tiles);
 }
@@ -273,7 +273,7 @@ void launch_split_norm(const at::Tensor& x, at::Tensor& out, int rows, int width
 // column. Adjacent lanes load adjacent columns, so one team reduces each
 // column while the CTA covers RowsPerBlock columns at once.
 template <typename T, int RowsPerBlock, int Threads>
-__global__ void column_major_norm(
+__global__ void cutlass_column_major_norm(
     const T* input, float* output, int rows, int width, int64_t column_stride) {
   constexpr int Partitions = Threads / RowsPerBlock;
   __shared__ float partial[Partitions][RowsPerBlock];
@@ -302,13 +302,13 @@ void launch_column_major_norm(
   constexpr int kColumnThreads = 256;
   const int rows = x.size(1);
   const int width = x.size(0);
-  column_major_norm<T, kRowsPerBlock, kColumnThreads>
+  cutlass_column_major_norm<T, kRowsPerBlock, kColumnThreads>
       <<<1 + (rows - 1) / kRowsPerBlock, kColumnThreads, 0, stream>>>(
           x.const_data_ptr<T>(), out.mutable_data_ptr<float>(), rows, width, x.stride(0));
 }
 
 template <int RowsPerBlock, int Threads>
-__global__ void finish_feature_norm(
+__global__ void cutlass_finish_feature_norm(
     const float* partial, float* output, int rows, int tiles) {
   constexpr int Partitions = Threads / RowsPerBlock;
   __shared__ float shared[Partitions][RowsPerBlock];
@@ -344,17 +344,17 @@ void launch_split_feature_norm(
   const int width = x.size(0);
   const int tiles = 1 + (width - 1) / kTile;
   auto partial = at::empty({tiles, rows}, x.options().dtype(at::kFloat));
-  split_column_major_norm<T, kRowsPerBlock, kTile>
+  cutlass_split_column_major_norm<T, kRowsPerBlock, kTile>
       <<<dim3(1 + (rows - 1) / kRowsPerBlock, tiles), kThreads, 0, stream>>>(
           x.const_data_ptr<T>(), partial.mutable_data_ptr<float>(), rows, width, x.stride(0));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
-  finish_feature_norm<kRowsPerBlock, kFinishThreads>
+  cutlass_finish_feature_norm<kRowsPerBlock, kFinishThreads>
       <<<1 + (rows - 1) / kRowsPerBlock, kFinishThreads, 0, stream>>>(
           partial.const_data_ptr<float>(), out.mutable_data_ptr<float>(), rows, tiles);
 }
 
 template <bool Max, typename T, typename Acc>
-__global__ void partial_norm(const T* input, Acc* partial, int vectors) {
+__global__ void cutlass_partial_norm(const T* input, Acc* partial, int vectors) {
   const auto* data = reinterpret_cast<const Vector<T>*>(input);
 #ifdef USE_ROCM
   // The 256-block cap lets each RDNA4 block accumulate one contiguous
@@ -382,7 +382,7 @@ __global__ void partial_norm(const T* input, Acc* partial, int vectors) {
 }
 
 template <bool Max, typename Out, typename Acc>
-__global__ void finish_norm(const Acc* partial, Out* output, int count) {
+__global__ void cutlass_finish_norm(const Acc* partial, Out* output, int count) {
   Acc sum = 0;
   for (int i = threadIdx.x; i < count; i += kThreads) {
     sum = combine<Max>(sum, partial[i]);
@@ -404,11 +404,11 @@ void launch(const at::Tensor& x, at::Tensor& out, bool global, int rows, int wid
     const int blocks = std::min(kMaxBlocks, (width - 1) / kTile + 1);
     at::Tensor partial = at::empty({blocks}, out.options().dtype(c10::CppTypeToScalarType<Acc>::value));
     auto* data = partial.mutable_data_ptr<Acc>();
-    partial_norm<Max><<<blocks, kThreads, 0, stream>>>(input, data, vectors);
+    cutlass_partial_norm<Max><<<blocks, kThreads, 0, stream>>>(input, data, vectors);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
-    finish_norm<Max><<<1, kThreads, 0, stream>>>(data, output, blocks);
+    cutlass_finish_norm<Max><<<1, kThreads, 0, stream>>>(data, output, blocks);
   } else {
-    row_norm<Max, T, Out, Acc><<<rows, kThreads, 0, stream>>>(input, output, vectors);
+    cutlass_row_norm<Max, T, Out, Acc><<<rows, kThreads, 0, stream>>>(input, output, vectors);
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -519,7 +519,7 @@ at::Tensor feature_norm(const at::Tensor& x, bool keepdim) {
 template <typename T, int RowsPerBlock, int Threads>
 void launch_column_norm(const T* input, double* output, int rows, int width,
                         int64_t column_stride, cudaStream_t stream) {
-  range_safe_column_major_norm<T, RowsPerBlock, Threads>
+  cutlass_range_safe_column_major_norm<T, RowsPerBlock, Threads>
       <<<1 + (rows - 1) / RowsPerBlock, Threads, 0, stream>>>(
           input, output, rows, width, column_stride, nullptr, 0);
 }
@@ -598,9 +598,9 @@ void launch_range_safe_rows(const at::Tensor& x, at::Tensor& out, cudaStream_t s
     }
   }
   if (aligned) {
-    range_safe_row_norm<T, true><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
+    cutlass_range_safe_row_norm<T, true><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
   } else {
-    range_safe_row_norm<T, false><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
+    cutlass_range_safe_row_norm<T, false><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
   }
 }
 

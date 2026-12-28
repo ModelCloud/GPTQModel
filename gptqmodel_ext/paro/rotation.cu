@@ -31,7 +31,7 @@
 // launch per rotation. The flag is uniform across the block, so the branch is
 // free and no extra kernel instantiation is needed.
 template <typename scalar_t, int CTA_M, int GROUP_SIZE, int KROT, bool USE_SCALE, int ROW_PAD>
-__global__ void rotate_kernel(const scalar_t *__restrict__ x, scalar_t *__restrict__ out,
+__global__ void cutlass_rotate_kernel(const scalar_t *__restrict__ x, scalar_t *__restrict__ out,
                               const int16_t *__restrict__ idx_ij, const scalar_t *__restrict__ theta,
                               const scalar_t *__restrict__ scales, int64_t s, int64_t h,
                               int reverse) {
@@ -70,7 +70,7 @@ __global__ void rotate_kernel(const scalar_t *__restrict__ x, scalar_t *__restri
 
 template <typename scalar_t, typename Access, int CTA_M, int GROUP_SIZE, int KROT, bool USE_SCALE,
           int ROW_PAD>
-__global__ void rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__ x,
+__global__ void cutlass_rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__ x,
                                                     scalar_t *__restrict__ out,
                                                     const int16_t *__restrict__ idx_ij,
                                                     const scalar_t *__restrict__ theta,
@@ -113,7 +113,7 @@ __global__ void rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__
 // path keeps its original kernel body and launch behavior.
 template <typename scalar_t, typename Access, int CTA_M, int GROUP_SIZE, int KROT, bool USE_SCALE,
           int ROW_PAD>
-__global__ void rotate_kernel_16bit_float_workspace_fp32_scale(
+__global__ void cutlass_rotate_kernel_16bit_float_workspace_fp32_scale(
     const scalar_t *__restrict__ x, scalar_t *__restrict__ out,
     const int16_t *__restrict__ idx_ij, const scalar_t *__restrict__ theta,
     const float *__restrict__ scales, int64_t s, int64_t h, int reverse) {
@@ -151,10 +151,10 @@ __global__ void rotate_kernel_16bit_float_workspace_fp32_scale(
     auto *t_p = reinterpret_cast<CUDA_T *>(theta_cast.data_ptr<TORCH_T>());                          \
     if (has_scale) {                                                                                 \
       auto *s_p = reinterpret_cast<CUDA_T *>(scales_cast.data_ptr<TORCH_T>());                       \
-      rotate_kernel<CUDA_T, CTA_M, GROUP_SIZE, KROT, true, ROW_PAD><<<grid, block, 0, stream>>>(    \
+      cutlass_rotate_kernel<CUDA_T, CTA_M, GROUP_SIZE, KROT, true, ROW_PAD><<<grid, block, 0, stream>>>(    \
           x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, s_p, seq_len, h, reverse);                      \
     } else {                                                                                         \
-      rotate_kernel<CUDA_T, CTA_M, GROUP_SIZE, KROT, false, ROW_PAD><<<grid, block, 0, stream>>>(   \
+      cutlass_rotate_kernel<CUDA_T, CTA_M, GROUP_SIZE, KROT, false, ROW_PAD><<<grid, block, 0, stream>>>(   \
           x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, nullptr, seq_len, h, reverse);                  \
     }                                                                                                \
     C10_CUDA_KERNEL_LAUNCH_CHECK();                                                                   \
@@ -205,18 +205,18 @@ torch::Tensor rotate_launcher_16bit_float_workspace(at::Tensor x, at::Tensor idx
   if (has_scale) {
     if (scale_is_float) {
       const float *s_p = scales_cast.data_ptr<float>();
-      rotate_kernel_16bit_float_workspace_fp32_scale<scalar_t, Access, CTA_M, GROUP_SIZE, KROT,
+      cutlass_rotate_kernel_16bit_float_workspace_fp32_scale<scalar_t, Access, CTA_M, GROUP_SIZE, KROT,
                                                      true, ROW_PAD><<<grid, block, 0, stream>>>(
           x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, s_p, seq_len, h, reverse);
     } else {
       const scalar_t *s_p =
           reinterpret_cast<const scalar_t *>(scales_cast.data_ptr<torch_scalar_t>());
-      rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, true,
+      cutlass_rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, true,
                                           ROW_PAD><<<grid, block, 0, stream>>>(
           x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, s_p, seq_len, h, reverse);
     }
   } else {
-    rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, false, ROW_PAD>
+    cutlass_rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, false, ROW_PAD>
         <<<grid, block, 0, stream>>>(x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, nullptr, seq_len, h,
                                      reverse);
   }
@@ -320,7 +320,7 @@ torch::Tensor dispatch_rotate_variant(at::Tensor x, at::Tensor idx, at::Tensor t
 // doubling the group grid axis and selecting the operand per block. This halves
 // the backward rotation launches without changing the per-CTA math.
 template <typename scalar_t, int CTA_M, int GROUP_SIZE, int KROT, int ROW_PAD>
-__global__ void rotate_pair_kernel(const scalar_t *__restrict__ x, const scalar_t *__restrict__ x2,
+__global__ void cutlass_rotate_pair_kernel(const scalar_t *__restrict__ x, const scalar_t *__restrict__ x2,
                                    scalar_t *__restrict__ out, scalar_t *__restrict__ out2,
                                    const int16_t *__restrict__ idx_ij,
                                    const scalar_t *__restrict__ theta, int64_t s, int64_t h) {
@@ -384,12 +384,12 @@ std::tuple<at::Tensor, at::Tensor> rotate_pair_launcher(at::Tensor x, at::Tensor
 
   switch (dtype) {
   case at::kFloat:
-    rotate_pair_kernel<float, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
+    cutlass_rotate_pair_kernel<float, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
         x.data_ptr<float>(), x2.data_ptr<float>(), out.data_ptr<float>(), out2.data_ptr<float>(),
         idx_ij.data_ptr<int16_t>(), theta_cast.data_ptr<float>(), seq_len, h);
     break;
   case at::kHalf:
-    rotate_pair_kernel<__half, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
+    cutlass_rotate_pair_kernel<__half, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
         reinterpret_cast<const __half *>(x.data_ptr<c10::Half>()),
         reinterpret_cast<const __half *>(x2.data_ptr<c10::Half>()),
         reinterpret_cast<__half *>(out.data_ptr<c10::Half>()),
@@ -484,7 +484,7 @@ std::tuple<at::Tensor, at::Tensor> dispatch_rotate_pair_variant(at::Tensor x, at
 constexpr int kRotatePairGradRowGranule = 4;
 
 template <typename scalar_t, int CTA_M, int GROUP_SIZE, int KROT, int ROW_PAD>
-__global__ void rotate_pair_grad_kernel(const scalar_t *__restrict__ x,
+__global__ void cutlass_rotate_pair_grad_kernel(const scalar_t *__restrict__ x,
                                         const scalar_t *__restrict__ g,
                                         scalar_t *__restrict__ out_x,
                                         scalar_t *__restrict__ out_g,
@@ -600,7 +600,7 @@ __device__ __forceinline__ float rotate_grad_reduce_batch(const float *__restric
   return sum;
 }
 
-__global__ void rotate_grad_reduce_kernel(const float *__restrict__ partials,
+__global__ void cutlass_rotate_grad_reduce_kernel(const float *__restrict__ partials,
                                           float *__restrict__ out, int row_tiles, int hh,
                                           int64_t total) {
   const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -655,13 +655,13 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
 
   switch (dtype) {
   case at::kFloat:
-    rotate_pair_grad_kernel<float, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
+    cutlass_rotate_pair_grad_kernel<float, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
         x.data_ptr<float>(), g.data_ptr<float>(), out_x.data_ptr<float>(), out_g.data_ptr<float>(),
         idx_ij.data_ptr<int16_t>(), theta_cast.data_ptr<float>(), partials.data_ptr<float>(),
         seq_len, h, granules);
     break;
   case at::kHalf:
-    rotate_pair_grad_kernel<__half, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
+    cutlass_rotate_pair_grad_kernel<__half, CTA_M, GROUP_SIZE, KROT, ROW_PAD><<<grid, block, 0, stream>>>(
         reinterpret_cast<const __half *>(x.data_ptr<c10::Half>()),
         reinterpret_cast<const __half *>(g.data_ptr<c10::Half>()),
         reinterpret_cast<__half *>(out_x.data_ptr<c10::Half>()),
@@ -677,7 +677,7 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
   const int64_t total = static_cast<int64_t>(KROT) * (h / 2);
   const int reduce_block = 256;
   const int reduce_grid = static_cast<int>((total + reduce_block - 1) / reduce_block);
-  rotate_grad_reduce_kernel<<<reduce_grid, reduce_block, 0, stream>>>(
+  cutlass_rotate_grad_reduce_kernel<<<reduce_grid, reduce_block, 0, stream>>>(
       partials.data_ptr<float>(), grad.data_ptr<float>(), granules,
       static_cast<int>(h / 2), total);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -1272,7 +1272,7 @@ rotate_pair_grad(at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta,
 constexpr int GRAD_THETA_E_TILE = 128;
 constexpr int GRAD_THETA_B_CHUNK = 32;
 
-__global__ void grad_theta_kernel(const float *__restrict__ rot, const float *__restrict__ grad,
+__global__ void cutlass_grad_theta_kernel(const float *__restrict__ rot, const float *__restrict__ grad,
                                   const int64_t *__restrict__ idx_i,
                                   const int64_t *__restrict__ idx_j, float *__restrict__ out,
                                   int batch, int hidden, int h) {
@@ -1328,7 +1328,7 @@ at::Tensor grad_theta(at::Tensor rot, at::Tensor grad, at::Tensor idx_i, at::Ten
                   static_cast<unsigned>((batch + GRAD_THETA_B_CHUNK - 1) / GRAD_THETA_B_CHUNK));
   const dim3 block(GRAD_THETA_E_TILE);
   cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-  grad_theta_kernel<<<grid, block, 0, stream>>>(rot.data_ptr<float>(), grad.data_ptr<float>(),
+  cutlass_grad_theta_kernel<<<grid, block, 0, stream>>>(rot.data_ptr<float>(), grad.data_ptr<float>(),
                                                 idx_i.data_ptr<int64_t>(), idx_j.data_ptr<int64_t>(),
                                                 out.data_ptr<float>(),
                                                 static_cast<int>(batch), static_cast<int>(hidden),

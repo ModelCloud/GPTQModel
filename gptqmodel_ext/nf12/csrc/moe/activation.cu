@@ -37,7 +37,7 @@ struct SiluMulParams {
   int64_t ldo;
 };
 
-__global__ void __launch_bounds__(kThreads) silu_mul_kernel(SiluMulParams p) {
+__global__ void __launch_bounds__(kThreads) cutlass_silu_mul_kernel(SiluMulParams p) {
   const int64_t idx = static_cast<int64_t>(blockIdx.x) * kThreads + threadIdx.x;
   const int64_t r = idx / p.vecs_per_row;
   const int64_t c = idx - r * p.vecs_per_row;
@@ -92,7 +92,7 @@ cudaError_t moe_silu_mul(const __nv_bfloat16* h, int64_t ldh, int64_t rows, int6
     lc.attrs = attr;
     lc.numAttrs = 1;
   }
-  return cudaLaunchKernelEx(&lc, silu_mul_kernel, p);
+  return cudaLaunchKernelEx(&lc, cutlass_silu_mul_kernel, p);
 }
 
 }  // namespace nf12::detail

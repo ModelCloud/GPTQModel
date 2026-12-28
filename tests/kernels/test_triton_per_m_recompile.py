@@ -74,7 +74,7 @@ def test_w4a_grouped_fp8_gemm_reuses_one_compilation_across_m():
     k, n = 256, 128
     weight = (torch.randn(k, n, device="cuda") / 4).to(torch.float8_e4m3fn)
     scales = torch.rand(k // 128, n, device="cuda", dtype=torch.float32) + 0.5
-    kernel = w4a_triton._grouped_fp8_gemm
+    kernel = w4a_triton.cutlass_grouped_fp8_gemm
     device = torch.cuda.current_device()
     before = _compiled_variants(kernel, device) if kernel.device_caches else 0
 

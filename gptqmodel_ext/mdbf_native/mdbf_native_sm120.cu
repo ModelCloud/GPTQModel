@@ -48,7 +48,7 @@ struct EnvDot<0> {
 };
 
 template <int FIXED_E>
-__global__ void decode_f32_kernel(const uint8_t* __restrict__ signs,
+__global__ void cutlass_decode_f32_kernel(const uint8_t* __restrict__ signs,
                                   const __half* __restrict__ row_env,
                                   const __half* __restrict__ rank_env,
                                   float* __restrict__ out, int64_t rows,
@@ -67,7 +67,7 @@ __global__ void decode_f32_kernel(const uint8_t* __restrict__ signs,
 }
 
 template <int FIXED_E>
-__global__ void decode_pair_kernel(const uint8_t* __restrict__ signs,
+__global__ void cutlass_decode_pair_kernel(const uint8_t* __restrict__ signs,
                                    const __half* __restrict__ row_env,
                                    const __half* __restrict__ rank_env,
                                    __half* __restrict__ out, int64_t rows,
@@ -94,7 +94,7 @@ __global__ void decode_pair_kernel(const uint8_t* __restrict__ signs,
 // envelopes are loaded once for the four outputs.  Callers only select this
 // kernel when rank is divisible by four, which makes the sign nibble and
 // float4 store bounds trivial.
-__global__ void decode_f32_e2_vec4_kernel(
+__global__ void cutlass_decode_f32_e2_vec4_kernel(
     const uint8_t* __restrict__ signs,
     const __half* __restrict__ row_env,
     const __half* __restrict__ rank_env, float* __restrict__ out,
@@ -131,7 +131,7 @@ __global__ void decode_f32_e2_vec4_kernel(
       make_float4(values[0], values[1], values[2], values[3]);
 }
 
-__global__ void decode_pair_e2_vec4_kernel(
+__global__ void cutlass_decode_pair_e2_vec4_kernel(
     const uint8_t* __restrict__ signs,
     const __half* __restrict__ row_env,
     const __half* __restrict__ rank_env, __half* __restrict__ out,
@@ -170,7 +170,7 @@ __global__ void decode_pair_e2_vec4_kernel(
   }
 }
 
-__global__ void split_pair_kernel(const float* __restrict__ in,
+__global__ void cutlass_split_pair_kernel(const float* __restrict__ in,
                                   __half* __restrict__ out, int64_t total) {
   const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
   if (idx >= total) return;
@@ -186,7 +186,7 @@ __global__ void split_pair_kernel(const float* __restrict__ in,
 // eight columns and 32 K lanes, which keeps sign reads coalesced and avoids
 // materializing V in global memory.
 template <int FIXED_E, int M_TILE>
-__global__ __launch_bounds__(kThreads) void fused_v_kernel(
+__global__ __launch_bounds__(kThreads) void cutlass_fused_v_kernel(
     const float* __restrict__ x, const uint8_t* __restrict__ signs,
     const __half* __restrict__ row_env,
     const __half* __restrict__ rank_env, float* __restrict__ p, int m, int k,
@@ -268,7 +268,7 @@ __global__ __launch_bounds__(kThreads) void fused_v_kernel(
 // One warp owns one output row and its 32 lanes walk consecutive rank columns,
 // so sign bytes are read coalesced across each warp.
 template <int FIXED_E, int M_TILE>
-__global__ __launch_bounds__(kThreads) void fused_u_kernel(
+__global__ __launch_bounds__(kThreads) void cutlass_fused_u_kernel(
     const float* __restrict__ p, const uint8_t* __restrict__ signs,
     const __half* __restrict__ row_env,
     const __half* __restrict__ rank_env, float* __restrict__ acc_out,
@@ -352,7 +352,7 @@ __device__ __forceinline__ __nv_bfloat16 cast_output<__nv_bfloat16>(float value)
 }
 
 template <typename T>
-__global__ void epilogue_kernel(const float* __restrict__ acc,
+__global__ void cutlass_epilogue_kernel(const float* __restrict__ acc,
                                 const float* __restrict__ bias,
                                 T* __restrict__ out, int64_t m, int64_t n) {
   const int64_t col = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -363,7 +363,7 @@ __global__ void epilogue_kernel(const float* __restrict__ acc,
   }
 }
 
-__global__ void fill_zero_kernel(float* __restrict__ ptr, int64_t total) {
+__global__ void cutlass_fill_zero_kernel(float* __restrict__ ptr, int64_t total) {
   for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; i < total;
        i += (int64_t)gridDim.x * blockDim.x) {
     ptr[i] = 0.0f;
@@ -384,14 +384,14 @@ cudaError_t launch_decode_f32(const uint8_t* signs, const __half* row_env,
       const int64_t per_block = kThreads * 4;
       const dim3 grid((unsigned)rows,
                       (unsigned)((rank + per_block - 1) / per_block));
-      decode_f32_e2_vec4_kernel<<<grid, kThreads, 0, stream>>>(
+      cutlass_decode_f32_e2_vec4_kernel<<<grid, kThreads, 0, stream>>>(
           signs, row_env, rank_env, out, rows, rank);
       return cudaSuccess;
     }
   }
   const dim3 grid((unsigned)rows,
                   (unsigned)((rank + kThreads - 1) / kThreads));
-  decode_f32_kernel<FIXED_E><<<grid, kThreads, 0, stream>>>(
+  cutlass_decode_f32_kernel<FIXED_E><<<grid, kThreads, 0, stream>>>(
       signs, row_env, rank_env, out, rows, rank, (int)envelopes);
   return cudaSuccess;
 }
@@ -406,14 +406,14 @@ cudaError_t launch_decode_pair(const uint8_t* signs, const __half* row_env,
       const int64_t per_block = kThreads * 4;
       const dim3 grid((unsigned)rows,
                       (unsigned)((rank + per_block - 1) / per_block));
-      decode_pair_e2_vec4_kernel<<<grid, kThreads, 0, stream>>>(
+      cutlass_decode_pair_e2_vec4_kernel<<<grid, kThreads, 0, stream>>>(
           signs, row_env, rank_env, out, rows, rank);
       return cudaSuccess;
     }
   }
   const dim3 grid((unsigned)rows,
                   (unsigned)((rank + kThreads - 1) / kThreads));
-  decode_pair_kernel<FIXED_E><<<grid, kThreads, 0, stream>>>(
+  cutlass_decode_pair_kernel<FIXED_E><<<grid, kThreads, 0, stream>>>(
       signs, row_env, rank_env, out, rows, rank, (int)envelopes);
   return cudaSuccess;
 }
@@ -427,11 +427,11 @@ cudaError_t launch_fused_impl(const float* x, const uint8_t* u_signs,
                               int64_t rank, int64_t envelopes,
                               cudaStream_t stream) {
   const dim3 v_grid((unsigned)((rank + 7) / 8));
-  fused_v_kernel<FIXED_E, M_TILE><<<v_grid, kThreads, 0, stream>>>(
+  cutlass_fused_v_kernel<FIXED_E, M_TILE><<<v_grid, kThreads, 0, stream>>>(
       x, v_signs, v_row, v_rank, p_scratch, (int)m, (int)k, (int)rank,
       (int)envelopes);
   const dim3 u_grid((unsigned)((n + 7) / 8));
-  fused_u_kernel<FIXED_E, M_TILE><<<u_grid, kThreads, 0, stream>>>(
+  cutlass_fused_u_kernel<FIXED_E, M_TILE><<<u_grid, kThreads, 0, stream>>>(
       p_scratch, u_signs, u_row, u_rank, acc, (int)m, (int)n, (int)rank,
       (int)envelopes);
   return cudaSuccess;
@@ -532,7 +532,7 @@ cudaError_t mdbf_native_split_pair(const float* in, __half* out, int64_t total,
   if (blocks > std::numeric_limits<unsigned>::max()) {
     return cudaErrorInvalidValue;
   }
-  split_pair_kernel<<<(unsigned)blocks, kThreads, 0, stream>>>(in, out, total);
+  cutlass_split_pair_kernel<<<(unsigned)blocks, kThreads, 0, stream>>>(in, out, total);
   return cudaSuccess;
 }
 
@@ -567,7 +567,7 @@ cudaError_t mdbf_native_fill_zero(float* ptr, int64_t total,
   const int64_t blocks64 = (total + kThreads - 1) / kThreads;
   const unsigned blocks =
       (unsigned)std::min<int64_t>(blocks64, 65535);
-  fill_zero_kernel<<<blocks, kThreads, 0, stream>>>(ptr, total);
+  cutlass_fill_zero_kernel<<<blocks, kThreads, 0, stream>>>(ptr, total);
   return cudaSuccess;
 }
 
@@ -582,15 +582,15 @@ cudaError_t mdbf_epilogue(const float* acc, const float* bias, void* out,
                   (unsigned)std::min<int64_t>(m, 65535));
   switch (out_dtype) {
     case MDBF_NATIVE_F16:
-      epilogue_kernel<__half><<<grid, kThreads, 0, stream>>>(
+      cutlass_epilogue_kernel<__half><<<grid, kThreads, 0, stream>>>(
           acc, bias, reinterpret_cast<__half*>(out), m, n);
       break;
     case MDBF_NATIVE_BF16:
-      epilogue_kernel<__nv_bfloat16><<<grid, kThreads, 0, stream>>>(
+      cutlass_epilogue_kernel<__nv_bfloat16><<<grid, kThreads, 0, stream>>>(
           acc, bias, reinterpret_cast<__nv_bfloat16*>(out), m, n);
       break;
     default:
-      epilogue_kernel<float><<<grid, kThreads, 0, stream>>>(
+      cutlass_epilogue_kernel<float><<<grid, kThreads, 0, stream>>>(
           acc, bias, reinterpret_cast<float*>(out), m, n);
       break;
   }

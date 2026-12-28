@@ -628,7 +628,7 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
 template <typename FType, typename QType, int Mtile, int Ntile, int NStage,
           int BLOCK, bool EnableFuse, bool has_zp>
 __global__ void __launch_bounds__(BLOCK)
-    ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_hmma16816_multistage_AN_BTN32K16_CN_splitk_kernel(
+    cutlass_ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_hmma16816_multistage_AN_BTN32K16_CN_splitk_kernel(
         const SM8x_GEMM_W8A16_Splitk_Params<FType, QType> params) {
   // A smem size = 64 * 32 * 2B/elem * 4(stage) = 16KB
   // B smem size = 128 * 32 * 1B/elem * 4(stage) = 16KB
@@ -730,7 +730,7 @@ __global__ void __launch_bounds__(BLOCK)
   #define __CALL_IF(MTILE, NTILE, NUM_THREADS, ENABLE_FUSE, HAS_ZP)                                     \
     else if (Mtile == MTILE && Ntile == NTILE && BLOCK == NUM_THREADS &&                                \
              enable_fuse == ENABLE_FUSE && has_zp == HAS_ZP) {                                          \
-      ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_hmma16816_multistage_AN_BTN32K16_CN_splitk_kernel< \
+      cutlass_ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_hmma16816_multistage_AN_BTN32K16_CN_splitk_kernel< \
           FType, QType, MTILE, NTILE, 4, NUM_THREADS, ENABLE_FUSE, HAS_ZP>                              \
           <<<grid, block, 0, stream>>>(params);                                                         \
     }
@@ -1014,7 +1014,7 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
 // K % 16 == 0, N % 8 == 0
 // each block process 64(k) * 32(n) result elements
 template <typename FT, typename QT, bool APPLY_AFFINE>
-__global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
+__global__ void cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     const QT* qdata, const FT* scales, const FT* zeros, FT* fdata,
     const int N_32align, const int N, const int K, const int GroupSize) {
   __shared__ FT smem[64 * 32];
@@ -1135,13 +1135,13 @@ void restore_N32_K16_dequantize_rhs_w8a16(const QT* qdata, const FT* scales,
   const int BLOCK = 128;
   dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
   if (GroupSize == -1 || GroupSize == K) {
-    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, true>
+    cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, true>
         <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
                                      K, K);
   } else {
     TORCH_CHECK(GroupSize > 0 && K % GroupSize == 0 && GroupSize % 32 == 0,
                 "AllSpark grouped cuBLAS expects a 32-aligned group dividing K");
-    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, false>
+    cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, false>
         <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
                                      K, GroupSize);
   }
@@ -1227,7 +1227,7 @@ void allspark_qgemm_w8a16_perc_ampere(
 
 // cuBLAS owns its output store, so check its results in the same stream
 // after it returns. The native MMA epilogues can recover before their store.
-__global__ void repair_fp16_cublas_output(
+__global__ void cutlass_repair_fp16_cublas_output(
     const half* activations, const uint8_t* packed, const half* scales,
     const half* zeros, half* output, int64_t elements, int n, int k,
     int group_size, int groups) {
@@ -1368,7 +1368,7 @@ torch::Tensor allspark_w8a16_gemm(
     if (use_cublas && output_elements != 0) {
       constexpr int threads = 128;
       const int blocks = std::min<int64_t>((output_elements + threads - 1) / threads, 4096);
-      allspark::repair_fp16_cublas_output<<<blocks, threads, 0, stream>>>(
+      allspark::cutlass_repair_fp16_cublas_output<<<blocks, threads, 0, stream>>>(
           reinterpret_cast<const __half*>(a_ptr), b_ptr,
           reinterpret_cast<const __half*>(b_scale_ptr),
           reinterpret_cast<const __half*>(b_zero_ptr),

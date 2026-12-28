@@ -8,7 +8,7 @@ namespace machete {
 
 template <int threads, typename PrepackedLayoutB, typename BInTensor,
           typename ElementB>
-static __global__ void prepack_B_kernel(BInTensor B_in, ElementB* B_out_ptr) {
+static __global__ void cutlass_prepack_B_kernel(BInTensor B_in, ElementB* B_out_ptr) {
   auto constexpr block_size =
       Int<size(typename PrepackedLayoutB::PPBlockShape_NK{})>{};
   auto constexpr eles_per_thread = Int<block_size / threads>{};
@@ -69,7 +69,7 @@ static void prepack_B_template(
 
   auto B_in = make_tensor(get_logical_ptr(B_in_ptr), B_layout);
 
-  prepack_B_kernel<128, PrepackedLayoutB>
+  cutlass_prepack_B_kernel<128, PrepackedLayoutB>
       <<<dim3(N_tiles, K_tiles, L_tiles), 128, 0, stream>>>(B_in, B_out_ptr);
 }
 

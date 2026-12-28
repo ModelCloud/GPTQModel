@@ -1007,7 +1007,7 @@ __host__ __device__ constexpr int gemv_int8_sq_rows_max(int M, bool residual)
 
 template <int bits, int M, bool c_fp32, bool residual, bool HALF = false>
 __global__ __launch_bounds__(NUM_THREADS)
-void exl3_gemv_int8_sq_kernel
+void cutlass_exl3_gemv_int8_sq_kernel
 (
     const half* __restrict__ A,
     const uint16_t* __restrict__ B,
@@ -1094,7 +1094,7 @@ void exl3_gemv_int8_sq_kernel
 
 template <int bits, bool c_fp32, bool residual, bool HALF = false>
 __global__ __launch_bounds__(NUM_THREADS)
-void exl3_gemv_int8_coop_kernel
+void cutlass_exl3_gemv_int8_coop_kernel
 (
     const half* __restrict__ A,
     const uint16_t* __restrict__ B,
@@ -1369,7 +1369,7 @@ __device__ __forceinline__ uint32_t pack4(int v0, int v1, int v2, int v3)
 // round trip, and the single-block max stays deterministic.
 template <bool RESIDUAL>
 __global__ __launch_bounds__(512)
-void exl3_gemv_int8_hip_quant_kernel
+void cutlass_exl3_gemv_int8_hip_quant_kernel
 (
     const half* __restrict__ A,
     const half* __restrict__ suh,
@@ -1494,7 +1494,7 @@ void exl3_gemv_int8_hip_quant_kernel
 // compiled for (1, 2, 4 or 8), WK warps split k and a block covers 16 * WT columns.
 template <int bits, int ROWS, int WK, int WT, bool RESIDUAL>
 __global__ __launch_bounds__(32 * WK * WT)
-void exl3_gemv_int8_hip_kernel
+void cutlass_exl3_gemv_int8_hip_kernel
 (
     const uint16_t* __restrict__ B,
     void* __restrict__ C,
@@ -1721,8 +1721,8 @@ struct Cfg
 template <int bits, int ROWS, bool RESIDUAL>
 inline void* select_cfg(int cfg)
 {
-    if (cfg == 0) return (void*) exl3_gemv_int8_hip_kernel<bits, ROWS, 8, 2, RESIDUAL>;
-    return (void*) exl3_gemv_int8_hip_kernel<bits, ROWS, 4, 4, RESIDUAL>;
+    if (cfg == 0) return (void*) cutlass_exl3_gemv_int8_hip_kernel<bits, ROWS, 8, 2, RESIDUAL>;
+    return (void*) cutlass_exl3_gemv_int8_hip_kernel<bits, ROWS, 4, 4, RESIDUAL>;
 }
 
 template <int bits, bool RESIDUAL>
@@ -1839,12 +1839,12 @@ inline int exl3_gemv_int8_hip_launch
 
     // 1. input Hadamard + suh (staged in shared memory), quantize, row max and exact int sums
     if (residual)
-        exl3_gemv_int8_hip_quant_kernel<true><<<size_m, 512, sh_bytes, stream>>>
+        cutlass_exl3_gemv_int8_hip_quant_kernel<true><<<size_m, 512, sh_bytes, stream>>>
         (
             A, suh, qa, qb, qscale, qsum, qsum2, size_k
         );
     else
-        exl3_gemv_int8_hip_quant_kernel<false><<<size_m, 512, sh_bytes, stream>>>
+        cutlass_exl3_gemv_int8_hip_quant_kernel<false><<<size_m, 512, sh_bytes, stream>>>
         (
             A, suh, qa, qb, qscale, qsum, qsum2, size_k
         );
@@ -1877,7 +1877,7 @@ inline int exl3_gemv_int8_hip_launch
     ) != cudaSuccess) return -1;
 
     // 3. output Hadamard + svh (the CUDA kernel's epilogue)
-    exl3_gemv_hip_had_out_kernel<true><<<(warps_out + 7) / 8, 256, 0, stream>>>
+    cutlass_exl3_gemv_hip_had_out_kernel<true><<<(warps_out + 7) / 8, 256, 0, stream>>>
     (
         C, C, svh, size_n, warps_out * 128, R_SCALE
     );

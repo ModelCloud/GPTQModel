@@ -19,7 +19,7 @@ namespace {
 
 constexpr int64_t kMaxBlockColumns = 1024;
 
-__global__ void column_feedback_kernel(
+__global__ void cutlass_column_feedback_kernel(
     float* work,
     const float* recon,
     const float* hinv,
@@ -104,7 +104,7 @@ void column_feedback_cuda(
   auto stream = at::cuda::getCurrentCUDAStream(work.device().index());
   const int64_t threads = std::min<int64_t>(
       kMaxBlockColumns, std::max<int64_t>(32, ((count + 31) / 32) * 32));
-  column_feedback_kernel<<<static_cast<unsigned int>(rows), static_cast<unsigned int>(threads), 0, stream>>>(
+  cutlass_column_feedback_kernel<<<static_cast<unsigned int>(rows), static_cast<unsigned int>(threads), 0, stream>>>(
       work.data_ptr<float>(),
       recon.const_data_ptr<float>(),
       hinv.const_data_ptr<float>(),

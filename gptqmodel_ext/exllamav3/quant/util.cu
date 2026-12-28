@@ -57,7 +57,7 @@ __device__ inline bool isnan(half v)
 
 template <typename T>
 __global__ __launch_bounds__(NUM_THREADS)
-void count_inf_nan_kernel
+void cutlass_count_inf_nan_kernel
 (
     const T* __restrict__ x,
     uint64_cu* __restrict__ y,
@@ -106,14 +106,14 @@ void count_inf_nan
     uint64_cu num_blocks = CEIL_DIVIDE(numel, BLOCK_SIZE);
 
     if (x.dtype() == at::kHalf)
-        count_inf_nan_kernel<half><<<num_blocks, NUM_THREADS, 0, stream>>>
+        cutlass_count_inf_nan_kernel<half><<<num_blocks, NUM_THREADS, 0, stream>>>
         (
             (const half*) x.data_ptr(),
             (uint64_cu*) y.data_ptr(),
             numel
         );
     else if (x.dtype() == at::kFloat)
-        count_inf_nan_kernel<float><<<num_blocks, NUM_THREADS, 0, stream>>>
+        cutlass_count_inf_nan_kernel<float><<<num_blocks, NUM_THREADS, 0, stream>>>
         (
             (const float*) x.data_ptr(),
             (uint64_cu*) y.data_ptr(),

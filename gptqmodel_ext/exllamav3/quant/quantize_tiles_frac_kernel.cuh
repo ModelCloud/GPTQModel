@@ -106,7 +106,7 @@ __device__ __forceinline__ void qt_frac_step
 // KA + popcount(MASK) / 16 in steps of 1/16 bit (MASK 0xAAAA = alternating = KA + 0.5)
 template <int KA, uint32_t MASK, int L = 256>
 __global__ __launch_bounds__(QTF_NT, 2)
-void quantize_tiles_frac_kernel
+void cutlass_quantize_tiles_frac_kernel
 (
     const float* __restrict__ input_tiles_ptr,
     float* __restrict__ output_tiles_ptr,

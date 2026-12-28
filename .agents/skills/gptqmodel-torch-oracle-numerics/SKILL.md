@@ -9,6 +9,14 @@ description: Validate quantization math, packed formats, and inference kernels a
 
 ## At a glance
 
+- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
+  for automatic symbol naming. For native, generated, embedded and standalone
+  sources run `python scripts/prefix_kernels.py --write`, review callers and
+  verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
+- Check a compiled symbol against [the naming contract](../../../docs/kernel-names.md).
+  A `cutlass_` name alone proves neither library usage nor speedup.
+
 For changes or audits of quantizers, packers, inference kernels, dispatch,
 fusion and weight storage, compare the path with an independent Torch oracle:
 same inputs/configuration, separate arithmetic, never the kernel's outputs or

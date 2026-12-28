@@ -3,7 +3,7 @@
 
 """Runtime row count for the NF12 FP32 decode and short-prefill kernels.
 
-``_linear_fp32`` and ``_linear_bf16_fp32_tc`` declared the row count ``m`` as
+``cutlass_linear_fp32`` and ``cutlass_linear_bf16_fp32_tc`` declared the row count ``m`` as
 ``tl.constexpr``, so every distinct decode or small-prefill width compiled (or
 loaded from the disk cache) a new variant on the serving path: 12 widths left
 12 cache entries for a 64x2048 router, and 8 widths left 8 for a 2048x256
@@ -165,11 +165,17 @@ class _CpuTargetDriver:
 
 @pytest.fixture
 def cpu_sm80(tmp_path, monkeypatch):
+    from collections import defaultdict
+
     pytest.importorskip("triton.backends.nvidia")
     from triton.runtime.driver import driver
 
     monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
     previous = driver._active
+    # The emulated sm80 target and the physical GPU both use device index 0.
+    # Keep the emulated binaries out of the live launcher's in-memory cache.
+    for kernel in (_fp32.cutlass_linear_fp32, _fp32.cutlass_linear_bf16_fp32_tc):
+        monkeypatch.setattr(kernel, "device_caches", defaultdict(kernel.device_caches.default_factory))
     driver.set_active(_CpuTargetDriver())
     try:
         yield
@@ -197,7 +203,7 @@ def _warm_bf16_tc(kernel, m, n=HEAD_N, k=HEAD_K):
 
 def test_linear_fp32_widths_share_compiled_variants(cpu_sm80):
     """Only the launcher's ``block_m`` buckets may compile new variants."""
-    kernel = _fp32._linear_fp32
+    kernel = _fp32.cutlass_linear_fp32
     params = {p.name: p for p in kernel.params}
     assert not params["m"].is_constexpr and params["m"].do_not_specialize
     assert params["block_m"].is_constexpr and params["k"].is_constexpr
@@ -219,7 +225,7 @@ def test_linear_fp32_widths_share_compiled_variants(cpu_sm80):
 
 
 def test_bf16_fp32_tc_widths_share_one_compiled_variant(cpu_sm80):
-    kernel = _fp32._linear_bf16_fp32_tc
+    kernel = _fp32.cutlass_linear_bf16_fp32_tc
     params = {p.name: p for p in kernel.params}
     assert not params["m"].is_constexpr and params["m"].do_not_specialize
     assert params["n"].is_constexpr and params["k"].is_constexpr
@@ -247,7 +253,7 @@ def _ptx_float_ops(compiled):
 
 
 def test_linear_fp32_ptx_arithmetic_matches_former_variants(cpu_sm80):
-    kernel = _fp32._linear_fp32
+    kernel = _fp32.cutlass_linear_fp32
     legacy = triton.jit(_legacy_linear_fp32.fn)
     for m in (2, 5, 9, 40, 200):
         assert _ptx_float_ops(_warm_linear_fp32(kernel, m)) == _ptx_float_ops(
@@ -255,7 +261,7 @@ def test_linear_fp32_ptx_arithmetic_matches_former_variants(cpu_sm80):
 
 
 def test_bf16_fp32_tc_ptx_arithmetic_matches_former_variants(cpu_sm80):
-    kernel = _fp32._linear_bf16_fp32_tc
+    kernel = _fp32.cutlass_linear_bf16_fp32_tc
     legacy = triton.jit(_legacy_linear_bf16_fp32_tc.fn)
     for m in (2, 5, 9, 16):
         assert _ptx_float_ops(_warm_bf16_tc(kernel, m)) == _ptx_float_ops(
@@ -287,7 +293,7 @@ def test_cuda_launchers_match_former_kernels_bitwise_and_share_variants():
     bias = torch.randn(ROUTER_N, generator=generator, device="cuda")
 
     widths = (2, 3, 4, 5, 7, 9, 16, 40, 100, 200)
-    kernel = _fp32._linear_fp32
+    kernel = _fp32.cutlass_linear_fp32
     before = set(kernel.device_caches[0][0]) if 0 in kernel.device_caches else set()
     for m in widths:
         x = torch.randn((m, ROUTER_K), generator=generator, device="cuda")
@@ -317,7 +323,7 @@ def test_cuda_launchers_match_former_kernels_bitwise_and_share_variants():
     )
     assert torch.equal(got.view(torch.int32), expected.view(torch.int32))
 
-    tc_kernel = _fp32._linear_bf16_fp32_tc
+    tc_kernel = _fp32.cutlass_linear_bf16_fp32_tc
     before = set(tc_kernel.device_caches[0][0]) if 0 in tc_kernel.device_caches else set()
     # ``linear_bf16_fp32`` sends only 2..16 rows to the Tensor Core kernel.
     tc_widths = (2, 3, 4, 5, 7, 9, 12, 15, 16)

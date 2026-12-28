@@ -11,7 +11,7 @@ struct alignas(V * sizeof(T)) HipPlaneValues {
 
 // Weight planes are K-major. Each lane reads V adjacent output columns.
 template <int K, int N, int Columns, int V>
-__global__ void flat28_partial(const float* x, const uint16_t* high, const uint8_t* mid,
+__global__ void cutlass_flat28_partial(const float* x, const uint16_t* high, const uint8_t* mid,
                                const uint8_t* tail, const uint32_t* outliers, int outlier_count,
                                unsigned base, int tag, float* partials) {
   constexpr int lanes = Columns / V;
@@ -65,7 +65,7 @@ __global__ void flat28_partial(const float* x, const uint16_t* high, const uint8
   }
 }
 
-__global__ void flat28_finish(const float* partials, const float* bias, int n_cols, float* out) {
+__global__ void cutlass_flat28_finish(const float* partials, const float* bias, int n_cols, float* out) {
   const int n = blockIdx.x * 128 + threadIdx.x;
   float sum = partials[n];
 #pragma unroll
@@ -77,7 +77,7 @@ template <int K, int N, int Columns, int V>
 void launch_flat28(const torch::Tensor& x, const torch::Tensor& high, const torch::Tensor& mid,
                    const torch::Tensor& tail, const torch::Tensor& outliers, int base, int tag,
                    torch::Tensor& partials, hipStream_t stream) {
-  flat28_partial<K, N, Columns, V><<<dim3(N / Columns, 16), 128, 0, stream>>>(
+  cutlass_flat28_partial<K, N, Columns, V><<<dim3(N / Columns, 16), 128, 0, stream>>>(
       x.data_ptr<float>(), high.data_ptr<uint16_t>(), mid.data_ptr<uint8_t>(), tail.data_ptr<uint8_t>(),
       reinterpret_cast<const uint32_t*>(outliers.data_ptr<int32_t>()), outliers.numel(), base, tag,
       partials.data_ptr<float>());
@@ -124,7 +124,7 @@ torch::Tensor nfx_flat28_gemv(const torch::Tensor& x, const torch::Tensor& high,
     launch_flat28<8192, 4096, 128, 4>(x, high, mid, tail, outliers, base, tag, partials, stream);
   }
   NFX_HIP_CHECK(hipGetLastError());
-  flat28_finish<<<n / 128, 128, 0, stream>>>(partials.data_ptr<float>(), bias ? bias->data_ptr<float>() : nullptr, n,
+  cutlass_flat28_finish<<<n / 128, 128, 0, stream>>>(partials.data_ptr<float>(), bias ? bias->data_ptr<float>() : nullptr, n,
                                         out.data_ptr<float>());
   NFX_HIP_CHECK(hipGetLastError());
   return out;

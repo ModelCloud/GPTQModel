@@ -12,7 +12,7 @@ constexpr int kWidth = 128;
 
 // One CTA owns one output row. Each lane keeps one column in a register;
 // the pivot lane publishes the error before the remaining columns update.
-__global__ void block_update_kernel(
+__global__ void cutlass_block_update_kernel(
     float* work, const float* hinv, const float* scale, const float* zero,
     const int32_t* column_group,
     const float* code_lo, const float* code_hi,
@@ -131,7 +131,7 @@ void block_update_cuda(
 
     c10::cuda::CUDAGuard guard(device);
     auto stream = at::cuda::getCurrentCUDAStream(device.index());
-    block_update_kernel<<<rows, kWidth, 0, stream>>>(
+    cutlass_block_update_kernel<<<rows, kWidth, 0, stream>>>(
         work.data_ptr<float>(), hinv.const_data_ptr<float>(),
         scale.const_data_ptr<float>(), zero.const_data_ptr<float>(),
         column_group.const_data_ptr<int32_t>(),

@@ -39,7 +39,7 @@ __device__ T shuffle_down(T value, int offset, unsigned mask = 0xffffffffu) {
 // A subgroup solves one system with one RHS. Each lane keeps a matrix row in
 // registers. Logical row swaps update the pivot order without moving the row.
 template <typename scalar_t, int Rows, int Group = 32>
-__global__ void lu_vector_kernel(
+__global__ void cutlass_lu_vector_kernel(
     const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution, int* info,
     int n, int batch, int64_t matrix_batch_stride, int64_t matrix_row_stride,
     int64_t matrix_col_stride) {
@@ -116,7 +116,7 @@ void launch_vector(const scalar_t* matrix, const scalar_t* rhs, scalar_t* soluti
                    int64_t col_stride, cudaStream_t stream) {
     constexpr int systems = kThreads / Group;
     const int blocks = (batch + systems - 1) / systems;
-    lu_vector_kernel<scalar_t, Rows, Group><<<blocks, kThreads, 0, stream>>>(
+    cutlass_lu_vector_kernel<scalar_t, Rows, Group><<<blocks, kThreads, 0, stream>>>(
         matrix, rhs, solution, info, n, batch, batch_stride, row_stride, col_stride);
 }
 
@@ -124,7 +124,7 @@ void launch_vector(const scalar_t* matrix, const scalar_t* rhs, scalar_t* soluti
 // full subgroups and update the RHS during elimination. The back substitution
 // also updates all remaining rows in parallel.
 template <typename scalar_t>
-__global__ void lu_vector_large_kernel(
+__global__ void cutlass_lu_vector_large_kernel(
     const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution, int* info,
     int n, int64_t matrix_batch_stride, int64_t matrix_row_stride,
     int64_t matrix_col_stride) {
@@ -222,7 +222,7 @@ __global__ void lu_vector_large_kernel(
 }
 
 template <typename scalar_t, int Capacity, bool Inverse, bool CheckLower = false, bool Registers = false>
-__global__ void lu_solve_kernel(
+__global__ void cutlass_lu_solve_kernel(
     const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution,
     int* info, int n, int columns, int64_t matrix_batch_stride,
     int64_t matrix_row_stride, int64_t matrix_col_stride) {
@@ -457,7 +457,7 @@ void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& outp
     const int64_t col_stride = matrix.stride(-1);
     if constexpr (!Inverse) {
         if (n > 32) {
-            lu_vector_large_kernel<scalar_t><<<batch, kThreads, 0, stream>>>(
+            cutlass_lu_vector_large_kernel<scalar_t><<<batch, kThreads, 0, stream>>>(
                 input, right, solution, status, n, batch_stride, row_stride, col_stride);
             return;
         }
@@ -490,12 +490,12 @@ void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& outp
     if constexpr (Inverse) {
         if (row_stride > n && col_stride == 1) {
             if (n <= 16) {
-                lu_solve_kernel<scalar_t, 16, true, true><<<batch, kThreads, 0, stream>>>(
+                cutlass_lu_solve_kernel<scalar_t, 16, true, true><<<batch, kThreads, 0, stream>>>(
                     input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
                 return;
             }
 #if defined(__HIP_PLATFORM_AMD__)
-            lu_solve_kernel<scalar_t, 32, true, true><<<batch, kThreads, 0, stream>>>(
+            cutlass_lu_solve_kernel<scalar_t, 32, true, true><<<batch, kThreads, 0, stream>>>(
                 input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
             return;
 #endif
@@ -510,22 +510,22 @@ void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& outp
     if (use_registers) {
         const int threads = columns <= 32 ? 32 : 64;
         if (n <= 8) {
-            lu_solve_kernel<scalar_t, 8, Inverse, false, true><<<batch, threads, 0, stream>>>(
+            cutlass_lu_solve_kernel<scalar_t, 8, Inverse, false, true><<<batch, threads, 0, stream>>>(
                 input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
         } else if (n <= 16) {
-            lu_solve_kernel<scalar_t, 16, Inverse, false, true><<<batch, threads, 0, stream>>>(
+            cutlass_lu_solve_kernel<scalar_t, 16, Inverse, false, true><<<batch, threads, 0, stream>>>(
                 input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
         } else {
-            lu_solve_kernel<scalar_t, 32, Inverse, false, true><<<batch, threads, 0, stream>>>(
+            cutlass_lu_solve_kernel<scalar_t, 32, Inverse, false, true><<<batch, threads, 0, stream>>>(
                 input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
         }
         return;
     }
     if (n <= 16) {
-        lu_solve_kernel<scalar_t, 16, Inverse><<<batch, kThreads, 0, stream>>>(
+        cutlass_lu_solve_kernel<scalar_t, 16, Inverse><<<batch, kThreads, 0, stream>>>(
             input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
     } else {
-        lu_solve_kernel<scalar_t, 32, Inverse><<<batch, kThreads, 0, stream>>>(
+        cutlass_lu_solve_kernel<scalar_t, 32, Inverse><<<batch, kThreads, 0, stream>>>(
             input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
     }
 }

@@ -63,7 +63,7 @@ struct PrefillArgs
 
 // ---------------------------------------------------------------------------------------------
 // rotate: grid (group capacity, ceil(H / 1024)), block 256; warp w owns 128-chunk blockIdx.y * 8 + w
-static __global__ void __launch_bounds__(256) rotate_kernel(const PrefillArgs a)
+static __global__ void __launch_bounds__(256) cutlass_rotate_kernel(const PrefillArgs a)
 {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int chunk = blockIdx.y * 8 + warp;
@@ -261,7 +261,7 @@ __device__ __forceinline__ void w13_group_mma(uint8_t* smem, const PrefillArgs& 
 
 // grid (I / 128, group capacity), block 256, dynamic smem w13_smem_bytes<K>()
 template <int K, int CB>
-__global__ void __launch_bounds__(NTHR, 2) w13_kernel(const PrefillArgs a)
+__global__ void __launch_bounds__(NTHR, 2) cutlass_w13_kernel(const PrefillArgs a)
 {
     extern __shared__ __align__(128) uint8_t smem[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -497,7 +497,7 @@ __device__ __forceinline__ void w2_pass(uint8_t* smem, const PrefillArgs& a, con
 
 // grid (H / 256, group capacity), block 256, dynamic smem w2_smem(KB)
 template <int KB, int CB>
-__global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) w2_kernel(const PrefillArgs a)
+__global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) cutlass_w2_kernel(const PrefillArgs a)
 {
     extern __shared__ __align__(128) uint8_t smem[];
     const int n_blk = blockIdx.x * EXL3P_W2_BN;
@@ -527,7 +527,7 @@ __global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) w2_kernel(const PrefillArgs 
 }
 
 // y[t] = sum_j yslot[inv[t * topk + j]], j ascending. grid (tokens), block 128, 4-wide per thread
-static __global__ void __launch_bounds__(128) combine_kernel(const __nv_bfloat16* __restrict__ yslot, const int* __restrict__ inv,
+static __global__ void __launch_bounds__(128) cutlass_combine_kernel(const __nv_bfloat16* __restrict__ yslot, const int* __restrict__ inv,
                                                       float* __restrict__ y, int H, int topk)
 {
     const int t = blockIdx.x;

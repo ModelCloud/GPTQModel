@@ -65,7 +65,7 @@ __device__ __forceinline__ uint2 decode_row_half(const Group& g, uint32_t base_x
 }
 
 template <int Quads, bool Grid2D, int IdsPerCTA, int Repeats, typename Id>
-__global__ void __launch_bounds__(4 * Quads) embedding_kernel(EmbeddingParams p, const Id* __restrict__ ids) {
+__global__ void __launch_bounds__(4 * Quads) cutlass_embedding_kernel(EmbeddingParams p, const Id* __restrict__ ids) {
   const int lane = threadIdx.x & 31;
   const uint32_t quad = threadIdx.x >> 2;
   const uint32_t id_block = Grid2D ? blockIdx.x : blockIdx.x / p.kb_chunks;
@@ -136,7 +136,7 @@ cudaError_t launch_embedding(EmbeddingParams p, const Id* ids, cudaStream_t stre
   if (kb_chunks > codec::kMaxGridX / id_blocks) return cudaErrorInvalidValue;
   p.kb_chunks = static_cast<uint32_t>(kb_chunks);
   const dim3 grid(static_cast<unsigned>(id_blocks * kb_chunks));
-  embedding_kernel<Quads, false, 1, Repeats><<<grid, 4 * Quads, 0, stream>>>(p, ids);
+  cutlass_embedding_kernel<Quads, false, 1, Repeats><<<grid, 4 * Quads, 0, stream>>>(p, ids);
   return cudaGetLastError();
 }
 
@@ -147,7 +147,7 @@ cudaError_t launch_embedding_prefill(EmbeddingParams p, const Id* ids, cudaStrea
   constexpr int kQuadsPerId = Quads / IdsPerCTA;
   const dim3 grid(static_cast<unsigned>((p.num_ids + IdsPerCTA - 1) / IdsPerCTA),
                   static_cast<unsigned>((p.k_blocks + kQuadsPerId - 1) / kQuadsPerId));
-  embedding_kernel<Quads, true, IdsPerCTA, Repeats><<<grid, 4 * Quads, 0, stream>>>(p, ids);
+  cutlass_embedding_kernel<Quads, true, IdsPerCTA, Repeats><<<grid, 4 * Quads, 0, stream>>>(p, ids);
   return cudaGetLastError();
 }
 

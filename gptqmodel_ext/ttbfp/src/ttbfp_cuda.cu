@@ -125,7 +125,7 @@ __device__ __forceinline__ void quantize_block_dev(const float *x, int n, int mb
 /* quantize: one thread per 16-element block                           */
 /* ------------------------------------------------------------------ */
 
-__global__ void quantize_kernel(ttbfp_fmt fmt, const float *src, int64_t rows,
+__global__ void cutlass_quantize_kernel(ttbfp_fmt fmt, const float *src, int64_t rows,
                                 int64_t cols, uint8_t *exps, uint8_t *data) {
     int64_t nblk = (cols + TTBFP_BLOCK - 1) / TTBFP_BLOCK;
     int64_t total = rows * nblk;
@@ -146,7 +146,7 @@ __global__ void quantize_kernel(ttbfp_fmt fmt, const float *src, int64_t rows,
 /* dequantize: one thread per 16-element block                         */
 /* ------------------------------------------------------------------ */
 
-__global__ void dequantize_kernel(ttbfp_fmt fmt, const uint8_t *exps,
+__global__ void cutlass_dequantize_kernel(ttbfp_fmt fmt, const uint8_t *exps,
                                   const uint8_t *data, int64_t rows, int64_t cols,
                                   float *dst, int ftz) {
     int64_t nblk = (cols + TTBFP_BLOCK - 1) / TTBFP_BLOCK;
@@ -171,7 +171,7 @@ __global__ void dequantize_kernel(ttbfp_fmt fmt, const uint8_t *exps,
 /* matmul: one 16x16 output tile per block, 16x16 threads              */
 /* ------------------------------------------------------------------ */
 
-__global__ void matmul_kernel(ttbfp_fmt fmt, const float *A, int64_t lda,
+__global__ void cutlass_matmul_kernel(ttbfp_fmt fmt, const float *A, int64_t lda,
                               const uint8_t *exps, const uint8_t *data,
                               int64_t M, int64_t K, int64_t N,
                               float *C, int64_t ldc, int ftz) {
@@ -238,7 +238,7 @@ int ttbfp_cuda_quantize(ttbfp_fmt fmt,
     int64_t total = rows * nblk;
     int threads = 256;
     int blocks = (int)((total + threads - 1) / threads);
-    quantize_kernel<<<blocks, threads, 0, stream>>>(fmt, d_src, rows, cols,
+    cutlass_quantize_kernel<<<blocks, threads, 0, stream>>>(fmt, d_src, rows, cols,
                                                     d_exps, d_data);
     return check(cudaGetLastError());
 }
@@ -252,7 +252,7 @@ int ttbfp_cuda_dequantize(ttbfp_fmt fmt,
     int64_t total = rows * nblk;
     int threads = 256;
     int blocks = (int)((total + threads - 1) / threads);
-    dequantize_kernel<<<blocks, threads, 0, stream>>>(fmt, d_exps, d_data, rows,
+    cutlass_dequantize_kernel<<<blocks, threads, 0, stream>>>(fmt, d_exps, d_data, rows,
                                                       cols, d_dst,
                                                       flush_denormals);
     return check(cudaGetLastError());
@@ -267,7 +267,7 @@ int ttbfp_cuda_matmul(ttbfp_fmt fmt,
     if (!d_A || !d_exps || !d_data || !d_C || M <= 0 || K <= 0 || N <= 0) return -1;
     dim3 block(16, 16);
     dim3 grid((unsigned)((N + 15) / 16), (unsigned)((M + 15) / 16));
-    matmul_kernel<<<grid, block, 0, stream>>>(fmt, d_A, lda, d_exps, d_data,
+    cutlass_matmul_kernel<<<grid, block, 0, stream>>>(fmt, d_A, lda, d_exps, d_data,
                                               M, K, N, d_C, ldc,
                                               flush_denormals);
     return check(cudaGetLastError());

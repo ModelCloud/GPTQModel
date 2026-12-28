@@ -226,7 +226,7 @@ cudaError_t launch(const MoeLinearArgs& a, const Plan& pl) {
   p.n_tiles = pl.n_tiles;
   p.blocks_per_expert = static_cast<int>(a.n / kSuperAtomRows);
   p.band = pl.band;
-  return tcg::launch_kernel<tcg::tc_gemm_kernel<Prob, kSrc, kPath>, Cfg::kSmemBytes>(*a.dev, pl.grid, kCtas,
+  return tcg::launch_kernel<tcg::cutlass_tc_gemm_kernel<Prob, kSrc, kPath>, Cfg::kSmemBytes>(*a.dev, pl.grid, kCtas,
                                                                                      a.stream, xmap, wmap, p);
 }
 
@@ -246,7 +246,7 @@ cudaError_t launch_src(const MoeLinearArgs& a, const Plan& pl) {
 
 bool moe_large_tc_supported(const DeviceInfo& dev) {
   return tcg::kernel_image_supported<
-      tcg::tc_gemm_kernel<MoeProblem<128, 1, WeightSource::kNF12>, WeightSource::kNF12, APath::kSmem>>(dev);
+      tcg::cutlass_tc_gemm_kernel<MoeProblem<128, 1, WeightSource::kNF12>, WeightSource::kNF12, APath::kSmem>>(dev);
 }
 
 int moe_large_tc_num_configs() { return kNumConfigs; }

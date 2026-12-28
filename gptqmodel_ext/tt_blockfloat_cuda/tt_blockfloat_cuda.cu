@@ -118,7 +118,7 @@ __device__ __forceinline__ float dequant_value(int code, int exponent) {
 // dequant: codes + exponents -> dense
 // ---------------------------------------------------------------------------
 template <int BITS, typename T>
-__global__ void dequant_kernel(const uint8_t* __restrict__ codes,
+__global__ void cutlass_dequant_kernel(const uint8_t* __restrict__ codes,
                                const int8_t* __restrict__ exponents, int64_t rows,
                                int64_t k, T* __restrict__ out) {
   const int64_t n = rows * k;
@@ -143,7 +143,7 @@ __global__ void dequant_kernel(const uint8_t* __restrict__ codes,
 // once rather than once per element.  Codes come in as one 4B (bf4) or 8B
 // (bf8) load.
 template <int BITS, typename T>
-__global__ __launch_bounds__(256) void dequant_vec_kernel(
+__global__ __launch_bounds__(256) void cutlass_dequant_vec_kernel(
     const uint8_t* __restrict__ codes, const int8_t* __restrict__ exponents,
     int64_t n8, T* __restrict__ out) {
   const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -191,7 +191,7 @@ __global__ __launch_bounds__(256) void dequant_vec_kernel(
 // quantize: float32 -> codes + exponents (mirrors quantize_blockfloat)
 // ---------------------------------------------------------------------------
 template <int BITS>
-__global__ void quantize_kernel(const float* __restrict__ x, int64_t rows, int64_t k,
+__global__ void cutlass_quantize_kernel(const float* __restrict__ x, int64_t rows, int64_t k,
                                 uint8_t* __restrict__ codes,
                                 int8_t* __restrict__ exponents) {
   constexpr int levels = 1 << stored_mantissa_bits(BITS);
@@ -290,7 +290,7 @@ __global__ void quantize_kernel(const float* __restrict__ x, int64_t rows, int64
 // decompose: an on-grid float32 matrix -> codes + exponents
 // ---------------------------------------------------------------------------
 template <int BITS>
-__global__ void decompose_kernel(const float* __restrict__ x, int64_t rows, int64_t k,
+__global__ void cutlass_decompose_kernel(const float* __restrict__ x, int64_t rows, int64_t k,
                                  uint8_t* __restrict__ codes,
                                  int8_t* __restrict__ exponents,
                                  int32_t* __restrict__ failed) {
@@ -354,7 +354,7 @@ __global__ void decompose_kernel(const float* __restrict__ x, int64_t rows, int6
 // embedding: gather rows by id
 // ---------------------------------------------------------------------------
 template <int BITS, typename T>
-__global__ void embedding_kernel(const int64_t* __restrict__ ids,
+__global__ void cutlass_embedding_kernel(const int64_t* __restrict__ ids,
                                  const uint8_t* __restrict__ codes,
                                  const int8_t* __restrict__ exponents,
                                  int64_t tokens, int64_t rows, int64_t k,
@@ -473,7 +473,7 @@ __device__ __forceinline__ void fetch_weight_block(const uint8_t* __restrict__ c
 }
 
 template <int BITS, typename T, bool B_DENSE>
-__global__ __launch_bounds__(PTHREADS) void linear_mma_kernel(
+__global__ __launch_bounds__(PTHREADS) void cutlass_linear_mma_kernel(
     const T* __restrict__ x, const uint8_t* __restrict__ codes,
     const int8_t* __restrict__ exponents, int64_t m, int64_t n, int64_t k,
     const float* __restrict__ bias, T* __restrict__ out,
@@ -673,7 +673,7 @@ constexpr int FN = 32;
 constexpr int FK = 16;
 
 template <int BITS>
-__global__ __launch_bounds__(256) void linear_f32_kernel(
+__global__ __launch_bounds__(256) void cutlass_linear_f32_kernel(
     const float* __restrict__ x, const uint8_t* __restrict__ codes,
     const int8_t* __restrict__ exponents, int64_t m, int64_t n, int64_t k,
     const float* __restrict__ bias, float* __restrict__ out) {
@@ -741,7 +741,7 @@ __global__ __launch_bounds__(256) void linear_f32_kernel(
 // ---------------------------------------------------------------------------
 // selftest
 // ---------------------------------------------------------------------------
-__global__ void selftest_kernel(int32_t* out) { *out = 0x54544246; }  // "TTBF"
+__global__ void cutlass_selftest_kernel(int32_t* out) { *out = 0x54544246; }  // "TTBF"
 
 // ---------------------------------------------------------------------------
 // cuBLAS entry points, resolved at run time
@@ -902,7 +902,7 @@ class TemporaryBuffer {
 
 // Epilogue for the cuBLAS path: fp32 accumulator -> bias -> T.
 template <typename T>
-__global__ void epilogue_kernel(const float* __restrict__ c,
+__global__ void cutlass_epilogue_kernel(const float* __restrict__ c,
                                 const float* __restrict__ bias, T* __restrict__ out,
                                 int64_t m, int64_t n) {
   const int64_t col = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -933,11 +933,11 @@ cudaError_t launch_dequant(const uint8_t* codes, const int8_t* exponents, int64_
       (reinterpret_cast<uintptr_t>(exponents) & 15u) == 0 &&
       (reinterpret_cast<uintptr_t>(op) & 15u) == 0 && (n & 7) == 0) {
     const int64_t n8 = n / 8;
-    dequant_vec_kernel<BITS, T><<<grid_for(n8, 256), 256, 0, stream>>>(
+    cutlass_dequant_vec_kernel<BITS, T><<<grid_for(n8, 256), 256, 0, stream>>>(
         codes, exponents, n8, op);
     return cudaGetLastError();
   }
-  dequant_kernel<BITS, T><<<grid_for(n, 256), 256, 0, stream>>>(
+  cutlass_dequant_kernel<BITS, T><<<grid_for(n, 256), 256, 0, stream>>>(
       codes, exponents, rows, k, op);
   return cudaGetLastError();
 }
@@ -956,7 +956,7 @@ cudaError_t launch_linear_f32(const void* x, const uint8_t* codes,
   for (int64_t off = 0; off < m; off += rows_per_launch) {
     const int64_t rows = std::min<int64_t>(m - off, rows_per_launch);
     const dim3 grid((unsigned)((n + FN - 1) / FN), (unsigned)((rows + FM - 1) / FM));
-    linear_f32_kernel<BITS><<<grid, 256, 0, stream>>>(
+    cutlass_linear_f32_kernel<BITS><<<grid, 256, 0, stream>>>(
         xp + off * k, codes, exponents, rows, n, k,
         reinterpret_cast<const float*>(bias), op + off * n);
     const cudaError_t e = cudaGetLastError();
@@ -1025,7 +1025,7 @@ cudaError_t launch_linear_cublas(const void* x, const uint8_t* codes,
 
   const unsigned rows = (unsigned)std::min<int64_t>(m, 65535);
   const dim3 grid((unsigned)((n + 255) / 256), rows);
-  epilogue_kernel<T><<<grid, 256, 0, stream>>>(
+  cutlass_epilogue_kernel<T><<<grid, 256, 0, stream>>>(
       c32, reinterpret_cast<const float*>(bias), reinterpret_cast<T*>(out), m, n);
   return cudaGetLastError();
 }
@@ -1051,7 +1051,7 @@ cudaError_t launch_linear_fused(const void* x, const uint8_t* codes,
     // so keeping them in shared memory avoids the round trip through a
     // workspace.
     if (rows <= PM) {
-      linear_mma_kernel<BITS, T, false><<<grid, PTHREADS, 0, stream>>>(
+      cutlass_linear_mma_kernel<BITS, T, false><<<grid, PTHREADS, 0, stream>>>(
           chunk_x, codes, exponents, rows, n, k, bp, chunk_out, nullptr);
       const cudaError_t e = cudaGetLastError();
       if (e != cudaSuccess) return e;
@@ -1063,7 +1063,7 @@ cudaError_t launch_linear_fused(const void* x, const uint8_t* codes,
     cudaError_t e;
     e = blockfloat_dequant(codes, exponents, BITS, n, k, w, dtype_of<T>(), stream);
     if (e != cudaSuccess) return e;
-    linear_mma_kernel<BITS, T, true><<<grid, PTHREADS, 0, stream>>>(
+    cutlass_linear_mma_kernel<BITS, T, true><<<grid, PTHREADS, 0, stream>>>(
         chunk_x, codes, exponents, rows, n, k, bp, chunk_out, w);
     e = cudaGetLastError();
     if (e != cudaSuccess) return e;
@@ -1112,11 +1112,11 @@ cudaError_t blockfloat_quantize(const float* x, int bits, int64_t rows, int64_t 
   if (k % BLOCK) return cudaErrorInvalidValue;
   const int64_t nb = rows * (k / BLOCK);
   if (bits == 4) {
-    quantize_kernel<4><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents);
+    cutlass_quantize_kernel<4><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents);
     return cudaGetLastError();
   }
   if (bits == 8) {
-    quantize_kernel<8><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents);
+    cutlass_quantize_kernel<8><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents);
     return cudaGetLastError();
   }
   return cudaErrorInvalidValue;
@@ -1129,7 +1129,7 @@ cudaError_t blockfloat_embedding(const int64_t* ids, const uint8_t* codes,
   if (k % BLOCK) return cudaErrorInvalidValue;
   const int64_t n = tokens * k;
 #define TTBF_EMB(B, T)                                                       \
-  embedding_kernel<B, T><<<grid_for(n, 256), 256, 0, stream>>>(              \
+  cutlass_embedding_kernel<B, T><<<grid_for(n, 256), 256, 0, stream>>>(              \
       ids, codes, exponents, tokens, rows, k, reinterpret_cast<T*>(out))
   if (bits == 4) {
     if (dtype == BLOCKFLOAT_DTYPE_F32) { TTBF_EMB(4, float); return cudaGetLastError(); }
@@ -1150,11 +1150,11 @@ cudaError_t blockfloat_decompose(const float* x, int bits, int64_t rows, int64_t
   if (k % BLOCK) return cudaErrorInvalidValue;
   const int64_t nb = rows * (k / BLOCK);
   if (bits == 4) {
-    decompose_kernel<4><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents, failed);
+    cutlass_decompose_kernel<4><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents, failed);
     return cudaGetLastError();
   }
   if (bits == 8) {
-    decompose_kernel<8><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents, failed);
+    cutlass_decompose_kernel<8><<<grid_for(nb, 256), 256, 0, stream>>>(x, rows, k, codes, exponents, failed);
     return cudaGetLastError();
   }
   return cudaErrorInvalidValue;
@@ -1180,7 +1180,7 @@ cudaError_t blockfloat_linear(const void* x, int dtype, const uint8_t* codes,
 }
 
 cudaError_t blockfloat_selftest(int32_t* out, cudaStream_t stream) {
-  selftest_kernel<<<1, 1, 0, stream>>>(out);
+  cutlass_selftest_kernel<<<1, 1, 0, stream>>>(out);
   return cudaGetLastError();
 }
 

@@ -18,7 +18,7 @@ constexpr int kThreads = 128;
 // the factor. The interleaved layout is a view of row-major Cholesky storage.
 // Its adjacent RHS rows are transposed through shared memory for coalescing.
 template <int Rows, bool Upper, bool Interleaved, bool Feedback = false, bool ColumnFirst = false>
-__global__ void solve_tile(const double* __restrict__ factor,
+__global__ void cutlass_solve_tile(const double* __restrict__ factor,
                            const double* __restrict__ rhs,
                            std::conditional_t<Feedback, float, double>* __restrict__ output,
                            int width, int batch, int64_t factor_batch_stride,
@@ -131,8 +131,8 @@ void launch(const torch::Tensor& factor, const torch::Tensor& rhs,
   const int tiles = (width + kThreads - 1) / kThreads;
   const dim3 grid = interleaved ? dim3(batch, tiles) : dim3(tiles, batch);
   const auto stream = at::cuda::getCurrentCUDAStream();
-  const auto kernel = interleaved ? solve_tile<Rows, Upper, true, false, false>
-                                  : solve_tile<Rows, Upper, false, false, true>;
+  const auto kernel = interleaved ? cutlass_solve_tile<Rows, Upper, true, false, false>
+                                  : cutlass_solve_tile<Rows, Upper, false, false, true>;
   kernel<<<grid, kThreads, 0, stream>>>(
       factor.data_ptr<double>(), rhs.data_ptr<double>(), output.data_ptr<double>(), width, batch,
       factor.stride(0), factor.stride(1), factor.stride(2), unitriangular);
@@ -176,7 +176,7 @@ torch::Tensor solve_triangular(const torch::Tensor& factor, const torch::Tensor&
 // or FP64 registers. Store the solution row-major so the quantizer's
 // transposed result uses the same GEMM operand layout as the general solve.
 template <typename T, int Capacity, bool Upper, bool Exact, int Threads, bool StageRhs>
-__global__ void solve_matrix_columns(
+__global__ void cutlass_solve_matrix_columns(
     const T* __restrict__ factor, const T* __restrict__ rhs, T* __restrict__ output,
     int order, int width, int64_t factor_row_stride, int64_t factor_col_stride,
     int64_t rhs_row_stride, int64_t rhs_col_stride, bool column_major, bool unitriangular) {
@@ -251,17 +251,17 @@ void launch_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
   const size_t shared = StageRhs && column_major ? rows * (threads + 1) * sizeof(T) : 0;
   const auto stream = at::cuda::getCurrentCUDAStream();
   const auto kernel = rows == Capacity
-      ? (upper ? solve_matrix_columns<T, Capacity, true, true, Threads, StageRhs>
-               : solve_matrix_columns<T, Capacity, false, true, Threads, StageRhs>)
-      : (upper ? solve_matrix_columns<T, Capacity, true, false, Threads, StageRhs>
-               : solve_matrix_columns<T, Capacity, false, false, Threads, StageRhs>);
+      ? (upper ? cutlass_solve_matrix_columns<T, Capacity, true, true, Threads, StageRhs>
+               : cutlass_solve_matrix_columns<T, Capacity, false, true, Threads, StageRhs>)
+      : (upper ? cutlass_solve_matrix_columns<T, Capacity, true, false, Threads, StageRhs>
+               : cutlass_solve_matrix_columns<T, Capacity, false, false, Threads, StageRhs>);
   kernel<<<(width + threads - 1) / threads, threads, shared, stream>>>(
       factor.const_data_ptr<T>(), rhs.const_data_ptr<T>(), output.mutable_data_ptr<T>(),
       rows, width, factor.stride(0), factor.stride(1), rhs.stride(0), rhs.stride(1), column_major, unitriangular);
 }
 
 template <typename T, bool Upper>
-__global__ void solve_rhs_warp(const T* factor, const T* rhs, T* output,
+__global__ void cutlass_solve_rhs_warp(const T* factor, const T* rhs, T* output,
                                int rows, int width, int64_t factor_row_stride, int64_t factor_col_stride,
                                int64_t rhs_row_stride, int64_t rhs_col_stride, bool unitriangular) {
   constexpr int lanes = 32;
@@ -357,7 +357,7 @@ torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs
 #endif
     if (rows >= 20 && width <= warp_width_limit) {
       const int columns = threads / 32;
-      const auto kernel = upper ? solve_rhs_warp<scalar_t, true> : solve_rhs_warp<scalar_t, false>;
+      const auto kernel = upper ? cutlass_solve_rhs_warp<scalar_t, true> : cutlass_solve_rhs_warp<scalar_t, false>;
       kernel<<<(width + columns - 1) / columns, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
           factor.const_data_ptr<scalar_t>(), rhs.const_data_ptr<scalar_t>(), output.mutable_data_ptr<scalar_t>(),
           rows, width, factor.stride(0), factor.stride(1), rhs.stride(0), rhs.stride(1), unitriangular);
@@ -383,8 +383,8 @@ void launch_feedback(const torch::Tensor& factor, torch::Tensor& output) {
   const int batch = width / Rows;
   const auto row_stride = factor.stride(0);
   const auto col_stride = factor.stride(1);
-  const auto kernel = factor.is_contiguous() ? solve_tile<Rows, true, true, true> :
-      solve_tile<Rows, true, false, true>;
+  const auto kernel = factor.is_contiguous() ? cutlass_solve_tile<Rows, true, true, true> :
+      cutlass_solve_tile<Rows, true, false, true>;
   const dim3 grid(batch, (width + kThreads - 1) / kThreads);
   const auto stream = at::cuda::getCurrentCUDAStream();
   kernel<<<grid, kThreads, 0, stream>>>(

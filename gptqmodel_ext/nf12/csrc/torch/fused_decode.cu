@@ -48,7 +48,7 @@ struct GateParams {
 // One CTA owns one top-k slot and one gate/up column tile. Both weight
 // representations share the MMA chains, ordered reduction and BF16 boundaries.
 template <WeightSource S, int Parts, int Stages>
-__global__ void __launch_bounds__(256) gate_kernel(GateParams p) {
+__global__ void __launch_bounds__(256) cutlass_gate_kernel(GateParams p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   using T = WeightTraits<S>;
   constexpr int Warps = 8;
@@ -267,7 +267,7 @@ __device__ __forceinline__ float round_assignment(float sum, float scale) {
 
 // Each cluster rank owns a top-k slot, including repeated or dropped IDs.
 template <WeightSource S, int Stages, int Parts>
-__global__ void __launch_bounds__(128) down_kernel(DownParams p) {
+__global__ void __launch_bounds__(128) cutlass_down_kernel(DownParams p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   using T = WeightTraits<S>;
   constexpr int Warps = 4;
@@ -362,9 +362,9 @@ enum class DownVariant { Register1, Bulk1, Register4 };
 template <WeightSource S>
 GateKernel gate_for(GateVariant v) {
   switch (v) {
-    case GateVariant::Register4: return gate_kernel<S, 4, 0>;
-    case GateVariant::Bulk2: return gate_kernel<S, 2, 2>;
-    case GateVariant::Bulk4: return gate_kernel<S, 4, 2>;
+    case GateVariant::Register4: return cutlass_gate_kernel<S, 4, 0>;
+    case GateVariant::Bulk2: return cutlass_gate_kernel<S, 2, 2>;
+    case GateVariant::Bulk4: return cutlass_gate_kernel<S, 4, 2>;
   }
   return nullptr;
 }
@@ -372,9 +372,9 @@ GateKernel gate_for(GateVariant v) {
 template <WeightSource S>
 DownKernel down_for(DownVariant v) {
   switch (v) {
-    case DownVariant::Register1: return down_kernel<S, 0, 1>;
-    case DownVariant::Bulk1: return down_kernel<S, 2, 1>;
-    case DownVariant::Register4: return down_kernel<S, 0, 4>;
+    case DownVariant::Register1: return cutlass_down_kernel<S, 0, 1>;
+    case DownVariant::Bulk1: return cutlass_down_kernel<S, 2, 1>;
+    case DownVariant::Register4: return cutlass_down_kernel<S, 0, 4>;
   }
   return nullptr;
 }
