@@ -11,9 +11,13 @@ from tests.test_standalone_mixtral import check_packed_moe
 
 @pytest.fixture(scope="module", params=["granitemoe", "granitemoeshared"])
 def granite_moe_source(request, tmp_path_factory):
-    from transformers import GraniteMoeConfig, GraniteMoeForCausalLM
+    from transformers import (
+        GraniteMoeConfig,
+        GraniteMoeForCausalLM,
+        GraniteMoeSharedConfig,
+        GraniteMoeSharedForCausalLM,
+    )
 
-    from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM
     from tests.test_llama_local_port import save_tokenizer
 
     root = tmp_path_factory.mktemp(request.param)
