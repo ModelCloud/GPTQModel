@@ -10,7 +10,7 @@ diffusion.
 
 Reference: Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab, *Qronos:
 Correcting the Past by Shaping the Future... in Post-Training Quantization*,
-[arXiv:2505.11695v3](https://arxiv.org/abs/2505.11695) (ICLR 2026).
+[arXiv:2505.11695v3](https://arxiv.org/abs/2505.11695v3) (ICLR 2026).
 `gptqmodel/quantization/qronos.py` implements the first-code procedure from
 Algorithm 1. The [Brevitas reference](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py)
 uses a full regularized projection before rounding, as described in its source
