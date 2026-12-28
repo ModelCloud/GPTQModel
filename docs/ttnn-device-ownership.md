@@ -183,6 +183,72 @@ The lease registry is a `weakref.WeakSet`, so a layer that is garbage
 collected cannot pin the device open. `close_mesh` clears the registry with the
 handle; a later release of a layer that never leased returns `False`.
 
+## 4. Transient and evicted device buffers are released explicitly
+
+TTNN device tensors are not reclaimed by Python garbage collection. Every
+intermediate created while `TTNNLinear` dequantizes a packed layer must be
+released after its consumer runs. `_nibble_planes` previously left the seven
+shift temporaries and eight bitwise planes allocated, and `_dequantize` /
+`_dequantize_wide` left codes, zero tables, gathered scales/zeros, the
+difference and the product live until the allocator ran out. The same held for
+`_GRID_WEIGHT_CACHE`: evicting or clearing an entry dropped the Python handle
+without releasing its device buffers.
+
+### Old flow
+
+```mermaid
+flowchart TD
+    A["_nibble_planes: create 7 shifts + 8 planes + stack"] --> B["_dequantize: cast, transpose, gather, subtract, multiply"]
+    B --> C["return weight tile; only weight tile is deallocated"]
+    A --> L1["shifts, planes and stack remain live"]
+    B --> L2["codes, zeros, gathers, diff and product remain live"]
+    D["grid cache popitem / clear"] --> L3["device tensors remain live until close"]
+
+    classDef bad fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    class L1,L2,L3 bad;
+```
+
+### New flow
+
+```mermaid
+flowchart TD
+    A["_nibble_planes"] --> A1["shift and plane created"]
+    A1 --> A2["deallocate shifted after bitwise_and"]
+    A2 --> A3["deallocate planes after stack"]
+    A3 --> B["_extract_codes / _logical_zeros"]
+    B --> B0["permute allocates; deallocate stack"]
+    B0 --> B1["reshape allocates or returns a view<br/>deallocate only a distinct source buffer"]
+    B1 --> C["_dequantize / _dequantize_wide"]
+    C --> C1["cast raw codes; deallocate raw codes"]
+    C1 --> C2["transpose allocates; deallocate source codes"]
+    C2 --> C3["gather scales/zeros; reshape view or new buffer"]
+    C3 --> C4["finally: deallocate every owned intermediate"]
+    C4 --> D["return weight tile"]
+    D --> E["_compute_on_device: deallocate weight tile in finally"]
+    F["_GRID_WEIGHT_CACHE eviction"] --> F1["_release_grid_entry: deallocate weights or LUT"]
+    G["clear_grid_weight_cache while mesh live"] --> F1
+    H["close_mesh clears after device close"] --> H1["drop handles only; nothing to deallocate"]
+
+    classDef good fill:#dcfce7,stroke:#15803d,color:#14532d;
+    class A2,A3,B0,B1,C1,C2,C4,E,F1,H1 good;
+```
+
+The `try/finally` blocks release each intermediate even when a later TTNN op
+raises. `ttnn.reshape` is special: under its documented view conditions it
+returns a new handle sharing the input's device buffer, and
+`ttnn.deallocate` releases that shared buffer even while another alias is
+alive. `_replace_released` compares `buffer_address()` and releases the source
+only when reshape allocated a distinct buffer; a view's source handle is
+dropped without freeing the shared storage. Transpose, permute, stack,
+typecast, embedding and elementwise ops allocate their own buffers and are
+released after the consuming op.
+
+The weight tile returned by `_dequantize` is the only tensor that crosses into
+`_compute_on_device`, and that method releases it after the GEMM or FP32
+epilogue. `clear_grid_weight_cache()` checks for a live mesh first:
+`close_mesh` calls it after the device has closed, so there is nothing left to
+deallocate on that path.
+
 ## Failure and ambiguity contract
 
 | Situation | Before | After |
@@ -199,13 +265,16 @@ handle; a later release of a layer that never leased returns `False`.
 | CPU wrapper calls `release_device()` | Closed the native model's mesh | `False`; mesh untouched |
 | One of two native models calls `release_device()` | Closed the shared mesh | `False`; the other model keeps it |
 | Last native model calls `release_device()` | Closed the mesh | Closed the mesh, `True` |
+| TTNN dequant intermediates | Retained until device close | Released after their last consumer |
+| Grid cache eviction or live clear | Python handles dropped; device buffers retained | `ttnn.deallocate` releases each cached buffer |
 
 Placement changes remain possible, but only explicitly: `close_mesh()` then a
 new `open_mesh`. Silent substitution is never a success path.
 
 ## Scope
 
-This covers the native TTNN runtime and the fused grid helper. It does not add
-multi-device numerical qualification: the regression tests run against a
-tagged fake driver and assert the Python/FFI boundary (returned topology, open
-count, per-buffer device tags), not Tenstorrent arithmetic.
+This covers the native TTNN runtime, the fused grid helper and the transient
+buffers of `TTNNLinear`. It does not add multi-device numerical qualification:
+the regression tests run against a tagged fake driver and assert the Python/FFI
+boundary (returned topology, open count, per-buffer device tags and explicit
+release calls), not Tenstorrent arithmetic.
