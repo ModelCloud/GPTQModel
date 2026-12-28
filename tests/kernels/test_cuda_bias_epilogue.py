@@ -403,15 +403,16 @@ def test_cuda_bias_cancellation_rounds_once(backend, dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("rows", [1, 2048])
-def test_streaming_autocast_bias_cancellation_is_elementwise(dtype, autocast_dtype, rows):
-    """Keep the bias cancellation wide, including the short final tile."""
+@pytest.mark.parametrize("rows,tile_cols", [(1, 64), (2048, 64), (2048, 160)])
+def test_streaming_autocast_bias_cancellation_is_elementwise(dtype, autocast_dtype, rows, tile_cols):
+    """Keep the bias cancellation wide for single tiles and short final tiles."""
     # The product is 66000; -596 crosses a BF16 rounding boundary while the
     # FP16 result stays finite, so both dtypes fail if the tile rounds first.
     bias_value = -596.0
     module, weight, value, _ = _gptq(
         dtype, streaming=True, bias_value=bias_value,
     )
+    module.enable_streaming(tile_cols=tile_cols)
     x = torch.full((rows, 32), value, device="cuda", dtype=dtype)
     assert module._should_use_streaming(x)
     expected = torch.full(

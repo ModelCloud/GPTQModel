@@ -1335,12 +1335,11 @@ class TorchLinear(PackableQuantLinear):
             not wide_epilogue
             and bias is not None
             and x.dtype in (torch.float16, torch.bfloat16)
-            and x.shape[0] > 1
             and total_tiles > 1
             and autocast_active(device.type)
         ):
-            # ROCm can run faster with a contiguous GEMM result than with an
-            # addmm destination that spans multiple strided output rows.
+            # Keep the shared epilogue for split outputs under ROCm autocast.
+            # A single tile can write directly to the full output.
             wide_epilogue = True
         if bias is not None and bias.device != device:
             bias = bias.to(device=device)
