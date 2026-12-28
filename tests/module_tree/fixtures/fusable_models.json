@@ -108,9 +108,21 @@
       "definition": "Kosmos25QModel",
       "reason": "Kosmos-2.5 keeps split decoder projections around its normalized expanded activations."
     },
+    "florence2": {
+      "definition": "Florence2QModel",
+      "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
+    },
+    "pp_formulanet": {
+      "definition": "PPFormulaNetQModel",
+      "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."
+    },
+    "instructblip": {
+      "definition": "InstructBlipQModel",
+      "reason": "InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified."
     },
     "bloom": {
       "definition": "BloomQModel",
@@ -119,6 +131,10 @@
     "brumby": {
       "definition": "BrumbyQModel",
       "reason": "Package-owned power-retention implementation; fusion executor and retention replay remain unqualified."
+    },
+    "canary": {
+      "definition": "CanaryQModel",
+      "reason": "Projection fusion has not been qualified for the Canary decoder with cross-attention."
     },
     "chatglm": {
       "definition": "ChatGLMQModel",
@@ -2338,6 +2354,10 @@
       "unsupported_profiles": [
         "qkv"
       ]
+    },
+    "lasr_ctc": {
+      "definition": "LasrCTCQModel",
+      "reason": "LASR CTC uses split rotary attention in a bidirectional acoustic encoder."
     },
     "lfm2": {
       "definition": "LFM2QModel",
@@ -5838,6 +5858,10 @@
       "definition": "SDARQModel",
       "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
     },
+    "udop": {
+      "definition": "UdopQModel",
+      "reason": "UDOP uses split T5 decoder attention projections with learned relative bias and document encoder memory."
+    },
     "t5": {
       "definition": "T5QModel",
       "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."
@@ -5861,6 +5885,10 @@
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "trocr_vision": {
+      "definition": "TrOCRVisionQModel",
+      "reason": "TrOCR has separate decoder-state and vision-memory projections and has no projection fusion qualification."
     },
     "vaultgemma": {
       "definition": "VaultGemmaQModel",

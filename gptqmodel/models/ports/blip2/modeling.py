@@ -48,6 +48,9 @@ class Blip2QFormerLayer(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, image_states, attention_mask=None, image_attention_mask=None, **kwargs):
         hidden_states = self.self_attn(hidden_states, attention_mask=attention_mask, **kwargs)
+        return self._update_queries(hidden_states, image_states, image_attention_mask, **kwargs)
+
+    def _update_queries(self, hidden_states, image_states, image_attention_mask, **kwargs):
         if self.cross_attn is not None:
             hidden_states = self.cross_attn(
                 hidden_states, encoder_hidden_states=image_states, encoder_attention_mask=image_attention_mask,
@@ -58,6 +61,7 @@ class Blip2QFormerLayer(GradientCheckpointingLayer):
 
 class Blip2QFormerModel(TypedModelBase):
     config_class = Blip2QFormerConfig
+    layer_class = Blip2QFormerLayer
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Blip2QFormerLayer,
@@ -70,7 +74,7 @@ class Blip2QFormerModel(TypedModelBase):
         self.query_tokens = nn.Parameter(torch.zeros(1, num_query_tokens, config.hidden_size))
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
-        self.layers = nn.ModuleList(Blip2QFormerLayer(config, index) for index in range(config.layers_hidden))
+        self.layers = nn.ModuleList(self.layer_class(config, index) for index in range(config.layers_hidden))
         self.post_init()
 
     def _init_weights(self, module):
@@ -84,7 +88,10 @@ class Blip2QFormerModel(TypedModelBase):
         dtype = self.layernorm.weight.dtype
         queries = self.query_tokens.expand(encoder_hidden_states.shape[0], -1, -1)
         hidden_states = self.dropout(self.layernorm(queries.to(dtype=dtype)))
-        image_states = encoder_hidden_states.to(dtype=dtype)
+        return self._encode(hidden_states, encoder_hidden_states, attention_mask, encoder_attention_mask, **kwargs)
+
+    def _encode(self, hidden_states, encoder_hidden_states, attention_mask, encoder_attention_mask, **kwargs):
+        image_states = encoder_hidden_states.to(hidden_states)
         mask = create_bidirectional_mask(self.config, hidden_states, attention_mask)
         image_mask = create_bidirectional_mask(
             self.config, hidden_states, encoder_attention_mask, encoder_hidden_states=image_states,
@@ -113,6 +120,8 @@ class Blip2CaptionOutput(ModelOutput):
 
 class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Blip2Config
+    vision_class = Blip2VisionModel
+    qformer_class = Blip2QFormerModel
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
     _supports_sdpa = True
@@ -121,8 +130,8 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_model = Blip2VisionModel(config.vision_config)
-        self.qformer = Blip2QFormerModel(config.qformer_config, config.num_query_tokens)
+        self.vision_model = self.vision_class(config.vision_config)
+        self.qformer = self.qformer_class(config.qformer_config, config.num_query_tokens)
         self.language_projection = nn.Linear(config.qformer_config.hidden_size, config.text_config.hidden_size)
         language_model = OPTForCausalLM if config.use_decoder_only_language_model else T5ForConditionalGeneration
         self.language_model = language_model(config.text_config)
@@ -146,11 +155,12 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         return super().get_encoder(modality=modality)
 
     @can_return_tuple
-    def get_image_features(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
+    def get_image_features(self, pixel_values, interpolate_pos_encoding=False, *, query_options=None, **kwargs):
         vision = self.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, **kwargs)
         image_states = vision.last_hidden_state
-        query_result = self.qformer(image_states, **kwargs)
-        projected = self.language_projection(query_result.last_hidden_state.to(self.language_projection.weight.dtype))
+        query_result = self.qformer(image_states, **(query_options or {}), **kwargs)
+        queries = query_result.last_hidden_state[:, :self.config.num_query_tokens]
+        projected = self.language_projection(queries.to(self.language_projection.weight.dtype))
         return Blip2ImageOutput(
             last_hidden_state=image_states, pooler_output=projected, hidden_states=vision.hidden_states,
             attentions=vision.attentions, vision_outputs=vision, qformer_outputs=query_result,
@@ -193,6 +203,9 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
             raise ValueError("Each BLIP-2 image requires the configured number of visible image placeholders")
         return input_ids, inputs_embeds.masked_scatter(image_slots.unsqueeze(-1), image_features), attention_mask
 
+    def _query_options(self, kwargs):
+        return None
+
     def _position_ids(self, position_ids, mask):
         if position_ids is None:
             return None
@@ -213,8 +226,8 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         position_ids=None, **kwargs,
     ):
         image = self.get_image_features(
-            pixel_values, interpolate_pos_encoding, output_attentions=output_attentions,
-            output_hidden_states=output_hidden_states,
+            pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, query_options=self._query_options(kwargs),
+            output_attentions=output_attentions, output_hidden_states=output_hidden_states,
         )
         _, embeddings, mask = self._image_conditioned_inputs(image.pooler_output, input_ids, inputs_embeds, attention_mask)
         if self.config.is_encoder_decoder:
@@ -240,7 +253,9 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         self, pixel_values, input_ids=None, attention_mask=None, inputs_embeds=None, interpolate_pos_encoding=False,
         position_ids=None, **kwargs,
     ):
-        image = self.get_image_features(pixel_values, interpolate_pos_encoding)
+        image = self.get_image_features(
+            pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, query_options=self._query_options(kwargs),
+        )
         ids, embeddings, mask = self._image_conditioned_inputs(image.pooler_output, input_ids, inputs_embeds, attention_mask)
         if kwargs.get("generation_config") is None:
             kwargs["generation_config"] = self.generation_config

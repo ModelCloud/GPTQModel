@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
+from ..runtime import CausalLMOutputWithPast, can_return_tuple
 from ..runtime import initialization as init
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
 from .generate_utils import handle_pattern, select_multi_position
@@ -90,7 +90,7 @@ class LocateAnythingModelBase(TypedModelBase):
     supports_gradient_checkpointing = True
     _supports_sdpa = True
     _supports_flash_attn = False
-    _skip_keys_device_placement = "past_key_values"
+    _skip_keys_device_placement = "cache"
 
     def _check_and_adjust_attn_implementation(self, attn_implementation, is_init_check=False, allow_all_kernels=False):
         attn_implementation = normalize_attn_implementation(attn_implementation)
@@ -193,7 +193,6 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
         return kept
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         pixel_values: torch.Tensor | None = None,
@@ -219,7 +218,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
             image_token_index=self.image_token_index,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             use_cache=use_cache,
             **kwargs,
         )
@@ -233,7 +232,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
@@ -303,7 +302,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
                 positions = torch.arange(length, device=device)
             model_inputs = language_model.prepare_inputs_for_generation(
                 sequence,
-                past_key_values=cache,
+                cache=cache,
                 attention_mask=None,
                 position_ids=positions.unsqueeze(0),
                 use_cache=True,
@@ -313,7 +312,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
                 model_inputs["image_token_index"] = self.image_token_index
                 first_call = False
             outputs = language_model(**model_inputs)
-            cache = outputs.past_key_values
+            cache = outputs.cache
             excess = cache.get_seq_length() - length
             if excess > 0:
                 cache.crop(-excess)

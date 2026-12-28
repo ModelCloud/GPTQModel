@@ -10,18 +10,18 @@ from pathlib import Path
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers import GenerationConfig, Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
+from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.qwen import QwenQModel
 from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
 from gptqmodel.models.ports.qwen.modeling_qwen import (
-    QWenLegacyCache,
     QWenLMHeadModel,
     StopWordsLogitsProcessor,
     apply_rotary_pos_emb,
 )
 from gptqmodel.models.ports.qwen.tokenization_qwen import PAT_STR, SPECIAL_TOKENS, QWenTokenizer, make_context
+from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
@@ -155,12 +155,12 @@ def test_source_equations_partial_rotary_ntk_logn_and_exact_cache(no_bias, rotar
         out = model(ids, attention_mask=mask, output_attentions=True, output_hidden_states=True)
     torch.testing.assert_close(out.logits[mask.bool()].double(), expected[mask.bool()], rtol=2e-5, atol=2e-6)
     assert len(out.attentions) == 2 and len(out.hidden_states) == 3
-    for layer, (key, value) in zip(out.past_key_values.layers, keys):
+    for layer, (key, value) in zip(out.cache.layers, keys):
         # Padding rows of later layers differ only at all-masked softmax rows.
         valid = mask[:, None, :, None].expand_as(key).bool()
         torch.testing.assert_close(layer.keys.double()[valid], key[valid], rtol=3e-5, atol=2e-6)
         torch.testing.assert_close(layer.values.double()[valid], value[valid], rtol=3e-5, atol=2e-6)
-    assert torch.equal(out.past_key_values.ntk_alpha, torch.tensor([7.0, 1.0]) if dynamic else torch.ones(2))
+    assert torch.equal(out.cache.ntk_alpha, torch.tensor([7.0, 1.0]) if dynamic else torch.ones(2))
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
@@ -175,8 +175,8 @@ def test_dtype_causal_multitoken_cache_continuation_greedy_beam(dtype, implement
         full = model(ids).logits
         cache = None
         for start, stop in [(0, 1), (1, 5), (5, 6), (6, 7)]:
-            out = model(ids[:, start:stop], past_key_values=cache, use_cache=True)
-            cache = out.past_key_values
+            out = model(ids[:, start:stop], cache=cache, use_cache=True)
+            cache = out.cache
             torch.testing.assert_close(out.logits, full[:, start:stop], rtol=tol, atol=tol)
             assert cache.get_seq_length() == stop
         changed = ids.clone()
@@ -193,12 +193,12 @@ def test_ntk_state_owned_by_cache_interleaving_reorder_and_failure_retry():
     a = torch.tensor([[2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13]])
     mask = torch.tensor([[1, 1, 1, 1, 1, 1], [0, 0, 1, 1, 1, 1]])
     with torch.inference_mode():
-        cache = model(a, attention_mask=mask).past_key_values
+        cache = model(a, attention_mask=mask).cache
         assert cache.ntk_alpha.tolist() == [3, 1]
         model(torch.tensor([[4, 5, 6]]))  # A second request must not replace A's bases.
         before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
         with pytest.raises(ValueError, match="cached prefix"):
-            model(torch.tensor([[14], [15]]), attention_mask=torch.ones(2, 1), past_key_values=cache)
+            model(torch.tensor([[14], [15]]), attention_mask=torch.ones(2, 1), cache=cache)
         assert cache.get_seq_length() == 6
         for layer, (k, v) in zip(cache.layers, before):
             assert torch.equal(layer.keys, k) and torch.equal(layer.values, v)
@@ -206,7 +206,7 @@ def test_ntk_state_owned_by_cache_interleaving_reorder_and_failure_retry():
         combined = torch.cat((a, ext), -1)
         extmask = torch.cat((mask, torch.ones(2, 2, dtype=torch.long)), -1)
         expected, _ = oracle(model, combined, alpha=cache.ntk_alpha, mask=extmask)
-        output = model(ext, attention_mask=extmask, past_key_values=cache)
+        output = model(ext, attention_mask=extmask, cache=cache)
         torch.testing.assert_close(output.logits.double(), expected[:, -2:], rtol=2e-5, atol=2e-6)
         cache.reorder_cache(torch.tensor([1, 0, 1]))
         assert cache.ntk_alpha.tolist() == [1, 3, 1]
@@ -218,17 +218,13 @@ def test_ntk_state_owned_by_cache_interleaving_reorder_and_failure_retry():
         assert cache.get_seq_length() == 0 and cache.ntk_alpha is None
 
 
-def test_source_legacy_cache_and_inputs_embeds_tuple_loss():
+def test_cache_reuse_and_inputs_embeds_tuple_loss():
     model = tiny_model()
     ids = torch.tensor([[2, 3, 4, 5]])
     with torch.inference_mode():
         first = model(ids[:, :2])
-        cache = QWenLegacyCache(
-            [(l.keys.transpose(1, 2), l.values.transpose(1, 2)) for l in first.past_key_values.layers],
-            first.past_key_values.ntk_alpha,
-        )
-        out = model(ids[:, 2:], past_key_values=cache)
-        assert isinstance(out.past_key_values, QWenLegacyCache)
+        out = model(ids[:, 2:], cache=first.cache)
+        assert out.cache is first.cache
         torch.testing.assert_close(out.logits, model(ids).logits[:, 2:], rtol=2e-6, atol=2e-6)
         a = model(inputs_embeds=model.get_input_embeddings()(ids), labels=ids)
         b = model(ids, return_dict=False, labels=ids, output_hidden_states=True)

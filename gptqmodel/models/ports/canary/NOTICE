@@ -1,0 +1,10 @@
+NVIDIA Canary 1B v2
+Independent implementation using the published NVIDIA checkpoint geometry and
+GPT-QModel's Parakeet FastConformer, dense grouped-query projections, caches,
+and Tokenicer. Transformers serves as an executable behavioral reference.
+
+Checkpoint and processor
+https://huggingface.co/nvidia/canary-1b-v2/tree/d455706339a6b32e1aa40f82c713a482a0c938e2
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/canary

@@ -46,10 +46,10 @@ class PrefixEncoder(torch.nn.Module):
     def forward(self, prefix: torch.Tensor):
         if self.prefix_projection:
             prefix_tokens = self.embedding(prefix)
-            past_key_values = self.trans(prefix_tokens)
+            cache = self.trans(prefix_tokens)
         else:
-            past_key_values = self.embedding(prefix)
-        return past_key_values
+            cache = self.embedding(prefix)
+        return cache
 
 
 def split_tensor_along_last_dim(
@@ -223,7 +223,7 @@ class SelfAttention(torch.nn.Module):
                                )
 
     def forward(
-            self, hidden_states, attention_mask, rotary_pos_emb, past_key_values: Optional[Cache] = None, **kwargs
+            self, hidden_states, attention_mask, rotary_pos_emb, cache: Optional[Cache] = None, **kwargs
     ):
         # hidden_states: [sq, b, h]
 
@@ -271,8 +271,8 @@ class SelfAttention(torch.nn.Module):
             key_layer = apply_rotary_pos_emb(key_layer, rotary_pos_emb)
 
         # Cache layers store [b, np, s, hn]; this core computes sequence first.
-        if past_key_values is not None:
-            key_layer, value_layer = past_key_values.update(
+        if cache is not None:
+            key_layer, value_layer = cache.update(
                 key_layer.permute(1, 2, 0, 3), value_layer.permute(1, 2, 0, 3), self.layer_idx
             )
             key_layer, value_layer = key_layer.permute(2, 0, 1, 3), value_layer.permute(2, 0, 1, 3)
@@ -395,7 +395,7 @@ class GLMBlock(GradientCheckpointingLayer):
         self.mlp = MLP(config, device=device)
 
     def forward(
-            self, hidden_states, attention_mask, rotary_pos_emb, past_key_values: Optional[Cache] = None,
+            self, hidden_states, attention_mask, rotary_pos_emb, cache: Optional[Cache] = None,
             use_cache: Optional[bool] = False, **kwargs,
     ):
         # hidden_states: [s, b, h]
@@ -409,7 +409,7 @@ class GLMBlock(GradientCheckpointingLayer):
             layernorm_output,
             attention_mask,
             rotary_pos_emb,
-            past_key_values=past_key_values,
+            cache=cache,
             **kwargs,
         )
 
@@ -476,7 +476,7 @@ class GLMTransformer(torch.nn.Module):
         return self.layers[layer_number]
 
     def forward(
-            self, hidden_states, attention_mask, rotary_pos_emb, past_key_values: Optional[Cache] = None,
+            self, hidden_states, attention_mask, rotary_pos_emb, cache: Optional[Cache] = None,
             use_cache: Optional[bool] = True, **kwargs,
     ):
         for index in range(self.num_layers):
@@ -484,7 +484,7 @@ class GLMTransformer(torch.nn.Module):
                 hidden_states,
                 attention_mask=attention_mask,
                 rotary_pos_emb=rotary_pos_emb,
-                past_key_values=past_key_values,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )

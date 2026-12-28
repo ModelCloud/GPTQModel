@@ -6,10 +6,6 @@ import math
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import DynamicCache
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.expert_selection import typed_selection
@@ -19,15 +15,18 @@ from gptqmodel_torch.mla_config import typed_projection
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..mistral import modeling_mistral as mistral
 from .configuration_deepseek_v3 import DeepseekV3Config
 
@@ -286,7 +285,6 @@ class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -321,7 +319,6 @@ class DeepseekV3ForCausalLM(DeepseekV3ModelBase, mistral.MistralForCausalLM):
     decoder_class = DeepseekV3Model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

@@ -246,6 +246,24 @@
       }
     }
   },
+  "pp_formulanet": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
+  "florence2": {
+    "default": {
+      "layers": {
+        "model.language_model.decoder.layers": [
+          {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "kosmos-2.5": {
     "default": {
       "layers": {
@@ -322,6 +340,15 @@
       "layers": {
         "roberta.encoder.layer": [
         {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "canary": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
         ]
       }
     }
@@ -1617,6 +1644,16 @@
       }
     }
   },
+  "instructblip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "intern_s2_preview": {
     "default": {
       "layers": {
@@ -1996,6 +2033,15 @@
       "layers": {
         "model.layers": [
         {"layers": "0-33", "groups": []}
+        ]
+      }
+    }
+  },
+  "lasr_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-16", "groups": []}
         ]
       }
     }
@@ -3966,6 +4012,24 @@
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "trocr_vision": {
+    "default": {
+      "layers": {
+        "decoder.model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "udop": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }

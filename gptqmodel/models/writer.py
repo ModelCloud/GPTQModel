@@ -41,10 +41,12 @@ from ..quantization.config import (
     META_FIELD_ACT_GROUP_AWARE,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
+    META_FIELD_EMBEDDING_MODULES,
     META_FIELD_EXPORT_ID,
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
     META_FIELD_JOINTQ_ENABLED,
+    META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
     META_FIELD_QUANTIZER,
     META_FIELD_STATIC_GROUPS,
@@ -659,6 +661,43 @@ def _checkpoint_module_key(name: str, key_converter: Any) -> str:
     return key_converter(name)
 
 
+def _embedding_module_names_for_save(
+    model: torch.nn.Module,
+    key_converter: Any = None,
+) -> List[str]:
+    """Return checkpoint prefixes for modules that store embedding weights."""
+
+    from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
+
+    names = set()
+    for name, module in model.named_modules():
+        if isinstance(module, TorchQuantEmbeddings):
+            key = f"{name}.qweight"
+            key = key_converter(key) if callable(key_converter) else key
+            if key is not None:
+                names.add(key.removesuffix(".qweight"))
+    return sorted(names)
+
+
+def _replacement_embedding_modules(owner, source_keys, rewritten_keys, removed_keys):
+    runtime_keys = {f"{prefix}.qweight" for prefix in _embedding_module_names_for_save(owner.model)}
+    published = {
+        key for key in runtime_keys
+        if key in rewritten_keys or (key in source_keys and key not in removed_keys)
+    }
+    missing = runtime_keys - published
+    if missing:
+        # Unchanged shards retain the publisher's original tensor names.
+        from .loader import _checkpoint_key_converter
+
+        to_runtime = _checkpoint_key_converter(type(owner), owner.model, to_runtime=True)
+        published.update(
+            key for key in source_keys
+            if key.endswith(".qweight") and key not in removed_keys and to_runtime(key) in missing
+        )
+    return sorted(key.removesuffix(".qweight") for key in published)
+
+
 def _gptq_block_name_to_quantize(
     owner: Any,
     model: torch.nn.Module,
@@ -926,6 +965,10 @@ def _jointq_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _magr_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 # Save-only config fields, in their historical write order. `meta` is
 # serialized in insertion order, so the table order is part of the checkpoint
 # contract.
@@ -938,6 +981,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
+    (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
 )
 
@@ -2556,6 +2600,12 @@ def ModelWriter(cls):
             log.warn("Module replacement save: no safetensors index found in `%s`; updated shards only.", save_dir)
 
         serialized_config = copy.deepcopy(self.quantize_config)
+        quant_method, runtime_format = _quant_runtime_format(serialized_config)
+        if quant_method == METHOD.GPTQ and runtime_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+            embedding_modules = _replacement_embedding_modules(
+                self, checkpoint_source.weight_map, tensor_to_filename, set(removed_names)
+            )
+            serialized_config.meta_set(META_FIELD_EMBEDDING_MODULES, embedding_modules)
         # A module-replacement save can pack an endpoint the source checkpoint
         # declared dense. `requantize(embed=OUTPUT/BOTH)` replaces
         # `lm_head` with a quantized module but leaves the source `lm_head`
@@ -2568,7 +2618,6 @@ def ModelWriter(cls):
         output_head = get_output_embeddings() if callable(get_output_embeddings) else None
         if isinstance(output_head, BaseQuantLinear):
             serialized_config.lm_head = True
-        _, runtime_format = _quant_runtime_format(serialized_config)
         for compat_warning in hf_compat_warnings(
             serialized_config,
             runtime_format,
@@ -2719,7 +2768,7 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
-        uses_export_id = quant_method == METHOD.GPTQ and runtime_format in (
+        affine_gptq_checkpoint = quant_method == METHOD.GPTQ and runtime_format in (
             FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
         )
 
@@ -2851,6 +2900,12 @@ def ModelWriter(cls):
         if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
             state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
 
+        if affine_gptq_checkpoint:
+            embedding_modules = _embedding_module_names_for_save(
+                model_for_save, checkpoint_key_for_save
+            )
+            quantize_config.meta_set(META_FIELD_EMBEDDING_MODULES, embedding_modules)
+
         # Protect the export root before writing metadata or any split group.
         _validate_nf12_payload_ownership(self)
         _validate_offload_sources_outside_save_dir(
@@ -2920,7 +2975,7 @@ def ModelWriter(cls):
         previous_map = _read_safetensors_weight_map(save_dir)
         previous_shards = set(previous_map.values()) if previous_map else set()
         authenticated_shards = {}
-        if uses_export_id:
+        if affine_gptq_checkpoint:
             export_id, authenticated_shards = _authenticate_checkpoint_generation(
                 save_dir, previous_map, state_dict, metadata_dict,
             )

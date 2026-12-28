@@ -14,11 +14,49 @@ from .gemma4 import _Norm
 from .nn import rotate_half
 
 
-def _vision_attention(module, q, k, v, mask, scaling, **kwargs):
-    k = k.repeat_interleave(module.num_key_value_groups, dim=1)
-    v = v.repeat_interleave(module.num_key_value_groups, dim=1)
-    out = _gemma_attention(q, k, v, mask, scaling)
+def _vision_attention(module, q, k, v, mask, scaling, dropout=0.0, **kwargs):
+    out = _gemma_attention(q, k, v, mask, scaling, causal=module.is_causal, dropout=dropout)
     return out.transpose(1, 2).contiguous(), None
+
+
+class Gemma4UnifiedMultimodalEmbedder(nn.Module):
+    def __init__(self, width, text_width, eps):
+        super().__init__()
+        self.embedding_projection = nn.Linear(width, text_width, bias=False)
+        self.embedding_pre_projection_norm = _Norm(width, eps, False)
+
+    def forward(self, inputs_embeds):
+        inputs_embeds = inputs_embeds.to(dtype=self.embedding_projection.weight.dtype)
+        return self.embedding_projection(self.embedding_pre_projection_norm(inputs_embeds))
+
+
+class Gemma4UnifiedVisionEmbedder(nn.Module):
+    def __init__(self, patch_embedding, patch_size, pooling_kernel_size, text_width, eps):
+        super().__init__()
+        width = patch_embedding.embedding_dim
+        self.pos_embedding = nn.Parameter(torch.empty(patch_embedding.positions, 2, width))
+        patch_width = 3 * (patch_size * pooling_kernel_size) ** 2
+        self.patch_ln1 = nn.LayerNorm(patch_width)
+        self.patch_dense = nn.Linear(patch_width, width)
+        self.patch_ln2 = nn.LayerNorm(width)
+        self.pos_norm = nn.LayerNorm(width)
+        self.multimodal_embedder = Gemma4UnifiedMultimodalEmbedder(width, text_width, eps)
+
+    def forward(self, pixel_values, position_ids):
+        if position_ids is None or pixel_values.ndim != 3 or position_ids.shape != (*pixel_values.shape[:2], 2):
+            raise ValueError("Vision patches require matching two-axis position IDs")
+        pixel_values = pixel_values.to(dtype=self.patch_dense.weight.dtype)
+        features = self.patch_ln2(self.patch_dense(self.patch_ln1(pixel_values)))
+        valid_axes = position_ids != -1
+        axes = torch.arange(2, device=position_ids.device)
+        pos = self.pos_embedding[position_ids.clamp_min(0).long(), axes]
+        # Advanced indexing owns its result. Mask it without a second position buffer.
+        pos = pos.mul_(valid_axes.unsqueeze(-1)).sum(-2)
+        features = self.pos_norm(features + pos)
+        del pos
+        # Complete projection and padding removal before the placement hook returns.
+        projected = self.multimodal_embedder(features)
+        return features, projected[valid_axes.all(-1)]
 
 
 class Gemma4ClippableLinear(nn.Module):

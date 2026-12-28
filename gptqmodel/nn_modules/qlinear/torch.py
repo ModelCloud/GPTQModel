@@ -1375,15 +1375,20 @@ class TorchLinear(PackableQuantLinear):
         widths = [0 for _ in range(self._stream_double_buffers)]
 
         compute_stream = torch.cuda.current_stream(device=device)
-        wide_reduce = _wants_fp32_reduce(x)
-        # A stored bias wider than the activation dtype must stay out of the
-        # low-precision addmm epilogue, exactly like the eager path.
-        wide_bias = linear_needs_wide_bias(x, self.bias)
-        wide_epilogue = wide_reduce or wide_bias
-        # Autocast narrows a fused `addmm` bias to the autocast dtype, so that
-        # context keeps the post-loop addition, where type promotion applies.
-        fuse_bias = not wide_epilogue and not autocast_active(device.type)
         bias = self.bias
+        # Keep a wider stored bias in the wide reduction, as in eager.
+        wide_bias = linear_needs_wide_bias(x, bias)
+        wide_epilogue = _wants_fp32_reduce(x) or wide_bias
+        if (
+            not wide_epilogue
+            and bias is not None
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and total_tiles > 1
+            and autocast_active(device.type)
+        ):
+            # Keep the shared epilogue for split outputs under ROCm autocast.
+            # A single tile can write directly to the full output.
+            wide_epilogue = True
         if bias is not None and bias.device != device:
             bias = bias.to(device=device)
         # A bias that must stay wide keeps its stored dtype so the per-tile
@@ -1434,9 +1439,8 @@ class TorchLinear(PackableQuantLinear):
             tile_bias = bias.narrow(0, start, width) if bias is not None else None
             if wide_epilogue:
                 out_slice.copy_(matmul_fp32_reduce(x, weight_tile, bias=tile_bias))
-            elif fuse_bias and tile_bias is not None:
-                # Fuse the bias into the GEMM epilogue; rounding `out` before
-                # `out.add_(bias)` overflows/cancels in the activation dtype.
+            elif tile_bias is not None:
+                # addmm(out=...) bypasses autocast and adds the bias before rounding.
                 torch.addmm(tile_bias, x, weight_tile, beta=1.0, alpha=1.0, out=out_slice)
             else:
                 out_slice.zero_()
@@ -1451,9 +1455,6 @@ class TorchLinear(PackableQuantLinear):
 
         buffers.clear()
         out = out.reshape(out_shape)
-
-        if bias is not None and not wide_epilogue and not fuse_bias:
-            out.add_(bias)
 
         if self.adapter:
             out = self.adapter.apply(x=x, out=out)

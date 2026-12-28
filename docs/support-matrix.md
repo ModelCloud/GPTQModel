@@ -39,6 +39,7 @@ reference inventories, not a promise that every combination works on every devic
 | GPTAQ                     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | FOEM                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
@@ -76,6 +77,10 @@ KV cache at inference time and leaves `quant_method` unchanged. See
 JointQ is not a checkpoint format either: it refines a GPTQ solution in place,
 writes the standard GPTQ tensors, and leaves `quant_method` unchanged. See
 [JointQ](jointq.md).
+
+MagR is also not a checkpoint format: it preprocesses weights before a GPTQ or
+RTN grid fit, writes the standard GPTQ tensors, and leaves `quant_method`
+unchanged. See [MagR](magr.md).
 
 See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference),
 [prompt normalization](runtime-prompt-input-normalization.md), and
