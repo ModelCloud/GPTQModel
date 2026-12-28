@@ -9,22 +9,10 @@ import math
 from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
-from ..rope_parameters import ROPE_INIT_FUNCTIONS, RopeParameters
+from ..gigachat_configuration import GATING_TYPES, NORM_TYPES, ROPE_TYPES, validate_layer_indices
+from ..rope_parameters import RopeParameters
 
 
-_NORM_TYPES = (
-    "LlamaRMSNorm",
-    "ZeroCenteredRMSNorm",
-    "GatedNorm",
-    "ZeroCenteredGatedNorm",
-)
-_GATING_TYPES = (
-    "gated_rmsnorm",
-    "gated_rmsnorm_sigmoid",
-    "gated_rmsnorm_sigmoid_zero_centered",
-    "sigmoid_gate",
-)
-_ROPE_TYPES = frozenset(ROPE_INIT_FUNCTIONS) | {"default"}
 _DEFAULT_FULL_ATTENTION_LAYERS = (3, 7, 11, 15, 19, 23, 27, 31, 35, 39)
 _DEFAULT_YARN = {
     "rope_type": "yarn",
@@ -35,24 +23,6 @@ _DEFAULT_YARN = {
     "mscale": 1.0,
     "mscale_all_dim": 1.0,
 }
-
-
-def _validate_index_list(name: str, values: list[int] | None, depth: int) -> list[int]:
-    if values is None:
-        return []
-    if not isinstance(values, (list, tuple)):
-        raise ValueError(f"{name} must be a list of layer indices")
-    result = list(values)
-    seen = set()
-    for index in result:
-        if isinstance(index, bool) or not isinstance(index, int):
-            raise ValueError(f"{name} must contain integers, got {index!r}")
-        if index < 0 or index >= depth:
-            raise ValueError(f"{name} contains out-of-range layer index {index}")
-        if index in seen:
-            raise ValueError(f"{name} contains duplicate layer index {index}")
-        seen.add(index)
-    return result
 
 
 @strict
@@ -141,7 +111,7 @@ class GigaChat35Config(ModelingConfig):
         if rope_type is None:
             rope_parameters["rope_type"] = "yarn"
             rope_type = "yarn"
-        if rope_type not in _ROPE_TYPES:
+        if rope_type not in ROPE_TYPES:
             raise ValueError(f"Unknown rope_type {rope_type!r}")
         if rope_type == "yarn":
             for key, value in _DEFAULT_YARN.items():
@@ -179,11 +149,11 @@ class GigaChat35Config(ModelingConfig):
             raise ValueError(
                 "layernorm_type must be one of {'pre', 'post', 'pre_post'}"
             )
-        if self.norm_type not in _NORM_TYPES:
-            raise ValueError(f"norm_type must be one of {_NORM_TYPES}")
-        if self.linear_gating_type not in _GATING_TYPES:
+        if self.norm_type not in NORM_TYPES:
+            raise ValueError(f"norm_type must be one of {NORM_TYPES}")
+        if self.linear_gating_type not in GATING_TYPES:
             raise ValueError(
-                f"linear_gating_type must be one of {_GATING_TYPES}"
+                f"linear_gating_type must be one of {GATING_TYPES}"
             )
         if self.hidden_act != "silu":
             raise ValueError(f"hidden_act must be 'silu', got {self.hidden_act!r}")
@@ -208,7 +178,7 @@ class GigaChat35Config(ModelingConfig):
                 if self.full_attention_layers is None
                 else self.full_attention_layers
             )
-            self.full_attention_layers = _validate_index_list(
+            self.full_attention_layers = validate_layer_indices(
                 "full_attention_layers", requested, self.num_hidden_layers
             )
             full = set(self.full_attention_layers)
