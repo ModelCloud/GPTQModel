@@ -75,7 +75,7 @@ class LiquidCodecStreamingCache:
     """Carries the decoder state between chunks: the LFM3 cache and the unfinished overlap-add tail."""
 
     def __init__(self, config: LiquidCodecConfig):
-        self.past_key_values = DynamicCache(config=config.lfm_config(config.decoder_window))
+        self.kv_cache = DynamicCache(config=config.lfm_config(config.decoder_window))
         self.audio: torch.Tensor | None = None
         self.envelope: torch.Tensor | None = None
         self.started = False
@@ -220,14 +220,14 @@ class LiquidCodecDecoder(nn.Module):
         self.istft = LiquidCodecISTFT(config)
 
     def forward(
-        self, embeddings: torch.Tensor, past_key_values: DynamicCache | None = None
+        self, embeddings: torch.Tensor, cache: DynamicCache | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         hidden_states = self.lfm(
             inputs_embeds=F.interpolate(
                 embeddings.mT, embeddings.shape[1] * self.frame_stack, mode="nearest-exact"
             ).mT,
-            past_key_values=past_key_values,
-            use_cache=past_key_values is not None,
+            cache=cache,
+            use_cache=cache is not None,
         ).last_hidden_state
         log_magnitude, angle = torch.chunk(self.lin(hidden_states).mT.contiguous(), 2, 1)
         return self.istft(torch.polar(log_magnitude.float().exp(), angle.float()))
@@ -346,8 +346,8 @@ class LiquidCodecModel(AudioTokenizerBase):
             # `quantizer.decode` returns float32 latents when its projections are `nn.Identity`
             latents = self.quantizer.decode(audio_codes).mT.to(self.from_quantizer.weight.dtype)
             embeddings = self.from_quantizer(latents)
-            past_key_values = None if streaming_cache is None else streaming_cache.past_key_values
-            audio, envelope = self.decoder(embeddings, past_key_values)
+            cache = None if streaming_cache is None else streaming_cache.kv_cache
+            audio, envelope = self.decoder(embeddings, cache)
         else:
             audio = self.decoder.istft.window.new_zeros(batch_size, tail)
             envelope = self.decoder.istft.window.new_zeros(tail)

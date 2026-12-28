@@ -142,7 +142,7 @@ Use `cache` for generation and model outputs. Request a cache with
 `use_cache=True` on Agnes, Apertus, Apertus 1.5, Baichuan, Bailing MoE,
 Brumby, ChatGLM, Clover MoE, DeciLM, DeepSeek V2, DeepSeek V3, DeepSeek VL2,
 EXAONE, EXAONE 4, GRIN-MoE, Hymba, Inkling, Inkling2 Loop, Instella, InternLM, InternLM2,
-Intern-S1, Intern-S2 Preview, K2 Horizon, Klear, LLaDA2, LLaVA-Qwen2, LocateAnything,
+Intern-S1, Intern-S2 Preview, K2 Horizon, Klear, LFM3, LFM3-Omni, LFM3-VL, LLaDA2, LLaVA-Qwen2, LocateAnything,
 LongLLaMA, MAGE-VL, MiMo, MiMo V2, MiniCPM, MiniCPM-SALA, MiniCPM-V,
 MobileLLM, MOSS, Nanbeige, Nemotron-H, Nemotron-H Puzzle,
 OpenVLA, Ouro, Ovis, PanGu-Alpha, Qwen, Raon1 Mini, Ricursive, Solar Open2, Spark 2.5, TeleChat2,
