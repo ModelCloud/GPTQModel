@@ -112,6 +112,10 @@
       "definition": "Florence2QModel",
       "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
     },
+    "fast_vlm": {
+      "definition": "FastVlmQModel",
+      "reason": "FastVLM projection fusion with FastViT-conditioned context remains unqualified."
+    },
     "pp_chart2table": {
       "definition": "PPChart2TableQModel",
       "reason": "PP-Chart2Table's media-conditioned projection fusion remains unqualified."

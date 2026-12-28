@@ -207,6 +207,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.exaone_moe.ExaoneMoeConfig": [
         "exaone_moe"
     ],
+    "gptqmodel.models.ports.fastvlm.configuration.FastVlmConfig": [
+        "fast_vlm"
+    ],
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],
