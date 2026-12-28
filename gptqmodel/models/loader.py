@@ -2917,7 +2917,7 @@ def _partial_snapshot_has_load_inputs(
     return False
 
 
-def get_model_local_path(src, *, checkpoint_selection=None, auto_bin_to_safetensor=False, **kwargs):
+def get_model_local_path(src, *, checkpoint_selection=None, convert_bin=False, **kwargs):
     if checkpoint_selection is None:
         return _resolve_model_local_path(src, **kwargs)
     gguf_file = checkpoint_selection.selection_kwargs.get("gguf_file")
@@ -2926,7 +2926,7 @@ def get_model_local_path(src, *, checkpoint_selection=None, auto_bin_to_safetens
     validate_checkpoint_artifacts(
         resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder),
         kwargs,
-        auto_bin_to_safetensor=auto_bin_to_safetensor and not gguf_file,
+        convert_bin=convert_bin and not gguf_file,
     )
     return root
 
@@ -3340,7 +3340,7 @@ def ModelLoader(cls):
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             *,
-            auto_bin_to_safetensor: bool = False,
+            convert_bin: bool = False,
             **model_init_kwargs,
     ):
         checkpoint_selection = model_init_kwargs.pop(
@@ -3384,7 +3384,7 @@ def ModelLoader(cls):
             )
         model_local_path = get_model_local_path(
             src, checkpoint_selection=checkpoint_selection,
-            auto_bin_to_safetensor=auto_bin_to_safetensor, **model_init_kwargs_without_internal
+            convert_bin=convert_bin, **model_init_kwargs_without_internal
         )
         # The snapshot is local. Keep credentials out of model and processor kwargs.
         model_init_kwargs_without_internal.pop("token", None)
@@ -3800,7 +3800,7 @@ def ModelLoader(cls):
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             *,
-            auto_bin_to_safetensor: bool = False,
+            convert_bin: bool = False,
             **kwargs,
     ):
         kwargs = _TrackedKwargs(kwargs)
@@ -3912,7 +3912,7 @@ def ModelLoader(cls):
             )
         model_local_path = get_model_local_path(
             src, checkpoint_selection=checkpoint_selection,
-            auto_bin_to_safetensor=auto_bin_to_safetensor, **kwargs_without_internal
+            convert_bin=convert_bin, **kwargs_without_internal
         )
         kwargs_without_internal.pop("token", None)
         # Every GGUF source (dense import or native quantized) is validated

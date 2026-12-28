@@ -719,7 +719,7 @@ dense. For calibration, provide processor output for each image and task prompt.
 
 Load either Salesforce captioning checkpoint with `GPTQModel.load`. The
 original Base release uses PyTorch ZIP weights. Set
-`auto_bin_to_safetensor=True` on its first load to convert and cache the
+`convert_bin=True` on its first load to convert and cache the
 safetensors through DataShoal. [Base checkpoint](https://huggingface.co/Salesforce/blip-image-captioning-base) · [Large checkpoint](https://huggingface.co/Salesforce/blip-image-captioning-large)
 
 ```python
@@ -868,7 +868,7 @@ decodes text.
 ### Donut
 
 Load the released CORD v2 receipt parser or DocVQA checkpoint with
-`GPTQModel.load(..., auto_bin_to_safetensor=True)`. DataShoal converts the
+`GPTQModel.load(..., convert_bin=True)`. DataShoal converts the
 original PyTorch ZIP weights once, and later loads reuse the safetensors.
 The registry key `donut` selects the published `vision-encoder-decoder`
 composition when its submodels are Donut Swin and mBART.
@@ -878,7 +878,7 @@ composition when its submodels are Donut Swin and mBART.
 from PIL import Image
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("naver-clova-ix/donut-base-finetuned-docvqa", auto_bin_to_safetensor=True)
+model = GPTQModel.load("naver-clova-ix/donut-base-finetuned-docvqa", convert_bin=True)
 prompt = "<s_docvqa><s_question>What is the total?</s_question><s_answer>"
 with Image.open("invoice.png") as image:
     inputs = model.processor(images=image).to(model.model.device)
@@ -1414,14 +1414,14 @@ or translation per calibration row.
 
 The Medium and Large releases support 16 kHz mono speech recognition and
 speech-to-text translation. Both use the CC BY-NC 4.0 checkpoint license and
-ship legacy PyTorch ZIP weights. Enable `auto_bin_to_safetensor` for the first
+ship legacy PyTorch ZIP weights. Enable `convert_bin` for the first
 load so DataShoal converts the original weights and caches the safetensors
 file. [Medium checkpoint](https://huggingface.co/facebook/hf-seamless-m4t-medium) · [Large checkpoint](https://huggingface.co/facebook/hf-seamless-m4t-large)
 
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("facebook/hf-seamless-m4t-medium", auto_bin_to_safetensor=True)
+model = GPTQModel.load("facebook/hf-seamless-m4t-medium", convert_bin=True)
 inputs = model.processor(waveform, sampling_rate=16_000).to(model.model.device)
 ids = model.generate(**inputs, tgt_lang="fra", max_new_tokens=80)
 print(model.processor.batch_decode(ids, skip_special_tokens=True))
@@ -1552,7 +1552,7 @@ head stay dense. Calibrate with one processed waveform per row.
 ### Wav2Vec2-Conformer CTC
 
 The two Large LibriSpeech releases support native CTC inference, GPTQ, and
-plain AWQ. Enable `auto_bin_to_safetensor=True` on the first load of the
+plain AWQ. Enable `convert_bin=True` on the first load of the
 relative-position release to convert its PyTorch ZIP through DataShoal. The
 rotary release ships safetensors with the frequency table that GPT-QModel
 preserves in packed checkpoints.
@@ -1576,14 +1576,14 @@ weights.
 ### Data2Vec Audio CTC
 
 The released Base and Large LibriSpeech checkpoints use PyTorch ZIP weights.
-Pass `auto_bin_to_safetensor=True` on the first load to convert them through
+Pass `convert_bin=True` on the first load to convert them through
 DataShoal. GPT-QModel reuses the converted files on subsequent loads.
 [Base checkpoint](https://huggingface.co/facebook/data2vec-audio-base-960h) · [Large checkpoint](https://huggingface.co/facebook/data2vec-audio-large-960h)
 
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("facebook/data2vec-audio-base-960h", auto_bin_to_safetensor=True)
+model = GPTQModel.load("facebook/data2vec-audio-base-960h", convert_bin=True)
 inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
 print(model.processor.batch_decode(model.generate(**inputs)))
 ```
@@ -1605,7 +1605,7 @@ the optional `phonemizer` package and its eSpeak-NG backend.
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("microsoft/unispeech-1350-en-168-es-ft-1h", auto_bin_to_safetensor=True)
+model = GPTQModel.load("microsoft/unispeech-1350-en-168-es-ft-1h", convert_bin=True)
 inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
 print(model.processor.batch_decode(model.generate(**inputs)))
 ```
@@ -1627,13 +1627,13 @@ flowchart LR
 
 UniSpeech-SAT transcribes 16 kHz mono waveforms through the shared CTC
 processor. Both verified checkpoints use legacy PyTorch ZIP weights. Pass
-`auto_bin_to_safetensor=True` to convert them through DataShoal and cache
+`convert_bin=True` to convert them through DataShoal and cache
 the safetensors files for later loads. [Base LibriSpeech](https://huggingface.co/microsoft/unispeech-sat-base-100h-libri-ft) · [Large TIMIT](https://huggingface.co/patrickvonplaten/unispeech-sat-large-timit-ft)
 
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("microsoft/unispeech-sat-base-100h-libri-ft", auto_bin_to_safetensor=True)
+model = GPTQModel.load("microsoft/unispeech-sat-base-100h-libri-ft", convert_bin=True)
 inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
 print(model.processor.batch_decode(model.generate(**inputs)))
 ```
@@ -1749,7 +1749,7 @@ frame restoration projection, and CTC head stay dense.
 ### WavLM CTC
 
 The Base and Base Plus LibriSpeech checkpoints publish PyTorch ZIP weights.
-Pass `auto_bin_to_safetensor=True` to convert them through DataShoal on the
+Pass `convert_bin=True` to convert them through DataShoal on the
 first load. Later loads reuse the generated safetensors.
 [Base checkpoint](https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base/tree/4b5f3af55ea5c6fd93efb929912f3ea6da950474) · [Base Plus checkpoint](https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base-plus/tree/02c289c4471cd1ba4b0ff3e7c304afe395c5026a)
 
@@ -1758,7 +1758,7 @@ from gptqmodel import GPTQModel
 
 model = GPTQModel.load(
     "patrickvonplaten/wavlm-libri-clean-100h-base-plus",
-    auto_bin_to_safetensor=True,
+    convert_bin=True,
 )
 inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
 print(model.processor.batch_decode(model.generate(**inputs)))
@@ -1856,7 +1856,7 @@ layouts outside the current converter's row-major support.
 | `google/mt5-small` | [`ac245b7b0958fe4b841d4a8d606664045eaee9a8`](https://huggingface.co/google/mt5-small/tree/ac245b7b0958fe4b841d4a8d606664045eaee9a8) |
 | `google/mt5-base` | [`cd38c4262b2b5b92de8c0443cb1e4f0a497f324c`](https://huggingface.co/google/mt5-base/tree/cd38c4262b2b5b92de8c0443cb1e4f0a497f324c) |
 
-For `csebuetnlp/mT5_multilingual_XLSum`, pass `auto_bin_to_safetensor=True`
+For `csebuetnlp/mT5_multilingual_XLSum`, pass `convert_bin=True`
 on the first load to convert and cache its original weights.
 
 ### UMT5
@@ -1867,7 +1867,7 @@ using the same paired source and target calibration as T5. The encoder and
 each layer's bias table stay in floating point.
 
 Load `google/umt5-small` or `google/umt5-base` with
-`auto_bin_to_safetensor=True` on the first load. GPT-QModel recognizes their
+`convert_bin=True` on the first load. GPT-QModel recognizes their
 `UMT5ForConditionalGeneration` architecture and reuses the converted weights
 on subsequent loads.
 
@@ -1889,7 +1889,7 @@ flowchart LR
 
 Load `google/long-t5-local-base` and `google/long-t5-tglobal-large` directly from
 their safetensors. For `google/long-t5-tglobal-base`, set
-`auto_bin_to_safetensor=True` on the first load to convert and cache its legacy
+`convert_bin=True` on the first load to convert and cache its legacy
 ZIP weights.
 
 ### Marian OPUS-MT
@@ -1960,7 +1960,7 @@ stay dense.
 
 Load [Google Pegasus-X Base](https://huggingface.co/google/pegasus-x-base)
 through `GPTQModel.load`. The original release contains a legacy PyTorch ZIP
-checkpoint, so set `auto_bin_to_safetensor=True` to convert it once with
+checkpoint, so set `convert_bin=True` to convert it once with
 DataShoal. Tokenicer loads the released tokenizer. The
 [Base arXiv](https://huggingface.co/google/pegasus-x-base-arxiv) fine-tune has
 the same vocabulary and publishes only its weights and configuration.
@@ -1970,7 +1970,7 @@ arXiv checkpoint directory before loading it.
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("google/pegasus-x-base", auto_bin_to_safetensor=True, device="cuda:0")
+model = GPTQModel.load("google/pegasus-x-base", convert_bin=True, device="cuda:0")
 batch = model.tokenizer("The park board approved a wetland restoration plan.", return_tensors="pt").to("cuda:0")
 ids = model.generate(**batch, max_new_tokens=32)
 summaries = model.tokenizer.batch_decode(ids, skip_special_tokens=True)
@@ -2023,14 +2023,14 @@ floating point by default. Set `tgt_lang` on the tokenizer and pass
 ### M2M100 and dense NLLB
 
 Load `facebook/m2m100_418M` or `facebook/nllb-200-distilled-600M` with
-`auto_bin_to_safetensor=True` on the first load to convert and cache their
+`convert_bin=True` on the first load to convert and cache their
 original ZIP weights. Set the source language on the tokenizer and pass
 the target language token as `forced_bos_token_id`.
 
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("facebook/nllb-200-distilled-600M", auto_bin_to_safetensor=True)
+model = GPTQModel.load("facebook/nllb-200-distilled-600M", convert_bin=True)
 tokenizer = model.tokenizer
 tokenizer.tokenizer.src_lang = "eng_Latn"
 target = tokenizer.tokenizer.convert_tokens_to_ids("fra_Latn")

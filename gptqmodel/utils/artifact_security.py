@@ -332,7 +332,7 @@ def validate_template_files(directory):
             validate_chat_template(settings.get("chat_template"), str(path))
 
 
-def validate_tensor_files(directory, *, auto_bin_to_safetensor=False):
+def validate_tensor_files(directory, *, convert_bin=False):
     """Check index references before any loader can dispatch on a shard's suffix.
 
     The Rust safetensors parser verifies shapes, contiguous ranges and the end
@@ -369,7 +369,7 @@ def validate_tensor_files(directory, *, auto_bin_to_safetensor=False):
                 pickle_sources.append(target)
             assert_source_read_allowed(str(root), str(target), kind="checkpoint shard")
     if pickle_sources and not files:
-        if auto_bin_to_safetensor:
+        if convert_bin:
             from .bin_conversion import convert_legacy_bin
 
             if convert_legacy_bin(root):
@@ -403,7 +403,7 @@ def require_weights_only(kwargs):
         raise UnsafeModelArtifactError("Unsafe checkpoint load: weights_only=True is required")
 
 
-def validate_checkpoint_artifacts(directory, kwargs, *, auto_bin_to_safetensor=False):
+def validate_checkpoint_artifacts(directory, kwargs, *, convert_bin=False):
     require_weights_only(kwargs)
     validate_template_files(directory)
-    validate_tensor_files(directory, auto_bin_to_safetensor=auto_bin_to_safetensor)
+    validate_tensor_files(directory, convert_bin=convert_bin)

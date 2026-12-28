@@ -26,10 +26,10 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load(src="./checkpoint", auto_bin_to_safetensor=True)
+model = GPTQModel.load(src="./checkpoint", convert_bin=True)
 ```
 
-`auto_bin_to_safetensor` defaults to `False`. Set it on a source load for
+`convert_bin` defaults to `False`. Set it on a source load for
 inference or before quantization, or when loading an older packed checkpoint.
 It recognizes `pytorch_model.bin` and `pytorch_model.bin.index.json` in the
 selected directory or Hub snapshot. The directory must be writable and have
