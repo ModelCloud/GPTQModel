@@ -3119,6 +3119,26 @@ def _build_checkpoint_conversion_mapping():
         *inkling2_loop_experts,
     ] + inkling2_text
 
+    mapping["iquest_q1"] = [
+        WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding."),
+        WeightRenaming(r"\.attention_norm\.", ".input_layernorm."),
+        WeightRenaming(r"\.feed_forward_norm\.", ".post_attention_layernorm."),
+        WeightRenaming(r"\.self_attn\.q_proj\.", ".self_attn.q."),
+        WeightRenaming(r"\.self_attn\.k_proj\.", ".self_attn.k."),
+        WeightRenaming(r"\.self_attn\.v_proj\.", ".self_attn.v."),
+        WeightRenaming(r"\.self_attn\.o_proj\.", ".self_attn.out."),
+        WeightRenaming(r"\.self_attn\.sink_k", ".self_attn.sink_key"),
+        WeightRenaming(r"\.mlp\.gate_proj\.", ".mlp.gate."),
+        WeightRenaming(r"\.mlp\.up_proj\.", ".mlp.up."),
+        WeightRenaming(r"\.mlp\.down_proj\.", ".mlp.down."),
+        WeightRenaming(r"\.mlp\.experts\.proj", ".mlp.experts.down"),
+        WeightConverter(
+            source_patterns=r"\.mlp\.experts\.fc",
+            target_patterns=[r"\.mlp\.experts\.gate", r"\.mlp\.experts\.up"],
+            operations=[Split(dim=1)],
+        ),
+    ]
+
     for model_type, base_pattern in _MODEL_TO_CONVERSION_PATTERN.items():
         if model_type in mapping:
             continue

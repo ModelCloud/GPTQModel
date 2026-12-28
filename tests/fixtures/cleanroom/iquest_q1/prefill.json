@@ -1,0 +1,255 @@
+{
+  "batch": 1,
+  "cache_mode": "fresh single prefill; no prior KV-cache reuse; enable_prefix_caching=False",
+  "call_summary": [
+    {
+      "call": 0,
+      "logits_calls": 1,
+      "sink_calls": 5,
+      "tokens": 5,
+      "topk_calls": 4
+    }
+  ],
+  "dtype": "bfloat16",
+  "eval": true,
+  "execution": {
+    "attention_backend": "vLLM FlashAttention v2 (varlen causal, paged KV) with Triton learned-sink correction",
+    "attn_out_scale": 1.0,
+    "ffn_out_scale": 0.53881590608,
+    "ffn_out_scale_applied_to_layer0_ffn_out_norm": true,
+    "ffn_out_scale_applied_to_layers_1_to_4_mlp_raw": true,
+    "ffn_out_scale_applied_to_mlp_raw": false,
+    "first_layer_attn_out_scale": 1.0,
+    "first_layer_ffn_out_scale": 1.0,
+    "layer_types": [
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "lm_head_dtype": "float32 logits from BF16 hidden states and BF16 lm_head weight",
+    "moe_backend": "vLLM FusedMoE TritonExperts; router FusedTopKRouter Softmax->TopK->Renormalize",
+    "rope": "partial rotary 32/128, NeoX half-split; full layers theta=1e6, sliding layers theta=1e4",
+    "router_dtype": "float32 (on SM89 the reference GateLinear stores and computes router weights in float32)",
+    "sink_rule": "sink_logit=(q dot sink_k)*scale; phi=1/(1+exp(sink_logit-LSE)); real weights=exp(score-LSE)*phi; sink weight=1-phi",
+    "sliding_window": 4,
+    "window_rule": "tk <= tq and tq - tk < sliding_window"
+  },
+  "generated_token_ids": [
+    47
+  ],
+  "input_ids": [
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "model_id": "IQuestLab/IQuest-Q1",
+  "model_revision": "5c21b0630586ef77d38cff1094b8cf37a417fcd8",
+  "postprocess_metrics": {
+    "dense_layer_0": {
+      "activation_max_abs_diff": 0.03125,
+      "down_max_abs_diff": 0.0078125,
+      "gate_up_projection_max_abs_diff": 0.0
+    },
+    "layer_0": {
+      "attention_backend": "vLLM FlashAttention v2 + Triton learned-sink kernel",
+      "attn_module_matches_out_post": true,
+      "context_post_bf16_max_abs_diff": 0.0078125,
+      "context_post_rounding_max_abs_diff": 0.007189273834228516,
+      "context_pre_bf16_max_abs_diff": 0.0078125,
+      "context_pre_rounding_max_abs_diff": 0.007390260696411133,
+      "layer_output_check_max_abs_diff": 0.015625,
+      "layer_type": "full_attention",
+      "masked_weight_sum_max": 1.0000001192092896,
+      "masked_weight_sum_min": 0.9999998807907104,
+      "phi_max": 0.9194821715354919,
+      "phi_min": 0.3052879273891449,
+      "residual_check_max_abs_diff": 0.012939453125,
+      "rope_theta": 1000000,
+      "sink_lse_max": 2.418396472930908,
+      "sink_lse_min": -0.7174263596534729
+    },
+    "layer_1": {
+      "attention_backend": "vLLM FlashAttention v2 + Triton learned-sink kernel",
+      "attn_module_matches_out_post": true,
+      "context_post_bf16_max_abs_diff": 0.015625,
+      "context_post_rounding_max_abs_diff": 0.010767459869384766,
+      "context_pre_bf16_max_abs_diff": 0.015625,
+      "context_pre_rounding_max_abs_diff": 0.008368492126464844,
+      "expert_gate_max": 3.546875,
+      "expert_gate_min": -3.59375,
+      "layer_output_check_max_abs_diff": 0.015625,
+      "layer_type": "sliding_attention",
+      "masked_weight_sum_max": 1.000000238418579,
+      "masked_weight_sum_min": 0.9999998807907104,
+      "moe_backend": "vLLM FusedMoE TritonExperts + FusedTopKRouter",
+      "phi_max": 0.9569380283355713,
+      "phi_min": 0.07547619938850403,
+      "residual_check_max_abs_diff": 0.015625,
+      "rope_theta": 10000.0,
+      "router_logits_max": 5.986804008483887,
+      "router_logits_min": -5.048147201538086,
+      "sink_lse_max": 3.1683130264282227,
+      "sink_lse_min": -2.454634666442871,
+      "weighted_sum_bf16_max_abs_diff_vs_captured": 0.00390625,
+      "weighted_sum_fp32_max_abs_diff_vs_captured": 0.003918766975402832
+    },
+    "layer_2": {
+      "attention_backend": "vLLM FlashAttention v2 + Triton learned-sink kernel",
+      "attn_module_matches_out_post": true,
+      "context_post_bf16_max_abs_diff": 0.015625,
+      "context_post_rounding_max_abs_diff": 0.012195825576782227,
+      "context_pre_bf16_max_abs_diff": 0.015625,
+      "context_pre_rounding_max_abs_diff": 0.009095191955566406,
+      "expert_gate_max": 3.578125,
+      "expert_gate_min": -3.953125,
+      "layer_output_check_max_abs_diff": 0.015625,
+      "layer_type": "sliding_attention",
+      "masked_weight_sum_max": 1.000000238418579,
+      "masked_weight_sum_min": 0.9999998211860657,
+      "moe_backend": "vLLM FusedMoE TritonExperts + FusedTopKRouter",
+      "phi_max": 0.9001278877258301,
+      "phi_min": 0.17467647790908813,
+      "residual_check_max_abs_diff": 0.015625,
+      "rope_theta": 10000.0,
+      "router_logits_max": 5.202434539794922,
+      "router_logits_min": -3.663206100463867,
+      "sink_lse_max": 2.13454532623291,
+      "sink_lse_min": -1.5455074310302734,
+      "weighted_sum_bf16_max_abs_diff_vs_captured": 0.00390625,
+      "weighted_sum_fp32_max_abs_diff_vs_captured": 0.0049433112144470215
+    },
+    "layer_3": {
+      "attention_backend": "vLLM FlashAttention v2 + Triton learned-sink kernel",
+      "attn_module_matches_out_post": true,
+      "context_post_bf16_max_abs_diff": 0.0078125,
+      "context_post_rounding_max_abs_diff": 0.00691068172454834,
+      "context_pre_bf16_max_abs_diff": 0.015625,
+      "context_pre_rounding_max_abs_diff": 0.009863615036010742,
+      "expert_gate_max": 3.46875,
+      "expert_gate_min": -4.03125,
+      "layer_output_check_max_abs_diff": 0.0155029296875,
+      "layer_type": "sliding_attention",
+      "masked_weight_sum_max": 1.0000001192092896,
+      "masked_weight_sum_min": 0.9999999403953552,
+      "moe_backend": "vLLM FusedMoE TritonExperts + FusedTopKRouter",
+      "phi_max": 0.8876791000366211,
+      "phi_min": 0.08765901625156403,
+      "residual_check_max_abs_diff": 0.015625,
+      "rope_theta": 10000.0,
+      "router_logits_max": 4.411769390106201,
+      "router_logits_min": -6.828590393066406,
+      "sink_lse_max": 2.1356353759765625,
+      "sink_lse_min": -1.9966981410980225,
+      "weighted_sum_bf16_max_abs_diff_vs_captured": 0.00390625,
+      "weighted_sum_fp32_max_abs_diff_vs_captured": 0.00439453125
+    },
+    "layer_4": {
+      "attention_backend": "vLLM FlashAttention v2 + Triton learned-sink kernel",
+      "attn_module_matches_out_post": true,
+      "context_post_bf16_max_abs_diff": 0.015625,
+      "context_post_rounding_max_abs_diff": 0.011133193969726562,
+      "context_pre_bf16_max_abs_diff": 0.015625,
+      "context_pre_rounding_max_abs_diff": 0.008722066879272461,
+      "expert_gate_max": 3.65625,
+      "expert_gate_min": -4.34375,
+      "layer_output_check_max_abs_diff": 0.0146484375,
+      "layer_type": "full_attention",
+      "masked_weight_sum_max": 1.000000238418579,
+      "masked_weight_sum_min": 0.9999998807907104,
+      "moe_backend": "vLLM FusedMoE TritonExperts + FusedTopKRouter",
+      "phi_max": 0.9863865971565247,
+      "phi_min": 0.30197885632514954,
+      "residual_check_max_abs_diff": 0.015625,
+      "rope_theta": 1000000,
+      "router_logits_max": 5.03529167175293,
+      "router_logits_min": -8.463410377502441,
+      "sink_lse_max": 4.120630264282227,
+      "sink_lse_min": -1.0253574848175049,
+      "weighted_sum_bf16_max_abs_diff_vs_captured": 0.005859375,
+      "weighted_sum_fp32_max_abs_diff_vs_captured": 0.004942059516906738
+    },
+    "model": {
+      "argmax_last_token": 47,
+      "embedding_matches_layer0_input": true,
+      "final_norm_matches_model_output": true,
+      "last_token_logits_match_full_logits": 9.5367431640625e-07,
+      "logits_input_matches_final_norm_last_token": true,
+      "top5_last_token": [
+        {
+          "logit": 5.745875835418701,
+          "token_id": 47
+        },
+        {
+          "logit": 3.510312557220459,
+          "token_id": 57
+        },
+        {
+          "logit": 3.4178290367126465,
+          "token_id": 0
+        },
+        {
+          "logit": 3.1494803428649902,
+          "token_id": 20
+        },
+        {
+          "logit": 2.7227885723114014,
+          "token_id": 58
+        }
+      ]
+    }
+  },
+  "reference": "vllm-iquest-q1==0.1.1 (wheel 142b36b3331915cd1689baa762d78eec518e7eba6dc30ceb6c6199946ca8e159)",
+  "rounding": {
+    "attention": "Q/K/V BF16; per-head RMSNorm; RoPE frequencies FP32, rotation applied in model dtype; FlashAttention scores, softmax and LSE FP32; attention output BF16",
+    "dense_mlp": "BF16 projections with FP32 accumulation; SiLU gate times up rounded to BF16; down projection BF16",
+    "lm_head": "BF16 hidden states and head weight accumulate into FP32 logits; logit_scale applied in FP32",
+    "moe": "fused Triton kernel uses BF16 gate/up, activation and down intermediate buffers with FP32 accumulation; routing weight applied in the down projection; fused output BF16",
+    "residual_scales": "elementwise scale multiplication and residual addition in model dtype, with rounding at each operation",
+    "rms_norm": "input cast to FP32; mean square and rsqrt in FP32; gain promoted to FP32 for multiplication; result rounded once to input dtype",
+    "router": "hidden and router weight promoted to FP32; FP32 logits, softmax, top-k and renormalization; top-k ids int32",
+    "sink": "query and sink key promoted to FP32; dot product and scale in FP32; LSE subtraction, exponential, reciprocal and output multiply in FP32; result rounded once to model dtype"
+  },
+  "sampling": {
+    "max_tokens": 1,
+    "temperature": 0.0
+  },
+  "seed": 0,
+  "tolerances": {
+    "bfloat16_activations": {
+      "applies_to": "layers/*/hidden_states_in, attention_norm, q_norm, k_norm, q_rope, k_rope, attention_raw_output, o_proj_output, self_attn_output, attn_out_norm, attn_out_scaled, residual_after_attn, feed_forward_norm, dense_*, expert_*, mlp_raw, ffn_out_scaled, layer_output, model/*",
+      "atol": 0.03125,
+      "rtol": 0.02
+    },
+    "bfloat16_attention_context": {
+      "atol": 0.03125,
+      "rtol": 0.02
+    },
+    "fp32_attention_scores_and_sink_logits": {
+      "atol": 0.05,
+      "rtol": 0.02
+    },
+    "fp32_attention_weights_and_phi": {
+      "atol": 0.02,
+      "rtol": 0.02
+    },
+    "fp32_logits": {
+      "atol": 0.125,
+      "rtol": 0.03
+    },
+    "fp32_router_logits": {
+      "atol": 0.05,
+      "rtol": 0.02
+    },
+    "fp32_topk_weights": {
+      "atol": 0.02,
+      "rtol": 0.02
+    },
+    "integers_and_discrete_tokens": "exact",
+    "notes": "Tolerances cover BF16 storage and cross-backend accumulation order (FlashAttention/Triton versus eager/SDPA). They do not allow changed routing ids, changed token choices, or missing components."
+  },
+  "vllm_version": "0.30.0"
+}

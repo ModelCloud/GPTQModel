@@ -907,6 +907,7 @@ _DECODERS = {
     "cwm": (".llama_variants", "StandaloneCwm"),
     "dory": (".dory", "StandaloneDory"),
     "ouro": (".ouro", "StandaloneOuro"),
+    "iquest_q1": (".iquest_q1", "StandaloneIQuestQ1"),
     "iquestloopcoder": (".iquestloopcoder", "StandaloneIQuestLoopCoder"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),

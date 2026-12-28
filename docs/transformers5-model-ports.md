@@ -732,6 +732,7 @@ flowchart LR
 | `DreamQModel` / `dream` | Pinned Dream source and Apache license, diffusion flow | No trained 7B evaluation, GPU, FlashAttention or sliding-window qualification; uncached Hub/tokenizer loading unverified |
 | `ChatGLMQModel` / `chatglm` | GLM2/3/4 pinned sources and licenses, selection/cache coverage | No trained-checkpoint quality, GPU or long-context qualification; GLM2 rotary uses GLM3-style FP32 frequencies; static/sliding caches and tokenizer-specific chat helpers unsupported; ChatGLM1 rejected |
 | `CloverMoeQModel` / `clover_moe` | Clean-room Apache-2.0 preview/commit block diffusion, hybrid linear/full attention and MoE; the released shard index resolves right convolution taps and block-softmax scalars | Released tokenizer and tiny checkpoint replay verified; AWQ uses plain packing only; trained-checkpoint quality, performance and fusion remain unqualified |
+| `IQuestQ1QModel` / `iquest_q1` | Clean-room hybrid full/sliding GQA, learned sink keys, sandwich norms and routed experts (see [port NOTICE](../gptqmodel/models/ports/iquest_q1/NOTICE)) | Released tokenizer/chat template and tiny BF16 prefill/generation fixtures verified; AWQ uses plain quantization only; trained-checkpoint quality, GPU kernels and fusion remain unqualified |
 | `CodeGenQModel` / `codegen` | CodeGen/CodeGen2 partition and checkpoint provenance; native four partitions, package-owned eight partitions | No trained multi-GB/GPU accuracy, packed quantized reload or multi-GPU concurrency qualification; ambiguous legacy metadata requires explicit `qkv_layout` |
 | `DbrxConvertedQModel` / `dbrx_converted` | Converted DBRX sources, Databricks license and cache/mask lifecycle | Cache failure requires reset and full-prefix refill; arbitrary 4D masks unsupported for router loss; eager only, no GPU, trained 132B quality, compilation, SDPA/FlashAttention or fusion qualification |
 | `Ernie4_5_MoeQModel` / `ernie4_5_moe` | Native Transformers 5.23 selection and checkpoint ownership | Native MTP remains excluded; no GPU, trained 21B, non-dynamic cache or fusion qualification |
@@ -778,6 +779,19 @@ flowchart LR
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## IQuest-Q1 hybrid attention and retained cache
+
+IQuest-Q1 alternates full and sliding attention layers and keeps the released
+per-layer schedule. Sliding layers retain earlier cache entries and mask them by
+explicit query/key positions (`q - k < sliding_window`), rather than truncating
+the cache. The cache supports crop, batch select, batch repeat and reset with
+the same visibility rules as uncached prefill. A two-dimensional padding mask
+covers the cached prefix and current tokens; four-dimensional boolean/additive
+masks compose with causal and sliding visibility. Fully masked rows produce zero
+context and finite logits. Learned per-KV-head sink keys contribute a FP32 sink
+weight and zero sink value. The port and standalone decoder share this cache and
+mask contract.
 
 ## Step-3.5-Flash attention and routed experts
 

@@ -191,6 +191,20 @@ def _join_adjacent_jinja_literals(source):
     return "".join(parts) if combined else source
 
 
+_FROMJSON_FILTER = pcre.compile(r"(?<=\|)\s*fromjson\b")
+
+
+def _replace_fromjson_filter(source):
+    """Map the package ``fromjson`` filter to Tokenicer's parse-only ``tojson`` name.
+
+    Both filters are pure JSON transforms and neither reaches host state.  The
+    static inspector only parses the template AST, so substituting the known
+    filter name keeps the same structural checks while accepting the package
+    chat-template environment.
+    """
+    return _FROMJSON_FILTER.sub(" tojson", source)
+
+
 def _inspect_template(source, origin):
     def reject(reason):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: {reason}")
@@ -209,7 +223,7 @@ def _inspect_template(source, origin):
     from tokenicer.chat_template import Unsupported
     from tokenicer.chat_template import parse as parse_chat_template
 
-    inspection_source = _block_sets_to_macros(source)
+    inspection_source = _replace_fromjson_filter(_block_sets_to_macros(source))
     try:
         try:
             tree = parse_chat_template(inspection_source)

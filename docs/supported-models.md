@@ -91,6 +91,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
+| IQuest-Q1 | `iquest_q1` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |

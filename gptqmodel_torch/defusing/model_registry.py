@@ -141,6 +141,15 @@ MODEL_CONFIG = {
     },
     "qwen3_5_moe": {},
     "qwen3_5_moe_text": {},
+    "iquest_q1": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.iquest_q1.modeling_iquest_q1.IQuestQ1Experts",
+                "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
+            }
+        ],
+    },
     "step3p5": {
         PATCH.EXPERTS_DEFUSE: [
             {

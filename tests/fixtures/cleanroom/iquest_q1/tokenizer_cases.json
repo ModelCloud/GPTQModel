@@ -1,0 +1,1733 @@
+{
+  "assets": {
+    "tokenizer.json": {
+      "bytes": 12515605,
+      "sha256": "e79745512446814ada2d414200d233912d854e56c60e1ffcb12e76463b08b847"
+    },
+    "tokenizer_config.json": {
+      "bytes": 92762,
+      "sha256": "318ecfb34e5ec637accea8266c5e731e58462c698ab542696ffacec1c0145206"
+    },
+    "special_tokens_map.json": {
+      "bytes": 749,
+      "sha256": "90990b495ebecee212ce2a96bfb167ea74dae200baa046bdd70feca639d7b9cd"
+    },
+    "chat_template.jinja": {
+      "bytes": 10909,
+      "sha256": "b3c99aab1b3f17a2513d134ac8da39303da965f73924e35057f0cd6f10eaa06d"
+    },
+    "generation_config.json": {
+      "bytes": 195,
+      "sha256": "3162a7a87fe5d74733785952842daabf4a239f7056e4b7df8cc4fd7f01cc4715"
+    }
+  },
+  "tokenizer_class": "TokenizersBackend",
+  "bos_token": null,
+  "eos_token": "<|iquest_end|>",
+  "pad_token": "<|iquest_end|>",
+  "unk_token": null,
+  "additional_special_tokens": [
+    "<|im_start|>",
+    "<|iquest_end|>",
+    "<|object_ref_start|>",
+    "<|object_ref_end|>",
+    "<|box_start|>",
+    "<|box_end|>",
+    "<|quad_start|>",
+    "<|quad_end|>",
+    "<|vision_start|>",
+    "<|vision_end|>",
+    "<|vision_pad|>",
+    "<|image_pad|>",
+    "<|video_pad|>",
+    "<|iquest_system|>",
+    "<|iquest_user|>",
+    "<|iquest_assistant|>",
+    "<|iquest_tool|>",
+    "<|iquest_developer|>"
+  ],
+  "padding_side": "left",
+  "model_max_length": 524288,
+  "add_bos_token": false,
+  "add_eos_token": false,
+  "clean_up_tokenization_spaces": false,
+  "split_special_tokens": false,
+  "encoding_cases": [
+    {
+      "text": "Hi",
+      "add_special_tokens": true,
+      "input_ids": [
+        19407
+      ],
+      "add_special_tokens_false_input_ids": [
+        19407
+      ],
+      "decoded": "Hi"
+    },
+    {
+      "text": "  hello\nworld",
+      "add_special_tokens": true,
+      "input_ids": [
+        732,
+        45545,
+        710,
+        25838
+      ],
+      "add_special_tokens_false_input_ids": [
+        732,
+        45545,
+        710,
+        25838
+      ],
+      "decoded": "  hello\nworld"
+    },
+    {
+      "text": "你好世界",
+      "add_special_tokens": true,
+      "input_ids": [
+        37055,
+        3908
+      ],
+      "add_special_tokens_false_input_ids": [
+        37055,
+        3908
+      ],
+      "decoded": "你好世界"
+    },
+    {
+      "text": "emoji: 😀",
+      "add_special_tokens": true,
+      "input_ids": [
+        68063,
+        537,
+        159969
+      ],
+      "add_special_tokens_false_input_ids": [
+        68063,
+        537,
+        159969
+      ],
+      "decoded": "emoji: 😀"
+    },
+    {
+      "text": "digits 1234567890",
+      "add_special_tokens": true,
+      "input_ids": [
+        140426,
+        732,
+        8330,
+        20719,
+        31107,
+        527
+      ],
+      "add_special_tokens_false_input_ids": [
+        140426,
+        732,
+        8330,
+        20719,
+        31107,
+        527
+      ],
+      "decoded": "digits 1234567890"
+    },
+    {
+      "text": "punct !@#$%^&*()",
+      "add_special_tokens": true,
+      "input_ids": [
+        591,
+        23203,
+        2591,
+        543,
+        112265,
+        516,
+        573,
+        517,
+        521,
+        1174
+      ],
+      "add_special_tokens_false_input_ids": [
+        591,
+        23203,
+        2591,
+        543,
+        112265,
+        516,
+        573,
+        517,
+        521,
+        1174
+      ],
+      "decoded": "punct !@#$%^&*()"
+    },
+    {
+      "text": "<|iquest_end|>",
+      "add_special_tokens": true,
+      "input_ids": [
+        0
+      ],
+      "add_special_tokens_false_input_ids": [
+        0
+      ],
+      "decoded": "<|iquest_end|>"
+    },
+    {
+      "text": "<think>R</think>A",
+      "add_special_tokens": true,
+      "input_ids": [
+        24,
+        561,
+        25,
+        544
+      ],
+      "add_special_tokens_false_input_ids": [
+        24,
+        561,
+        25,
+        544
+      ],
+      "decoded": "<think>R</think>A"
+    },
+    {
+      "text": "<tool_call>",
+      "add_special_tokens": true,
+      "input_ids": [
+        14
+      ],
+      "add_special_tokens_false_input_ids": [
+        14
+      ],
+      "decoded": "<tool_call>"
+    },
+    {
+      "text": "<|im_start|>",
+      "add_special_tokens": true,
+      "input_ids": [
+        1
+      ],
+      "add_special_tokens_false_input_ids": [
+        1
+      ],
+      "decoded": "<|im_start|>"
+    },
+    {
+      "text": "a\n\nb\t c",
+      "add_special_tokens": true,
+      "input_ids": [
+        576,
+        781,
+        577,
+        709,
+        785
+      ],
+      "add_special_tokens_false_input_ids": [
+        576,
+        781,
+        577,
+        709,
+        785
+      ],
+      "decoded": "a\n\nb\t c"
+    }
+  ],
+  "chat_cases": [
+    {
+      "name": "user_only",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_user|>Hi<|iquest_end|>",
+      "input_ids": [
+        27,
+        19407,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "user_generation_thinking",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": true
+      },
+      "rendered": "<|iquest_user|>Hi<|iquest_end|><|iquest_assistant|><think>",
+      "input_ids": [
+        27,
+        19407,
+        0,
+        28,
+        24
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "user_generation_no_thinking",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": true,
+        "enable_thinking": false
+      },
+      "rendered": "<|iquest_user|>Hi<|iquest_end|><|iquest_assistant|><think></think>",
+      "input_ids": [
+        27,
+        19407,
+        0,
+        28,
+        24,
+        25
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "system_user",
+      "messages": [
+        {
+          "role": "system",
+          "content": "S"
+        },
+        {
+          "role": "user",
+          "content": "U"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": true
+      },
+      "rendered": "<|iquest_system|>S<|iquest_end|><|iquest_user|>U<|iquest_end|><|iquest_assistant|><think>",
+      "input_ids": [
+        26,
+        562,
+        0,
+        27,
+        564,
+        0,
+        28,
+        24
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "developer_user",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "D"
+        },
+        {
+          "role": "user",
+          "content": "  spaced  "
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_developer|>D<|iquest_end|><|iquest_user|>  spaced  <|iquest_end|>",
+      "input_ids": [
+        39,
+        547,
+        0,
+        27,
+        732,
+        35864,
+        768,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_reasoning",
+      "messages": [
+        {
+          "role": "user",
+          "content": "U"
+        },
+        {
+          "role": "assistant",
+          "content": "A",
+          "reasoning_content": "R"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_user|>U<|iquest_end|><|iquest_assistant|><think>R</think>A<|iquest_end|>",
+      "input_ids": [
+        27,
+        564,
+        0,
+        28,
+        24,
+        561,
+        25,
+        544,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_no_reasoning",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "  A  "
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think></think>A<|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        25,
+        544,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_embedded_think",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "<think>R</think>A"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think>R</think>A<|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        561,
+        25,
+        544,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_reasoning_none",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "<think>R</think>A",
+          "reasoning_content": null
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think>R</think>A<|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        561,
+        25,
+        544,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "note": "apply_chat_template normalization drops message keys whose value is None, so reasoning_content=None is treated as absent and embedded think tags are parsed; direct template invocation without normalization would take the is-none branch."
+    },
+    {
+      "name": "assistant_reasoning_empty_string",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "<think>R</think>A",
+          "reasoning_content": ""
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think></think><think>R</think>A<|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        25,
+        24,
+        561,
+        25,
+        544,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_multi_think",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "a</think>b</think>c"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think>a</think>c<|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        576,
+        25,
+        578,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "clear_thinking",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Q1"
+        },
+        {
+          "role": "assistant",
+          "content": "A1",
+          "reasoning_content": "R1"
+        },
+        {
+          "role": "user",
+          "content": "Q2"
+        },
+        {
+          "role": "assistant",
+          "content": "A2",
+          "reasoning_content": "R2"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false,
+        "clear_thinking": true
+      },
+      "rendered": "<|iquest_user|>Q1<|iquest_end|><|iquest_assistant|><think></think>A1<|iquest_end|><|iquest_user|>Q2<|iquest_end|><|iquest_assistant|><think>R2</think>A2<|iquest_end|>",
+      "input_ids": [
+        27,
+        560,
+        528,
+        0,
+        28,
+        24,
+        25,
+        544,
+        528,
+        0,
+        27,
+        560,
+        529,
+        0,
+        28,
+        24,
+        561,
+        529,
+        25,
+        544,
+        529,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_tool_calls",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "f",
+                "arguments": "{\"a\": 1, \"b\": \"x\"}"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think></think><iquest_tool_call>f<arg_key>a</arg_key><arg_value>1</arg_value><arg_key>b</arg_key><arg_value>x</arg_value></iquest_tool_call><|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        25,
+        37,
+        581,
+        33,
+        576,
+        34,
+        35,
+        528,
+        36,
+        33,
+        577,
+        34,
+        35,
+        599,
+        36,
+        38,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "assistant_tool_calls_mapping",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "name": "g",
+              "arguments": {
+                "a": 1,
+                "b": true,
+                "c": null
+              }
+            }
+          ]
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_assistant|><think></think><iquest_tool_call>g<arg_key>a</arg_key><arg_value>1</arg_value><arg_key>b</arg_key><arg_value>true</arg_value><arg_key>c</arg_key><arg_value>null</arg_value></iquest_tool_call><|iquest_end|>",
+      "input_ids": [
+        28,
+        24,
+        25,
+        37,
+        582,
+        33,
+        576,
+        34,
+        35,
+        528,
+        36,
+        33,
+        577,
+        34,
+        35,
+        5940,
+        36,
+        33,
+        578,
+        34,
+        35,
+        7361,
+        36,
+        38,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "tools_preamble",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "add",
+            "description": "Add numbers",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "integer",
+                  "description": "first"
+                },
+                "b": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ],
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_system|>\n# Tools\n\nYou have access to the following functions:\n\n<tools>\ndef add(a: integer, b: integer = None) -> any:\n    \"\"\"Add numbers\n\n    Args:\n        a (integer): first\n        b (integer, optional)\n    \"\"\"\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<iquest_tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</iquest_tool_call><|iquest_end|><|iquest_user|>Hi<|iquest_end|>",
+      "input_ids": [
+        26,
+        710,
+        514,
+        22348,
+        781,
+        3972,
+        1191,
+        3260,
+        816,
+        783,
+        3293,
+        5927,
+        2080,
+        31,
+        710,
+        2900,
+        1659,
+        6673,
+        537,
+        10703,
+        523,
+        804,
+        537,
+        10703,
+        860,
+        5904,
+        520,
+        4194,
+        1638,
+        1343,
+        811,
+        9979,
+        4605,
+        4867,
+        781,
+        811,
+        27192,
+        1343,
+        871,
+        772,
+        866,
+        33966,
+        3176,
+        1738,
+        710,
+        871,
+        804,
+        866,
+        33966,
+        523,
+        16650,
+        1030,
+        811,
+        8574,
+        32,
+        781,
+        3468,
+        2144,
+        1865,
+        2549,
+        523,
+        4199,
+        783,
+        1865,
+        2156,
+        817,
+        14617,
+        3211,
+        783,
+        3293,
+        23366,
+        6727,
+        1343,
+        37,
+        602,
+        4860,
+        19575,
+        604,
+        33,
+        602,
+        1918,
+        29080,
+        524,
+        528,
+        604,
+        34,
+        35,
+        602,
+        1918,
+        19936,
+        524,
+        528,
+        604,
+        36,
+        33,
+        602,
+        1918,
+        29080,
+        524,
+        529,
+        604,
+        34,
+        35,
+        602,
+        1918,
+        19936,
+        524,
+        529,
+        604,
+        36,
+        2015,
+        38,
+        0,
+        27,
+        19407,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "tool_group",
+      "messages": [
+        {
+          "role": "tool",
+          "content": "one"
+        },
+        {
+          "role": "tool",
+          "content": "two"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_tool|><tool_response>one</tool_response><tool_response>two</tool_response><|iquest_end|>",
+      "input_ids": [
+        29,
+        22,
+        1285,
+        23,
+        22,
+        25279,
+        23,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "tool_reference",
+      "messages": [
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "tool_reference",
+              "name": "add"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "add",
+            "description": "Add numbers",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "integer"
+                },
+                "b": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ],
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_system|>\n# Tools\n\nYou have access to the following functions:\n\n<tools>\ndef add(a: integer, b: integer = None) -> any:\n    \"\"\"Add numbers\n\n    Args:\n        a (integer)\n        b (integer, optional)\n    \"\"\"\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<iquest_tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</iquest_tool_call><|iquest_end|><|iquest_tool|><tool_response><tools>\n{\"name\": \"add\", \"description\": \"Add numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"integer\"}, \"b\": {\"type\": \"integer\"}}, \"required\": [\"a\"]}}\n</tools></tool_response><|iquest_end|>",
+      "input_ids": [
+        26,
+        710,
+        514,
+        22348,
+        781,
+        3972,
+        1191,
+        3260,
+        816,
+        783,
+        3293,
+        5927,
+        2080,
+        31,
+        710,
+        2900,
+        1659,
+        6673,
+        537,
+        10703,
+        523,
+        804,
+        537,
+        10703,
+        860,
+        5904,
+        520,
+        4194,
+        1638,
+        1343,
+        811,
+        9979,
+        4605,
+        4867,
+        781,
+        811,
+        27192,
+        1343,
+        871,
+        772,
+        866,
+        33966,
+        1030,
+        871,
+        804,
+        866,
+        33966,
+        523,
+        16650,
+        1030,
+        811,
+        8574,
+        32,
+        781,
+        3468,
+        2144,
+        1865,
+        2549,
+        523,
+        4199,
+        783,
+        1865,
+        2156,
+        817,
+        14617,
+        3211,
+        783,
+        3293,
+        23366,
+        6727,
+        1343,
+        37,
+        602,
+        4860,
+        19575,
+        604,
+        33,
+        602,
+        1918,
+        29080,
+        524,
+        528,
+        604,
+        34,
+        35,
+        602,
+        1918,
+        19936,
+        524,
+        528,
+        604,
+        36,
+        33,
+        602,
+        1918,
+        29080,
+        524,
+        529,
+        604,
+        34,
+        35,
+        602,
+        1918,
+        19936,
+        524,
+        529,
+        604,
+        36,
+        2015,
+        38,
+        0,
+        29,
+        22,
+        31,
+        710,
+        15616,
+        1942,
+        1675,
+        920,
+        2096,
+        1530,
+        920,
+        11000,
+        1675,
+        920,
+        4605,
+        4867,
+        1530,
+        920,
+        20578,
+        1675,
+        12863,
+        4081,
+        1675,
+        920,
+        6728,
+        1530,
+        920,
+        34056,
+        1675,
+        12863,
+        576,
+        1675,
+        12863,
+        4081,
+        1675,
+        920,
+        33966,
+        37135,
+        920,
+        577,
+        1675,
+        12863,
+        4081,
+        1675,
+        920,
+        33966,
+        513,
+        31789,
+        920,
+        13695,
+        1675,
+        11104,
+        576,
+        5834,
+        13624,
+        32,
+        23,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "unknown_role",
+      "messages": [
+        {
+          "role": "function",
+          "content": "dropped"
+        },
+        {
+          "role": "user",
+          "content": "kept"
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_user|>kept<|iquest_end|>",
+      "input_ids": [
+        27,
+        1002,
+        1045,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "media_reminder",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "look "
+            },
+            {
+              "type": "image_url",
+              "image_url": "x"
+            }
+          ]
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": false
+      },
+      "rendered": "<|iquest_user|>look <reminder>You are unable to process this image because you don't have multi-modal input ability. Try different methods.</reminder><|iquest_end|>",
+      "input_ids": [
+        27,
+        18127,
+        1036,
+        2762,
+        7222,
+        541,
+        3972,
+        994,
+        18214,
+        816,
+        2103,
+        1071,
+        3693,
+        2609,
+        917,
+        2685,
+        1949,
+        1191,
+        5879,
+        44377,
+        3763,
+        6671,
+        525,
+        17116,
+        2404,
+        5264,
+        8499,
+        2762,
+        7222,
+        541,
+        0
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "masked_assistant",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "A",
+          "reasoning_content": "R",
+          "content_mask": false
+        }
+      ],
+      "tools": null,
+      "kwargs": {
+        "add_generation_prompt": true
+      },
+      "rendered": "<|iquest_user|>Hi<|iquest_end|><|iquest_assistant|><think>R</think>A<|iquest_end|><|iquest_assistant|><think>",
+      "input_ids": [
+        27,
+        19407,
+        0,
+        28,
+        24,
+        561,
+        25,
+        544,
+        0,
+        28,
+        24
+      ],
+      "attention_mask": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "assistant_masks": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        0
+      ]
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "invalid_tool_arguments_json",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "function": {
+                "name": "f",
+                "arguments": "not-json"
+              }
+            }
+          ]
+        }
+      ],
+      "exception_type": "JSONDecodeError",
+      "message": "Expecting value: line 1 column 1 (char 0)"
+    },
+    {
+      "name": "tool_arguments_not_object",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "function": {
+                "name": "f",
+                "arguments": "[]"
+              }
+            }
+          ]
+        }
+      ],
+      "exception_type": "TemplateError",
+      "message": "tool call arguments must be a JSON object"
+    }
+  ],
+  "generation_config": {
+    "do_sample": true,
+    "eos_token_id": [
+      0
+    ],
+    "pad_token_id": 0,
+    "top_k": 20,
+    "top_p": 0.95,
+    "transformers_version": "4.57.1",
+    "trust_remote_code": true,
+    "temperature": 1.0
+  }
+}
