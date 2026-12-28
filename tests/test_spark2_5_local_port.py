@@ -197,8 +197,8 @@ def test_dtype_hybrid_cache_continuation_generation_and_causality(dtype, impleme
         pieces = []
         start = 0
         for count in [1, 4, 1, 1]:
-            out = model(ids[:, start : start + count], past_key_values=past, use_cache=True)
-            past = out.past_key_values
+            out = model(ids[:, start : start + count], cache=past, use_cache=True)
+            past = out.cache
             start += count
             assert past.get_seq_length() == start
             pieces.append(out.logits)
@@ -358,13 +358,13 @@ def test_failed_forward_then_retry_inputs_embeds_and_independent_cache_ownership
     with pytest.raises(ValueError, match="both"):
         model(ids, inputs_embeds=model.get_input_embeddings()(ids))
     with pytest.raises(TypeError, match="DynamicCache"):
-        model(ids, past_key_values=((torch.zeros(1), torch.zeros(1)),))
+        model(ids, cache=((torch.zeros(1), torch.zeros(1)),))
     with torch.inference_mode():
         left = model(ids)
         right = model(ids[:, :1])
-        assert left.past_key_values is not right.past_key_values
-        assert left.past_key_values.get_seq_length() == 3
-        assert right.past_key_values.get_seq_length() == 1
+        assert left.cache is not right.cache
+        assert left.cache.get_seq_length() == 3
+        assert right.cache.get_seq_length() == 1
         torch.testing.assert_close(model(inputs_embeds=model.get_input_embeddings()(ids)).logits, left.logits)
         torch.testing.assert_close(model(ids, return_dict=False)[0], left.logits)
 
