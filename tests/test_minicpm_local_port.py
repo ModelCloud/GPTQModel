@@ -666,3 +666,62 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
             torch.testing.assert_close(model.model(ids).logits, expected, atol=0, rtol=0)
             assert model.model.generate(ids[:, :3], max_new_tokens=2, do_sample=False).shape[-1] == 5
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_moe_training_reduces_routed_slots_as_in_reference(dtype, device):
+    if device == "cuda" and dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        pytest.skip("requires CUDA BF16")
+    config = _config(num_experts=4, num_experts_per_tok=4, hidden_act="relu")
+    model = MiniCPMForCausalLM(config).to(device=device, dtype=dtype)
+    moe = model.model.layers[0].mlp
+    with torch.no_grad():
+        moe.router.weight.zero_()
+        for expert, value in zip(moe.experts, (16384, 4, -16384, 0), strict=True):
+            for projection in (expert.w1, expert.w2, expert.w3):
+                projection.weight.zero_()
+            expert.w1.weight[0, 0] = expert.w3.weight[0, 0] = 1
+            expert.w2.weight[0, 0] = value
+    hidden = torch.zeros(1, 2, config.hidden_size, device=device, dtype=dtype)
+    hidden[0, 0, 0] = 1
+    rows = hidden.flatten(0, 1)
+    scores = moe.router(rows).softmax(dim=-1, dtype=torch.float32)
+    weights, selected = scores.topk(config.experts_per_token, dim=-1)
+    weights = (weights / weights.sum(-1, keepdim=True)).to(dtype)
+    # The original training path reduces all weighted slots in one operation.
+    outputs = torch.stack([expert(rows) for expert in moe.experts], dim=1)
+    slots = outputs[torch.arange(rows.size(0), device=device)[:, None], selected]
+    expected = (slots * weights.unsqueeze(-1)).sum(1).view_as(hidden)
+    assert expected[0, :, 0].tolist() == [1.0, 0.0]
+    actual = moe(hidden)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # Each expert is selected exactly once per row, so balance loss has zero gradient here.
+    parameters = tuple(moe.parameters())
+    actual_grads = torch.autograd.grad(actual.float().sum(), parameters)
+    expected_grads = torch.autograd.grad(expected.float().sum(), parameters)
+    for actual_grad, expected_grad in zip(actual_grads, expected_grads, strict=True):
+        torch.testing.assert_close(actual_grad, expected_grad, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("implementation, expected_dtype", [("eager", torch.float32), ("sdpa", torch.bfloat16)])
+@torch.inference_mode()
+def test_rotary_table_precision_does_not_widen_hidden_states(implementation, expected_dtype):
+    model = _model(attn_implementation=implementation).to(dtype=torch.bfloat16)
+    embeds = model.get_input_embeddings()(torch.tensor([[2, 4, 7, 5]]))
+    rope_calls = []
+
+    def record_tables(_module, args, output):
+        rope_calls.append((args[0], tuple(table.dtype for table in output)))
+
+    hook = model.model.rotary_emb.register_forward_hook(record_tables)
+    try:
+        model(inputs_embeds=embeds, use_cache=False)
+    finally:
+        hook.remove()
+    (operand, table_dtypes), = rope_calls
+    assert operand is embeds
+    assert table_dtypes == (expected_dtype, expected_dtype)
