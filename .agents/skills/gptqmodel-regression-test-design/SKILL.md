@@ -73,7 +73,7 @@ eager execution, while a control shows the outer trace is active.
 Read every applicable procedure before working on these paths.
 
 - [Checkpoint layout, dtype, ownership, tied heads and packed re-saves](references/checkpoint-layout.md)
-- [Released keys, config, forward lookup, dense exports and native port fixtures](references/model-ports.md)
+- [Released keys, config, nested assets, forward lookup, dense exports and native port fixtures](references/model-ports.md)
 - [Cold discovery, meta templates and packed checkpoint validation](references/packed-validation.md)
 - [State, retries, concurrency, configuration, replay, KV cache and calibration](references/state.md)
 - [Measurement windows, batching and logit capture](references/measurement.md)

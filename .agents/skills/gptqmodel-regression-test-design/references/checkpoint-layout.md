@@ -62,6 +62,19 @@ check logit neutrality, independent storage, the cleared flag and removal
 of the pair from the snapshot. Inject a failure after splitting and check
 restoration of the original bindings, values, flag and snapshot before retry.
 
+#### Mixed GPTQ zero points
+
+Two inverse conversions using the same wrong width can pass a round trip.
+Put [different layouts](../../../../tests/test_qzero_offsets.py) in one model
+with a 3-bit default. Start with zero-filled canonical v1 words. Before
+converting back, assert the v2 label, dtype and exact words on every layer.
+The 4-bit int32 layer must contain `0x11111111`, the 2-bit int16 layer
+`0x5555`. Pack 32 logical ones independently for the 3-bit int32 control,
+including both fields that cross word boundaries. Then check the restored
+v1 words and labels. For [checkpoint export](../../../../tests/test_qzeros_format_invariant.py),
+compare the published words separately and verify the live v2 buffers
+and fixed-input output survive the save.
+
 #### Re-saving a loaded packed checkpoint
 
 Save once, load through `GPTQModel.load`, then save **the loaded model** and
