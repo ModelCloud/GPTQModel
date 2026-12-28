@@ -58,6 +58,9 @@ class WhisperAttention(BartAttention):
         super().__init__(embed_dim, num_heads, dropout, is_decoder, bias, is_causal,
                          config=config, layer_idx=layer_idx, key_bias=False)
 
+    def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, output_attentions=False, **kwargs):
+        return super().forward(hidden_states, key_value_states, cache, attention_mask, **kwargs)
+
     def _project_query(self, hidden_states):
         # Preserve Whisper's rounding order by scaling before the QK product.
         return self.q(hidden_states) * self.scaling, 1.0
