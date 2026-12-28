@@ -124,6 +124,9 @@ _DECODERS = {
 CONFIG = vendored.CONFIG | _entries({
     "canary": "canary.configuration.CanaryConfig",
     "canary_decoder": "canary.configuration.CanaryDecoderConfig",
+    "idefics": "idefics.configuration.IdeficsConfig",
+    "idefics_vision": "idefics.configuration.IdeficsVisionConfig",
+    "idefics_perceiver": "idefics.configuration.IdeficsPerceiverConfig",
     "kosmos-2": "kosmos2.configuration.Kosmos2Config",
     "kosmos-2.5": "kosmos25.configuration.Kosmos25Config",
     "kosmos_2_text_model": "kosmos2.configuration.Kosmos2TextConfig",
@@ -220,6 +223,7 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "canary": "canary.modeling.CanaryModel",
+    "idefics": "idefics.modeling.IdeficsModel",
     "idefics3": "idefics3.modeling.Idefics3Model",
     "idefics3_vision": "idefics3.modeling.Idefics3VisionTransformer",
     "video_llava": "video_llava.modeling.VideoLlavaModel",
@@ -323,6 +327,7 @@ _CONDITIONAL = _entries({
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "donut": "donut.modeling.DonutForConditionalGeneration",
+    "idefics": "idefics.modeling.IdeficsForVisionText2Text",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
@@ -375,6 +380,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
+    "idefics": "idefics.processing.IdeficsProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
@@ -448,6 +454,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
+    "idefics": "idefics.processing.IdeficsImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
     "aria": "aria.processing.AriaImageProcessor",
     "git": "native.clip.image_processing_clip.CLIPImageProcessor",
