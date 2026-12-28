@@ -2170,7 +2170,6 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
         model,
         dtype,
         quantized_type=TorchLinear,
-        embedding_type=TorchQuantEmbeddings,
         unsupported_backend_message=(
             "Only models loaded using TorchLinear are supported for dequantization. "
             "Please load model using backend=BACKEND.GPTQ_TORCH."
@@ -2301,6 +2300,10 @@ class TorchQuantEmbeddings(TorchLinear):
 
         anchor = self._buffers.get(self._EMBEDDING_OUTPUT_DTYPE_BUFFER)
         return anchor.dtype if anchor is not None else self.scales.dtype
+
+    def _embedding_decode_dtype(self, output_dtype: torch.dtype) -> torch.dtype:
+        # Preserve the stored scale and round once to the output dtype.
+        return torch.promote_types(self._decode_dtype(), output_dtype)
 
     def _embedding_row_decode_state(self):
         """Keep the group and zero-point metadata used by row decode.
@@ -2545,9 +2548,7 @@ class TorchQuantEmbeddings(TorchLinear):
         # and in compiled forwards.
         if not input_ids.is_cuda or self.out_features == 0 or dynamo_is_compiling():
             self._validate_embedding_input_ids(input_ids)
-        # Preserve the stored scale while allowing a single round to the
-        # embedding's output dtype when storage and compute precision differ.
-        decode_dtype = torch.promote_types(self._decode_dtype(), output_dtype)
+        decode_dtype = self._embedding_decode_dtype(output_dtype)
         if (
             self._embedding_row_decode_eligible(input_ids)
             and self._embedding_row_decode_state() is not None
