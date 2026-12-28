@@ -192,12 +192,7 @@ def unpack_codes(
             f"got {tuple(packed.shape)}."
         )
     if check_padding:
-        used = in_features * bits
-        remainder = used % 8
-        if remainder:
-            padding_mask = ((1 << (8 - remainder)) - 1) << remainder
-            if bool(((packed[:, -1].to(torch.int64) & padding_mask) != 0).any()):
-                raise ValueError("CDQuant packed codes have non-zero padding bits.")
+        _validate_padding(packed, in_features, bits)
 
     device = packed.device
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(in_features, bits)
@@ -219,6 +214,12 @@ def unpack_codes(
     for index in range(codes_per_chunk):
         out[:, :, index] = ((values >> (index * bits)) & mask).to(torch.uint8)
     return out.view(out_features, chunks * codes_per_chunk)[:, :in_features]
+
+
+def _validate_padding(packed: torch.Tensor, in_features: int, bits: int) -> None:
+    remainder = (in_features * bits) % 8
+    if remainder and bool((packed[:, -1] >> remainder).any()):
+        raise ValueError("CDQuant packed codes have non-zero padding bits.")
 
 
 def _validate_affine_params(
@@ -407,7 +408,7 @@ def validate_cdquant_tensors(
         out_features=rows, in_features=in_features,
         bits=bits, group_size=group_size,
     )
-    unpack_codes(packed, rows, in_features, bits, check_padding=True)
+    _validate_padding(packed, in_features, bits)
 
 
 def decode_cdquant_weight(

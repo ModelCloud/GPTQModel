@@ -28,6 +28,7 @@ from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import cdquant_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_epilogue_context
 
 
 class CDQuantLinear(WeightOnlyQuantLinear):
@@ -298,9 +299,24 @@ class CDQuantLinear(WeightOnlyQuantLinear):
                 f"CDQuantLinear `{self.name}`: group_size {self.requested_group_size} != "
                 f"result {cdquant_result.group_size}."
             )
+        validate_cdquant_tensors(
+            cdquant_result.codes,
+            cdquant_result.scales,
+            cdquant_result.offsets,
+            in_features=self.in_features,
+            group_size=self.requested_group_size,
+            bits=self.bits,
+            out_features=self.out_features,
+        )
         bias = None if linear is None else getattr(linear, "bias", None)
         stored_bias = None
         if bias is not None:
+            if tuple(bias.shape) != (self.out_features,):
+                raise ValueError(f"CDQuantLinear `{self.name}`: bias must have {self.out_features} entries.")
+            if hasattr(self, "cdquant_codes") and self.bias is None:
+                raise ValueError(
+                    f"CDQuantLinear `{self.name}`: received a bias but was built without one."
+                )
             source = bias.detach().to(dtype=torch.float64)
             stored_bias = source.to(dtype=torch.float32)
             if not bool(torch.isfinite(stored_bias).all()):
@@ -313,19 +329,15 @@ class CDQuantLinear(WeightOnlyQuantLinear):
             self._allocate_buffers(bias=bias is not None)
         device = self.cdquant_codes.device
         self.cdquant_codes.data.copy_(
-            cdquant_result.codes.to(device=device, dtype=torch.uint8)
+            cdquant_result.codes.to(device=device)
         )
         self.cdquant_scales.data.copy_(
-            cdquant_result.scales.to(device=device, dtype=torch.float16)
+            cdquant_result.scales.to(device=device)
         )
         self.cdquant_offsets.data.copy_(
-            cdquant_result.offsets.to(device=device, dtype=torch.float16)
+            cdquant_result.offsets.to(device=device)
         )
         if stored_bias is not None:
-            if getattr(self, "bias", None) is None:
-                raise ValueError(
-                    f"CDQuantLinear `{self.name}`: received a bias but was built without one."
-                )
             self.bias.data.copy_(stored_bias.to(device=device))
         self.clear_weight_cache()
 
@@ -380,30 +392,29 @@ class CDQuantLinear(WeightOnlyQuantLinear):
 
     # ------------------------------------------------------------------ forward
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.input_rows(x) == 0:
-            return self.empty_linear_output(x)
+        empty = self.empty_linear_output(x)
+        if empty is not None:
+            return empty
+        rows = self.input_rows(x)
         if x.shape[-1] != self.in_features:
             raise RuntimeError(
                 f"{type(self).__name__}({self.name}) expected input width "
                 f"{self.in_features}, got {x.shape[-1]}."
             )
         dtype = x.dtype
-        flat = x.reshape(-1, self.in_features).to(torch.float32)
+        flat = x.reshape(rows, self.in_features).to(torch.float32)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
         chunks = []
-        for start in range(0, self.out_features, rows_per_tile):
-            stop = min(start + rows_per_tile, self.out_features)
-            weight = self._decoded_rows(start, stop)
-            y = torch.nn.functional.linear(flat, weight)
-            if self.bias is not None:
-                y = y + self.bias[start:stop].to(dtype=torch.float32)
-            chunks.append(y)
-            del weight
-        if not chunks:
-            out = torch.empty(
-                (flat.shape[0], 0), dtype=torch.float32, device=flat.device
-            )
-        elif len(chunks) == 1:
+        with fp32_epilogue_context(x.device.type):
+            for start in range(0, self.out_features, rows_per_tile):
+                stop = min(start + rows_per_tile, self.out_features)
+                weight = self._decoded_rows(start, stop)
+                y = torch.nn.functional.linear(flat, weight)
+                if self.bias is not None:
+                    y = y + self.bias[start:stop]
+                chunks.append(y)
+                del weight
+        if len(chunks) == 1:
             out = chunks[0]
         else:
             out = torch.cat(chunks, dim=-1)

@@ -261,7 +261,8 @@ def _build_owc_candidates(
     bits: int,
     group_size: int,
     gamma_grid: Sequence[float],
-    scale_dtype: Optional[torch.dtype],
+    scale_dtype: torch.dtype,
+    scale_rounding: str,
     work_dtype: torch.dtype,
 ):
     rows, columns = weight.shape
@@ -270,7 +271,7 @@ def _build_owc_candidates(
     gamma = torch.tensor(tuple(gamma_grid), dtype=work_dtype, device=weight.device)
     if gamma.ndim != 1 or gamma.numel() == 0:
         raise ValueError("CDQuant gamma_grid must be non-empty.")
-    if bool(((gamma <= 0) | (gamma > 1)).any()):
+    if not bool((torch.isfinite(gamma) & (gamma > 0) & (gamma <= 1)).all()):
         raise ValueError("CDQuant gamma_grid values must lie in (0, 1].")
     groups = []
     for start, stop in _group_slices(columns, group_size):
@@ -283,19 +284,17 @@ def _build_owc_candidates(
         a = gamma.unsqueeze(0) * safe_span / denominator
         a = torch.where(constant.expand_as(a), torch.ones_like(a), a)
         b = vmin.expand(-1, gamma.numel()).clone()
-        if scale_dtype == torch.float16:
-            a_h = a.to(torch.float16)
-            b_h = b.to(torch.float16)
-            if not bool(torch.isfinite(a_h).all()) or not bool(torch.isfinite(b_h).all()):
-                raise ValueError(
-                    "CDQuant scale or offset is not finite after FP16 storage rounding."
-                )
-            a = a_h.to(work_dtype)
-            b = b_h.to(work_dtype)
-        if not bool(torch.isfinite(a).all()) or not bool(torch.isfinite(b).all()):
-            raise ValueError("CDQuant scale or offset is not finite.")
-        if not bool((a > 0).all()):
-            raise ValueError("CDQuant scale underflowed to zero or became non-positive.")
+        stored_a = a.to(scale_dtype)
+        stored_b = b.to(scale_dtype)
+        valid = (stored_a > 0) & torch.isfinite(stored_a) & torch.isfinite(stored_b)
+        if not bool(valid.any(dim=1).all()):
+            raise ValueError("CDQuant has no storable scale and offset for an input group.")
+        if scale_rounding == "stored":
+            a = stored_a.to(work_dtype)
+            b = stored_b.to(work_dtype)
+        # Keep invalid candidates out of the arithmetic as well as the selection.
+        a = torch.where(valid, a, 1)
+        b = torch.where(valid, b, 0)
         ratio = (values.unsqueeze(1) - b.unsqueeze(2)) / a.unsqueeze(2)
         codes = torch.round(ratio).clamp(0, limit - 1).to(torch.uint8)
         constant_rows = constant.squeeze(1)
@@ -303,8 +302,6 @@ def _build_owc_candidates(
             codes[constant_rows] = 0
         decoded = a.unsqueeze(2) * codes.to(work_dtype) + b.unsqueeze(2)
         residual = values.unsqueeze(1) - decoded
-        if bool(constant_rows.any()):
-            residual[constant_rows] = 0
         groups.append(
             {
                 "start": start,
@@ -314,6 +311,7 @@ def _build_owc_candidates(
                 "codes": codes,
                 "residual": residual,
                 "constant": constant_rows,
+                "valid": valid,
             }
         )
     return groups
@@ -372,16 +370,22 @@ def _initial_gamma_indices(
         residual = group["residual"]
         product = residual @ block
         error = (product * residual).sum(dim=-1)
-        group_errors.append(error)
+        group_errors.append(
+            error.masked_fill(~group["valid"] | ~torch.isfinite(error), float("inf"))
+        )
     count = len(groups)
     if init_mode == "local":
         indices = torch.empty((rows, count), dtype=torch.int64, device=device)
         for group_index, error in enumerate(group_errors):
-            _, chosen = _min_with_index(error, dim=-1)
+            best_error, chosen = _min_with_index(error, dim=-1)
+            if not bool(torch.isfinite(best_error).all()):
+                raise ValueError("CDQuant has no storable scale grid with finite error.")
             indices[:, group_index] = chosen
         return indices
     if init_mode == "shared":
         total = torch.stack(group_errors, dim=0).sum(dim=0)
+        if not bool(torch.isfinite(total).any(dim=1).all()):
+            raise ValueError("CDQuant has no shared storable scale grid with finite error.")
         _, chosen = _min_with_index(total, dim=-1)
         return chosen.unsqueeze(1).expand(rows, count).clone()
     raise ValueError(f"CDQuant init_mode must be 'local' or 'shared', got {init_mode!r}.")
@@ -419,7 +423,7 @@ def _refine_gamma_indices(
             linear = (h * u_block).sum(dim=-1)
             score = quadratic + linear
             constant = group["constant"].unsqueeze(1).expand_as(score)
-            score = torch.where(constant, torch.full_like(score, float("inf")), score)
+            score = score.masked_fill(constant | ~group["valid"], float("inf"))
             scores.append(score)
         stacked = torch.stack(scores, dim=1)  # [rows, groups, P]
         gamma_count = stacked.shape[-1]
@@ -1058,10 +1062,8 @@ def _solve_cdquant_rows(
         bits=bits,
         group_size=group_size,
         gamma_grid=gamma_grid,
-        # The "stored" mode quantizes the grid to the storage dtype before
-        # choosing codes; "exact" keeps the grid in work precision and only
-        # rounds the final persisted parameters.
-        scale_dtype=scale_dtype if scale_rounding == "stored" else None,
+        scale_dtype=scale_dtype,
+        scale_rounding=scale_rounding,
         work_dtype=work_dtype,
     )
     gamma_indices = _initial_gamma_indices(
@@ -1119,7 +1121,6 @@ def _solve_cdquant_rows(
     bcd_updates = 0
     final_loss = after_owc_cd_loss
     after_cd_loss = after_owc_cd_loss
-    final_projection = after_owc_cd_projection
     if not no_signal:
         if effective_cd_steps or effective_bcd_steps:
             opt_codes, final_loss, opt_stats = optimize_cdquant_codes(
@@ -1146,9 +1147,6 @@ def _solve_cdquant_rows(
             after_cd_loss = torch.tensor(
                 opt_stats["loss_after_cd"], dtype=work_dtype, device=work_weight.device
             )
-            final_loss, final_projection = _loss_projection(
-                opt_scales, opt_offsets, codes
-            )
 
     packed = pack_cdquant_codes(codes, bits)
     decoded = decode_cdquant_weight(
@@ -1168,7 +1166,6 @@ def _solve_cdquant_rows(
         "loss_final": float(final_loss.item()),
         "projection_initial": float(initial_projection.item()),
         "projection_after_owc_cd": float(after_owc_cd_projection.item()),
-        "projection_final": float(final_projection.item()),
         "owc_cd_updates": int(owc_cd_updates),
         "cd_updates": int(cd_updates),
         "bcd_updates": int(bcd_updates),
@@ -1234,12 +1231,12 @@ def solve_cdquant_weight(
         )
     work_weight = weight.to(work_dtype)
     work_hessian = hessian.to(work_dtype)
+    score_hessian = hessian.to(torch.float64)
     if not bool(torch.isfinite(work_weight).all()):
         raise ValueError("CDQuant: weight overflows the solver precision.")
     if not bool(torch.isfinite(work_hessian).all()):
         raise ValueError("CDQuant: Hessian overflows the solver precision.")
-    diag = torch.diagonal(work_hessian)
-    no_signal = bool(diag.abs().sum().item() <= 1e-12)
+    no_signal = not bool(torch.diagonal(score_hessian).any())
     effective_cd_steps = columns if cd_steps is None else int(cd_steps)
     effective_bcd_steps = columns if bcd_steps is None else int(bcd_steps)
     gamma_grid = tuple(float(v) for v in gamma_grid)
@@ -1291,6 +1288,11 @@ def solve_cdquant_weight(
         decoded_chunks.append(decoded)
         for key, value in stats.items():
             totals[key] += value
+        error = decoded.to(torch.float64) - weight[start:stop].to(torch.float64)
+        projection = (error * (error @ score_hessian)).sum().item()
+        if not math.isfinite(projection):
+            raise ValueError("CDQuant: the packed projection error is not finite.")
+        totals["projection_final"] += projection
 
     packed = torch.cat(packed_chunks, dim=0)
     scales_store = torch.cat(scale_chunks, dim=0)
@@ -1387,7 +1389,7 @@ class CDQuant:
             raise ValueError(
                 f"CDQuant.add_batch expected {self.columns} input features, got {inp.shape[-1]}."
             )
-        rows = inp.reshape(-1, self.columns)
+        rows = inp.reshape(-1, self.columns).to(_HESSIAN_DTYPE)
         if row_weights is not None:
             weights = row_weights.reshape(-1).to(device=rows.device, dtype=torch.float64)
             if weights.numel() != rows.shape[0]:
@@ -1397,8 +1399,8 @@ class CDQuant:
                 )
             if not bool(torch.isfinite(weights).all()) or bool((weights < 0).any()):
                 raise ValueError("CDQuant.add_batch row_weights must be finite and non-negative.")
-            rows = rows * weights.sqrt().unsqueeze(1).to(dtype=rows.dtype)
-        inp = rows.t().to(dtype=_HESSIAN_DTYPE)
+            rows = rows * weights.sqrt().unsqueeze(1)
+        inp = rows.t()
         device = inp.device
         with self.lock:
             self.fwd_counter += 1
@@ -1418,37 +1420,29 @@ class CDQuant:
         """Merge per-device partials into one summed Hessian."""
 
         target = torch.device(self.dev if target_device is None else target_device)
+        with self.lock:
+            return self._materialize_hessian(target)
+
+    def _materialize_hessian(self, target: torch.device) -> torch.Tensor:
         pending = sum(self._device_sample_counts.values())
-        total = self._materialized_samples + pending
-        if total == 0:
-            self.H2 = torch.zeros(
-                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
-            )
-            self.nsamples = 0
-            return self.H2
         if pending == 0:
             if self.H2 is not None:
-                self.nsamples = self._materialized_samples
                 return safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE)
-            self._materialized_samples = 0
-            self.H2 = torch.zeros(
-                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            return torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target,
             )
-            self.nsamples = 0
-            return self.H2
-        if self._materialized_samples and self.H2 is not None:
-            merged = safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE)
+        if self.H2 is not None:
+            merged = safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE, copy=True)
         else:
             merged = torch.zeros(
                 (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
             )
         for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
-            partial = self._device_hessian_partials.pop(device)
+            partial = self._device_hessian_partials[device]
             merged.add_(safe_move_to(partial, target, dtype=_HESSIAN_DTYPE))
-            del partial
         self.H2 = merged
-        self.nsamples = total
-        self._materialized_samples = total
+        self._materialized_samples += pending
+        self._device_hessian_partials.clear()
         self._device_sample_counts.clear()
         return self.H2
 
@@ -1462,8 +1456,8 @@ class CDQuant:
                 f"CDQuant: cannot share a Hessian from `{leader.name}` ({leader.columns} columns) "
                 f"with `{self.name}` ({self.columns} columns)."
             )
-        source = leader.materialize_hessian(self.dev)
         with leader.lock:
+            source = leader._materialize_hessian(self.dev)
             nsamples = leader.nsamples
             fwd_counter = leader.fwd_counter
             materialized_samples = leader._materialized_samples
@@ -1497,11 +1491,11 @@ class CDQuant:
         """Run CDQuant and return ``(result, duration_seconds, loss)``."""
 
         start = time.time()
-        if self.nsamples == 0:
+        if self.nsamples == 0 and not self._use_fallback():
             raise ValueError(
                 f"CDQuant: `{self.name}` has no calibration samples; refusing an empty solve."
             )
-        hessian = self.materialize_hessian(self.dev)
+        hessian = None if self._use_fallback() else self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
         result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
         duration = time.time() - start
@@ -1515,7 +1509,7 @@ class CDQuant:
     def quantize_weight(
         self,
         weight: torch.Tensor,
-        hessian: torch.Tensor,
+        hessian: Optional[torch.Tensor],
         target_dtype: Optional[torch.dtype] = None,
         *,
         owns_hessian: bool = False,
@@ -1529,9 +1523,7 @@ class CDQuant:
             rows, columns = weight.shape
             qcfg = self.qcfg
             self.fallback_used = False
-            fallback_requested = should_use_fallback(
-                self.fallback, float(self.nsamples), self.expected_nsamples
-            )
+            fallback_requested = self._use_fallback()
             if fallback_requested:
                 self.fallback_used = True
                 log.warn(
@@ -1540,6 +1532,8 @@ class CDQuant:
                 )
                 hessian = torch.eye(columns, dtype=torch.float64, device=device)
             else:
+                if hessian is None:
+                    raise ValueError("CDQuant requires a calibration Hessian.")
                 hessian = hessian.to(device=device, dtype=torch.float64)
                 if not self._hessian_is_usable(hessian):
                     raise ValueError(
@@ -1575,4 +1569,9 @@ class CDQuant:
             else:
                 relative = 0.0
             result.quantized_weight = result.quantized_weight.to(target_dtype)
+            if not bool(torch.isfinite(result.quantized_weight).all()):
+                raise ValueError("CDQuant: decoded weight overflows the calibration replay dtype.")
             return result, float(relative)
+
+    def _use_fallback(self) -> bool:
+        return should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples)

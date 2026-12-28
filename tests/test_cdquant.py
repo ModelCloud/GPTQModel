@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -31,6 +33,7 @@ from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
     CDQuantConfig,
+    Fallback,
 )
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import iter_quant_linear_kernels, select_quant_linear
@@ -294,6 +297,39 @@ def test_module_forward_fp16_and_empty_input():
     assert empty_out.dtype == torch.float16
 
 
+def test_cdquant_pack_rejects_broadcast_payload_before_changing_buffers():
+    linear, inputs, _, result, _, _ = _linear_and_task(bits=3, group_size=8, rows=4, columns=16)
+    module = CDQuantLinear(bits=3, group_size=8, in_features=16, out_features=4, bias=True)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+    with pytest.raises(ValueError, match="scales must have shape"):
+        module.pack(linear, cdquant_result=replace(result, scales=result.scales[:1]))
+    for name, tensor in module.state_dict().items():
+        assert torch.equal(before[name], tensor)
+    module.pack(linear, cdquant_result=result)
+    module.post_init()
+    expected = inputs.float() @ result.quantized_weight.float().T + linear.bias.float()
+    torch.testing.assert_close(module(inputs), expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="accelerator unavailable"
+))])
+def test_cdquant_forward_autocast_preserves_wide_bias_epilogue(device):
+    module = CDQuantLinear(bits=2, group_size=-1, in_features=1, out_features=3, bias=True)
+    module.DECODE_TILE_VALUES = 2
+    module.cdquant_codes.fill_(1)
+    module.cdquant_offsets.fill_(256)
+    module.bias.copy_(torch.tensor([-256.0, -128.0, 0.0]))
+    module.to(device)
+    module.post_init()
+    x = torch.ones((2, 1), dtype=torch.bfloat16, device=device)
+    expected = torch.tensor([1.0, 129.0, 257.0], device=device).expand(2, 3).to(x.dtype)
+    with torch.inference_mode():
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+        with torch.autocast(device, dtype=torch.bfloat16):
+            torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
 def test_checkpoint_tensor_rules_and_restore():
     linear, _, _, result, _, _ = _linear_and_task(
         bits=3, group_size=8, rows=6, columns=16
@@ -394,6 +430,23 @@ def test_task_row_weights_scale_hessian_rows():
     expected = scaled.T @ scaled
     torch.testing.assert_close(hessian, expected.double(), rtol=0, atol=0)
     assert task.nsamples == 2
+
+
+def test_cdquant_weighted_capture_preserves_fp64_gram_and_prior_snapshot():
+    task = CDQuant(torch.nn.Linear(2, 1), CDQuantConfig(group_size=2))
+    rows = torch.tensor([[1.0, -1.5], [0.5, 2.0]], dtype=torch.bfloat16)
+    weights = torch.tensor([0.3, 2.5], dtype=torch.float64)
+    task.add_batch(rows, row_weights=weights)
+    prior = task.materialize_hessian()
+    expected_prior = rows.double().T @ (weights[:, None] * rows.double())
+    torch.testing.assert_close(prior, expected_prior, rtol=1e-14, atol=1e-14)
+
+    next_rows = torch.tensor([[3.0, -2.0]], dtype=torch.bfloat16)
+    task.add_batch(next_rows)
+    merged = task.materialize_hessian()
+    assert task.nsamples == 3
+    torch.testing.assert_close(merged, expected_prior + next_rows.double().T @ next_rows.double())
+    torch.testing.assert_close(prior, expected_prior, rtol=1e-14, atol=1e-14)
 
 
 def test_meta_construction_and_restore_keep_buffers_on_meta():
@@ -524,7 +577,7 @@ def test_module_post_init_rejects_invalid_state():
 
 def test_task_rejects_empty_and_zero_signal():
     linear = torch.nn.Linear(8, 4, bias=False)
-    task = CDQuant(linear, CDQuantConfig(bits=2, group_size=8))
+    task = CDQuant(linear, CDQuantConfig(bits=2, group_size=8, fallback=None))
     with pytest.raises(ValueError, match="sample|empty|calibration"):
         task.quantize()
 
@@ -532,6 +585,16 @@ def test_task_rejects_empty_and_zero_signal():
     task2.add_batch(torch.zeros(16, 8))
     result, _, _ = task2.quantize()
     assert result.stats["no_signal"] is True
+    assert torch.isfinite(result.quantized_weight).all()
+
+
+def test_cdquant_configured_fallback_quantizes_unobserved_module():
+    linear = torch.nn.Linear(8, 4, bias=False)
+    config = CDQuantConfig(bits=2, group_size=8, fallback=Fallback(threshold=1))
+    task = CDQuant(linear, config)
+    result, _, _ = task.quantize()
+    assert result.stats["nsamples"] == 0
+    assert result.stats["fallback"] is True
     assert torch.isfinite(result.quantized_weight).all()
 
 

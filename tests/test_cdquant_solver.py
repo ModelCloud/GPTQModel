@@ -237,7 +237,7 @@ def test_scale_underflow_and_overflow_raise():
             scale_dtype=torch.float16,
             work_dtype=torch.float64,
         )
-    huge = torch.tensor([[0.0, 1e6]], dtype=torch.double)
+    huge = torch.tensor([[1e5, 1e6]], dtype=torch.double)
     with pytest.raises(ValueError, match="offset|scale|finite"):
         solve_cdquant_weight(
             huge,
@@ -247,6 +247,29 @@ def test_scale_underflow_and_overflow_raise():
             scale_dtype=torch.float16,
             work_dtype=torch.float64,
         )
+
+
+@pytest.mark.parametrize("scale_rounding", ["stored", "exact"])
+@pytest.mark.parametrize("init_mode", ["local", "shared"])
+@pytest.mark.parametrize(
+    ("span", "gammas", "selected"),
+    [
+        (1e-6, (0.02, 1.0), 1.0),
+        (300_000.0, (0.5, 1.0), 0.5),
+    ],
+)
+def test_cdquant_filters_unstorable_candidates(scale_rounding, init_mode, span, gammas, selected):
+    weight = torch.tensor([[0.0, span, 0.0, span]], dtype=torch.float64)
+    x = torch.tensor([[1.0, 1.0, -1.0, 2.0], [-1.0, 0.0, 2.0, 0.0]], dtype=torch.float64)
+    kwargs = {
+        "bits": 2, "group_size": 2, "scale_rounding": scale_rounding, "init_mode": init_mode,
+        "work_dtype": torch.float64, "cd_steps": 0, "bcd_steps": 0,
+    }
+    control = solve_cdquant_weight(weight, x.T @ x, gamma_grid=(selected,), **kwargs)
+    for grid in (gammas, gammas[::-1]):
+        result = solve_cdquant_weight(weight, x.T @ x, gamma_grid=grid, **kwargs)
+        assert torch.equal(result.scales, control.scales)
+        assert torch.equal(result.codes, control.codes)
 
 
 def test_scale_invariance_codes_stay_identical():
@@ -283,6 +306,14 @@ def test_scale_invariance_codes_stay_identical():
     assert torch.equal(base.codes, scaled.codes)
     assert torch.allclose(base.scales, scaled.scales)
     assert torch.allclose(base.offsets, scaled.offsets)
+
+    tiny = solve_cdquant_weight(
+        weight, h * 2.0**-60, bits=2, group_size=4, damping=0.01,
+        cd_steps=8, bcd_steps=8, seed=7, scale_dtype=torch.float32, work_dtype=torch.float64,
+    )
+    assert tiny.stats["no_signal"] is False
+    assert torch.equal(tiny.codes, base.codes)
+    assert torch.equal(tiny.scales, base.scales)
 
 
 def test_fixed_grid_cd_and_bcd_do_not_increase_objective():
@@ -530,7 +561,7 @@ def test_near_zero_signal_is_handled():
         scale_dtype=torch.float32,
         work_dtype=torch.float64,
     )
-    assert result.stats["no_signal"] is True
+    assert result.stats["no_signal"] is False
     assert torch.isfinite(result.scales).all()
     assert result.scales.gt(0).all()
 
@@ -725,6 +756,10 @@ def test_exact_and_stored_scale_rounding_choose_different_codes():
     assert exact.codes.cpu().tolist() == [[208]]
     assert torch.isfinite(stored.quantized_weight).all()
     assert torch.isfinite(exact.quantized_weight).all()
+    for result in (stored, exact):
+        delta = _independent_decode(result) - weight
+        expected = delta.square().sum().item()
+        assert result.stats["projection_final"] == pytest.approx(expected, rel=1e-12)
 
 
 def test_damping_space_code_differs_from_weight():

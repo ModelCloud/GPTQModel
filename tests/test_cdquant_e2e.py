@@ -13,7 +13,6 @@ from safetensors import safe_open
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.cdquant import CDQuantLinear
-from gptqmodel.quantization.cdquant_codec import cdquant_bpw
 from gptqmodel.quantization.config import CDQuantConfig
 
 
@@ -51,6 +50,7 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         bcd_steps=4,
         block_size=2,
         seed=7,
+        dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},
         offload_to_disk=False,
         device="cpu",
     )
@@ -96,45 +96,38 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         if isinstance(module, CDQuantLinear)
     }
     assert modules
+    assert {module.bits for module in modules.values()} == {2, 3}
 
     checkpoint_path = output_dir / "model.safetensors"
-    payload_bytes = 0
-    total_weights = 0
+    resave_dir = tmp_path / "resaved"
+    reloaded.save(str(resave_dir))
     with safe_open(checkpoint_path, framework="pt") as checkpoint:
-        for name, module in modules.items():
-            assert module.cdquant_codes.dtype is torch.uint8
-            assert module.cdquant_scales.dtype is torch.float16
-            assert module.cdquant_offsets.dtype is torch.float16
-            for suffix in ("cdquant_codes", "cdquant_scales", "cdquant_offsets"):
-                stored = checkpoint.get_tensor(f"{name}.{suffix}")
-                assert torch.equal(getattr(module, suffix), stored)
-                payload_bytes += stored.numel() * stored.element_size()
-            total_weights += module.in_features * module.out_features
-            assert all(
-                not key.endswith("weight")
-                for key in module.state_dict()
-                if key != "bias"
-            )
-
-    expected_bpw = 8.0 * payload_bytes / total_weights
-    assert expected_bpw < 6.0
-    for module in modules.values():
-        per_layer_bpw = cdquant_bpw(
-            module.in_features,
-            module.out_features,
-            module.requested_group_size,
-            module.bits,
-        )
-        assert per_layer_bpw == pytest.approx(
-            8.0
-            * (
-                module.cdquant_codes.numel()
-                + module.cdquant_scales.numel() * 2
-                + module.cdquant_offsets.numel() * 2
-            )
-            / (module.in_features * module.out_features)
-        )
+        with safe_open(resave_dir / "model.safetensors", framework="pt") as resaved:
+            for name, module in modules.items():
+                payload_bytes = 0
+                for suffix, dtype in (
+                    ("cdquant_codes", torch.uint8),
+                    ("cdquant_scales", torch.float16),
+                    ("cdquant_offsets", torch.float16),
+                ):
+                    key = f"{name}.{suffix}"
+                    stored = checkpoint.get_tensor(key)
+                    assert stored.dtype == dtype
+                    assert torch.equal(getattr(module, suffix), stored)
+                    assert torch.equal(resaved.get_tensor(key), stored)
+                    payload_bytes += stored.numel() * stored.element_size()
+                if module.bias is not None:
+                    key = f"{name}.bias"
+                    stored = checkpoint.get_tensor(key)
+                    assert stored.dtype == torch.float32
+                    assert torch.equal(module.bias, stored)
+                    assert torch.equal(resaved.get_tensor(key), stored)
+                assert "weight" not in module.state_dict()
+                assert 8 * payload_bytes / (module.in_features * module.out_features) == module.bits + 2
 
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+    resaved = GPTQModel.load(str(resave_dir), dtype=torch.bfloat16, device="cpu")
+    with torch.inference_mode():
+        torch.testing.assert_close(resaved.model(input_ids).logits, before, rtol=0, atol=0)
