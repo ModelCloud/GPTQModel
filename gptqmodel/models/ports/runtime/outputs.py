@@ -56,6 +56,24 @@ class BaseModelOutput(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
 
 
+def unpack_encoder_tuple(values):
+    """Separate optional pooled features or frame masks from recorded encoder traces."""
+    memory, *traces = values
+    # Hooks append traces after the extra tensor. Encoders that populate
+    # their own traces serialize fields in dataclass order.
+    extra = None
+    for index, value in enumerate(traces):
+        if torch.is_tensor(value) and value.ndim == 2:
+            extra = traces.pop(index)
+            break
+    # When only attentions were requested, no hidden-state slot is present.
+    if traces and isinstance(traces[0], tuple):
+        first = traces[0]
+        if not first or (torch.is_tensor(first[0]) and first[0].ndim == 4):
+            traces.insert(0, None)
+    return memory, extra, traces
+
+
 @dataclass
 class SpeechEncoderOutput(BaseModelOutput):
     """Subsampled audio frames with their optional padding mask and recorded traces."""
@@ -64,19 +82,7 @@ class SpeechEncoderOutput(BaseModelOutput):
 
     @classmethod
     def from_tuple(cls, values):
-        memory, *traces = values
-        # Recording hooks append traces after the mask. Encoders that supply
-        # traces directly serialize the same fields in dataclass order.
-        mask = None
-        for index, value in enumerate(traces):
-            if torch.is_tensor(value) and value.ndim == 2:
-                mask = traces.pop(index)
-                break
-        # When only attentions were requested, no hidden-state slot is present.
-        if traces and isinstance(traces[0], tuple):
-            first = traces[0]
-            if not first or (torch.is_tensor(first[0]) and first[0].ndim == 4):
-                traces.insert(0, None)
+        memory, mask, traces = unpack_encoder_tuple(values)
         return cls(memory, *traces[:2], attention_mask=mask)
 
 
