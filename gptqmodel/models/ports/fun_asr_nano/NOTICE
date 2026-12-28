@@ -1,0 +1,10 @@
+Fun-ASR-Nano
+Independent implementation using the published checkpoint geometry, processor
+assets, and public reference behavior. The existing Qwen3 runtime supplies the
+text decoder. Tokenicer renders the checkpoint template and tokenizes text.
+
+Published checkpoint
+https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-2512-hf/tree/418ca82f6ae519ef4d16e0510252dfb65923c5e2
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/fun_asr_nano

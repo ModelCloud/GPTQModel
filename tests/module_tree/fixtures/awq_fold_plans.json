@@ -2955,6 +2955,15 @@
       }
     }
   },
+  "fun_asr_nano": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "qwen3_asr": {
     "default": {
       "layers": {

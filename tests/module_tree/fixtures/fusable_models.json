@@ -3433,6 +3433,10 @@
       "definition": "ParakeetTDTQModel",
       "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
     },
+    "fun_asr_nano": {
+      "definition": "FunAsrNanoQModel",
+      "reason": "SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder."
+    },
     "qwen3_asr": {
       "definition": "Qwen3ASRQModel",
       "reason": "Audio-conditioned language decoder. Fused projection execution has not been qualified."

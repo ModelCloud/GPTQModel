@@ -412,6 +412,7 @@ from .definitions.sew import SEWCTCQModel  # noqa: E402
 from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
 from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
@@ -556,6 +557,7 @@ MODEL_MAP = {
     "hubert": HubertCTCQModel,
     "unispeech": UniSpeechCTCQModel,
     "wav2vec2": Wav2Vec2CTCQModel,
+    "fun_asr_nano": FunAsrNanoQModel,
     "granite_speech5_ctc": GraniteSpeech5CTCQModel,
     "lasr_ctc": LasrCTCQModel,
     "wav2vec2-bert": Wav2Vec2BertCTCQModel,
