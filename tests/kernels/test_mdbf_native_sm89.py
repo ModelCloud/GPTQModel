@@ -246,3 +246,36 @@ def test_native_forward_dispatches_native_kernels_not_triton():
     assert any("xv_kernel" in name for name in names)
     assert any("zu_kernel" in name for name in names)
     assert not any("mdbf_decode_kernel" in name for name in names)
+
+
+@requires_sm89
+@pytest.mark.parametrize(
+    "dtype,limit_mib",
+    [(torch.float16, 64), (torch.bfloat16, 70), (torch.float32, 52)],
+)
+def test_native_prefill_scratch_is_bounded_and_matches_dense_oracle(dtype, limit_mib):
+    module = _random_module(
+        2048,
+        2048,
+        dtype=dtype,
+        target_bits=1.5,
+        paths=1,
+        envelope_rank=2,
+        bias=True,
+    )
+    inputs = torch.randn(2048, 2048, dtype=dtype, device="cuda")
+    with torch.inference_mode():
+        expected = _dense_oracle(module, inputs)
+        warm = native.forward_module(module, inputs)
+        del warm
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+        actual = native.forward_module(module, inputs)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - base
+    assert_mdbf_close(actual, expected)
+    assert peak <= limit_mib * 1024 * 1024, (
+        f"SM89 prefill transient scratch {peak / 1024**2:.1f} MiB exceeds the {limit_mib} MiB bound"
+    )

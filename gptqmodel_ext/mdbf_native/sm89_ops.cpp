@@ -178,6 +178,7 @@ void run_large_fp16(
     int64_t v_sign_stride,
     cudaStream_t stream) {
   const auto half_opts = x2.options().dtype(at::kHalf);
+  const auto float_opts = x2.options().dtype(at::kFloat);
   at::Tensor out_acc;
 
   for (int64_t path = 0; path < paths; ++path) {
@@ -195,6 +196,9 @@ void run_large_fp16(
     at::Tensor v_lo_t = v_pair[1];
     at::Tensor proj = at::mm(x2, v_hi_t, at::kFloat);
     proj.add_(at::mm(x2, v_lo_t, at::kFloat));
+    v_hi_t.reset();
+    v_lo_t.reset();
+    v_pair.reset();
 
     at::Tensor z_pair = at::empty({2, m, rank}, half_opts);
     __half* z_hi_ptr = reinterpret_cast<__half*>(z_pair.data_ptr<at::Half>());
@@ -202,6 +206,7 @@ void run_large_fp16(
     ok(mdbf_sm89_split_pair(
            proj.data_ptr<float>(), z_hi_ptr, z_lo_ptr, m * rank, stream),
        "mdbf_sm89_split_pair");
+    proj.reset();
 
     at::Tensor u_pair = at::empty({2, n, rank}, half_opts);
     __half* u_base = reinterpret_cast<__half*>(u_pair.data_ptr<at::Half>());
@@ -218,12 +223,13 @@ void run_large_fp16(
     at::Tensor u_hi_t = u_pair[0].t();
     at::Tensor u_lo_t = u_pair[1].t();
     if (path == 0) {
-      out_acc = at::mm(z_hi, u_hi_t, at::kFloat);
+      out_acc = at::empty({m, n}, float_opts);
+      at::mm_out(out_acc, z_hi, u_hi_t, at::kFloat);
     } else {
-      out_acc = at::addmm(out_acc, z_hi, u_hi_t, at::kFloat, 1.0, 1.0);
+      at::addmm_out(out_acc, out_acc, z_hi, u_hi_t, at::kFloat, 1.0, 1.0);
     }
-    out_acc = at::addmm(out_acc, z_lo, u_hi_t, at::kFloat, 1.0, 1.0);
-    out_acc = at::addmm(out_acc, z_hi, u_lo_t, at::kFloat, 1.0, 1.0);
+    at::addmm_out(out_acc, out_acc, z_lo, u_hi_t, at::kFloat, 1.0, 1.0);
+    at::addmm_out(out_acc, out_acc, z_hi, u_lo_t, at::kFloat, 1.0, 1.0);
   }
 
   ok(mdbf_sm89_epilogue(
@@ -264,6 +270,7 @@ at::Tensor run_large_fp32(
            v_f32.data_ptr<float>(), stream),
        "mdbf_sm89_decode_fp32");
     at::Tensor proj = at::mm(x_f32, v_f32);
+    v_f32.reset();
 
     at::Tensor u_f32 = at::empty({n, rank}, float_opts);
     ok(mdbf_sm89_decode_fp32(
@@ -274,10 +281,13 @@ at::Tensor run_large_fp32(
            u_f32.data_ptr<float>(), stream),
        "mdbf_sm89_decode_fp32");
     if (path == 0) {
-      out_acc = at::mm(proj, u_f32.t());
+      out_acc = at::empty({m, n}, float_opts);
+      at::mm_out(out_acc, proj, u_f32.t());
     } else {
-      out_acc = at::addmm(out_acc, proj, u_f32.t(), 1.0, 1.0);
+      at::addmm_out(out_acc, out_acc, proj, u_f32.t(), 1.0, 1.0);
     }
+    proj.reset();
+    u_f32.reset();
   }
   return out_acc;
 }
