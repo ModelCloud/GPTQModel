@@ -608,8 +608,10 @@ def test_sinq_device_rocm_small_m_gemm_and_streaming(dtype):
             atol=_visible_atol(dtype, expected),
         )
 
-    module.enable_streaming(True, tile_cols=128)
     x1 = torch.randn(1, 512, dtype=dtype, device=_device())
+    module.enable_streaming(True, tile_cols=128)
+    # Keep the following check on the streaming decoder.
+    module._triton_dequant_enabled = False
     assert module._should_use_streaming(x1), "streaming decoder was not selected"
     expected1 = F.linear(
         x1.double() * module.sinq_scale.double(), raw_weight.T.double()

@@ -16,7 +16,7 @@ the old layout flag.
 
 ```mermaid
 flowchart TD
-    A["TorchLinear._forward_eager"] --> B["_gptq_gemm_uniform_group_for_current_g_idx"]
+    A["TorchLinear._try_forward_fused selects GEMM"] --> B["_gptq_gemm_uniform_group_for_current_g_idx"]
     B --> C{"tensor_cache_key(g_idx) changed"}
     C -- "yes" --> D["compare g_idx with arange // group_size"]
     D --> E["store flag and current key"]

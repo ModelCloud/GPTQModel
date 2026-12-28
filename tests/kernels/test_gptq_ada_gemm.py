@@ -269,6 +269,34 @@ def _oracle_fp64(x, module):
     return x.double() @ _decoded_weights(module).to(x.dtype).double()
 
 
+@requires_triton
+@requires_ada
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_streaming_keeps_small_tile_when_split_k_exceeds_workspace(monkeypatch, dtype):
+    module = _make_module(4096, 11008, dtype)
+    x = torch.full((64, module.in_features), 0.125, device="cuda", dtype=dtype)
+    stream_tiles = []
+    original = module._forward_streaming
+
+    def track_streaming(*args):
+        stream_tiles.append(module._stream_tile_cols)
+        return original(*args)
+
+    monkeypatch.setattr(module, "_forward_streaming", track_streaming)
+    def reject_dense(*args, **kwargs):
+        pytest.fail("expected streaming or fused GEMM")
+
+    monkeypatch.setattr(module, "_forward_dequantized", reject_dense)
+    with torch.inference_mode():
+        assert module._can_use_rocm_gemm(x)
+        expected = _oracle_fp64(x, module).to(dtype)
+        for tile in (64, 1024):
+            module.enable_streaming(tile_cols=tile)
+            output = module(x)
+            torch.testing.assert_close(output, expected, rtol=TOL, atol=TOL)
+            assert stream_tiles == [64]
+
+
 def _dense_weight_candidates(module):
     shape = (module.in_features, module.out_features)
     found = []
