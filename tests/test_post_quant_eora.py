@@ -114,7 +114,7 @@ class TestEoraPostQuant(ModelTest):
             GPTQModel.adapter.generate(
                 adapter=eora,
                 src=self.NATIVE_MODEL_ID,
-                quantized_src=self.QUANTIZED_MODEL_PATH,
+                packed=self.QUANTIZED_MODEL_PATH,
                 calibration=CalibrationConfig(
                     dataset=calibration_dataset,
                     concat_size=calibration_dataset_concat_size,

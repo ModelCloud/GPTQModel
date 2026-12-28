@@ -32,32 +32,14 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser()
 
-    parser.add_argument(
-        'model', type=str,
-        help='Full-preicision model to load; pass `facebook/opt-X`.'
-    )
-    parser.add_argument(
-        'dataset', type=str, choices=['c4','arc','mmlu'],
-        help='Where to extract calibration data from.'
-    )
-    parser.add_argument(
-        '--quantized_model',type=str,
-        help='Quantized model to load'
-    )
-    parser.add_argument(
-        '--eora_save_path',type=str
-    )
-    parser.add_argument(
-        '--eora_rank', type=int
-    )
-
+    parser.add_argument("src", help="Reference checkpoint path or Hub ID")
+    parser.add_argument("dataset", choices=["c4", "arc", "mmlu"])
+    parser.add_argument("--packed", required=True, help="Packed GPTQ checkpoint path or Hub ID")
+    parser.add_argument("--dst", required=True, help="Local adapter output directory")
+    parser.add_argument("--rank", required=True, type=int)
     args = parser.parse_args()
 
-    eora = Lora(
-        # for eora generation, path is adapter save path; for load, it is loading path
-        path=os.path.join(args.eora_save_path),
-        rank=args.eora_rank,
-    )
+    eora = Lora(path=args.dst, rank=args.rank)
 
     if args.dataset == "c4":
         calibration_dataset = construct_c4()
@@ -72,8 +54,8 @@ if __name__ == '__main__':
     # eora generation and save in one step
     GPTQModel.adapter.generate(
         adapter=eora,
-        src=args.model,
-        quantized_src=args.quantized_model,
+        src=args.src,
+        packed=args.packed,
         calibration=CalibrationConfig(dataset=calibration_dataset),
     )
 
