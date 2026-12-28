@@ -19,22 +19,21 @@ from __future__ import annotations
 
 import contextlib
 import math
+import random
 import time
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
+
+from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from ..utils.fallback import should_use_fallback
-from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
-from .config import FallbackStrategy, SignRoundConfig
+from .config import SignRoundConfig
 from .gptq import GPTQ
-
-
-log = setup_logger()
+from .quantizer import FitLimits, _finite_code_bounds
 
 
 @dataclass
@@ -66,8 +65,10 @@ def _group_count(columns: int, group_size: int) -> Tuple[int, int]:
 
     if isinstance(group_size, bool) or not isinstance(group_size, int):
         raise ValueError(f"SignRound group_size must be an integer, got {group_size!r}.")
+    if columns < 1:
+        raise ValueError("SignRound requires at least one input column.")
     if group_size == -1:
-        return max(columns, 1), 1
+        return columns, 1
     if group_size <= 0:
         raise ValueError(f"SignRound group_size must be -1 or positive, got {group_size}.")
     effective = min(group_size, columns)
@@ -77,8 +78,6 @@ def _group_count(columns: int, group_size: int) -> Tuple[int, int]:
 def _pad_groups(tensor: torch.Tensor, group_size: int, columns: int) -> torch.Tensor:
     """Right-pad the input axis with zeros to a whole number of groups."""
 
-    if columns == 0:
-        return tensor
     padded_columns = ((columns + group_size - 1) // group_size) * group_size
     if padded_columns == columns:
         return tensor
@@ -99,6 +98,7 @@ def signround_qdq(
     bits: int,
     group_size: int,
     scale_dtype: torch.dtype = torch.float16,
+    max_abs_value: Optional[float] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Quantize and dequantize a weight matrix with differentiable STE.
 
@@ -152,22 +152,21 @@ def signround_qdq(
     upper_bound = torch.where(empty_range, torch.full_like(upper_bound, 1.0), upper_bound)
 
     max_code = float(maxq)
-    scale_fp = ((upper_bound - lower_bound) / max_code).to(scale_dtype).to(work_dtype)
-    if not bool(torch.isfinite(scale_fp).all()):
-        raise ValueError("SignRound produced a non-finite scale.")
-    if bool((scale_fp == 0).any()):
-        raise ValueError("SignRound produced a zero scale.")
-
-    zero_point = _ste_round(-lower_bound / scale_fp)
-    if not bool(torch.isfinite(zero_point).all()):
-        raise ValueError("SignRound produced a non-finite zero point.")
-    if bool(((zero_point < 0) | (zero_point > max_code)).any()):
-        raise ValueError("SignRound zero point falls outside the representable code range.")
+    scale_fp = ((upper_bound - lower_bound) / max_code).clamp(
+        min=scale_storage_floor(scale_dtype), max=torch.finfo(scale_dtype).max,
+    ).to(scale_dtype).to(work_dtype)
+    zero_point = _ste_round(-lower_bound / scale_fp).clamp(0.0, max_code)
 
     scale_cols = scale_fp.repeat_interleave(effective_group, dim=1)[:, :padded_columns]
     zero_cols = zero_point.repeat_interleave(effective_group, dim=1)[:, :padded_columns]
     rounded = _ste_round(w_padded / scale_cols + v_padded)
-    codes_padded = (rounded + zero_cols).clamp(0.0, max_code)
+    lo, hi = _finite_code_bounds(scale_fp, zero_point, maxq, False, max_abs_value)
+    if lo is None:
+        codes_padded = (rounded + zero_cols).clamp(0.0, max_code)
+    else:
+        lo = lo.repeat_interleave(effective_group, dim=1)
+        hi = hi.repeat_interleave(effective_group, dim=1)
+        codes_padded = (rounded + zero_cols).clamp(min=lo, max=hi)
     dequant_padded = scale_cols * (codes_padded - zero_cols)
     dequantized = dequant_padded[:, :columns]
     codes = codes_padded.detach()[:, :columns].to(torch.int32)
@@ -195,7 +194,7 @@ def _reservoir_update(
     seen: int,
     rows: torch.Tensor,
     capacity: int,
-    generator: torch.Generator,
+    generator: random.Random,
 ) -> Tuple[torch.Tensor, int]:
     """Keep a deterministic uniform sample of rows up to ``capacity``."""
 
@@ -217,16 +216,12 @@ def _reservoir_update(
         seen_after_fill = seen + take
     else:
         seen_after_fill = seen
-    if buffer.shape[0] >= capacity and rows.shape[0] > 0:
-        # Reservoir sampling for the remaining rows.  Draw each row's slot in
-        # [0, total) and replace only when it falls inside the buffer.
-        base = seen_after_fill
-        draws = torch.randint(
-            0, base + rows.shape[0] + 1, (rows.shape[0],), generator=generator
-        )
-        for index, draw in enumerate(draws.tolist()):
-            if draw < capacity:
-                buffer[draw] = rows[index]
+    # Algorithm R draws from all rows seen through the current row. Drawing
+    # against the end of the batch biases the sample and changes it on rechunking.
+    for position, row in enumerate(rows, start=seen_after_fill + 1):
+        slot = generator.randrange(position)
+        if slot < capacity:
+            buffer[slot].copy_(row)
     return buffer, total
 
 
@@ -242,13 +237,15 @@ def signround_train(
     seed: int = 42,
     use_best_mse: bool = True,
     scale_dtype: torch.dtype = torch.float16,
+    replay_dtype: Optional[torch.dtype] = None,
 ) -> SignRoundResult:
     """Train SignRound rounding/clipping parameters against captured inputs.
 
     The teacher output ``activations @ weight.T`` is detached.  Each iteration
     samples a batch without replacement, computes MSE between the teacher and
-    quantized linear outputs, snapshots the pre-update parameters when the loss
-    strictly improves, then applies a linear-decayed SignSGD step.
+    quantized linear outputs, and applies a linear-decayed SignSGD step.
+    Best-snapshot selection scores pre-update parameters on fixed rows and
+    checks the selected weights against the initial grid on all captured rows.
     """
 
     if weight.dim() != 2 or activations.dim() != 2:
@@ -268,104 +265,105 @@ def signround_train(
 
     rows, columns = weight.shape
     effective_group, groups = _group_count(columns, group_size)
-    del effective_group
+    max_abs_value = FitLimits.for_dtype(replay_dtype or weight.dtype).max_abs_value
     work_dtype = torch.float64 if weight.dtype is torch.float64 else torch.float32
     device = weight.device
-    w = weight.detach().to(dtype=work_dtype, device=device)
-    x = activations.detach().to(dtype=work_dtype, device=device)
+    w = weight.detach().to(dtype=work_dtype)
+    x = activations.detach().to(device=device, dtype=work_dtype)
+    if not bool(torch.isfinite(w).all() & torch.isfinite(x).all()):
+        raise ValueError("SignRound requires finite weights and calibration rows.")
 
     v = torch.zeros_like(w, requires_grad=True)
     max_scale = torch.zeros((rows, groups), dtype=work_dtype, device=device, requires_grad=True)
-    min_scale = torch.zeros((rows, groups), dtype=work_dtype, device=device, requires_grad=True)
-
-    best_v = v.detach().clone()
-    best_max = max_scale.detach().clone()
-    best_min = min_scale.detach().clone()
-    best_loss = float("inf")
-    best_step = -1
-
-    generator = torch.Generator(device="cpu")
-    generator.manual_seed(int(seed))
-    sample_count = x.shape[0]
-
-    def evaluate_loss(v_value, max_value, min_value):
-        qdq, _, _, _ = signround_qdq(
-            w, v_value, max_value, min_value, bits=bits, group_size=group_size, scale_dtype=scale_dtype
-        )
-        teacher = x @ w.T
-        student = x @ qdq.T
-        return F.mse_loss(student, teacher)
-
-    with torch.no_grad():
-        initial_loss = float(evaluate_loss(v, max_scale, min_scale).item())
-    best_loss = initial_loss
+    min_scale = torch.zeros_like(max_scale, requires_grad=True)
+    parameters = (v, max_scale, min_scale)
+    best = tuple(torch.zeros_like(parameter) for parameter in parameters)
+    best_score = float("inf")
     best_step = 0
+    completed_steps = 0
 
-    with contextlib.ExitStack() as stack:
-        if device.type in ("cuda", "mps", "xpu"):
-            if torch.amp.is_autocast_available(device.type):
-                stack.enter_context(torch.autocast(device_type=device.type, enabled=False))
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    sample_count = x.shape[0]
+    autocast = (
+        torch.autocast(device_type=device.type, enabled=False)
+        if torch.amp.is_autocast_available(device.type)
+        else contextlib.nullcontext()
+    )
+
+    def decode(values):
+        return signround_qdq(
+            w, *values, bits=bits, group_size=group_size, scale_dtype=scale_dtype,
+            max_abs_value=max_abs_value,
+        )
+
+    with autocast:
+        if sample_count > batch_size:
+            score_rows = x[torch.randperm(sample_count, generator=generator)[:batch_size].to(device)]
+        else:
+            score_rows = x
         for step in range(iters):
             if sample_count > batch_size:
                 indices = torch.randperm(sample_count, generator=generator)[:batch_size].to(device)
+                batch = x[indices]
             else:
-                indices = torch.arange(sample_count, device=device)
-            batch = x[indices]
-            teacher = batch @ w.T
-            qdq, _, _, _ = signround_qdq(
-                w, v, max_scale, min_scale,
-                bits=bits, group_size=group_size, scale_dtype=scale_dtype,
-            )
-            student = batch @ qdq.T
-            loss = F.mse_loss(student, teacher)
-            loss_value = float(loss.detach().item())
-            if not math.isfinite(loss_value):
-                break
+                batch = x
 
-            if loss_value < best_loss:
-                best_loss = loss_value
-                best_step = step
-                best_v = v.detach().clone()
-                best_max = max_scale.detach().clone()
-                best_min = min_scale.detach().clone()
+            qdq, _, _, _ = decode(parameters)
+            error = qdq - w
+            loss = (batch @ error.T).square().mean()
+            with torch.no_grad():
+                if step == 0:
+                    initial_loss = float((x @ error.T).square().mean().item())
+                    if not math.isfinite(initial_loss):
+                        raise ValueError("SignRound initial calibration loss is non-finite.")
+                if not math.isfinite(float(loss.item())):
+                    break
+                if use_best_mse:
+                    score = float((score_rows @ error.T).square().mean().item())
+                    if score < best_score:
+                        best_score = score
+                        best_step = step
+                        for saved, parameter in zip(best, parameters):
+                            saved.copy_(parameter)
 
-            for parameter in (v, max_scale, min_scale):
+            for parameter in parameters:
                 parameter.grad = None
             loss.backward()
             lr_t = float(learning_rate) * (1.0 - step / float(iters))
             with torch.no_grad():
-                for parameter in (v, max_scale, min_scale):
+                for parameter in parameters:
                     if parameter.grad is not None:
                         signround_parameter_step(parameter, parameter.grad, lr_t)
                 max_scale.clamp_(-1.0, 0.0)
                 min_scale.clamp_(-1.0, 0.0)
+            completed_steps += 1
 
-    if not use_best_mse:
-        best_v = v.detach()
-        best_max = max_scale.detach()
-        best_min = min_scale.detach()
         with torch.no_grad():
-            best_loss = float(evaluate_loss(best_v, best_max, best_min).item())
+            if not use_best_mse:
+                best = tuple(parameter.detach() for parameter in parameters)
+                best_step = completed_steps
+            qdq, scale, zero, codes = decode(best)
+            best_loss = float((x @ (qdq - w).T).square().mean().item())
+            if use_best_mse and (not math.isfinite(best_loss) or best_loss > initial_loss):
+                best = tuple(torch.zeros_like(parameter) for parameter in parameters)
+                best_step = 0
+                qdq, scale, zero, codes = decode(best)
+                best_loss = initial_loss
+            if not math.isfinite(best_loss):
+                raise ValueError("SignRound final calibration loss is non-finite.")
 
-    with torch.no_grad():
-        qdq, scale, zero, codes = signround_qdq(
-            w, best_v, best_max, best_min,
-            bits=bits, group_size=group_size, scale_dtype=scale_dtype,
-        )
-    g_idx = torch.arange(columns, dtype=torch.int32, device=device) // (columns if group_size == -1 else min(group_size, columns))
-    if group_size == -1:
-        g_idx = torch.zeros(columns, dtype=torch.int32, device=device)
+    g_idx = torch.arange(columns, dtype=torch.int32, device=device) // effective_group
     return SignRoundResult(
         quantized_weight=qdq,
         scales=scale,
         zeros=zero,
-        v=best_v,
-        max_scale=best_max,
-        min_scale=best_min,
+        v=best[0],
+        max_scale=best[1],
+        min_scale=best[2],
         codes=codes,
         best_loss=best_loss,
         best_step=best_step,
-        steps=iters,
+        steps=completed_steps,
         g_idx=g_idx,
     )
 
@@ -384,8 +382,7 @@ class SignRound(GPTQ):
         super().__init__(module, qcfg=qcfg, region_timer=region_timer)
         self._signround_rows: Optional[torch.Tensor] = None
         self._signround_seen = 0
-        self._signround_generator = torch.Generator(device="cpu")
-        self._signround_generator.manual_seed(int(qcfg.seed))
+        self._signround_generator = random.Random(qcfg.seed)
         self.signround_diagnostics = None
 
     def add_batch(
@@ -396,13 +393,13 @@ class SignRound(GPTQ):
         row_weights: Optional[torch.Tensor] = None,
     ):
         super().add_batch(inp, out, batch_index=batch_index, row_weights=row_weights)
-        if isinstance(self.module, nn.Embedding):
+        if isinstance(self.module, (nn.Embedding, nn.Conv1d, nn.Conv2d)):
             return
-        rows = inp.reshape(-1, inp.shape[-1])
         if row_weights is not None:
             # MoE affinity weighting changes the Hessian objective; the plain
             # SignRound sample does not weight rows.
             return
+        rows = inp.reshape(-1, inp.shape[-1])
         with torch.inference_mode(False), self.lock:
             self._signround_rows, self._signround_seen = _reservoir_update(
                 self._signround_rows,
@@ -418,7 +415,7 @@ class SignRound(GPTQ):
         self._signround_seen = 0
 
     def _quantize_impl(self, blocksize: int = 128):
-        if isinstance(self.module, nn.Embedding):
+        if isinstance(self.module, (nn.Embedding, nn.Conv1d, nn.Conv2d)):
             return super()._quantize_impl(blocksize=blocksize)
         if self.nsamples == 0 or should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
@@ -430,10 +427,10 @@ class SignRound(GPTQ):
             return super()._quantize_impl(blocksize=blocksize)
 
         start_time = time.time()
-        target_device = getattr(self.module, "target_device", None)
         result_device = torch.device(self.module.weight.data.device)
-        self.finalize_hessian(target_device=target_device)
-        self._release_deferred_hessian_sources()
+        # Low-calibration fallback above still uses GPTQ's capture. The
+        # SignRound solve only needs its reservoir, so free the Gram first.
+        self.release_hessian_state()
 
         module_copy = self.module_copy
         self.module_copy = None
@@ -442,34 +439,31 @@ class SignRound(GPTQ):
             device = torch.device("cpu")
 
         def solve():
-            # The surrounding looper runs under ``torch.inference_mode()``.
-            # SignRound needs normal autograd tensors, so leave inference mode
-            # for the training pass.
+            # The looper runs in inference mode, while training needs autograd.
             with torch.inference_mode(False), torch.enable_grad():
-                return _solve_train()
-
-        def _solve_train():
-            weight = (
-                self.clone_module(device=device)
-                if module_copy is None
-                else safe_move_to(module_copy, device)
-            )
-            activations = rows.to(device=device, dtype=torch.float32, non_blocking=False)
-            result = signround_train(
-                weight,
-                activations,
-                bits=int(self.qcfg.bits),
-                group_size=int(self.qcfg.group_size),
-                iters=int(self.qcfg.iters),
-                batch_size=int(self.qcfg.batch_size),
-                learning_rate=float(self.qcfg.learning_rate),
-                seed=int(self.qcfg.seed),
-                use_best_mse=bool(self.qcfg.use_best_mse),
-            )
-            return result
+                weight = (
+                    self.clone_module(device=device)
+                    if module_copy is None
+                    else safe_move_to(module_copy, device)
+                )
+                return signround_train(
+                    weight[:, :self._original_columns],
+                    safe_move_to(rows, device),
+                    bits=int(self.qcfg.bits),
+                    group_size=int(self.qcfg.group_size),
+                    iters=int(self.qcfg.iters),
+                    batch_size=int(self.qcfg.batch_size),
+                    learning_rate=float(self.qcfg.learning_rate),
+                    seed=int(self.qcfg.seed),
+                    use_best_mse=self.qcfg.use_best_mse,
+                    replay_dtype=self.module.weight.dtype,
+                )
 
         def prepare_cpu(cpu_device):
-            del cpu_device
+            nonlocal device, module_copy
+            device = cpu_device
+            if module_copy is not None:
+                module_copy = safe_move_to(module_copy, cpu_device)
 
         try:
             result, _ = self._run_with_accelerator_oom_cpu_fallback(
@@ -479,40 +473,15 @@ class SignRound(GPTQ):
             self._signround_rows = None
             raise
 
-        quantized = result.quantized_weight
+        self._signround_rows = None
         scale = result.scales
         zero = result.zeros
         g_idx = result.g_idx
-
-        if not bool(torch.isfinite(quantized).all()) or not bool(torch.isfinite(scale).all()):
-            log.warn(
-                "SignRound: module `%s` -> non-finite reconstruction; using GPTQ RTN fallback.",
-                self.name,
-            )
-            self._signround_rows = None
-            self.H = None
-            result_tuple = self._fallback_quantize(FallbackStrategy.RTN, blocksize)
-            if not bool(torch.isfinite(result_tuple[0]).all()):
-                self.release_replay_pack()
-                raise ValueError(f"SignRound: module `{self.name}` produced non-finite RTN weights.")
-            return result_tuple
-
-        if self._tp_pad_cols:
-            valid_columns = self._original_columns
-            quantized = quantized[:, :valid_columns]
-            g_idx = g_idx[:valid_columns]
-            effective_group = (
-                valid_columns if int(self.qcfg.group_size) == -1 else min(int(self.qcfg.group_size), valid_columns)
-            )
-            valid_groups = max(1, (valid_columns + effective_group - 1) // effective_group)
-            scale = scale[:, :valid_groups]
-            zero = zero[:, :valid_groups]
-
-        quantized = self._narrow_reconstruction(quantized)
-        scale, zero = self._sanitize_scale_and_log(scale, zero)
+        quantized = self._narrow_reconstruction(result.quantized_weight)
+        if not bool(torch.isfinite(quantized).all()):
+            self.release_replay_pack()
+            raise ValueError(f"SignRound: module `{self.name}` produced non-finite replay weights.")
         quantized = safe_move_to(quantized, result_device)
-        self._signround_rows = None
-        self.H = None
 
         duration = time.time() - start_time
         self.signround_diagnostics = {

@@ -7355,6 +7355,12 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.SIGNROUND,
+        "sym",
+        lambda value: value is True,
+        "SignRound uses an asymmetric grid; leave `sym=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
         "damp_auto_increment",
         _damp_auto_increment_requested,
         "SignRound does not run GPTQ's incremental damp-recovery grid; "
@@ -8582,7 +8588,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 if not layer.startswith('-')
             )
         if (
-            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO)
+            self.method in (
+                METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.OSTQUANT, METHOD.TSGO
+            )
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
             and planar_only_bits
         ):
@@ -10301,9 +10309,9 @@ class SignRoundConfig(GPTQConfig):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
                 raise ValueError(f"{owner}: `{name}` must be an integer >= {minimum}, got {value!r}.")
-        lr = _validate_finite_float(owner, "learning_rate", self.learning_rate, minimum=0.0)
-        if lr <= 0.0:
-            raise ValueError(f"{owner}: `learning_rate` must be greater than 0, got {lr!r}.")
+        self.learning_rate = _validate_finite_float(owner, "learning_rate", self.learning_rate, minimum=0.0)
+        if self.learning_rate <= 0.0:
+            raise ValueError(f"{owner}: `learning_rate` must be greater than 0, got {self.learning_rate!r}.")
 
 
 @dataclass

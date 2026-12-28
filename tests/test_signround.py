@@ -206,10 +206,10 @@ def test_signround_train_improves_over_rtn_and_records_best_before_update():
         bits=4,
         group_size=8,
     )
-    mse_before = ((activations @ result.quantized_weight.T - activations @ weight.T) ** 2).mean()
-    mse_rtn = ((activations @ rtn[0].T - activations @ weight.T) ** 2).mean()
-    assert result.best_loss <= mse_before + 1e-6
-    assert torch.isfinite(mse_rtn)
+    mse_after = (activations.double() @ (result.quantized_weight.double() - weight.double()).T).square().mean()
+    mse_rtn = (activations.double() @ (rtn[0].double() - weight.double()).T).square().mean()
+    assert result.best_loss == pytest.approx(mse_after.item(), rel=1e-6)
+    assert mse_after < mse_rtn
     assert result.best_step >= 0
 
 
@@ -294,3 +294,110 @@ def test_signround_embedding_uses_gptq_fallback():
     named = nn.Embedding(10, 4)
     task = SignRound(named, cfg)
     assert task is not None
+
+
+@pytest.mark.parametrize("kwargs", [{"sym": True}, {"dynamic": {"proj": {"sym": True}}}])
+def test_signround_rejects_symmetric_checkpoint_metadata(kwargs):
+    with pytest.raises(ValueError, match="sym"):
+        SignRoundConfig(**kwargs)
+
+
+@pytest.mark.parametrize("bits", [5, 6, 7])
+def test_signround_uses_planar_format_for_wide_codes(bits):
+    assert SignRoundConfig(bits=bits).format is FORMAT.GPTQ_P
+    assert SignRoundConfig(dynamic={"proj": {"bits": bits}}).format is FORMAT.GPTQ_P
+
+
+def test_signround_reservoir_is_independent_of_capture_batch_boundaries():
+    inputs = torch.arange(48, dtype=torch.float32).reshape(24, 2)
+    weight = torch.tensor([[0.5, -1.0]])
+    config = SignRoundConfig(calibration_rows=4)
+    whole = SignRound(_make_layer(weight), config)
+    split = SignRound(_make_layer(weight), config)
+    whole.add_batch(inputs, None)
+    for batch in inputs.split(3):
+        split.add_batch(batch, None)
+
+    assert whole._signround_rows.shape == (4, 2)
+    assert torch.unique(whole._signround_rows, dim=0).shape[0] == 4
+    torch.testing.assert_close(whole._signround_rows, split._signround_rows, rtol=0, atol=0)
+
+
+def test_signround_cpu_autocast_does_not_change_selection():
+    rng = torch.Generator().manual_seed(11)
+    weight = torch.randn(8, 32, generator=rng)
+    inputs = torch.randn(19, 32, generator=rng)
+    kwargs = {"group_size": 32, "iters": 6, "batch_size": 4}
+    expected = signround_train(weight, inputs, **kwargs)
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        actual = signround_train(weight, inputs, **kwargs)
+    assert torch.equal(actual.codes, expected.codes)
+    assert actual.best_loss == expected.best_loss
+
+
+def test_signround_uses_the_real_input_width_for_tp_padded_linears():
+    weight = torch.tensor([[-1.0, 0.3, 0.2, 1.0, 0.9]])
+    inputs = torch.eye(5).repeat((2, 1))
+    config = SignRoundConfig(group_size=-1, iters=3)
+    plain_layer = _make_layer(weight)
+    padded_layer = _make_layer(weight)
+    padded_layer._tp_pad_info = {"pad_cols": 3}
+    plain = SignRound(plain_layer, config)
+    padded = SignRound(padded_layer, config)
+    plain.add_batch(inputs, None)
+    padded.add_batch(inputs, None)
+    for actual, expected in zip(padded.quantize()[:4], plain.quantize()[:4]):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_signround_tiny_scales_remain_storable():
+    weight = torch.tensor([[-2e-7, -1e-7, 0, 1e-7]])
+    result = signround_train(weight, torch.eye(4), bits=8, group_size=4, iters=2)
+    assert result.scales.item() == 2.0 ** -24
+    assert result.scales.to(torch.float16).item() == result.scales.item()
+    assert result.zeros.item() == 3
+    torch.testing.assert_close(result.quantized_weight, weight, rtol=0, atol=2.0 ** -25)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_signround_oom_retries_training_on_cpu(monkeypatch):
+    import gptqmodel.quantization.signround as signround_module
+
+    weight = torch.tensor([[-1.0, 0.3, 0.2, 1.0]])
+    inputs = torch.eye(4).repeat((2, 1))
+    config = SignRoundConfig(group_size=-1, iters=3)
+    expected_task = SignRound(_make_layer(weight), config)
+    expected_task.add_batch(inputs, None)
+    expected = expected_task.quantize()[:4]
+    device = torch.device("cuda")
+    task = SignRound(_make_layer(weight.to(device)), config)
+    task.add_batch(inputs.to(device), None)
+
+    devices = []
+
+    def train_with_oom(weight, activations, **kwargs):
+        devices.append(weight.device.type)
+        assert activations.device == weight.device
+        if weight.is_cuda:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return signround_train(weight, activations, **kwargs)
+
+    monkeypatch.setattr(signround_module, "signround_train", train_with_oom)
+    actual = task.quantize()[:4]
+    assert devices == ["cuda", "cpu"]
+    assert actual[0].is_cuda
+    for observed, reference in zip(actual, expected):
+        torch.testing.assert_close(observed.cpu(), reference, rtol=0, atol=0)
+
+
+
+def test_signround_replay_remains_finite_when_fp16_scale_rounds_up():
+    weight = torch.tensor([[65504.0, 64000.0]], dtype=torch.float16)
+    task = SignRound(_make_layer(weight), SignRoundConfig(group_size=-1, iters=1))
+    task.add_batch(torch.eye(2, dtype=weight.dtype), None)
+    replay, scale, zero, *_ = task.quantize()
+    assert replay.dtype == weight.dtype
+    assert torch.isfinite(replay).all()
+    assert (scale > 0).all()
+    assert torch.isfinite(scale).all()
+    assert (zero == 0).all()
