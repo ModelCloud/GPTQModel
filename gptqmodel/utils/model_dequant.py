@@ -34,6 +34,7 @@ from ..quantization.config import (
     MacaqConfig,
     QuantizeConfig,
     dynamic_get,
+    dynamic_matching_pattern,
     quant_bits_width,
 )
 from ..quantization.dtype import (
@@ -125,7 +126,7 @@ def write_json(path: Path, payload: dict) -> None:
 _RESUME_MANIFEST_VERSION = 1
 # Bump when published keys or tensor layouts change so resume=True rebuilds
 # shards from older exports (#8125, #8135, #8137, #8148, #10430, #10477).
-_DENSE_EXPORT_KEY_VOCABULARY = "published_v6"
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v7"
 
 
 def _resume_identity(
@@ -2778,13 +2779,21 @@ def convert_gptq_file(
         name = f"{prefix}.weight"
         is_embedding = embedding_prefix is not None and embedding_prefix(prefix)
         default_bits = quant_bits_width(config.get("bits", 4))
-        if is_embedding:
+        bits_prefix = prefix
+        dynamic = config.get("dynamic")
+        if is_embedding and dynamic:
             from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
             runtime_key = embedding_key_for_load(name) if embedding_key_for_load is not None else name
             canonical_prefix = canonicalize_checkpoint_leaf(runtime_key).removesuffix(".weight")
-            default_bits = _gptq_module_int(config, canonical_prefix, "bits", default_bits)
-        bits = _gptq_module_int(config, prefix, "bits", default_bits)
+            # Both names identify one table. A later catch-all matching the
+            # published name must not override an earlier runtime rule.
+            matches = {
+                dynamic_matching_pattern(dynamic, alias): alias
+                for alias in (prefix, canonical_prefix)
+            }
+            bits_prefix = next((matches[rule] for rule in dynamic if rule in matches), prefix)
+        bits = _gptq_module_int(config, bits_prefix, "bits", default_bits)
         format_value = str(
             config.get("checkpoint_format") or config.get("format") or ""
         ).strip().lower()

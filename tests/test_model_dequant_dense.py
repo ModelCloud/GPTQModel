@@ -609,7 +609,10 @@ def test_dense_export_rejects_invalid_embedding_metadata_before_creating_output(
     ("model_type", "runtime_prefix"),
     [("llama", "model.token_embedding"), ("qwen2_vl", "model.language_model.token_embedding")],
 )
-def test_dense_export_uses_dynamic_embedding_bits_with_published_key(tmp_path, model_type, runtime_prefix):
+@pytest.mark.parametrize("use_runtime_name", [True, False])
+def test_dense_export_uses_dynamic_embedding_bits_with_published_key(
+    tmp_path, model_type, runtime_prefix, use_runtime_name,
+):
     from safetensors.torch import load_file
 
     prefix = "model.embed_tokens"
@@ -621,7 +624,7 @@ def test_dense_export_uses_dynamic_embedding_bits_with_published_key(tmp_path, m
     config_path = source / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["quantization_config"].update(
-        bits=4, dynamic={runtime_prefix: {"bits": 8}},
+        bits=4, dynamic={(runtime_prefix if use_runtime_name else prefix): {"bits": 8}, ".*": {"bits": 4}},
     )
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
