@@ -113,6 +113,8 @@ class AXK2Attention(indexed.DeepseekV32Attention):
 
 
 class AXK2TopkRouter(mla.DeepseekV3TopkRouter):
+    inactive_router_score = 0
+
     def forward(self, hidden_states):
         if self.config.n_group is not None:
             return super().forward(hidden_states)

@@ -54,13 +54,7 @@ class Glm5NextVisionRotaryEmbedding(vision.AxialRotaryEmbedding):
 
 
 class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
-    inactive_router_score = float("-inf")
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.top_k = config.experts_per_token
-        self.num_group = config.n_group
-        self.topk_group = config.topk_group
+    pass
 
 
 class Glm5NextModelBase(core.DeepseekV3ModelBase):

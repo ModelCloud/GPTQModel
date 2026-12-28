@@ -20,13 +20,7 @@ class SolarOpenMLP(moe.DeepseekV3MLP):
 
 
 class SolarOpenTopkRouter(moe.DeepseekV3TopkRouter):
-    def __init__(self, config):
-        super().__init__(config)
-        self.num_group = config.n_group
-        self.topk_group = config.topk_group
-        self.top_k = config.experts_per_token
-        self.norm_topk_prob = config.norm_topk_prob
-        self.routed_scaling_factor = config.routed_scaling_factor
+    pass
 
 
 class SolarOpenExperts(moe.DeepseekV3Experts):
