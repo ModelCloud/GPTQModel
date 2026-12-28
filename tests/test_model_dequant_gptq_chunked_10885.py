@@ -302,7 +302,12 @@ def test_convert_gptq_file_uses_explicit_target_dtype(tmp_path):
     assert torch.equal(actual[f"{prefix}.weight"], expected)
 
 
-def test_convert_gptq_file_rejects_trailing_word_in_legacy_int3_qweight(tmp_path):
+@pytest.mark.parametrize(("field", "axis", "words", "error"), [
+    ("qweight", 0, 1, "qweight expects rows divisible by 3"),
+    ("qweight", 0, 3, "qweight"),
+    ("qzeros", 1, 3, "qzeros"),
+])
+def test_convert_gptq_file_rejects_trailing_legacy_int3_words(tmp_path, field, axis, words, error):
     prefix = "model.layers.0.mlp.down_proj"
     tensors = _packed_tensors(
         prefix,
@@ -313,11 +318,11 @@ def test_convert_gptq_file_rejects_trailing_word_in_legacy_int3_qweight(tmp_path
         group_size=16,
         seed=10885,
     )
-    key = f"{prefix}.qweight"
-    tensors[key] = torch.cat((tensors[key], tensors[key][:1]))
+    key = f"{prefix}.{field}"
+    tensors[key] = torch.cat((tensors[key], tensors[key].narrow(axis, 0, words)), dim=axis)
     path = tmp_path / "model.safetensors"
     save_file(tensors, str(path))
-    with pytest.raises(ValueError, match="qweight expects rows divisible by 3"):
+    with pytest.raises(ValueError, match=error):
         convert_gptq_file(path, torch.float32, {"bits": 3, "checkpoint_format": "gptq_v2"}, "cpu")
 
 

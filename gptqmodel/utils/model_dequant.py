@@ -2772,74 +2772,34 @@ def _gptq_chunk_span(axis_length: int, other_length: int) -> int:
     return min(axis_length, aligned)
 
 
-def _gptq_unpack_row_chunk(
-    qweight: torch.Tensor,
-    bits: int,
-    planar: bool,
-    start: int,
-    stop: int,
-) -> torch.Tensor:
-    if bits == 3 and not planar:
-        rows_per_block = 32
-        words_per_block = 3
-    elif bits in PLANAR_BITS or (planar and bits == 3):
-        rows_per_block = 32
-        words_per_block = bits
+def _gptq_block_shape(
+    packed: torch.Tensor, bits: int, logical_size: int, field: str, axis: int
+) -> tuple[int, int]:
+    # Legacy INT3 and planar formats both encode 32 values in bits words.
+    if bits == 3 or bits in PLANAR_BITS:
+        values, words = 32, bits
     else:
-        pack_bits = qweight.element_size() * 8
+        pack_bits = packed.element_size() * 8
         if pack_bits % bits:
-            raise ValueError(
-                f"Unsupported packed row width {pack_bits} for {bits}-bit GPTQ weights"
-            )
-        rows_per_block = pack_bits // bits
-        words_per_block = 1
+            raise ValueError(f"Unsupported packed width {pack_bits} for {bits}-bit GPTQ {field}")
+        values, words = pack_bits // bits, 1
 
-    if qweight.shape[0] % words_per_block:
-        raise ValueError(f"{bits}-bit GPTQ qweight expects rows divisible by {words_per_block}")
-    first_block = start // rows_per_block
-    last_block = (stop + rows_per_block - 1) // rows_per_block
-    if last_block * words_per_block > qweight.shape[0]:
-        raise ValueError(f"GPTQ qweight does not cover {stop} input rows")
-    packed = qweight[
-        first_block * words_per_block : last_block * words_per_block
-    ]
-    unpacked = unpack_rows(packed, bits, planar=planar)
-    offset = start - first_block * rows_per_block
-    return unpacked[offset : offset + (stop - start)]
+    size = packed.shape[axis]
+    if size % words:
+        dimension = "rows" if axis == 0 else "columns"
+        raise ValueError(f"{bits}-bit GPTQ {field} expects {dimension} divisible by {words}")
+    # Only the last block can contain padding. Check before slicing any tiles.
+    expected = (logical_size + values - 1) // values * words
+    if size != expected:
+        raise ValueError(f"GPTQ {field} has {size} packed words along axis {axis}, expected {expected}")
+    return values, words
 
 
-def _gptq_unpack_col_chunk(
-    qzeros: torch.Tensor,
-    bits: int,
-    planar: bool,
-    start: int,
-    stop: int,
-) -> torch.Tensor:
-    if bits == 3 and not planar:
-        cols_per_block = 32
-        words_per_block = 3
-    elif bits in PLANAR_BITS or (planar and bits == 3):
-        cols_per_block = 32
-        words_per_block = bits
-    else:
-        pack_bits = qzeros.element_size() * 8
-        if pack_bits % bits:
-            raise ValueError(
-                f"Unsupported packed column width {pack_bits} for {bits}-bit GPTQ zero points"
-            )
-        cols_per_block = pack_bits // bits
-        words_per_block = 1
-
-    if qzeros.shape[1] % words_per_block:
-        raise ValueError(f"{bits}-bit GPTQ qzeros expects columns divisible by {words_per_block}")
-    first_block = start // cols_per_block
-    last_block = (stop + cols_per_block - 1) // cols_per_block
-    if last_block * words_per_block > qzeros.shape[1]:
-        raise ValueError(f"GPTQ qzeros does not cover {stop} output columns")
-    packed = qzeros[:, first_block * words_per_block : last_block * words_per_block]
-    unpacked = unpack_cols(packed, bits, planar=planar)
-    offset = start - first_block * cols_per_block
-    return unpacked[:, offset : offset + (stop - start)]
+def _gptq_block_slice(start: int, stop: int, block: tuple[int, int]) -> tuple[slice, slice]:
+    values, words = block
+    first, offset = divmod(start, values)
+    last = (stop + values - 1) // values
+    return slice(first * words, last * words), slice(offset, offset + stop - start)
 
 
 def _decode_gptq_module(
@@ -2865,6 +2825,8 @@ def _decode_gptq_module(
 
     total_rows = g_idx.numel()
     num_groups, out_features = scales.shape
+    row_block = _gptq_block_shape(qweight, bits, total_rows, "qweight", 0)
+    col_block = _gptq_block_shape(qzeros, bits, out_features, "qzeros", 1)
     if qweight.shape[1] != out_features:
         raise ValueError(f"GPTQ qweight for '{prefix}' does not match the {out_features} output columns")
     name = f"{prefix}.weight"
@@ -2915,7 +2877,8 @@ def _decode_gptq_module(
         packed_cols = qweight[:, col_start:col_stop]
         scale_cols = scales[:, col_start:col_stop].to(decode_dtype)
         if levels is None:
-            zeros = _gptq_unpack_col_chunk(qzeros, bits, planar, col_start, col_stop)
+            packed, logical = _gptq_block_slice(col_start, col_stop, col_block)
+            zeros = unpack_cols(qzeros[:, packed], bits, planar=planar)[:, logical]
             if correct_zeros:
                 # GPTQ v1 stores each logical zero point minus one, including
                 # the fields that straddle two words in the legacy 3-bit format.
@@ -2932,7 +2895,8 @@ def _decode_gptq_module(
         )
         for row_start in range(0, total_rows, row_span):
             row_stop = min(row_start + row_span, total_rows)
-            codes = _gptq_unpack_row_chunk(packed_cols, bits, planar, row_start, row_stop)
+            packed, logical = _gptq_block_slice(row_start, row_stop, row_block)
+            codes = unpack_rows(packed_cols[packed], bits, planar=planar)[logical]
             groups = g_idx[row_start:row_stop]
             if levels is not None:
                 codes = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
