@@ -13,6 +13,7 @@ then the behaviours each metric exists for:
 """
 
 import math
+from types import SimpleNamespace
 
 import pcre
 import pytest
@@ -202,6 +203,93 @@ def test_kl_divergence_propagates_invalid_distributions():
     # the same token, even though its log probability is -inf.
     masked = torch.tensor([[[0.0, -float("inf")]]])
     assert kl_divergence(masked, masked) == 0.0
+
+
+def test_kl_divergence_preserves_empty_vocabulary_reduction():
+    logits = torch.empty(2, 3, 0)
+
+    assert kl_divergence(logits, logits) == 0.0
+    assert kl_divergence_sum(logits, logits) == (0.0, 6)
+
+
+def test_kl_divergence_does_not_save_tiles_for_backward(monkeypatch):
+    reference = _logits(seed=21).requires_grad_()
+    candidate = _logits(seed=22).requires_grad_()
+    expected = kl_divergence_sum(reference.detach(), candidate.detach())
+    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536)
+
+    saved = []
+
+    def record(tensor):
+        saved.append(tensor.shape)
+        return tensor.detach()
+
+    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        assert kl_divergence_sum(reference, candidate) == pytest.approx(expected)
+
+    assert not saved
+
+
+def test_kl_divergence_tiles_are_bounded(monkeypatch):
+    reference = _logits(batch=2, sequence=5, vocab=16, seed=21)
+    candidate = _logits(batch=2, sequence=5, vocab=16, seed=22)
+    expected_sum, expected_count = kl_divergence_sum(reference, candidate)
+
+    calls = []
+    real_log_softmax = torch.nn.functional.log_softmax
+
+    def spy(input, dim):
+        calls.append(tuple(input.shape))
+        return real_log_softmax(input, dim=dim)
+
+    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536, raising=False)
+    monkeypatch.setattr(metrics_module, "F", SimpleNamespace(log_softmax=spy))
+
+    total, count = kl_divergence_sum(reference, candidate)
+
+    assert count == expected_count == 10
+    assert total == pytest.approx(expected_sum, rel=1e-6, abs=1e-7)
+
+    def rows(shape):
+        return shape[0] if len(shape) == 2 else shape[0] * shape[1]
+
+    # Each distribution must visit all ten positions within the three-row budget.
+    assert sum(rows(shape) for shape in calls) == 2 * count
+    assert max(rows(shape) for shape in calls) <= 3
+
+
+def test_kl_divergence_tiles_match_direct_fp64_oracle(monkeypatch):
+    reference = _logits(batch=5, sequence=2, vocab=17, seed=21).transpose(0, 1)
+    candidate = _logits(batch=5, sequence=2, vocab=17, seed=22).transpose(0, 1)
+    assert not reference.is_contiguous()
+
+    reference_fp64 = F.log_softmax(reference.double(), dim=-1)
+    candidate_fp64 = F.log_softmax(candidate.double(), dim=-1)
+    expected = (reference_fp64.exp() * (reference_fp64 - candidate_fp64)).sum(dim=-1)
+
+    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536, raising=False)
+    actual = metrics_module._kl_per_position(reference, candidate, temperature=1.0)
+
+    assert actual == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+@pytest.mark.parametrize("positions,requires_grad", [(1, False), (512, False), (512, True)])
+def test_kl_divergence_peak_workspace_is_bounded(positions, requires_grad):
+    reference = torch.randn(
+        1, positions, 32000, device="cuda", dtype=torch.float16, requires_grad=requires_grad
+    )
+    candidate = torch.randn_like(reference, requires_grad=requires_grad)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+
+    kl_divergence(reference, candidate)
+
+    torch.cuda.synchronize()
+    peak_above_baseline = torch.cuda.max_memory_allocated() - baseline
+    assert peak_above_baseline <= 64 * 1024 * 1024
 
 
 def test_negative_log_likelihood_matches_cross_entropy():
