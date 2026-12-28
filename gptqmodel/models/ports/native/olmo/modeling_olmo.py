@@ -4,6 +4,7 @@
 
 from torch import nn
 from torch.nn import functional as F
+from ...residual_paths import lpcd_gqa
 from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, deprecate_kwarg
 
@@ -41,6 +42,7 @@ class OlmoRotaryEmbedding(RotaryEmbedding):
 
 class OlmoAttention(DenseGqaAttention):
 
+    @lpcd_gqa(clip_qkv=True)
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]

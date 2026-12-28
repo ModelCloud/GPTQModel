@@ -495,12 +495,10 @@
     }
   },
   "dbrx": {
-  },
-  "dbrx_converted": {
     "default": {
       "layers": {
         "transformer.blocks": [
-        {"layers": "0-23", "groups": [{"source": "norm_attn_norm.norm_1", "targets": ["norm_attn_norm.self_attn.q", "norm_attn_norm.self_attn.k", "norm_attn_norm.self_attn.v"], "boundary": "norm_attn_norm.self_attn", "feature": "norm_attn_norm.self_attn.q", "status": "ok"}, {"source": "norm_attn_norm.self_attn.v", "targets": ["norm_attn_norm.self_attn.out"], "boundary": null, "feature": "norm_attn_norm.self_attn.out", "status": "drop:width"}, {"source": "norm_attn_norm.norm_2", "targets": [{"#": [0, 3], "each": ["ffn.experts.mlp.#.w1", "ffn.experts.mlp.#.v1"]}], "consumers": ["ffn.router.layer"], "boundary": "ffn", "feature": "ffn", "status": "ok"}, {"#": [0, 3], "each": [{"source": "ffn.experts.mlp.#.v1", "targets": ["ffn.experts.mlp.#.w2"], "boundary": null, "feature": "ffn.experts.mlp.#.w2", "status": "ok"}]}]}
+        {"layers": "0-23", "groups": [{"source": "norm_attn_norm.norm_1", "targets": ["norm_attn_norm.self_attn.fused_qkv"], "boundary": null, "feature": "norm_attn_norm.self_attn.fused_qkv", "status": "ok"}, {"source": "norm_attn_norm.self_attn.fused_qkv", "targets": ["norm_attn_norm.self_attn.out"], "boundary": null, "feature": "norm_attn_norm.self_attn.out", "status": "drop:width"}, {"source": "norm_attn_norm.norm_2", "targets": [{"#": [0, 3], "each": ["ffn.experts.#.gate", "ffn.experts.#.up"]}], "consumers": ["ffn.router.layer"], "boundary": "ffn", "feature": "ffn", "status": "ok"}, {"#": [0, 3], "each": [{"source": "ffn.experts.#.up", "targets": ["ffn.experts.#.down"], "boundary": null, "feature": "ffn.experts.#.down", "status": "ok"}]}]}
         ]
       }
     },
@@ -508,7 +506,7 @@
       "spec": {"overrides": {"attn_config": {"clip_qkv": 8.0}}},
       "layers": {
         "transformer.blocks": [
-        {"layers": "0-23", "groups": [{"source": "norm_attn_norm.norm_1", "targets": ["norm_attn_norm.self_attn.q", "norm_attn_norm.self_attn.k", "norm_attn_norm.self_attn.v"], "boundary": "norm_attn_norm.self_attn", "feature": "norm_attn_norm.self_attn.q", "status": "ok"}, {"source": "norm_attn_norm.norm_2", "targets": [{"#": [0, 3], "each": ["ffn.experts.mlp.#.w1", "ffn.experts.mlp.#.v1"]}], "consumers": ["ffn.router.layer"], "boundary": "ffn", "feature": "ffn", "status": "ok"}, {"#": [0, 3], "each": [{"source": "ffn.experts.mlp.#.v1", "targets": ["ffn.experts.mlp.#.w2"], "boundary": null, "feature": "ffn.experts.mlp.#.w2", "status": "ok"}]}]}
+        {"layers": "0-23", "groups": [{"source": "norm_attn_norm.norm_1", "targets": ["norm_attn_norm.self_attn.fused_qkv"], "boundary": null, "feature": "norm_attn_norm.self_attn.fused_qkv", "status": "ok"}, {"source": "norm_attn_norm.self_attn.fused_qkv", "targets": ["norm_attn_norm.self_attn.out"], "boundary": null, "feature": "norm_attn_norm.self_attn.out", "status": "drop:width"}, {"source": "norm_attn_norm.norm_2", "targets": [{"#": [0, 3], "each": ["ffn.experts.#.gate", "ffn.experts.#.up"]}], "consumers": ["ffn.router.layer"], "boundary": "ffn", "feature": "ffn", "status": "ok"}, {"#": [0, 3], "each": [{"source": "ffn.experts.#.up", "targets": ["ffn.experts.#.down"], "boundary": null, "feature": "ffn.experts.#.down", "status": "ok"}]}]}
         ]
       }
     }

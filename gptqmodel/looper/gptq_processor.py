@@ -57,8 +57,10 @@ from ..quantization.config import (
     _normalize_jointq,
     apply_scalar_module_overrides,
     normalize_gsq_config,
+    propagation_config_for_module,
 )
 from ..quantization.gptq import SharedHessianFactorCache
+from ..quantization.qep import QEP, QEPJointQ
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.device import get_device
 from ..utils.fallback import normalize_fallback
@@ -66,6 +68,9 @@ from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 from ..utils.torch import HAS_NPU
+from .lpcd_pairs import PAIR_CAPTURE_STATE_KEY, PairCapture, refine_pairs
+from .native_processor import NATIVE_INPUTS_STATE_KEY
+from .residual_capture import RESIDUAL_PATH_STATE_KEY, ResidualCapture
 
 
 log = setup_logger()
@@ -167,6 +172,8 @@ def clone_gptq_config_for_module(
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
+        if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
+            qcfg_clone.validate_propagation()
 
     return qcfg_clone
 
@@ -393,7 +400,19 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         region_timer = kwargs.get("region_timer", None)
 
-        if qcfg_clone.gptaq is not None:
+        residual_path = module.state.get(RESIDUAL_PATH_STATE_KEY)
+        qep, lpcd = propagation_config_for_module(qcfg_clone, module.full_name, residual_path=residual_path)
+        routed = module.state.get("is_routed_expert", False)
+        paired_expert = routed and bool(module.state.get(NATIVE_INPUTS_STATE_KEY))
+        if (qep is not None or lpcd is not None) and (
+            (not routed or paired_expert) and not isinstance(module.module, torch.nn.Embedding)
+        ):
+            task_type = QEPJointQ if qcfg_clone.jointq is not None else QEP
+            tmp = task_type(
+                module, qcfg_clone, region_timer, qep=qep, lpcd=lpcd,
+                residual_path=residual_path, paired_expert=paired_expert,
+            )
+        elif qcfg_clone.gptaq is not None:
             tmp = GPTAQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.g2ptq is not None:
             tmp = G2PTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
@@ -422,6 +441,48 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             perchannel=True,
         )
         self.tasks[module.name] = tmp
+
+    def install_residual_capture_hooks(self, layer_module, subset, handles):
+        targets = [
+            task.residual_path for name in subset
+            if isinstance(task := self.tasks.get(name), QEP) and task.lpcd is not None
+        ]
+        if targets:
+            self._residual_capture = ResidualCapture()
+            self._residual_capture.install(layer_module, handles, targets)
+
+    def refine_layer_before_replay(self, layer, processed, replay):
+        lpcd = getattr(self.qcfg, "lpcd", None)
+        if lpcd is None or not lpcd.pair_modes:
+            return
+        teacher = None
+        for named in processed.values():
+            capture = named.state.pop(PAIR_CAPTURE_STATE_KEY, None)
+            if capture is not None:
+                teacher = capture
+        if teacher is None:
+            return
+        modes = tuple(
+            mode for mode in teacher.modes
+            if all(name in processed and "q_scales" in processed[name].state for name in teacher.projection_names(mode))
+        )
+        if not modes:
+            return
+        def capture(modes):
+            live = PairCapture(lpcd, modes, teacher=False)
+            with live.installed(self, layer):
+                replay(lpcd.gd_batches)
+            return live
+
+        live = capture(modes)
+        if "ud" in modes and len(modes) > 1:
+            live.modes = tuple(mode for mode in modes if mode != "ud")
+            if refine_pairs(layer, processed, teacher, live, lpcd):
+                # Attention changes the sequential MLP input and its residual.
+                live = capture(("ud",))
+            else:
+                live.modes = ("ud",)
+        return refine_pairs(layer, processed, teacher, live, lpcd)
 
     def install_moe_affinity_hooks(self, layer_module, subset, handles, *, model) -> None:
         """Capture routes and observe the input projections of experts in this subset."""
@@ -517,6 +578,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         if type(task) in (GPTQ, ADMMQ):
             return ("gptq", task.columns, *self._hessian_accumulation_settings(task))
+        if isinstance(task, QEP) and task.lpcd is None:
+            return (type(task), task.columns, task._paired_expert, task.sink_row_cap_median_multiple())
         if type(task) is GPTAQ:
             return ("gptaq", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
         if type(task) is FOEM:
@@ -579,7 +642,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             # plus a `nonzero` sync for every boolean index on CUDA (#5724).
             # A task that needs the output opts in with `needs_module_output`.
             needs_out = bool(getattr(g, "needs_module_output", False))
-            if not needs_out:
+            if isinstance(g, QEP) and g.lpcd is not None:
+                out = self._residual_capture.take(g.residual_path)
+            elif not needs_out:
                 out = None
             batch_idx = self.current_batch_index()
             inp_tensor = inp[0]
@@ -975,6 +1040,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             with self.lock:
                 self.admmq_diagnostics[module.full_name] = entry
 
+        if PAIR_CAPTURE_STATE_KEY in module.state:
+            module.state["lpcd_pair_bits"] = int(g.qcfg.bits)
+
         workspace_summary = getattr(g, "_borrow_workspace_last_summary", None)
         workspace_totals = getattr(g, "_borrow_workspace_totals", None)
 
@@ -1159,6 +1227,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if self.calculate_w_wq_diff:
             module.weight.data = module.state.pop("wq").to(CPU)
 
+        module.state.pop("lpcd_pair_bits", None)
         module.state.pop("w", None)  #
         module.state.pop("w_wq_diff", None)
 

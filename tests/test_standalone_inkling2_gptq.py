@@ -76,7 +76,9 @@ def _direct_gptq(weight, covariance):
     groups = source.unflatten(-1, (-1, _GROUP))
     low = groups.amin(-1).clamp_max(0)
     high = groups.amax(-1).clamp_min(0)
-    scales = (high - low).clamp_min(1e-5) / 15
+    # Fit in FP64 and round once to the checkpoint dtype.
+    floor = torch.finfo(weight.dtype).tiny * torch.finfo(weight.dtype).eps
+    scales = ((high.double() - low.double()) / 15).clamp_min(floor).to(weight.dtype)
     zeros = (-low / scales).round().clamp(0, 15)
     working = source.double()
     q = torch.empty_like(weight, dtype=torch.int64)

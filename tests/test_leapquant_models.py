@@ -6,7 +6,6 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
-from transformers.cache_utils import DynamicCache, DynamicLayer
 
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.kimi_k3.configuration_kimi_k3 import KimiLinearConfig
@@ -36,6 +35,7 @@ from gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next import (
     Qwen3NextForCausalLM,
     Qwen3NextGatedDeltaNet,
 )
+from gptqmodel.models.ports.runtime import DynamicCache, DynamicLayer
 from gptqmodel.utils.leapquant import (
     LeapQuantConfig,
     LeapQuantDynamicCache,
@@ -271,12 +271,12 @@ def test_generate_uses_packed_recurrent_state(device, family, dtype):
         wrapper.enable_state_quant(config)
         packed = wrapper.generate(ids, **kwargs)
 
-    assert dense.past_key_values.layers[0].recurrent_states[0] is not None
-    layer = packed.past_key_values.layers[0]
+    assert dense.cache.layers[0].recurrent_states[0] is not None
+    layer = packed.cache.layers[0]
     assert getattr(layer, "state_quant", None) == config
     assert layer.recurrent_states[0] is None
     assert layer._leapquant.window_count == 2
-    assert packed.past_key_values.get_seq_length() == ids.shape[1] + 2
+    assert packed.cache.get_seq_length() == ids.shape[1] + 2
     assert torch.equal(packed.sequences, dense.sequences)
 
 
@@ -300,15 +300,15 @@ def test_padded_decode_fails_before_cache_updates(device, family):
     ids = torch.tensor([[1, 5, 7, 9]], device=device)
 
     with eager_torch_ssm_kernels(), torch.no_grad():
-        cache = model(ids[:, :-1], use_cache=True).past_key_values
+        cache = model(ids[:, :-1], use_cache=True).cache
         layer = cache.layers[0]
         before = layer.conv_states[0].clone()
         with pytest.raises(ValueError, match="unpadded"):
-            model(ids[:, -1:], past_key_values=cache, attention_mask=ids.ne(9))
+            model(ids[:, -1:], cache=cache, attention_mask=ids.ne(9))
         torch.testing.assert_close(layer.conv_states[0], before, rtol=0, atol=0)
         assert layer._leapquant.window_count == 0
         assert cache.get_seq_length() == 3
-        model(ids[:, -1:], past_key_values=cache, attention_mask=torch.ones_like(ids))
+        model(ids[:, -1:], cache=cache, attention_mask=torch.ones_like(ids))
         assert cache.get_seq_length() == 4
         assert layer._leapquant.window_count == 1
 
@@ -320,7 +320,7 @@ def test_unsupported_cache_operation_preserves_attention_prefix(operation):
     model = Qwen3_5ForCausalLM(config).eval()
     model.model._gptqmodel_state_quant = LeapQuantConfig(rank=2)
     with eager_torch_ssm_kernels(), torch.no_grad():
-        cache = model(torch.tensor([[1, 5, 7, 9]]), use_cache=True).past_key_values
+        cache = model(torch.tensor([[1, 5, 7, 9]]), use_cache=True).cache
     before = cache.layers[0].keys.clone()
 
     if operation == "crop":
@@ -385,11 +385,11 @@ def test_generate_validates_new_cache_policy_and_honors_caller_cache():
         with pytest.raises(ValueError, match="does not support cache rollback"):
             model.generate(ids, max_new_tokens=2, prompt_lookup_num_tokens=2)
         cache = DynamicCache(config=model.config)
-        output = model.generate(ids, max_new_tokens=2, past_key_values=cache, return_dict_in_generate=True)
-        assert output.past_key_values is cache
+        output = model.generate(ids, max_new_tokens=2, cache=cache, return_dict_in_generate=True)
+        assert output.cache is cache
         assert cache.layers[0].recurrent_states[0] is not None
         no_cache = model.generate(ids, max_new_tokens=2, use_cache=False, return_dict_in_generate=True)
-        assert no_cache.past_key_values is None
+        assert no_cache.cache is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required for cache offload")
@@ -401,9 +401,9 @@ def test_offloaded_cache_reorder_preserves_next_token():
     permutation = torch.tensor([1, 0], device=model.device)
 
     with eager_torch_ssm_kernels(), torch.no_grad():
-        caches = [model(ids[:, :3], use_cache=True).past_key_values for _ in range(2)]
+        caches = [model(ids[:, :3], use_cache=True).cache for _ in range(2)]
         for cache in caches:
-            model(ids[:, 3:4], past_key_values=cache)
+            model(ids[:, 3:4], cache=cache)
 
         resident, offloaded = caches
         layer = offloaded.layers[0]
@@ -416,8 +416,8 @@ def test_offloaded_cache_reorder_preserves_next_token():
         layer.prefetch()
 
         token = ids.index_select(0, permutation)[:, 4:]
-        expected = model(token, past_key_values=resident).logits
-        actual = model(token, past_key_values=offloaded).logits
+        expected = model(token, cache=resident).logits
+        actual = model(token, cache=offloaded).logits
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         assert layer._leapquant.window_count == 2
 
@@ -429,18 +429,18 @@ def test_kimi_quantized_cache_matches_fp32(device):
     ids = torch.tensor([[1, 5, 7, 9, 11, 13]], device=device)
     with torch.no_grad():
         baseline = model(ids[:, :4], use_cache=True)
-        baseline_logits = model(ids[:, 4:], past_key_values=baseline.past_key_values).logits
+        baseline_logits = model(ids[:, 4:], cache=baseline.cache).logits
 
     model.model._gptqmodel_state_quant = LeapQuantConfig(bits=8, window=4, rank=2)
     with torch.no_grad():
         quantized = model(ids[:, :4], use_cache=True)
-        quantized_logits = model(ids[:, 4:], past_key_values=quantized.past_key_values).logits
+        quantized_logits = model(ids[:, 4:], cache=quantized.cache).logits
 
-    layer = quantized.past_key_values.layers[0]
+    layer = quantized.cache.layers[0]
     assert layer._leapquant is not None
     assert layer.recurrent_states[0] is None
     assert not layer.is_croppable
-    assert quantized.past_key_values.get_seq_length() == ids.shape[1]
+    assert quantized.cache.get_seq_length() == ids.shape[1]
     assert (baseline_logits - quantized_logits).abs().max().item() < 1e-3
 
 
@@ -451,17 +451,17 @@ def test_qwen_quantized_cache_matches_fp32(device):
     ids = torch.tensor([[1, 5, 7, 9, 11, 13]], device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline = model(ids[:, :4], use_cache=True)
-        baseline_logits = model(ids[:, 4:], past_key_values=baseline.past_key_values).logits
+        baseline_logits = model(ids[:, 4:], cache=baseline.cache).logits
 
     model.model._gptqmodel_state_quant = LeapQuantConfig(bits=8, window=4, rank=2)
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized = model(ids[:, :4], use_cache=True)
-        quantized_logits = model(ids[:, 4:], past_key_values=quantized.past_key_values).logits
+        quantized_logits = model(ids[:, 4:], cache=quantized.cache).logits
 
-    layer = quantized.past_key_values.layers[0]
+    layer = quantized.cache.layers[0]
     assert layer._leapquant is not None
     assert layer.recurrent_states[0] is None
-    assert quantized.past_key_values.get_seq_length() == ids.shape[1]
+    assert quantized.cache.get_seq_length() == ids.shape[1]
     assert (baseline_logits - quantized_logits).abs().max().item() < 1e-3
 
 
@@ -473,14 +473,14 @@ def test_qwen_packed_code_container_decodes_from_cache(device, bits):
     ids = torch.tensor([[1, 5, 7, 9, 11, 13]], device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline = model(ids[:, :5], use_cache=True)
-        baseline_logits = model(ids[:, 5:], past_key_values=baseline.past_key_values).logits
+        baseline_logits = model(ids[:, 5:], cache=baseline.cache).logits
 
     model.model._gptqmodel_state_quant = LeapQuantConfig(bits=bits, window=4, rank=2)
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized = model(ids[:, :5], use_cache=True)
-        quantized_logits = model(ids[:, 5:], past_key_values=quantized.past_key_values).logits
+        quantized_logits = model(ids[:, 5:], cache=quantized.cache).logits
 
-    layer = quantized.past_key_values.layers[0]
+    layer = quantized.cache.layers[0]
     assert layer._leapquant is not None
     assert layer._leapquant.codes.dtype == torch.uint8
     assert layer._leapquant.code_container == f"packed{bits}"
@@ -502,13 +502,13 @@ def test_qwen_grouped_key_heads_quantized_decode(device):
     decode = torch.randn(1, 1, config.hidden_size, device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline_cache = DynamicCache(config=config)
-        baseline_prefill = module(prefill, cache_params=baseline_cache)
-        baseline_decode = module(decode, cache_params=baseline_cache)
+        baseline_prefill = module(prefill, cache=baseline_cache)
+        baseline_decode = module(decode, cache=baseline_cache)
 
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized_cache = make_leapquant_cache(config, LeapQuantConfig(bits=8, window=4, rank=2))
-        quantized_prefill = module(prefill, cache_params=quantized_cache)
-        quantized_decode = module(decode, cache_params=quantized_cache)
+        quantized_prefill = module(prefill, cache=quantized_cache)
+        quantized_decode = module(decode, cache=quantized_cache)
 
     layer = quantized_cache.layers[0]
     assert layer._leapquant.num_heads == 2
@@ -528,18 +528,18 @@ def test_qwen_gdn_family_quantized_cache_matches_fp32(device, family):
     ids = torch.tensor([[1, 5, 7, 9, 11, 13]], device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline = model(ids[:, :4], use_cache=True)
-        baseline_logits = model(ids[:, 4:], past_key_values=baseline.past_key_values).logits
+        baseline_logits = model(ids[:, 4:], cache=baseline.cache).logits
 
     model.model._gptqmodel_state_quant = LeapQuantConfig(bits=8, window=4, rank=2)
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized = model(ids[:, :4], use_cache=True)
-        quantized_logits = model(ids[:, 4:], past_key_values=quantized.past_key_values).logits
+        quantized_logits = model(ids[:, 4:], cache=quantized.cache).logits
 
-    assert isinstance(quantized.past_key_values, LeapQuantDynamicCache)
-    layer = quantized.past_key_values.layers[0]
+    assert isinstance(quantized.cache, LeapQuantDynamicCache)
+    layer = quantized.cache.layers[0]
     assert layer._leapquant is not None
     assert layer.recurrent_states[0] is None
-    assert quantized.past_key_values.get_seq_length() == ids.shape[1]
+    assert quantized.cache.get_seq_length() == ids.shape[1]
     assert (baseline_logits - quantized_logits).abs().max().item() < 1e-3
 
 
@@ -560,13 +560,13 @@ def test_qwen_gdn_family_grouped_key_heads_quantized_decode(device, family):
     decode = torch.randn(1, 1, config.hidden_size, device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline_cache = DynamicCache(config=config)
-        baseline_prefill = module(prefill, cache_params=baseline_cache)
-        baseline_decode = module(decode, cache_params=baseline_cache)
+        baseline_prefill = module(prefill, cache=baseline_cache)
+        baseline_decode = module(decode, cache=baseline_cache)
 
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized_cache = make_leapquant_cache(config, LeapQuantConfig(bits=8, window=4, rank=2))
-        quantized_prefill = module(prefill, cache_params=quantized_cache)
-        quantized_decode = module(decode, cache_params=quantized_cache)
+        quantized_prefill = module(prefill, cache=quantized_cache)
+        quantized_decode = module(decode, cache=quantized_cache)
 
     layer = quantized_cache.layers[0]
     assert layer._leapquant.num_heads == 2
@@ -583,7 +583,7 @@ def test_qwen3_next_quantized_prefill_handles_rank_deficient_state(device):
     model.model._gptqmodel_state_quant = LeapQuantConfig(bits=8, window=4, rank=2)
     ids = torch.tensor([[1, 5, 7]], device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
-        cache = model(ids, use_cache=True).past_key_values
+        cache = model(ids, use_cache=True).cache
 
     state = cache.layers[0]._leapquant
     assert torch.isfinite(state.key_scale).all()
@@ -668,13 +668,13 @@ def test_glm_quantized_attention_matches_fp32(device):
     decode = torch.randn(1, 1, 32, device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline_cache = DynamicCache(config=config)
-        baseline_prefill = module(prefill, cache_params=baseline_cache)
-        baseline_decode = module(decode, cache_params=baseline_cache)
+        baseline_prefill = module(prefill, cache=baseline_cache)
+        baseline_decode = module(decode, cache=baseline_cache)
 
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized_cache = make_leapquant_cache(config, LeapQuantConfig(bits=8, window=4, rank=2))
-        quantized_prefill = module(prefill, cache_params=quantized_cache)
-        quantized_decode = module(decode, cache_params=quantized_cache)
+        quantized_prefill = module(prefill, cache=quantized_cache)
+        quantized_decode = module(decode, cache=quantized_cache)
 
     layer = quantized_cache.layers[0]
     assert layer._leapquant is not None
@@ -691,17 +691,17 @@ def test_glm_text_model_quantized_cache_matches_fp32(device):
     ids = torch.tensor([[1, 5, 7, 9, 11, 13]], device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
         baseline = model(ids[:, :4], use_cache=True)
-        baseline_hidden = model(ids[:, 4:], past_key_values=baseline.past_key_values).last_hidden_state
+        baseline_hidden = model(ids[:, 4:], cache=baseline.cache).last_hidden_state
 
     model._gptqmodel_state_quant = LeapQuantConfig(bits=8, window=4, rank=2)
     with eager_torch_ssm_kernels(), torch.no_grad():
         quantized = model(ids[:, :4], use_cache=True)
-        quantized_hidden = model(ids[:, 4:], past_key_values=quantized.past_key_values).last_hidden_state
+        quantized_hidden = model(ids[:, 4:], cache=quantized.cache).last_hidden_state
 
-    layer = quantized.past_key_values.layers[0]
+    layer = quantized.cache.layers[0]
     assert layer._leapquant is not None
     assert layer.recurrent_states[0] is None
-    assert quantized.past_key_values.get_seq_length() == ids.shape[1]
+    assert quantized.cache.get_seq_length() == ids.shape[1]
     assert (baseline_hidden - quantized_hidden).abs().max().item() < 1e-2
 
 
@@ -720,9 +720,9 @@ def test_quantized_qwen_rejects_padded_mask_and_cu_seqlens():
     cache = make_leapquant_cache(config, LeapQuantConfig())
     hidden = torch.randn(1, 4, config.hidden_size)
     with pytest.raises(ValueError, match="unpadded"):
-        module(hidden, cache_params=cache, attention_mask=torch.tensor([[1, 1, 0, 0]], dtype=torch.bool))
+        module(hidden, cache=cache, attention_mask=torch.tensor([[1, 1, 0, 0]], dtype=torch.bool))
     with pytest.raises(ValueError, match="cu_seqlens"):
-        module(hidden, cache_params=cache, cu_seq_lens_q=torch.tensor([0, 4]))
+        module(hidden, cache=cache, cu_seq_lens_q=torch.tensor([0, 4]))
 
 
 def test_quantized_glm_rejects_padded_mask_and_cu_seqlens():
@@ -731,9 +731,9 @@ def test_quantized_glm_rejects_padded_mask_and_cu_seqlens():
     cache = make_leapquant_cache(config, LeapQuantConfig())
     hidden = torch.randn(1, 4, config.hidden_size)
     with pytest.raises(ValueError, match="unpadded"):
-        module(hidden, cache_params=cache, attention_mask=torch.tensor([[1, 1, 0, 0]], dtype=torch.bool))
+        module(hidden, cache=cache, attention_mask=torch.tensor([[1, 1, 0, 0]], dtype=torch.bool))
     with pytest.raises(ValueError, match="cu_seqlens"):
-        module(hidden, cache_params=cache, cu_seqlens=torch.tensor([0, 4]))
+        module(hidden, cache=cache, cu_seqlens=torch.tensor([0, 4]))
 
 
 def test_enable_state_quant_wrapper_validation():
@@ -802,7 +802,7 @@ def test_kimi_quantized_reorder_is_atomic():
     ids = torch.tensor([[1, 5, 7], [1, 4, 6]])
     with torch.no_grad():
         output = model(ids, use_cache=True)
-    cache = output.past_key_values
+    cache = output.cache
     layer = cache.layers[0]
     before = layer._leapquant.codes.clone()
     cache.reorder_cache(torch.tensor([1, 0]))
@@ -815,7 +815,7 @@ def test_quantized_qwen_reorder_is_atomic():
     hidden = torch.randn(2, 4, config.hidden_size)
     module = Qwen3_5GatedDeltaNetForTest(config)
     with eager_torch_ssm_kernels(), torch.no_grad():
-        module(hidden, cache_params=cache)
+        module(hidden, cache=cache)
     layer = cache.layers[0]
     before = layer._leapquant.codes.clone()
     cache.reorder_cache(torch.tensor([1, 0]))

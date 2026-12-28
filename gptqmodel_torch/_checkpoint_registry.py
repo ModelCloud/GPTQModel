@@ -118,9 +118,6 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.data2vec_audio.configuration.Data2VecAudioConfig": [
         "data2vec-audio"
     ],
-    "gptqmodel.models.ports.dbrx_converted.configuration_dbrx.DbrxConfig": [
-        "dbrx_converted"
-    ],
     "gptqmodel.models.ports.decilm.configuration_decilm.DeciLMConfig": [
         "deci",
         "nemotron-nas"

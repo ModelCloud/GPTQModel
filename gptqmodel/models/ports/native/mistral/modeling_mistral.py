@@ -4,28 +4,30 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ..dense_mlp import ActivatedGatedMLP
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )
@@ -41,18 +43,9 @@ class MistralRMSNorm(LlamaRMSNorm):
     pass
 
 
-class MistralMLP(nn.Module):
+class MistralMLP(ActivatedGatedMLP):
     def __init__(self, config):
-        super().__init__()
-        width, inner = config.hidden_size, config.intermediate_size
-        self.gate = nn.Linear(width, inner, bias=False)
-        self.up = nn.Linear(width, inner, bias=False)
-        self.down = nn.Linear(inner, width, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        gate = self.act_fn(self.gate(x))
-        return self.down(gate * self.up(x))
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=False)
 
 
 class MistralAttention(nn.Module):
@@ -76,6 +69,7 @@ class MistralAttention(nn.Module):
     def scale_queries(self, queries, position_ids):
         return queries
 
+    @lpcd_gqa(window=lambda module: module.config.sliding_window)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         q, k, v = (
@@ -108,6 +102,7 @@ class MistralDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(

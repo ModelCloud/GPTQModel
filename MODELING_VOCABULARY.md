@@ -447,44 +447,9 @@ several spellings or inspect whether a module exists.
 GigaChat 4's attention indexer registers `indexer.q` and `indexer.k`. Its
 released `indexer.wq_b` and `indexer.wk` spellings resolve at checkpoint ingress.
 
-### Known runtime deviations
+### DBRX expert banks
 
-These modules still register a released spelling at runtime. They are the
-migration queue, not precedent: each needs a checkpoint-boundary adapter
-before its runtime name can move to the canonical leaf. Do not add a new
-entry here, and do not copy their `*_name` indirection into new code.
-
-| Module | Released runtime names | Canonical target |
-| --- | --- | --- |
-| `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
-
-`GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
-`down_name` / `up_multiplier` class attributes so the deviations above can
-register their released spelling. Canonical families use the defaults and
-must not restate them. `FusedSwiGLU` uses `up_multiplier = 2` because the
-fused gate and up live in one tensor. Migrating a deviation means adding its
-released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
-own checkpoint adapter), proving a save/load round trip, then deleting the
-override.
-
-The remaining hand-written port row duplicates a `gptqmodel_torch` class under
-the same released schema (the DBRX converted port). Migrate them together: a
-boundary adapter that covers only the shared class leaves the port's own
-`w1`/`w2`/`w3` unregistered.
-
-One deviation needs more than a rename and must not be attempted piecemeal:
-
-- `dbrx.py::_Expert` (`w1`, `v1`, `w2`). Renaming changes the order of the
-  routed-expert accumulation, which moves bit-exact logits by ~6e-7. The
-  rename needs deterministic accumulation first, not a tolerance change.
-
-`dbrx_converted::DbrxMLP` is blocked by the same bit-exact contract. The
-converted port's round-trip test compares logits with `atol=0`; renaming
-`w1/v1/w2` to `gate/up/down` changes the safetensors key order, so
-`load_state_dict` assigns parameters in a different order and one reduction
-lands one ULP away (~6e-7). The rename needs the loader to materialize into
-preallocated parameters before it can keep the bit-exact round trip.
+Original DBRX checkpoints store `w1`, `v1` and `w2` in fused banks. The built-in defuser and standalone loader expose `gate`, `up` and `down` under each numbered expert. Only `w2` is transposed.
 
 ### Tower final norms
 

@@ -72,12 +72,12 @@ def _tiny_source():
     return model, config, source, reference
 
 
-def _trace(model, device, standalone):
+def _trace(model, device):
     traces, tokens = {}, {}
     for name, ids in _IDS.items():
         ids = torch.tensor([ids], device=device)
         result = model(ids, use_cache=True)
-        cache = result.cache if standalone else result.past_key_values
+        cache = result.cache
         traces[name + ".prefill"] = result.logits.cpu()
         tokens[name] = []
         for i in range(3):
@@ -133,7 +133,7 @@ def _worker(source, target, mode, device):
         assert (target / "preprocessor_config.json").read_bytes() == (source / "preprocessor_config.json").read_bytes()
         assert all(not key.endswith("weight_packed") for key in tensors)
         model = load_checkpoint(target, device=device, dtype=torch.float32)
-    traces, expected = _trace(model, device, standalone=True)
+    traces, expected = _trace(model, device)
     scheduler = model.continuous_dispatch(page_size=2, max_batch_size=2)
 
     def drain(keys):
@@ -189,7 +189,7 @@ def test_kimi_k3_attn_res_and_mixed_cache(tmp_path, mode, device):
         reference = _converted_reference(target, mode, reference)
     model.load_state_dict(reference, strict=True)
     model.to(device)
-    expected, _ = _trace(model, device, standalone=False)
+    expected, _ = _trace(model, device)
     with SafeTensors.load(target / "trace.safetensors") as trace:
         for key, value in expected.items():
             got = trace.torch(key)

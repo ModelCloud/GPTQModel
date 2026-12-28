@@ -106,6 +106,6 @@ def test_kimi_k3_attention_residual_calibration(tmp_path, media):
     token = expected.logits[:, -1:].argmax(-1)
     torch.testing.assert_close(
         runtime(token, cache=actual.cache, use_cache=True).logits,
-        dense(token, cache=expected.past_key_values, use_cache=True).logits,
+        dense(token, cache=expected.cache, use_cache=True).logits,
         rtol=2e-4, atol=2e-6,
     )

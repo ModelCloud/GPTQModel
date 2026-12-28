@@ -18,6 +18,7 @@ from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedd
 
 from ..native.auto import NativeModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
+from ..residual_paths import lpcd_residual_paths, sequential_residual_paths
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
@@ -1139,6 +1140,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
         else:
             self.mlp = MistralLarge4SparseMoeBlock(config)
 
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(
         self,
         hidden_states: torch.Tensor,

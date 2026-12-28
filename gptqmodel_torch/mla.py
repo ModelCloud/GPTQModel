@@ -45,6 +45,13 @@ def deepseek_v3_topk(
     return weights * scale, indices
 
 
+def mimo_v2_topk(logits, correction_bias, groups, keep, top_k, normalize, scale):
+    return deepseek_v3_topk(
+        logits, correction_bias, groups, keep, top_k, top_k > 1 and normalize, scale,
+        stable=True, inactive_score=-torch.inf,
+    )
+
+
 def deepseek_v2_topk(logits, method, groups, keep, top_k, normalize, scale):
     scores = logits.softmax(-1)
     if method == "group_limited_greedy":

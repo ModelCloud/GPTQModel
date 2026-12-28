@@ -46,8 +46,11 @@ from gptqmodel.measure import (
 from gptqmodel.quantization.config import (
     AWQConfig,
     GPTQConfig,
+    LPCDConfig,
+    MDBFConfig,
     NF12Config,
     NVFP4Config,
+    QEPConfig,
     RTNConfig,
 )
 from gptqmodel_torch.tokenization._framework import load_tokenizer
@@ -60,7 +63,16 @@ PROMPTS = (
     "Explain in one sentence why the sky is blue.",
     "Write a short greeting.",
 )
-ALL_CONFIGS = ("gptq4", "gptq4_desc_act", "gptq3", "awq4", "awq4_sym", "rtn4", "nf12", "nvfp4")
+LPCD_PAIRS = {
+    "lpcd_qk4": ("qk",),
+    "lpcd_vo4": ("vo",),
+    "lpcd_ud4": ("ud",),
+    "lpcd_pairs4": ("qk", "vo", "ud"),
+}
+ALL_CONFIGS = (
+    "gptq4", "gptq4_desc_act", "gptq3", "awq4", "awq4_sym", "rtn4", "nf12", "nvfp4",
+    "qep4", "lpcd4", "qep_lpcd4", *LPCD_PAIRS, "mdbf",
+)
 
 
 def _load_wikitext_split(split: str) -> str:
@@ -91,7 +103,7 @@ def _token_ids(tokenizer, text: str, limit: int) -> torch.Tensor:
     ).input_ids[0]
 
 
-def _build_config(name: str, device: str):
+def _build_config(name: str, device: str, *, mdbf_target_bits=1.5, mdbf_admm_steps=16, mdbf_admm_reg=0.03):
     common = {
         "bits": 4,
         "group_size": 128,
@@ -107,6 +119,22 @@ def _build_config(name: str, device: str):
         return GPTQConfig(**{**common, "desc_act": True}), BACKEND.GPTQ_TORCH
     if name == "gptq3":
         return GPTQConfig(**{**common, "bits": 3}), BACKEND.GPTQ_TORCH
+    if name in ("qep4", "lpcd4", "qep_lpcd4"):
+        return GPTQConfig(
+            **common,
+            qep=QEPConfig() if name in ("qep4", "qep_lpcd4") else None,
+            lpcd=LPCDConfig() if name in ("lpcd4", "qep_lpcd4") else None,
+        ), BACKEND.GPTQ_TORCH
+    if name in LPCD_PAIRS:
+        lpcd = LPCDConfig(
+            enable_residual=False, **{f"enable_{mode}": True for mode in LPCD_PAIRS[name]},
+        )
+        return GPTQConfig(**common, lpcd=lpcd), BACKEND.GPTQ_TORCH
+    if name == "mdbf":
+        return MDBFConfig(
+            target_bits=mdbf_target_bits, admm_steps=mdbf_admm_steps, admm_reg=mdbf_admm_reg,
+            device=device, offload_to_disk=False,
+        ), BACKEND.MDBF_TORCH
     if name == "awq4":
         # Match AutoAWQ's default `zero_point=True` (asymmetric).
         return AWQConfig(**{**common, "sym": False}), BACKEND.AWQ_TORCH
@@ -191,7 +219,10 @@ def _first_divergence(reference: Sequence[int], candidate: Sequence[int]) -> Opt
 
 
 def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[str, Any]:
-    qcfg, backend = _build_config(name, args.device)
+    qcfg, backend = _build_config(
+        name, args.device, mdbf_target_bits=args.mdbf_target_bits, mdbf_admm_steps=args.mdbf_admm_steps,
+        mdbf_admm_reg=args.mdbf_admm_reg,
+    )
     torch.cuda.empty_cache()
     started = time.perf_counter()
     model = GPTQModel.load(
@@ -241,6 +272,7 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
     metrics.update(
         {
             "name": name,
+            "quantization_config": qcfg.to_dict(),
             "load_seconds": load_seconds,
             "quantize_seconds": quantize_seconds,
             "save_seconds": save_seconds,
@@ -267,6 +299,11 @@ def main() -> None:
             + ", ".join(ALL_CONFIGS)
         ),
     )
+    parser.add_argument("--mdbf-target-bits", type=float, default=1.5)
+    parser.add_argument("--mdbf-admm-steps", type=int, default=16)
+    parser.add_argument("--mdbf-admm-reg", type=float, default=0.03)
+    parser.add_argument("--calibration-text", type=Path, help="local calibration text instead of WikiText-2 train")
+    parser.add_argument("--eval-text", type=Path, help="separate local evaluation text instead of WikiText-2 test")
     parser.add_argument("--calibration-tokens", type=int, default=2048)
     parser.add_argument("--calibration-seq-len", type=int, default=512)
     parser.add_argument("--eval-tokens", type=int, default=4096)
@@ -279,8 +316,18 @@ def main() -> None:
 
     torch.manual_seed(0)
     tokenizer = load_tokenizer(args.model)
-    train_text = _load_wikitext_split("train")
-    test_text = _load_wikitext_split("test")
+    if (args.calibration_text is None) != (args.eval_text is None):
+        parser.error("provide both --calibration-text and --eval-text for local inputs")
+    if args.calibration_text is None:
+        train_text = _load_wikitext_split("train")
+        test_text = _load_wikitext_split("test")
+        text_sources = {"calibration": "WikiText-2 train", "evaluation": "WikiText-2 test"}
+    else:
+        if args.calibration_text.resolve() == args.eval_text.resolve():
+            parser.error("use separate files for calibration and evaluation text")
+        train_text = args.calibration_text.read_text(encoding="utf-8")
+        test_text = args.eval_text.read_text(encoding="utf-8")
+        text_sources = {"calibration": str(args.calibration_text), "evaluation": str(args.eval_text)}
     calib_ids = _token_ids(tokenizer, train_text, args.calibration_tokens)
     eval_ids = _token_ids(tokenizer, test_text, args.eval_tokens)
     print(
@@ -301,8 +348,10 @@ def main() -> None:
     results: Dict[str, Any] = {
         "model": args.model,
         "device": args.device,
+        "text_sources": text_sources,
         "torch": torch.__version__,
         "calibration_tokens": int(calib_ids.numel()),
+        "calibration_seq_len": args.calibration_seq_len,
         "eval_tokens": int(eval_ids.numel()),
         "window": args.window,
         "stride": args.stride,

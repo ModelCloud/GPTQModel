@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Tensor operations shared by the fused and converted DBRX checkpoints."""
+"""Tensor operations used by native DBRX."""
 
 import torch
 
