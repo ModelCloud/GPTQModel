@@ -39,7 +39,12 @@ from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear, empty_linear_output
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, fp32_epilogue_context, matmul_fp32_reduce
+from ._numerics import (
+    autocast_active,
+    fp32_epilogue_context,
+    matmul_fp32_reduce,
+    recover_nonfinite_cpu_linear,
+)
 
 
 log = setup_logger()
@@ -1433,28 +1438,26 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if self.weight_scale_method == "row":
             scale = scale.view(-1)
         scale_output = torch.mul if self.weight_scale_semantics == "multiplier" else torch.div
-        unbiased = scale_output(output, scale)
-        scaled = unbiased
         if bias is not None:
             bias = bias.to(device=device, dtype=torch.float32)
-            scaled = unbiased + bias
         if restore is None:
+            scaled = scale_output(output, scale)
+            if bias is not None:
+                scaled = scaled + bias
             return scaled.to(x_flat.dtype)
 
         # Restoring the magnitude or applying the weight scale in FP32 could
         # overflow before bias cancellation or underflow before a later gain.
+        shifted = restore > 1
+        if bias is not None:
+            # The second GEMM half only contributes on shifted rows. Zeros
+            # multiplied by nonfinite codes can otherwise contaminate it.
+            small_output = torch.where(shifted, small_output, 0.0)
         restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
         restored = scale_output(restored, scale)
         if bias is not None:
-            restored = restored + bias
-        use_wide = restore > 1
-        if bias is not None:
-            # Keep the already-computed FP64 epilogue when scaling overflowed
-            # FP32 before cancelling with bias (elementwise, no host sync).
-            use_wide = use_wide | (
-                torch.isfinite(output) & torch.isfinite(scale) & ~torch.isfinite(unbiased)
-            )
-        return torch.where(use_wide, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
+            return (restored + bias).to(x_flat.dtype)
+        return torch.where(shifted, restored.to(x_flat.dtype), scale_output(output, scale).to(x_flat.dtype))
 
     def _prescale_lean_activations(
         self, x_flat: torch.Tensor
@@ -1514,8 +1517,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
                 output = torch.matmul(x_flat.float(), weight)
                 if bias is not None:
-                    output = output + bias.to(device=x_flat.device, dtype=torch.float32)
-                return output.to(x_flat.dtype)
+                    bias = bias.to(device=x_flat.device, dtype=torch.float32)
+                    output = output + bias
+                output = output.to(x_flat.dtype)
+                if bias is not None and x_flat.device.type == "cpu" and x_flat.dtype == torch.bfloat16:
+                    return recover_nonfinite_cpu_linear(output, x_flat, weight.t(), bias)
+                return output
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 

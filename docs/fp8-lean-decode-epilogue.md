@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# FP8 W8A16 decode: exact codes, transposed view, FP32 scale epilogue
+# FP8 W8A16 decode: exact codes, transposed view, wide scale epilogue
 
 `TorchFP8Linear` stores E4M3/E5M2 codes plus a scale. The default
 `FP8Config()` is weight-only W8A16: the packed weight is consumed by the
@@ -62,7 +62,11 @@ The FP32 output is required because the codes carry the inverse scale: the
 unscaled product can exceed the activation dtype's finite range even when the
 decoded weight is in range. The BF16 row/tensor GEMM sees only FP8 codes, so
 the scaled output can remain finite even when an individual decoded weight
-exceeds the FP32 range.
+exceeds the FP32 range. With a bias, the BF16 epilogue restores the unscaled
+product, applies the weight scale and adds the bias in FP64 before rounding to
+BF16. A product such as `2**128` can then cancel with a bias of `-2**127`.
+The CPU FP32 fallback retries a nonfinite bias-added BF16 result with a
+temporary FP64 reduction over the decoded weights.
 
 Block scales vary per `(block_row, block_col)` and cannot be factored out of
 the reduction. Those cast the exact codes to the activation dtype and divide
@@ -75,10 +79,10 @@ temporary or the transpose copy.
 flowchart TD
     A["TorchFP8Linear.forward"] --> B["_forward_dequant_matmul"]
     B --> C{"_lean_epilogue_eligible"}
-    C -- "row or tensor, BF16 or range-safe FP16" --> D["_forward_lean_scaled_matmul<br/>cast codes, mm on .t(),<br/>FP32 output scale"]
+    C -- "row or tensor, BF16 or range-safe FP16" --> D["_forward_lean_scaled_matmul<br/>cast codes, mm on .t(),<br/>FP32 reduction"]
     C -- "range-safe block" --> E["cast codes, in-place FP32-opmath divide,<br/>mm on .t()"]
     C -- "native cast not bit-exact, E8M0,<br/>autocast, zero scale, padded block,<br/>autograd, not range-safe" --> F["dequantize_weight<br/>reference path"]
-    D --> G["FP32 product + bias,<br/>round once to activation dtype"]
+    D --> G["Apply scale and bias in the epilogue<br/>FP64 for BF16 with bias,<br/>round to activation dtype"]
     E --> H["matmul_fp32_reduce"]
     F --> I["existing dequantize-then-matmul"]
     classDef fallback fill:#ffd,stroke:#a60,color:#000
@@ -91,7 +95,7 @@ flowchart TD
 | Lean decode | `_forward_lean_scaled_matmul`, `:878` |
 | Entry point | `_forward_dequant_matmul`, `:938` |
 | Row/tensor operand | `codes.t()` view, `:915` |
-| Row/tensor scale | FP32 output epilogue, `:920-931` |
+| Row/tensor scale | `_forward_lean_scaled_matmul` applies scales to the reduction and keeps BF16 bias addition in FP64 |
 | Block scale | in-place FP32-opmath divide, `:899-908` |
 | Reference path | `dequantize_weight` + `matmul_fp32_reduce`, unchanged |
 
@@ -126,6 +130,7 @@ forwards re-read the packed payload and observe any mutation of it.
 | Test | Invariant |
 | --- | --- |
 | `tests/kernels/test_fp8_lean_decode_5146.py::test_fp8_lean_decode_matches_fp64_oracle` | Row/tensor epilogue and block in-dtype divide match an independent FP64 oracle for tensor/row/block scales, inverse and multiplier semantics, FP16 and BF16, at M=1 and M=257; the pre-fix path is not more accurate |
+| `tests/test_fp8_bias_range.py::test_fp8_epilogue_cancels_scaled_overflow_with_bias` | Finite bias cancellation for both signs and scale semantics, with a finite-product control, on the CPU FP32 fallback and GPU BF16 lean path |
 | `tests/kernels/test_fp8_lean_decode_5146.py::test_fp8_lean_decode_retains_only_packed_weights` | Repeated forwards leave only FP8 codes, FP32 scales and the FP32 bias; no decoded weight is materialised |
 | `tests/kernels/test_fp8_lean_decode_5146.py::test_fp8_lean_decode_does_not_regress_to_fp32_roundtrip` | A 4096x14336 M=1 layer stays within 1.8x of the cast + GEMM + epilogue emulation and 6x of dense FP16 |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_default_forward_is_w8a16` | Default W8A16 output matches the FP64 oracle at `rtol=atol=2e-3` |
