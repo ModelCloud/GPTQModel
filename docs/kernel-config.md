@@ -209,7 +209,7 @@ representation, not another machine's kernel tuning.
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `torch_streaming` | `False` | Stream dequantized tiles instead of materializing the whole weight; fused GEMV/small-M GEMM still take precedence when eligible. |
+| `torch_streaming` | `False` | Stream dequantized tiles. Eligible fused GEMV and small-M GEMM take precedence when their workspace fits the streaming tile buffer budget. |
 | `torch_stream_tile` | `512` | Column width of one streamed tile. |
 | `torch_triton_dequant` | `None` | Triton dequantization. `None` follows availability. |
 | `torch_rocm_gemv` | `True` | Allow the ROCm GEMV path. |

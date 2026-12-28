@@ -294,42 +294,41 @@ def test_streaming_releases_tiles_on_nondefault_stream(monkeypatch, dtype):
             torch.testing.assert_close(output.cpu(), weight.sum(0).to(dtype).expand(7, -1), rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("fused_gemv", [True, False])
-@pytest.mark.parametrize("fused_gemm", [True, False])
-def test_streaming_defers_to_eligible_fused_decode(monkeypatch, fused_gemv, fused_gemm):
-    """Fused GEMV/GEMM already avoids the dense weight; streaming is the fallback."""
+@pytest.mark.parametrize("fused", [True, False])
+@pytest.mark.parametrize("streaming", [True, False])
+def test_torch_forward_prefers_fused_then_streaming(monkeypatch, fused, streaming):
+    module, weight = build_case()
+    activation = torch.ones((1, module.in_features), dtype=torch.float16)
+    expected = (activation.float() @ weight).to(activation.dtype)
+    stream_calls = []
 
-    module, _ = build_case()
-    module.enable_streaming(tile_cols=64)
-    cuda = torch.device("cuda:0")
-    device_only = SimpleNamespace(device=cuda, requires_grad=False)
-    monkeypatch.setitem(module.__dict__, "qweight", device_only)
-    monkeypatch.setitem(module.__dict__, "qzeros", device_only)
-    monkeypatch.setitem(module.__dict__, "scales", device_only)
-    monkeypatch.setattr(module, "_decoded_weight_fits", lambda dtype: True)
-    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.torch.HAS_CUDA", True)
-    monkeypatch.setattr(module, "_can_use_rocm_gemv", lambda x: fused_gemv)
-    monkeypatch.setattr(module, "_can_use_rocm_gemm", lambda x: fused_gemm)
-    activation = SimpleNamespace(
-        device=cuda,
-        shape=(1, module.in_features),
-        requires_grad=False,
-        dtype=torch.float16,
-    )
+    def try_fused(x, out_shape, input_scale, *, streaming_workspace):
+        assert (streaming_workspace is not None) is streaming
+        return expected if fused else None
 
-    assert module._should_use_streaming(activation) is (not (fused_gemv or fused_gemm))
+    def stream(x, out_shape):
+        stream_calls.append(1)
+        return expected
+
+    monkeypatch.setattr(module, "_should_use_streaming", lambda x: streaming)
+    monkeypatch.setattr(module, "_try_forward_fused", try_fused)
+    monkeypatch.setattr(module, "_forward_streaming", stream)
+    dense = track_dequant(module, monkeypatch)
+    with torch.inference_mode():
+        torch.testing.assert_close(module(activation), expected, rtol=0, atol=0)
+    assert bool(stream_calls) is (streaming and not fused)
+    assert bool(dense) is (not streaming and not fused)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA streaming hardware required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_streaming_falls_back_to_fused_decode_on_gpu(monkeypatch, dtype):
+def test_streaming_prefers_fused_decode_on_gpu(monkeypatch, dtype):
     module, weight = build_case(dtype=dtype, out_features=320)
     module.to("cuda").enable_streaming(tile_cols=64)
     activation = torch.ones((1, module.in_features), dtype=dtype, device="cuda")
     if not (module._can_use_rocm_gemv(activation) or module._can_use_rocm_gemm(activation)):
         pytest.skip("fused decode not eligible on this device")
 
-    assert not module._should_use_streaming(activation)
     calls = []
     original = module._forward_streaming
 
@@ -338,18 +337,16 @@ def test_streaming_falls_back_to_fused_decode_on_gpu(monkeypatch, dtype):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(module, "_forward_streaming", tracked)
-    oracle = (
-        activation.float()
-        @ weight.float().to(device=activation.device)
-    ).to(dtype)
+    dense = track_dequant(module, monkeypatch)
+    oracle = (activation.float() @ weight.float().to(device=activation.device)).to(dtype)
     with torch.inference_mode():
         output = module(activation)
-    assert not calls
+    assert not calls and not dense
     torch.testing.assert_close(output, oracle, rtol=2e-3, atol=2e-3)
 
     module._triton_dequant_enabled = False
     assert module._should_use_streaming(activation)
     with torch.inference_mode():
         streamed = module(activation)
-    assert len(calls) == 1
+    assert len(calls) == 1 and not dense
     torch.testing.assert_close(streamed, oracle, rtol=2e-3, atol=2e-3)

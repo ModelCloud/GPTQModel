@@ -610,8 +610,6 @@ def test_sinq_device_rocm_small_m_gemm_and_streaming(dtype):
 
     x1 = torch.randn(1, 512, dtype=dtype, device=_device())
     module.enable_streaming(True, tile_cols=128)
-    if module._can_use_rocm_gemv(x1):
-        assert not module._should_use_streaming(x1), "fused GEMV must take precedence"
     # Keep the following check on the streaming decoder.
     module._triton_dequant_enabled = False
     assert module._should_use_streaming(x1), "streaming decoder was not selected"
