@@ -94,7 +94,7 @@ flowchart TD
 | Row/tensor operand | `codes.t()` view, `:915` |
 | Row/tensor scale | FP32 output epilogue, `:920-931` |
 | Block scale | in-place FP32-opmath divide, `:899-908` |
-| Reference path | `dequantize_weight` + `matmul_fp32_reduce`, or FP64 decode for extreme row/tensor scales in the Torch fallback |
+| Reference path | `dequantize_weight` + `matmul_fp32_reduce`, or FP64 reduction for extreme row/tensor scales in the Torch fallback |
 
 ## Failure and ambiguity contract
 
@@ -119,15 +119,16 @@ changes (`_invalidate_compiled`).
 | Torch fallback | Before | After |
 | --- | --- | --- |
 | FP32 range established | FP32 decode, reduction and bias | FP32 decode, reduction and bias |
-| Row/tensor weight bound exceeds FP32 or is unavailable during trace/capture | FP32 decode can overflow before the dot product | FP64 weight decode, reduction and bias in `_forward_wide_decode_matmul` |
+| Row/tensor weight bound exceeds FP32 or is unavailable during trace/capture | FP32 decode can overflow before the dot product | FP64 reduction, scale and bias in `_forward_wide_matmul` |
 
-The FP64 path applies the scale to each code before the dot product, which
-preserves IEEE division behavior for zero inverse scales, including when other
-rows in the same payload need the extra range. It adds the checkpoint bias
-before casting to the input dtype. It serves any batch size reaching the Torch
-fallback with row or tensor E4M3/E5M2 weights and an unknown or out-of-range
-bound. Devices without FP64 execute this fallback on CPU and return the result
-to the input device.
+A finite out-of-range bound lets the FP64 path apply the scale to the reduced
+output. An unbounded or unknown range requires applying the scale to each code
+before the dot product. This preserves IEEE division behavior for zero inverse
+scales, including when other rows in the same payload need the extra range.
+The path adds the checkpoint bias before casting to the input dtype. It serves
+any batch size reaching the Torch fallback with row or tensor E4M3/E5M2 weights
+and an unknown or out-of-range bound. Devices without FP64 execute this fallback
+on CPU and return the result to the input device.
 
 The temporary decoded operand uses eight bytes per weight element, plus the
 FP32 cast during conversion. For a differentiable forward, activation

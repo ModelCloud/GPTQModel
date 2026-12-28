@@ -222,7 +222,7 @@ def test_fp8_in_fp32_range_fallback_keeps_dequantize_weight(monkeypatch):
     monkeypatch.setattr(module, "dequantize_weight", tracked)
     monkeypatch.setattr(
         module,
-        "_forward_wide_decode_matmul",
+        "_forward_wide_matmul",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("unexpected wide path")),
     )
     x = torch.tensor([[1.0, -1.0]], device="cuda", dtype=torch.float16)
