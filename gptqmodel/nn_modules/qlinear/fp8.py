@@ -1503,19 +1503,24 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if restore is not None:
             output, small_output = output.chunk(2, dim=0)
         scale_output = torch.mul if not inverse else torch.div
-        scaled = scale_output(output, scale)
-        if bias is not None:
-            scaled = scaled + bias_fp32
         if restore is None:
+            scaled = scale_output(output, scale)
+            if bias is not None:
+                scaled = scaled + bias_fp32
             return scaled.to(x_flat.dtype)
 
         # Restoring the magnitude or applying the weight scale in FP32 could
         # overflow before bias cancellation or underflow before a later gain.
+        shifted = restore > 1
+        if bias is not None:
+            # The second GEMM half only contributes on shifted rows. Zeros
+            # multiplied by nonfinite codes can otherwise contaminate it.
+            small_output = torch.where(shifted, small_output, 0.0)
         restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
         restored = scale_output(restored, scale)
         if bias is not None:
-            restored = restored + bias_fp32
-        return torch.where(restore > 1, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
+            return (restored + bias_fp32).to(x_flat.dtype)
+        return torch.where(shifted, restored.to(x_flat.dtype), scale_output(output, scale).to(x_flat.dtype))
 
     def _lean_prescale_limits(self) -> tuple[int, float]:
         fp8 = torch.finfo(self.fp8_dtype)
@@ -1556,6 +1561,20 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
         return torch.cat((large_part, small_part), dim=0), restore
 
+    def _recover_cpu_bf16(self, output: torch.Tensor, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+        # The decoded FP32 weight itself may already be infinite. Retry from
+        # the stored codes so scaling, reduction and bias all stay in FP64.
+        def retry(out, x, bias):
+            scale = self._expanded_scale_inv(target_device=x.device, target_dtype=torch.float64)
+            codes = self.weight.to(device=x.device, dtype=torch.float64)
+            weight = codes * scale if self.weight_scale_semantics == "multiplier" else codes / scale
+            return torch.nn.functional.linear(x.double(), weight, bias.double()).to(out.dtype)
+
+        finite = torch.isfinite(output).all()
+        if dynamo_is_compiling():
+            return torch.cond(finite, lambda out, x, bias: out.clone(), retry, (output, x, bias))
+        return output if bool(finite) else retry(output, x, bias)
+
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -1582,8 +1601,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
                 output = torch.matmul(x_flat.float(), weight)
                 if bias is not None:
-                    output = output + bias.to(device=x_flat.device, dtype=torch.float32)
-                return output.to(x_flat.dtype)
+                    bias = bias.to(device=x_flat.device, dtype=torch.float32)
+                    output = output + bias
+                output = output.to(x_flat.dtype)
+                if bias is not None and x_flat.device.type == "cpu" and x_flat.dtype == torch.bfloat16:
+                    return self._recover_cpu_bf16(output, x_flat, bias)
+                return output
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 
