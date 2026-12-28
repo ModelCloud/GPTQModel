@@ -1327,14 +1327,23 @@ class TorchLinear(PackableQuantLinear):
         widths = [0 for _ in range(self._stream_double_buffers)]
 
         compute_stream = torch.cuda.current_stream(device=device)
+        autocast = autocast_active(device.type)
         wide_reduce = _wants_fp32_reduce(x)
         # A stored bias wider than the activation dtype must stay out of the
         # low-precision addmm epilogue, exactly like the eager path.
         wide_bias = linear_needs_wide_bias(x, self.bias)
-        wide_epilogue = wide_reduce or wide_bias
-        # Autocast narrows a fused `addmm` bias to the autocast dtype, so that
-        # context keeps the post-loop addition, where type promotion applies.
-        fuse_bias = not wide_epilogue and not autocast_active(device.type)
+        # Autocast can round the tile product before a same-dtype bias cancels
+        # it, so low-precision biased autocast tiles take the same wide
+        # epilogue as eager.
+        wide_autocast_bias = (
+            self.bias is not None
+            and autocast
+            and x.dtype in (torch.float16, torch.bfloat16)
+        )
+        wide_epilogue = wide_reduce or wide_bias or wide_autocast_bias
+        # Autocast can narrow a fused `addmm` bias, so it never uses the direct
+        # fused-bias branch; biased tiles use the wide epilogue above.
+        fuse_bias = not wide_epilogue and not autocast
         bias = self.bias
         if bias is not None and bias.device != device:
             bias = bias.to(device=device)

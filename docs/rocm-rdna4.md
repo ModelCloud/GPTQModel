@@ -383,6 +383,11 @@ with a matching-dtype bias, and only when the bias broadcasts to the flattened
 2D output. `matmul_fp32_reduce` disables ambient autocast around the `addmm`
 epilogue so the fused reduction keeps its FP32 precision.
 
+Streaming tiles follow the same rule. When ambient autocast is active and the
+module has a bias, each low-precision tile takes the wide epilogue instead of
+rounding the tile product before the bias is added; unbiased tiles keep the
+plain tile reduction.
+
 ```mermaid
 flowchart TD
     A["TorchLinear._forward_eager"] --> B{"fused GEMV / GEMM?"}
