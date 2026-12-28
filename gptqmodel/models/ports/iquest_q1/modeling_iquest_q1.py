@@ -16,7 +16,7 @@ from gptqmodel_torch.iquest_q1_attention import (
     validate_attention_mask,
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_prefix
+from gptqmodel_torch.nn import apply_rotary_prefix, topk_softmax
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -586,10 +586,9 @@ class IQuestQ1MoE(nn.Module):
         self.experts = IQuestQ1Experts(config)
 
     def _route(self, router_logits: torch.Tensor):
-        order = torch.argsort(router_logits, dim=-1, descending=True, stable=True)
-        top_k_index = order[:, : self.config.experts_per_token]
-        selected = router_logits.gather(-1, top_k_index)
-        top_k_weights = torch.softmax(selected, dim=-1, dtype=torch.float32)
+        top_k_weights, top_k_index = topk_softmax(
+            router_logits, self.config.experts_per_token, stable=True, dtype=torch.float32
+        )
         return top_k_index, top_k_weights
 
     def forward(
