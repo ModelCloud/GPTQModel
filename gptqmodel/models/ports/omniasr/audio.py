@@ -140,16 +140,19 @@ class OmniASRAudioModel(TypedModelBase):
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
+    def feature_mask(self, padding_mask, frames):
+        lengths = padding_mask.sum(dim=-1)
+        for kernel, stride in zip(self.config.conv_kernel, self.config.conv_stride, strict=True):
+            lengths = (lengths - kernel) // stride + 1
+        return torch.arange(frames, device=padding_mask.device) < lengths.unsqueeze(1)
+
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_values, padding_mask=None, output_attention_mask=True, **kwargs):
         x = self.subsampling(input_values.to(dtype=self.subsampling.conv_layers[0].conv.weight.dtype))
         frame_mask = None
         if padding_mask is not None:
-            lengths = padding_mask.sum(dim=-1)
-            for kernel, stride in zip(self.config.conv_kernel, self.config.conv_stride, strict=True):
-                lengths = (lengths - kernel) // stride + 1
-            frame_mask = torch.arange(x.size(1), device=x.device) < lengths.unsqueeze(1)
+            frame_mask = self.feature_mask(padding_mask.to(x.device), x.size(1))
             x = x.masked_fill(~frame_mask.unsqueeze(-1), 0)
         x = self.encode_positions(x)
         mask = create_bidirectional_mask(self.config, x, frame_mask)

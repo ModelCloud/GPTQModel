@@ -3,10 +3,20 @@
 import numpy as np
 import torch
 
-from ..owned_serialized_providers import ParakeetTokenizer
+from ..native.parakeet.tokenization_parakeet import ParakeetTokenizer
 from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor
 from .languages import LANGUAGE_HINTS
 from .tokenization_omniasr import TokenizersBackend, load_owned_provider
+
+
+def _mask_label_padding(ids, mask):
+    if isinstance(ids, torch.Tensor):
+        return ids.masked_fill(mask == 0, -100)
+    if isinstance(ids, np.ndarray):
+        return np.where(mask, ids, -100)
+    if not ids or isinstance(ids[0], int):
+        return [token if valid else -100 for token, valid in zip(ids, mask, strict=True)]
+    return [_mask_label_padding(row, flags) for row, flags in zip(ids, mask, strict=True)]
 
 
 class OmniASRFeatureExtractor(SequenceFeatureExtractor):
@@ -72,6 +82,7 @@ class _SpeechProcessor(ProcessorMixin):
 
 
 class OmniASRCTCProcessor(_SpeechProcessor):
+    # Preserve the checkpoint's Fuse decoder when loading the serialized CTC graph.
     tokenizer_type = ParakeetTokenizer
 
     def __init__(self, feature_extractor, tokenizer):
@@ -81,8 +92,22 @@ class OmniASRCTCProcessor(_SpeechProcessor):
         options = self._merge_kwargs(tokenizer_init_kwargs=self.tokenizer.init_kwargs, **kwargs)
         batch = self.feature_extractor(audio, **options["audio_kwargs"])
         if text is not None:
-            batch["labels"] = self.tokenizer(text, **options["text_kwargs"]).input_ids
+            encoding = self.tokenizer(text, **options["text_kwargs"])
+            mask = encoding.get("attention_mask")
+            batch["labels"] = encoding.input_ids if mask is None else _mask_label_padding(encoding.input_ids, mask)
         return batch
+
+    @property
+    def model_input_names(self):
+        return [*self.feature_extractor.model_input_names, "labels"]
+
+    def decode(self, *args, **kwargs):
+        kwargs.setdefault("group_tokens", True)
+        return self.tokenizer.decode(*args, **kwargs)
+
+    def batch_decode(self, *args, **kwargs):
+        kwargs.setdefault("group_tokens", True)
+        return self.tokenizer.batch_decode(*args, **kwargs)
 
 
 class OmniASRProcessor(_SpeechProcessor):
@@ -106,14 +131,7 @@ class OmniASRProcessor(_SpeechProcessor):
         kwargs.setdefault("return_tensors", "pt")
         batch = super().__call__(audio=audio, text=text, **kwargs)
         if output_labels and "input_ids" in batch:
-            ids, mask = batch.input_ids, batch.attention_mask
-            if isinstance(ids, torch.Tensor):
-                batch["labels"] = ids.masked_fill(mask == 0, -100)
-            elif isinstance(ids, np.ndarray):
-                batch["labels"] = np.where(mask, ids, -100)
-            else:
-                batch["labels"] = [[token if valid else -100 for token, valid in zip(row, flags, strict=True)]
-                                   for row, flags in zip(ids, mask, strict=True)]
+            batch["labels"] = _mask_label_padding(batch.input_ids, batch.attention_mask)
         return batch
 
     def apply_chat_template(self, conversation, *args, **kwargs):

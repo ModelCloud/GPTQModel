@@ -5814,6 +5814,10 @@
       "definition": "OmniASRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "omniasr_ctc": {
+      "definition": "OmniASRCTCQModel",
+      "reason": "Projection fusion has not been qualified for OmniASR's bidirectional acoustic encoder."
+    },
     "openai-gpt": {
       "definition": "OpenAIGPTQModel",
       "reason": "Definition does not opt this model type into projection fusion."

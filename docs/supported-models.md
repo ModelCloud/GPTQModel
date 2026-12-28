@@ -169,6 +169,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
+| [OmniASR CTC](#omniasr-ctc) | `omniasr_ctc` |
 | OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
 | OpenVLA | `openvla` |
 | OPT | `opt` |
@@ -323,11 +324,10 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Continuous robot actions | `gptqmodel.models.ports.pi05.PI05ForConditionalGeneration` |
 | Audio encoding and reconstruction | `gptqmodel.models.ports.wavtokenizer.WavTokenizerModel` |
 | Token classification | `gptqmodel.models.ports.beam.BeamForTokenClassification` |
-| CTC speech recognition | `gptqmodel.models.ports.omniasr.OmniASRForCTC` |
 | Speech encoding | `gptqmodel.models.ports.omniasr.OmniASRAudioModel` |
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
-These entry points load safetensors locally with `load`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
 ### ERNIE 5.5 Flash
 
@@ -1622,6 +1622,25 @@ print(model.processor.batch_decode(frame_ids, skip_special_tokens=True))
 Use processor batches as calibration rows. GPTQ and plain AWQ pack eight
 projections per acoustic block. The frontend, relative key tables,
 convolutional branches, self-conditioning and tied CTC head stay dense.
+
+### OmniASR CTC
+
+The OmniASR CTC 300M v2 safetensors checkpoint accepts batches of 16 kHz mono
+waveforms. The processor normalizes each waveform, supplies a padding mask,
+and delegates grouped CTC decoding to Tokenicer.
+[OmniASR CTC 300M v2](https://huggingface.co/hf-audio/omniasr-ctc-300m-v2/tree/fb9c4942543c9f3dbfa09df7d448618dd47cd1b5)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("hf-audio/omniasr-ctc-300m-v2", device="cuda:0")
+inputs = model.processor(audio=waveforms, sampling_rate=16_000).to("cuda:0")
+print(model.processor.batch_decode(model.generate(**inputs), skip_special_tokens=True))
+```
+
+Use processor batches as calibration rows. GPTQ and plain AWQ pack six
+projections per acoustic Transformer layer. The waveform frontend, positional
+convolution, and CTC head stay dense by default.
 
 ### SEW CTC
 

@@ -215,7 +215,7 @@ from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
 from .definitions.llava_onevision import LlavaOnevisionQModel  # noqa: E402
 from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
 from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
-from .definitions.omniasr import OmniASRQModel  # noqa: E402
+from .definitions.omniasr import OmniASRCTCQModel, OmniASRQModel  # noqa: E402
 from .definitions.llama import LlamaQModel  # noqa: E402
 from .definitions.llava import LlavaQModel  # noqa: E402
 from .definitions.llava_next import LlavaNextQModel  # noqa: E402
@@ -642,6 +642,7 @@ MODEL_MAP = {
     "minicpm5_moe": MiniCPM5MoeQModel,
     "molmo3": Molmo3QModel,
     "omniasr": OmniASRQModel,
+    "omniasr_ctc": OmniASRCTCQModel,
     "granite_docling": GraniteDoclingQModel,
     "llava_onevision1_5": LlavaOnevision15QModel,
     "kolibri1_1": Kolibri1_1QModel,
