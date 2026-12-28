@@ -168,6 +168,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.doge.DogeConfig": [
         "doge"
     ],
+    "gptqmodel.models.ports.donut.configuration.DonutConfig": [
+        "donut"
+    ],
     "gptqmodel.models.ports.dory.DoryConfig": [
         "dory"
     ],

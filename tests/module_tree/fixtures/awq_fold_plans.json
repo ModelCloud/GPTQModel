@@ -689,6 +689,15 @@
       }
     }
   },
+  "donut": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "dots_ocr": {
     "default": {
       "layers": {

@@ -328,12 +328,14 @@ def _checkpoint_model_type(src, **kwargs):
     if payload is None:
         payload, _ = ConfigBase.get_config_dict(src, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
-    from ....local import is_legacy_lighton_ocr, is_legacy_ministral
+    from ....local import is_donut_vision_checkpoint, is_legacy_lighton_ocr, is_legacy_ministral
 
     if is_legacy_ministral(payload):
         return "ministral"
     if is_legacy_lighton_ocr(payload):
         return "lighton_ocr"
+    if is_donut_vision_checkpoint(payload):
+        return "donut"
     # An explicit Transformers model_type always takes precedence.
     if "model_type" not in payload and payload.get("type") == "pi05":
         return "pi05"
