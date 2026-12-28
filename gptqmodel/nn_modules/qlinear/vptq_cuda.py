@@ -24,6 +24,15 @@ from .vptq_torch import VPTQLinear
 
 # Default crossover for CUDA devices and shapes outside the measured bands.
 _VPTQ_CUDA_FUSED_MAX_ROWS = 4
+# Decode batches larger than this keep one full-weight GEMM: splitting the
+# output rows of a large prefill adds GEMM launches without reducing the
+# steady-state arithmetic. Smaller batches are weight-bound, so bounded tiles
+# cut the transient weight while remaining within the performance noise floor.
+_VPTQ_CUDA_TILED_MAX_TOKENS = 64
+# Tile only layers whose full weight exceeds this many bytes. Measured smaller
+# layers keep the single full-width GEMM because the extra launches and smaller
+# GEMM tiles cost more than the bounded scratch saves.
+_VPTQ_CUDA_TILED_MIN_BYTES = 80 * 1024 * 1024
 
 
 def _vptq_cuda_fused_max_rows(module: VPTQLinear) -> int:
@@ -185,7 +194,12 @@ class VPTQCudaLinear(VPTQLinear):
 
     @torch.no_grad()
     def _dequantize_cuda(
-        self, *, out_dtype: torch.dtype | None = None, preserve_half_range: bool = False
+        self,
+        *,
+        out_dtype: torch.dtype | None = None,
+        preserve_half_range: bool = False,
+        index_start: int = 0,
+        index_end: int | None = None,
     ) -> torch.Tensor:
         from ...utils.vptq_cuda import vptq_cuda_dequantize
 
@@ -212,6 +226,8 @@ class VPTQCudaLinear(VPTQLinear):
             preserve_half_range=preserve_half_range,
             validate_on_device=self._can_validate_native_bounds_on_device(),
             out_dtype=out_dtype,
+            index_start=index_start,
+            index_end=index_end,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -269,11 +285,37 @@ class VPTQCudaLinear(VPTQLinear):
             if needs_wide:
                 # Match packed GEMV: keep finite FP16 overflows wide while
                 # retaining codebook rounding for the other coefficients.
+                # Tiling this FP32 path measured slower at prefill sizes, so
+                # it keeps the single full-width GEMM.
                 weight = self._dequantize_cuda(preserve_half_range=True)
                 out = linear_wide_bias(x, weight, bias)
             else:
-                weight = self._dequantize_cuda(out_dtype=rounding_dtype)
-                out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), bias)
+                tile_bounds = (
+                    self._forward_tile_bounds()
+                    if rows <= _VPTQ_CUDA_TILED_MAX_TOKENS
+                    and self.out_features
+                    * self.in_features
+                    * self.centroids.weight.element_size()
+                    > _VPTQ_CUDA_TILED_MIN_BYTES
+                    else None
+                )
+                if tile_bounds is None:
+                    weight = self._dequantize_cuda(out_dtype=rounding_dtype)
+                    out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), bias)
+                else:
+                    tiles = []
+                    for index_start, index_end, row_start, row_end in tile_bounds:
+                        tile_bias = None if bias is None else bias[row_start:row_end]
+                        weight = self._dequantize_cuda(
+                            out_dtype=rounding_dtype,
+                            index_start=index_start,
+                            index_end=index_end,
+                        )
+                        tiles.append(
+                            linear_fp32_reduce(x, weight.to(dtype=x.dtype), tile_bias)
+                        )
+                        del weight
+                    out = torch.cat(tiles, dim=-1)
 
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)
