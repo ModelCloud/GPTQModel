@@ -76,7 +76,10 @@ class Wav2Vec2FeatureProjection(nn.Module):
     def __init__(self, config):
         super().__init__()
         channels = config.conv_dim[-1]
-        self.layernorm = nn.LayerNorm(channels, eps=config.layer_norm_eps) if config.feat_proj_layer_norm else nn.Identity()
+        self.layernorm = (
+            nn.LayerNorm(channels, eps=config.feature_projection_norm_eps)
+            if config.feat_proj_layer_norm else nn.Identity()
+        )
         self.projection = (
             nn.Linear(channels, config.hidden_size)
             if self.project_equal_width or channels != config.hidden_size else nn.Identity()
@@ -138,6 +141,7 @@ class Wav2Vec2Encoder(TypedModelBase):
     config_class = Wav2Vec2Config
     position_embedding_class = Wav2Vec2PositionEmbedding
     layer_class = Wav2Vec2EncoderLayer
+    has_input_transform = True
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2EncoderLayer,
@@ -147,9 +151,12 @@ class Wav2Vec2Encoder(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.position_embedding = self.position_embedding_class(config)
-        self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.layernorm = (
+            nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+            if self.has_input_transform else nn.Identity()
+        )
         self.layers = nn.ModuleList(self.layer_class(config, index) for index in range(config.layers_hidden))
-        self.dropout = nn.Dropout(config.dropout)
+        self.dropout = nn.Dropout(config.dropout) if self.has_input_transform else nn.Identity()
         self.gradient_checkpointing = False
         self.post_init()
 

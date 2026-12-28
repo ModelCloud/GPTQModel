@@ -218,6 +218,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
 | [SEW CTC](#sew-ctc) | `sew` |
+| [SEW-D CTC](#sew-d-ctc) | `sew-d` |
 | [WavLM CTC](#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
@@ -1585,6 +1586,26 @@ print(model.processor.batch_decode(model.generate(**inputs)))
 GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
 waveform frontend, strided position convolution, upsampling projection, and
 CTC head stay dense. Supply processor batches as calibration rows.
+
+### SEW-D CTC
+
+The ASAPP Tiny and Mid-K127 safetensors accept 16 kHz mono waveforms. Tokenicer
+decodes the greedy CTC frame IDs. Pass `return_attention_mask=True` for a
+right-padded batch so decoding retains only the valid acoustic frames.
+[Tiny](https://huggingface.co/asapp/sew-d-tiny-100k-ft-ls100h/tree/1966cdcfbd2123ee90b003c2aa6ec6fe204cc4d8) · [Mid-K127](https://huggingface.co/asapp/sew-d-mid-k127-400k-ft-ls100h/tree/4a0ee8aff5e3f1d06fda2907264eda6821a0f5ff)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("asapp/sew-d-tiny-100k-ft-ls100h")
+inputs = model.processor(waveforms, sampling_rate=16_000, return_attention_mask=True)
+print(model.processor.batch_decode(model.generate(**inputs.to(model.model.device))))
+```
+
+Supply processor batches as calibration rows. GPTQ and plain AWQ pack the
+six attention and MLP projections per acoustic Transformer layer. The
+waveform frontend, strided position convolution, relative embedding table,
+frame restoration projection, and CTC head stay dense.
 
 ### WavLM CTC
 

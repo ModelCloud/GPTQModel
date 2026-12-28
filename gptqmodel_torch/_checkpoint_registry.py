@@ -809,6 +809,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.sew.configuration.SEWConfig": [
         "sew"
     ],
+    "gptqmodel.models.ports.sew_d.configuration.SEWDConfig": [
+        "sew-d"
+    ],
     "gptqmodel.models.ports.solar_open2.configuration_solar_open2.SolarOpen2Config": [
         "solar_open2"
     ],
