@@ -142,6 +142,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Speech2Text | `speech_to_text` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
@@ -930,6 +931,35 @@ GPTQ and plain AWQ pack six linears per acoustic encoder block. The
 waveform frontend, position convolution, and CTC head stay in floating
 point by default. Calibrate with one processed waveform per row.
 Processor calls also accept `text` to prepare labels for CTC loss.
+
+### Wav2Vec2-BERT CTC
+
+The released CV16 English and Cantonese checkpoints support native CTC
+inference, GPTQ, and plain AWQ. The processor accepts 16 kHz mono waveforms
+and prepares the checkpoint's stacked log-mel features. Tokenicer handles
+transcript encoding and CTC decoding using each checkpoint's vocabulary.
+[English release](https://huggingface.co/hf-audio/wav2vec2-bert-CV16-en/tree/be3a861666d0d9379e1409e9d9f44fc98e535a1a) · [Cantonese release](https://huggingface.co/alvanlii/wav2vec2-BERT-cantonese/tree/5644c5d64120b3110af5b4f761d3ffa5c02dd1f0)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("hf-audio/wav2vec2-bert-CV16-en")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+```mermaid
+flowchart LR
+    A[16 kHz waveform] --> B[Stacked log-mel features and padding mask]
+    B --> C[Relative-key Conformer blocks]
+    C --> D[Strided adapter and updated frame lengths]
+    D --> E[CTC frame IDs]
+    E --> F[Tokenicer transcript]
+```
+
+GPTQ and plain AWQ pack eight linears per encoder block. The feature projection,
+relative-key embeddings, convolution branches, subsampling adapter, and CTC
+head stay dense. Calibrate with one processed waveform per row.
 
 ### Wav2Vec2-Conformer CTC
 

@@ -3982,6 +3982,23 @@
       }
     }
   },
+  "wav2vec2-bert": {
+    "default": {
+      "layers": {
+        "wav2vec2_bert.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    },
+    "adapter": {
+      "spec": {"overrides": {"add_adapter": true}},
+      "layers": {
+        "wav2vec2_bert.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "wav2vec2-conformer": {
     "default": {
       "layers": {

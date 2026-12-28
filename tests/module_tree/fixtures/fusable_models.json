@@ -3421,6 +3421,10 @@
       "definition": "Wav2Vec2CTCQModel",
       "reason": "Wav2Vec2 CTC keeps split projections in its acoustic encoder."
     },
+    "wav2vec2-bert": {
+      "definition": "Wav2Vec2BertCTCQModel",
+      "reason": "Wav2Vec2-BERT CTC keeps split projections in its relative-key encoder."
+    },
     "wav2vec2-conformer": {
       "definition": "Wav2Vec2ConformerCTCQModel",
       "reason": "Wav2Vec2-Conformer CTC keeps its attention and Macaron projections split."
