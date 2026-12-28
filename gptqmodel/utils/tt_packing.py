@@ -33,7 +33,6 @@ import sys
 from dataclasses import dataclass
 from typing import Optional
 
-import numpy as np
 import torch
 
 
@@ -90,6 +89,17 @@ class TTPackedGPTQLayout:
     out_features: int
     group_size: int
     bits: int = TT_GPTQ_PACK_BITS
+    # No current GPTQ zero format decodes to -1; recording that at build time
+    # lets the device paths skip an all-false ``torch.where`` mask on every
+    # forward instead of inspecting the device tensor. ``None`` derives it once
+    # for layouts constructed outside ``repack_gptq_for_tt``.
+    zero_neg_one_active: Optional[bool] = None
+
+    def __post_init__(self) -> None:
+        if self.zero_neg_one_active is None:
+            object.__setattr__(
+                self, "zero_neg_one_active", bool(self.zero_neg_one.any())
+            )
 
     @property
     def pack_factor(self) -> int:
@@ -153,8 +163,18 @@ def _repack_weight_words(qweight: torch.Tensor, in_features: int, out_features: 
             f"qweight shape {tuple(qweight.shape)} cannot provide "
             f"[{words_in}, {out_features}] packed words"
         )
-    source = _as_uint32_words(qweight)[:words_in, :out_features]
-    return source.transpose(0, 1).contiguous()
+    if qweight.dtype != torch.int32:
+        raise TypeError(f"expected int32 packed words, got {qweight.dtype}")
+    words = qweight.detach()
+    if words.device.type != "cpu":
+        words = words.to(device="cpu")
+    source = words[:words_in, :out_features]
+    if not source.is_contiguous():
+        source = source.contiguous()
+    # The transpose below allocates the final owned uint32 buffer. Viewing the
+    # source as uint32 instead of copying it first keeps only one packed-weight
+    # copy alive at peak, and the returned tensor never aliases ``qweight``.
+    return source.view(torch.uint32).transpose(0, 1).contiguous()
 
 
 def _packed_words_to_byte_planes(words: torch.Tensor) -> torch.Tensor:
@@ -170,12 +190,18 @@ def _packed_words_to_byte_planes(words: torch.Tensor) -> torch.Tensor:
         raise TypeError(f"expected uint32 packed words, got {words.dtype}")
     if words.device.type != "cpu":
         raise ValueError("byte-plane packing must be built from CPU words")
-    # numpy's byte view is explicit little-endian on the supported x86 hosts;
-    # reverse on a hypothetical big-endian process rather than misdecoding.
-    raw = words.numpy().view(np.uint8).reshape(*words.shape, 4)
+    if not words.is_contiguous():
+        raise ValueError("byte-plane packing requires contiguous packed words")
+    # A byte view of the existing words avoids the numpy copy that previously
+    # materialised a second full packed-weight tensor. Reverse on a hypothetical
+    # big-endian process rather than misdecoding.
+    # Flatten first: a shape with a trailing size-1 dimension can be
+    # ``is_contiguous()`` yet keep a non-unit last stride, which ``view(dtype)``
+    # rejects.
+    raw = words.reshape(-1).view(torch.uint8).reshape(*words.shape, 4)
     if sys.byteorder != "little":
-        raw = raw[..., ::-1]
-    return torch.from_numpy(raw.copy()).contiguous()
+        raw = raw.flip(-1)
+    return raw
 
 
 def _repack_zero_words(
@@ -198,10 +224,16 @@ def _repack_zero_words(
         # v2 with ``(stored + 1) & 0xF`` and v2 decoders use that nibble as the
         # logical zero point directly.  Decode and repack in logical space so a
         # packed-word carry cannot cross an adjacent 4-bit field.
-        shifts = torch.arange(0, 32, TT_GPTQ_PACK_BITS, dtype=torch.int64).view(1, 1, -1)
-        stored = (source.to(torch.int64).unsqueeze(-1) >> shifts) & 0xF
-        nibbles = (stored + 1) & 0xF
-        source = (nibbles << shifts).sum(dim=-1, dtype=torch.int64).to(torch.uint32).reshape(source.shape)
+        # Increment every nibble modulo 16 with a SWAR step on the packed word.
+        # This replaces the previous [groups, words, 8] int64 broadcast (16x
+        # the packed word storage) with int32 temporaries of the word shape.
+        packed = source.contiguous().view(torch.int32)
+        low3 = packed & 0x77777777
+        bumped = low3 + 0x11111111
+        high = packed & -0x77777778  # 0x88888888 in two's complement
+        source = (
+            (bumped & 0x77777777) | (high ^ (bumped & -0x77777778))
+        ).view(torch.uint32)
     elif qzero_format != 2:
         raise ValueError(f"unsupported GPTQ qzero format {qzero_format!r}; expected 1 or 2")
 
@@ -241,15 +273,21 @@ def repack_gptq_for_tt(
     weight_bytes = _packed_words_to_byte_planes(weight_words).reshape(
         out_features, _ceil_div(in_features, TT_GPTQ_PACK_FACTOR), 4
     )
+    # The byte planes share storage with ``weight_words``; dropping the local
+    # reference now lets an upload replace the CPU copy instead of pinning both
+    # the uint32 and byte-plane tensors until the function returns.
+    del weight_words
     zero_words, zero_neg_one = _repack_zero_words(
         qzeros,
         groups=groups,
         out_features=out_features,
         qzero_format=qzero_format,
     )
+    zero_neg_one_active = bool(zero_neg_one.any())
     zero_bytes = _packed_words_to_byte_planes(zero_words).reshape(
         groups, _ceil_div(out_features, TT_GPTQ_PACK_FACTOR), 4
     )
+    del zero_words
     packed_scales = scales.detach().to(device="cpu", dtype=torch.bfloat16, copy=True).contiguous()
     packed_g_idx = g_idx.detach().to(device="cpu", dtype=torch.int32, copy=True).contiguous()
     groups = packed_scales.shape[0]
@@ -313,6 +351,7 @@ def repack_gptq_for_tt(
         out_features=out_features,
         group_size=group_size,
         bits=bits,
+        zero_neg_one_active=zero_neg_one_active,
     )
 
 
@@ -360,11 +399,21 @@ def dequantize_tt_packed_4bit(layout: TTPackedGPTQLayout) -> torch.Tensor:
         raise ValueError("dequantize_tt_packed_4bit is a CPU oracle; move packed words to CPU first")
     codes = unpack_tt_byte_planes_4bit(layout.weight_bytes)[:, :layout.in_features].to(torch.float32)
     zero_codes = unpack_tt_byte_planes_4bit(layout.zero_bytes)[:, :layout.out_features].to(torch.float32)
-    neg_one = layout.zero_neg_one.bool()[:, :layout.out_features]
-    zero_codes = torch.where(neg_one, torch.full_like(zero_codes, -1.0), zero_codes)
+    if layout.zero_neg_one_active:
+        neg_one = layout.zero_neg_one.bool()[:, :layout.out_features]
+        zero_codes = torch.where(neg_one, torch.full_like(zero_codes, -1.0), zero_codes)
     g_idx = layout.g_idx.to(device="cpu", dtype=torch.long)
     scales = layout.scales.to(device="cpu", dtype=torch.float32)
-    return (scales[g_idx] * (codes.transpose(0, 1) - zero_codes[g_idx])).contiguous()
+    # Compute ``(codes.T - zero[g]) * scale[g]`` in place on the gathered zero
+    # rows. The decode is exact for these small integers, and the gathered zero
+    # tensor becomes the final weight instead of allocating a separate subtract
+    # and multiply result for every layer.
+    weights = zero_codes[g_idx]
+    weights.neg_()
+    weights.add_(codes.transpose(0, 1))
+    del codes
+    weights.mul_(scales[g_idx])
+    return weights.contiguous()
 
 
 __all__ = [
