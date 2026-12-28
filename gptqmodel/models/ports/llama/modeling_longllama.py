@@ -33,6 +33,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
+from ..residual_paths import lpcd_residual_paths, sequential_residual_paths
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -338,6 +339,7 @@ class LongLlamaDecoderLayer(nn.Module):
         self.input_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(
         self,
         hidden_states: torch.Tensor,

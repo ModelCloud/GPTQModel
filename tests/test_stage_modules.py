@@ -3764,12 +3764,12 @@ def test_run_layer_stage_commits_extension_boundaries_after_finalizers(
 
 
 def test_runtime_dynamic_exclusion_records_pattern_under_dynamic_lock():
-    from gptqmodel.looper.stage_subset import _record_dynamic_exclusion
+    from gptqmodel.looper.module_coverage import record_runtime_dynamic_exclusion
 
     qcfg = QuantizeConfig(bits=4, group_size=128, dynamic={})
     full_name = "model.layers.0.moe.experts.3"
-    _record_dynamic_exclusion(qcfg, full_name)
-    _record_dynamic_exclusion(qcfg, full_name)
+    record_runtime_dynamic_exclusion(qcfg, full_name)
+    record_runtime_dynamic_exclusion(qcfg, full_name)
 
     pattern = "-:model\\.layers\\.0\\.moe\\.experts\\.3"
     assert list(qcfg.dynamic) == [pattern]
@@ -3779,7 +3779,7 @@ def test_runtime_dynamic_exclusion_records_pattern_under_dynamic_lock():
 def test_runtime_dynamic_exclusion_waits_for_the_dynamic_lock():
     """GIL=0 invariant: the prune write serializes with dynamic readers."""
 
-    from gptqmodel.looper.stage_subset import _record_dynamic_exclusion
+    from gptqmodel.looper.module_coverage import record_runtime_dynamic_exclusion
     from gptqmodel.quantization.config import _dynamic_lock_for
 
     qcfg = QuantizeConfig(bits=4, group_size=128, dynamic={})
@@ -3794,7 +3794,7 @@ def test_runtime_dynamic_exclusion_waits_for_the_dynamic_lock():
             release.wait(5)
 
     def writer():
-        _record_dynamic_exclusion(qcfg, "model.layers.0.moe.experts.3")
+        record_runtime_dynamic_exclusion(qcfg, "model.layers.0.moe.experts.3")
         writer_done.set()
 
     holder_thread = threading.Thread(target=holder)

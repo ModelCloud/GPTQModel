@@ -23,7 +23,6 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple
 
-import pcre
 import torch
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
@@ -39,7 +38,6 @@ from ..quantization.config import (
     ExpertsRoutingBypass,
     GcMode,
     VramStrategy,
-    _dynamic_lock_for,
     normalize_bypass_batch_size,
 )
 from ..utils.device import get_device
@@ -49,6 +47,7 @@ from ..utils.logger import setup_logger
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices
 from ..utils.python import has_gil_control, has_gil_disabled
 from ..utils.torch import torch_empty_cache, torch_sync
+from .module_coverage import record_runtime_dynamic_exclusion
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -190,36 +189,6 @@ def _collect_worker_results(
     if worker_error is not None:
         raise worker_error
     return results
-
-
-def _record_dynamic_exclusion(qcfg, full_name: str) -> None:
-    """Record one runtime-pruned module under the config's dynamic lock.
-
-    The uncovered-MoE prune path mutates the same tracked mapping that the
-    previous layer's async finalizers may be iterating under GIL=0. Every other
-    writer in ``quantization.config`` serializes through
-    ``_dynamic_lock_for``; this path must do the same.
-    """
-
-    if qcfg.dynamic is None:
-        qcfg.dynamic = {}
-    with _dynamic_lock_for(qcfg.dynamic):
-        pattern = f"-:{pcre.escape(full_name)}"
-        if pattern not in qcfg.dynamic:
-            qcfg.dynamic[pattern] = {}
-            runtime_exclusions = getattr(
-                qcfg,
-                "_runtime_dynamic_exclusions",
-                None,
-            )
-            if runtime_exclusions is None:
-                runtime_exclusions = set()
-                setattr(
-                    qcfg,
-                    "_runtime_dynamic_exclusions",
-                    runtime_exclusions,
-                )
-            runtime_exclusions.add(pattern)
 
 
 def _resolve_cache_flush_device(
@@ -1209,6 +1178,7 @@ def _run_single_subset_pass(
     if execute_forward:
         try:
             processor.install_moe_affinity_hooks(module, subset, handle, model=looper.gptq_model)
+            processor.install_residual_capture_hooks(module, subset, handle)
             if subset_event_cb:
                 subset_event_cb(
                     stage="forward_start",
@@ -1517,7 +1487,7 @@ def _run_single_subset_pass(
                 # No calibration data was routed to these MoE expert modules.
                 # We skip quantization them and record them in `qcfg.dynamic` as dynamically excluded modules.
                 if calibration_coverage_policy.record_dynamic_exclusions:
-                    _record_dynamic_exclusion(
+                    record_runtime_dynamic_exclusion(
                         processor.qcfg, skipped_module.full_name
                     )
 

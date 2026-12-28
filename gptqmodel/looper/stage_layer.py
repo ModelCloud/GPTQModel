@@ -326,6 +326,7 @@ def _replay_layer_outputs(
     replay_plan: Optional[SubsetPlan] = None,
     force_serial: Optional[bool] = None,
     consume_inputs: Optional[bool] = None,
+    capture_batches: Optional[int] = None,
 ) -> List[List[torch.Tensor]]:
     """Replay one layer forward to materialize outputs for the next layer.
 
@@ -334,6 +335,9 @@ def _replay_layer_outputs(
     that replay feeds ``receive_layer_inputs``, so it is the last reader of the
     activations. A replay into a separate pristine/clean cache must pass
     ``False`` because its inputs may alias the live layer cache.
+
+    ``capture_batches`` runs just the calibration prefix and retains no replay
+    outputs. It is used to observe a layer before its final weights propagate.
 
     ``force_serial`` overrides data-parallel forward dispatch. Resume replay
     passes this: running several batches through torch's dynamo-instrumented
@@ -375,6 +379,15 @@ def _replay_layer_outputs(
 
     if force_serial is not None:
         replay_force_serial = bool(force_serial)
+
+    if capture_batches is not None:
+        replay_batch_count = min(replay_batch_count, capture_batches)
+        replay_row_counts = replay_row_counts[:replay_batch_count]
+        replay_total_rows = sum(replay_row_counts)
+        layer_inputs = layer_inputs[:replay_batch_count]
+        layer_input_kwargs = layer_input_kwargs[:replay_batch_count]
+        position_ids = position_ids[:replay_batch_count]
+        attention_masks = attention_masks[:replay_batch_count]
 
     replay_msg = (
         "Forward replay "
@@ -420,7 +433,7 @@ def _replay_layer_outputs(
             is_lm_head_module=is_lm_head_module,
             shared_kv_cache_dict=shared_kv_cache_dict,
             layer_index=layer_index,
-            need_outputs=True,
+            need_outputs=capture_batches is None,
             reuse_kv=getattr(module, "reuse_kv", False),
             progress_pb=replay_pb,
             progress_title=replay_msg,
@@ -1146,6 +1159,23 @@ def run_layer_stage(
                 and not replay_after_process
                 and forward.required
             )
+
+            refine = getattr(processor, "refine_layer_before_replay", None)
+            if refine is not None and not is_embeddings_module and not is_lm_head_module:
+                def capture_lpcd_replay(batch_limit):
+                    _replay_layer_outputs(
+                        looper, module=module, processor=processor,
+                        layer_inputs=layer_inputs, layer_input_kwargs=layer_input_kwargs,
+                        position_ids=position_ids, attention_masks=attention_masks,
+                        cur_layer_device=cur_layer_device, is_lm_head_module=False,
+                        shared_kv_cache_dict={}, layer_index=layer_index,
+                        layer_descriptor=layer_descriptor, full=full, log=log,
+                        region_timer=region_timer, replay_plan=replay_plan,
+                        consume_inputs=False,
+                        capture_batches=batch_limit,
+                    )
+
+                refine(module, processed_subset, capture_lpcd_replay)
 
             if replay_skipped_layer or replay_after_process or replay_for_output_consumer:
                 # Pass `replay_plan` through unconditionally: the helper uses

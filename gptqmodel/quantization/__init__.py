@@ -39,6 +39,8 @@ from .config import (
                      GGUFBits,
                      GGUFConfig,
                      GPTAQConfig,
+                     QEPConfig,
+                     LPCDConfig,
                      GPTQConfig,
                      HessianConfig,
                      JointQConfig,
@@ -79,6 +81,7 @@ from .config import (
                      LLVQConfig,
                      FITQConfig,
     FTQConfig,
+    MDBFConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,
 )

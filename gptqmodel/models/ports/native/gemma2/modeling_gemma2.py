@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, postnorm_residual_paths
 from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, can_return_tuple, deprecate_kwarg
 
@@ -55,6 +56,7 @@ class Gemma2Attention(DenseGqaAttention):
         self.attn_logit_softcapping = config.attn_logit_softcapping
         self.is_causal = not config.use_bidirectional_attention
 
+    @lpcd_gqa()
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -90,6 +92,7 @@ class Gemma2DecoderLayer(GradientCheckpointingLayer):
         self.post_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_residual_paths(lambda layer: postnorm_residual_paths(layer, mlp_input="pre_feedforward_layernorm"))
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,

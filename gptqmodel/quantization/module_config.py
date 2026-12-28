@@ -334,6 +334,8 @@ def module_constructor_config(
             "yaqa": bool(module.yaqa),
             "yaqa_seed": int(module.yaqa_seed),
         }
+    elif quant_type == "mdbf":
+        options = module.checkpoint_options()
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":
