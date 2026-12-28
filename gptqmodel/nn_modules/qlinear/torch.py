@@ -2170,6 +2170,7 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
         model,
         dtype,
         quantized_type=TorchLinear,
+        embedding_type=TorchQuantEmbeddings,
         unsupported_backend_message=(
             "Only models loaded using TorchLinear are supported for dequantization. "
             "Please load model using backend=BACKEND.GPTQ_TORCH."
