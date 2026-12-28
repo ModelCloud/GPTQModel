@@ -59,6 +59,36 @@ def test_propagation_reuses_gram_and_preserves_inputs_under_autocast(device, out
         torch.testing.assert_close(actual.cpu().double(), expected, atol=3e-5, rtol=3e-5)
 
 
+def test_propagation_uses_gptqmodel_cholesky_dispatch(monkeypatch):
+    from gptqmodel.quantization import qep
+
+    calls = []
+    real_dispatch = qep.linalg_dispatch
+
+    def dispatch(name, *args, **kwargs):
+        calls.append(name)
+        return real_dispatch(name, *args, **kwargs)
+
+    monkeypatch.setattr(qep, "linalg_dispatch", dispatch)
+    replay = torch.randn(12, 5, dtype=torch.float64)
+    delta = torch.randn(12, 5, dtype=torch.float64)
+    residual = torch.randn(12, 3, dtype=torch.float64)
+    weight = torch.randn(3, 5, dtype=torch.float64)
+    gram = replay.T @ replay
+    original_gram = gram.clone()
+    corrected_weight(
+        weight,
+        gram,
+        delta.T @ replay,
+        replay.T @ residual,
+        alpha=0.5,
+        beta=0.7,
+        damp=0.03,
+    )
+    assert calls == ["cholesky"]
+    assert torch.equal(gram, original_gram)
+
+
 def test_propagation_config_round_trip():
     original = GPTQConfig(qep=QEPConfig(perccorr=0.37, exclude_layer_keywords=["mlp.down"]),
                           lpcd=LPCDConfig(percdamp=0.02), offload_to_disk=False)
