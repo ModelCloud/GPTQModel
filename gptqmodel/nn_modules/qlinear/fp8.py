@@ -1434,6 +1434,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             scale = scale.to(device=device, dtype=torch.float32)
         if self.weight_scale_method == "row":
             scale = scale.view(-1)
+        elif scale.ndim > 1 and scale.numel() == 1:
+            # Checkpoints may retain singleton matrix axes on a tensor scale.
+            scale = scale.reshape(())
         inverse = self.weight_scale_semantics != "multiplier"
         bias_fp32 = None
         if bias is not None:

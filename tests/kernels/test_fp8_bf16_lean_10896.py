@@ -277,7 +277,7 @@ def test_fp8_bf16_lean_path_is_cuda_graph_capturable():
 
 
 @_CUDA
-@pytest.mark.parametrize("operand", ["scale", "bias"])
+@pytest.mark.parametrize("operand", ["scale", "matrix_scale", "bias"])
 def test_fp8_bf16_lean_broadcasts_singleton_metadata(operand):
     if not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 arithmetic unavailable on this device")
@@ -285,8 +285,8 @@ def test_fp8_bf16_lean_broadcasts_singleton_metadata(operand):
     kernel = _make_kernel(in_features=128, out_features=out_features, method="tensor")
     # The other values share the allocation but are outside the logical view.
     metadata = torch.arange(1, out_features + 1, device="cuda", dtype=torch.float32)
-    if operand == "scale":
-        kernel.weight_scale_inv = metadata[:1]
+    if operand in ("scale", "matrix_scale"):
+        kernel.weight_scale_inv = metadata[:1] if operand == "scale" else metadata[:1, None]
         expected_value = 128.0
     else:
         kernel.bias = metadata[:1]
