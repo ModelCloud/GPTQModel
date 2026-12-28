@@ -370,6 +370,29 @@ def test_mdbf_packed_factors_match_dense_oracle(dtype, device):
         assert torch.equal(value.cpu(), state[name])
 
 
+def test_mdbf_next_path_fits_the_stored_winner_residual():
+    from gptqmodel import MDBFConfig
+    from gptqmodel.quantization.mdbf import decode_factor, encode_mdbf
+
+    # These dimensions use exact SVD throughout, so replaying a path in
+    # isolation does not depend on the preceding path's random generator.
+    weight = torch.randn(11, 9, generator=torch.Generator().manual_seed(9))
+    original = weight.clone()
+    config = MDBFConfig(paths=2, admm_steps=2)
+    packed = encode_mdbf(weight, 4, config)
+    assert torch.equal(weight, original)
+    residual = original
+    for path in range(2):
+        one = encode_mdbf(residual, 4, MDBFConfig(paths=1, admm_steps=2))
+        for key, value in one.items():
+            assert torch.equal(value[0], packed[key][path]), (path, key)
+        left, right = (
+            decode_factor(*(one[f"mdbf_{side}_{field}"][0] for field in ("signs", "row", "rank")))
+            for side in ("u", "v")
+        )
+        residual = residual - left @ right.T
+
+
 def test_mdbf_retains_the_best_fp16_candidate():
     from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 
