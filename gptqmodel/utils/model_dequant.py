@@ -2729,9 +2729,10 @@ def convert_gptq_file(
         return normalize_sinq_codebook(value or "uniform")
 
     codebook = _sinq_codebook_name() if sinq else "uniform"
-    # SINQ folds two floating scales. A requested FP64 export needs both
-    # decodes and the product to run in the target range.
-    decode_dtype = torch.float64 if sinq and target_dtype == torch.float64 else torch.float32
+    # Preserve FP64 through both the affine decode and subsequent scale
+    # or rotation folding before the final output cast.
+    decode_wide = target_dtype == torch.float64 and (sinq or fold_online_rotation is not None)
+    decode_dtype = torch.float64 if decode_wide else torch.float32
     required = ("qweight", "qzeros", "scales", "g_idx")
     if sinq:
         required += ("sinq_scale",)
@@ -3597,7 +3598,7 @@ def dequantize_model(
     resume_identity = _resume_identity(src, files, dtype)
     if rotation_fold is not None:
         # Exports written before rotation folding must not be resumed as dense.
-        resume_identity["source"]["online_hadamard_fold"] = "v1"
+        resume_identity["source"]["online_hadamard_fold"] = "v2" if dtype == torch.float64 else "v1"
     if fmt == "nvfp4":
         resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:

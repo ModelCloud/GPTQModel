@@ -298,3 +298,29 @@ def test_disk_dequantize_folds_non_self_inverse_hadamard(tmp_path, device):
     weight = exported[f"{prefix}.weight"].to(device)
     dense = x @ weight.T
     torch.testing.assert_close(dense, runtime, rtol=0, atol=1e-5)
+
+
+def test_disk_rotation_preserves_fp64_products(tmp_path, device):
+    module = _constant_down_projection("cpu")
+    module.qweight.fill_(0x77777777)
+    prefix = "model.layers.0.mlp.down_proj"
+    tensors = _packed_tensors(module, prefix)
+    scales = tensors[f"{prefix}.scales"].float().fill_(0.1)
+    tensors[f"{prefix}.scales"] = scales
+    source = tmp_path / "source"
+    _write_gptq_checkpoint(source, intermediate_size=64, group_size=64, tensors=tensors)
+
+    dense_dir = tmp_path / "dense"
+    dense_dir.mkdir()
+    stale = torch.zeros((32, 64), dtype=torch.float64)
+    stale[:, 0] = scales[0] * 7 * 8
+    save_file({f"{prefix}.weight": stale}, str(dense_dir / "model.safetensors"))
+    identity = _resume_identity(source, ["model.safetensors"], torch.float64)
+    identity["source"]["online_hadamard_fold"] = "v1"
+    _write_resume_manifest(dense_dir, identity, ["model.safetensors"])
+    dequantize_model(src=source, dst=dense_dir, dtype=torch.float64, device=device, resume=True)
+    weight = load_file(str(dense_dir / "model.safetensors"))[f"{prefix}.weight"]
+    # A constant row has only a DC coefficient, scaled by sqrt(64).
+    expected = torch.zeros((32, 64), dtype=torch.float64)
+    expected[:, 0] = scales[0].double() * 7 * 8
+    torch.testing.assert_close(weight, expected, rtol=0, atol=0)
