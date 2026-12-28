@@ -692,6 +692,10 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
 
     @loader.ModelLoader
     class DummyQModel:
+        @staticmethod
+        def get_lazy_checkpoint_aliases(config):
+            return {}
+
         loader = FakeInnerLoader
         loader_requires_dtype = False
         require_fast_init = False
@@ -790,6 +794,10 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
 
     @loader.ModelLoader
     class DummyQModel:
+        @staticmethod
+        def get_lazy_checkpoint_aliases(config):
+            return {}
+
         loader = FakeInnerLoader
         loader_requires_dtype = False
         require_fast_init = False
