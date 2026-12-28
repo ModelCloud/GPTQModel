@@ -55,7 +55,7 @@ def test_packed_nemotron_labs_diffusion_matches_encoder_and_sampler(source, tmp_
 
     prefix, draft = ids[:, :4], ids[:, 4:]
     own = model(prefix, use_cache=True, diffusion_lm=False).cache
-    oracle = reference(prefix, use_cache=True, diffusion_lm=False).past_key_values
+    oracle = reference(prefix, use_cache=True, diffusion_lm=False).cache
     expected = reference(draft, cache=oracle, use_cache=False, diffusion_lm=True).logits
     committed = [(layer.keys.clone(), layer.values.clone()) for layer in own.layers]
     torch.testing.assert_close(model(draft, cache=own, diffusion_lm=True).logits, expected, atol=3e-5, rtol=2e-5)
