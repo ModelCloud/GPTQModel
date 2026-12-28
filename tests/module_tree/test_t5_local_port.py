@@ -128,7 +128,7 @@ def tiny_settings(gated):
     }
 
 
-def checkpoint(tmp_path, gated, model_type="t5"):
+def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False):
     pieces = ["<pad>", "</s>", "<unk>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(tmp_path)
     with torch.random.fork_rng():
@@ -156,11 +156,17 @@ def checkpoint(tmp_path, gated, model_type="t5"):
                 key = f"{stack}.layers.{layer}.self_attn.relative_attention_bias.weight"
                 if key in state:
                     state[f"{stack}.block.{layer}.layer.0.SelfAttention.relative_attention_bias.weight"] = state.pop(key)
+    if shared_only:
+        state.pop("lm_head.weight")
     model.save(tmp_path, state_dict=state)
-    if model_type == "umt5":
+    if model_type == "umt5" or shared_only:
         config_path = tmp_path / "config.json"
         config = json.loads(config_path.read_text())
-        config.pop("model_type")
+        if model_type == "umt5":
+            config.pop("model_type")
+        if shared_only:
+            # Legacy exports used the tying flag as the only scaling hint.
+            config.pop("scale_decoder_outputs", None)
         config_path.write_text(json.dumps(config))
     return model
 
@@ -171,6 +177,17 @@ def example():
         "attention_mask": torch.tensor([[1, 1, 1, 1, 0], [1, 1, 1, 1, 1]]),
         "labels": torch.tensor([[6, 8, 1, -100], [11, 12, 6, 1]]),
     }
+
+
+@pytest.mark.parametrize("model_type", ["t5", "mt5"])
+@torch.no_grad()
+def test_unscaled_shared_checkpoint(tmp_path, model_type):
+    original = checkpoint(tmp_path, gated=True, model_type=model_type, shared_only=True)
+    original.lm_head.weight = original.encoder.token_embedding.weight
+    model = GPTQModel.load(tmp_path, dtype=torch.float32, device="cpu", backend=BACKEND.TORCH).model
+    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    assert model.config.scale_decoder_outputs is False
+    torch.testing.assert_close(model(**example(), use_cache=False).logits, original(**example(), use_cache=False).logits)
 
 
 @pytest.mark.parametrize("gated", [False, True])
@@ -259,7 +276,7 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
 
 
 @pytest.mark.parametrize(("model_type", "gated", "scale"), [
-    ("t5", False, None), ("t5", True, None), ("mt5", True, None),
+    ("t5", False, None), ("t5", True, None), ("t5", False, False), ("t5", True, True), ("mt5", True, None),
     ("umt5", True, False), ("umt5", True, True),
 ])
 @torch.no_grad()
@@ -284,6 +301,7 @@ def test_independent_t5_reference(model_type, gated, scale):
     actual = native(**row, use_cache=False)
     expected = torch_reference(**row, use_cache=False)
     torch.testing.assert_close(actual.logits, expected.logits, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state)
     if model_type == "umt5":
         generation = {key: row[key] for key in ("input_ids", "attention_mask")}

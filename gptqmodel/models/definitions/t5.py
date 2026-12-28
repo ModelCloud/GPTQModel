@@ -19,7 +19,7 @@ class T5SharedHeadCheckpointLoader(DecoderCheckpointLoader):
 
 
 class T5QModel(BaseQModel):
-    loader = DecoderCheckpointLoader(
+    loader = T5SharedHeadCheckpointLoader(
         config_class="gptqmodel.models.ports.t5.configuration.T5Config",
         model_class="gptqmodel.models.ports.t5.modeling.T5ForConditionalGeneration",
         checkpoint_key_for_load=checkpoint_key,
@@ -56,7 +56,7 @@ class T5QModel(BaseQModel):
 
 
 class MT5QModel(T5QModel):
-    loader = DecoderCheckpointLoader(
+    loader = T5SharedHeadCheckpointLoader(
         config_class="gptqmodel.models.ports.t5.configuration.MT5Config",
         model_class="gptqmodel.models.ports.t5.modeling.MT5ForConditionalGeneration",
         checkpoint_key_for_load=checkpoint_key,

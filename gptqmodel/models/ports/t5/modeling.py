@@ -6,7 +6,6 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attention
@@ -29,10 +28,10 @@ from ..runtime import (
     create_bidirectional_mask,
     create_causal_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
 from ..runtime.attention import create_position_bias_mask
+from ..runtime.loss import seq2seq_logits_and_loss
 from .configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
 
 
@@ -279,7 +278,6 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
     config_class = T5Config
     supports_gradient_checkpointing = True
     _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
-    _rescale_tied_head = True
     _encoder_class = T5Encoder
     _decoder_class = T5Decoder
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
@@ -306,7 +304,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
     def _use_scaled_head(self):
-        return self._rescale_tied_head and self.config.tie_word_embeddings
+        return self.config.scale_decoder_outputs
 
     @can_return_tuple
     @merge_with_config_defaults
@@ -332,8 +330,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
         hidden = decoded.last_hidden_state
         if self._use_scaled_head():
             hidden = hidden * self.config.hidden_size ** -0.5
-        logits = self.lm_head(slice_logits_to_keep(hidden, logits_to_keep if labels is None else 0))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, hidden, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
@@ -344,11 +341,10 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
 
 class MT5ForConditionalGeneration(T5ForConditionalGeneration):
     config_class = MT5Config
-    _rescale_tied_head = False
+
+    def _use_scaled_head(self):
+        return False
 
 
 class UMT5ForConditionalGeneration(T5ForConditionalGeneration):
     config_class = UMT5Config
-
-    def _use_scaled_head(self):
-        return self.config.scale_decoder_outputs
