@@ -55,7 +55,8 @@ import torch  # noqa: E402
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth  # noqa: E402
 from .ports.runtime import ConfigBase, TokenizerBase  # noqa: E402
 
-from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
+from ..adapter.adapter import Adapter, Lora  # noqa: E402
+from ..adapter.remote import RemoteAdapter  # noqa: E402
 from ..quantization import (  # noqa: E402
     METHOD,
     QUANT_CONFIG_FILENAME,
@@ -1407,9 +1408,7 @@ class GPTQModel:
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             trust_remote_code: bool = False,
-            allow_remote_adapter: bool = False,
-            adapter_revision: Optional[str] = None,
-            adapter_sha256: Optional[str] = None,
+            adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             fuse: bool = False,
             p2p: Optional[Union[P2PConfig, Dict]] = None,
             kernel: Optional[Union[KernelConfig, Dict]] = None,
@@ -1426,7 +1425,7 @@ class GPTQModel:
         ensure_nofile_limit()
         for key in (
             "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
-            "auto_bin_to_safetensor",
+            "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
                 raise TypeError(f"GPTQModel.load: unexpected keyword argument `{key}`")
@@ -1567,8 +1566,8 @@ class GPTQModel:
                 )
             if profile != PROFILE.AUTO:
                 raise ValueError("GPTQModel.load: profile applies only to source checkpoints.")
-        elif allow_remote_adapter or adapter_revision is not None or adapter_sha256 is not None:
-            raise ValueError("Remote adapter options are only valid when loading a quantized checkpoint.")
+        elif adapter is not None:
+            raise ValueError("GPTQModel.load: adapter requires a quantized checkpoint.")
 
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
@@ -1584,10 +1583,7 @@ class GPTQModel:
                 kernel=kernel,
                 backend=backend,
                 trust_remote_code=trust_remote_code,
-                adapter=normalize_adapter(kwargs.pop("adapter", None)),
-                allow_remote_adapter=allow_remote_adapter,
-                adapter_revision=adapter_revision,
-                adapter_sha256=adapter_sha256,
+                adapter=adapter,
                 module_tree=module_tree,
                 **kwargs,
             )

@@ -106,9 +106,7 @@ class Ernie5_5QModel(BaseQModel):
         _reject_accelerate_placement_kwargs("Ernie5_5QModel._load_quantized", kwargs)
         device = resolve_accel_device(device)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
-        if adapter is not None or any(kwargs.pop(name, None) for name in (
-            "allow_remote_adapter", "adapter_revision", "adapter_sha256",
-        )):
+        if adapter is not None:
             raise ValueError("ERNIE 5.5 Flash does not support adapters")
         if fuse:
             raise ValueError("ERNIE 5.5 Flash has no fused executor")

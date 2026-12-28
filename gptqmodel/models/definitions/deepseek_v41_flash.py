@@ -84,9 +84,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         _reject_accelerate_placement_kwargs("DeepSeekV41FlashQModel._load_quantized", kwargs)
         device = resolve_accel_device(device)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
-        if adapter is not None or any(kwargs.pop(name, None) for name in (
-            "allow_remote_adapter", "adapter_revision", "adapter_sha256",
-        )):
+        if adapter is not None:
             raise ValueError("DeepSeek V4.1 Flash does not support adapters")
         if fuse:
             require_fusable_config(cls, "deepseek_v41")
