@@ -1590,6 +1590,13 @@ class TorchLinear(PackableQuantLinear):
             # A decoded weight outside the activation dtype cannot be staged in
             # the x.dtype tile buffer; the eager path keeps the reduction wide.
             return False
+        # The fused GEMV/small-M GEMM already dequantize inside the kernel and
+        # never materialize the full weight. Prefer them over tiled streaming:
+        # inside their measured gates they are faster and allocate less scratch
+        # than the streaming workspace. Larger batches and unsupported shapes
+        # still fall back to the tiled decoder.
+        if self._can_use_rocm_gemv(x) or self._can_use_rocm_gemm(x):
+            return False
         return True
 
     def enable_streaming(self, enabled: bool = True, tile_cols: int = None):

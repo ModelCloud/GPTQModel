@@ -292,3 +292,64 @@ def test_streaming_releases_tiles_on_nondefault_stream(monkeypatch, dtype):
             torch.empty((module.in_features, 64), dtype=dtype, device="cuda").fill_(99)
             stream.synchronize()
             torch.testing.assert_close(output.cpu(), weight.sum(0).to(dtype).expand(7, -1), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("fused_gemv", [True, False])
+@pytest.mark.parametrize("fused_gemm", [True, False])
+def test_streaming_defers_to_eligible_fused_decode(monkeypatch, fused_gemv, fused_gemm):
+    """Fused GEMV/GEMM already avoids the dense weight; streaming is the fallback."""
+
+    module, _ = build_case()
+    module.enable_streaming(tile_cols=64)
+    cuda = torch.device("cuda:0")
+    device_only = SimpleNamespace(device=cuda, requires_grad=False)
+    monkeypatch.setitem(module.__dict__, "qweight", device_only)
+    monkeypatch.setitem(module.__dict__, "qzeros", device_only)
+    monkeypatch.setitem(module.__dict__, "scales", device_only)
+    monkeypatch.setattr(module, "_decoded_weight_fits", lambda dtype: True)
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.torch.HAS_CUDA", True)
+    monkeypatch.setattr(module, "_can_use_rocm_gemv", lambda x: fused_gemv)
+    monkeypatch.setattr(module, "_can_use_rocm_gemm", lambda x: fused_gemm)
+    activation = SimpleNamespace(
+        device=cuda,
+        shape=(1, module.in_features),
+        requires_grad=False,
+        dtype=torch.float16,
+    )
+
+    assert module._should_use_streaming(activation) is (not (fused_gemv or fused_gemm))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA streaming hardware required")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_streaming_falls_back_to_fused_decode_on_gpu(monkeypatch, dtype):
+    module, weight = build_case(dtype=dtype, out_features=320)
+    module.to("cuda").enable_streaming(tile_cols=64)
+    activation = torch.ones((1, module.in_features), dtype=dtype, device="cuda")
+    if not (module._can_use_rocm_gemv(activation) or module._can_use_rocm_gemm(activation)):
+        pytest.skip("fused decode not eligible on this device")
+
+    assert not module._should_use_streaming(activation)
+    calls = []
+    original = module._forward_streaming
+
+    def tracked(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_forward_streaming", tracked)
+    oracle = (
+        activation.float()
+        @ weight.float().to(device=activation.device)
+    ).to(dtype)
+    with torch.inference_mode():
+        output = module(activation)
+    assert not calls
+    torch.testing.assert_close(output, oracle, rtol=2e-3, atol=2e-3)
+
+    module._triton_dequant_enabled = False
+    assert module._should_use_streaming(activation)
+    with torch.inference_mode():
+        streamed = module(activation)
+    assert len(calls) == 1
+    torch.testing.assert_close(streamed, oracle, rtol=2e-3, atol=2e-3)

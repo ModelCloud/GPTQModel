@@ -169,6 +169,57 @@ flowchart TD
 | split-K | none | deterministic FP32 partials, `S` in `{2, 4, 8}` |
 | overflow decode (`tritonv2.py:185`) | `QuantLinearFunction` stores `inf`, GEMM returns `NaN` | parent wide decode, finite output |
 
+## Streaming dispatch precedence
+
+`torch_streaming` / `enable_streaming()` is an explicit memory trade-off: it
+bounds the working weight to a tile instead of materializing the whole
+projection. The fused GEMV and small-M GEMM already dequantize inside the
+kernel and never materialize the full weight, so streaming must not bypass
+them. `TorchLinear._should_use_streaming` checks the fused gates after its
+layout, dtype and autograd gates; when either `_can_use_rocm_gemv` or
+`_can_use_rocm_gemm` admits the input, dispatch stays on `_forward_eager` and
+uses the fused kernel. Streaming remains for batches and shapes the fused
+gates reject.
+
+Before, enabling streaming for an M=1 decode selected `_forward_streaming`
+even when the fused GEMV was eligible, paying for the tiled workspace and many
+extra launches. After, the fused GEMV runs and streaming is reserved for
+larger batches where it bounds peak memory.
+
+```mermaid
+flowchart TD
+    A["TorchLinear._forward"] --> B{"streaming enabled<br/>and layout gates pass?"}
+    B -->|"no"| E["_forward_eager"]
+    B -->|"yes"| C{"fused GEMV or small-M GEMM eligible?"}
+    C -->|"yes"| E
+    C -->|"no"| S["_forward_streaming"]
+    E --> F["_try_forward_fused"]
+    F -->|"eligible"| G["GPTQ GEMV or small-M GEMM"]
+    F -->|"declined"| D["dequantize + matmul"]
+```
+
+| Input | Before | After |
+| --- | --- | --- |
+| M=1, fused eligible, streaming enabled | streamed tiles | fused GEMV |
+| M=2..fused small-M gate, fused eligible, streaming enabled | streamed tiles | fused GEMM |
+| M above the fused gate, streaming enabled | streamed tiles | streamed tiles |
+| Streaming disabled | eager fused or dense | unchanged |
+
+Contract for the precedence decision:
+
+| Field | State |
+| --- | --- |
+| Operation | GPTQ dequantization plus projection; fused kernels dequantize inside the GEMV/GEMM, streaming decodes bounded output-column tiles. |
+| Regimes | Small-M decode and small-batch (M=1..64 on Ada/Blackwell, M=1..32 on RDNA4 where eligible) use fused; larger M and shapes rejected by the fused gates use streaming when enabled. |
+| Dispatch domain | `_should_use_streaming` first requires `torch_streaming` (or `enable_streaming()`), bits in 2/4/8, CUDA device, same-device packed tensors, `g_idx` iteration count 1, no autograd, and a decoded weight that fits the activation dtype. It then rejects streaming when `_can_use_rocm_gemv(x)` or `_can_use_rocm_gemm(x)` is true. The fused gates carry the architecture, shape, dtype, alignment, packed-layout and range predicates documented above. |
+| Layouts | Unchanged GPTQ packed `qweight`/`qzeros`/`scales`/`g_idx`; both paths consume the same buffers and preserve the activation dtype output. |
+| Numerics | Unchanged per-path epilogues; both paths add the stored bias once, wide where required, and round the visible output once. |
+| Determinism | Unchanged; no new ordering or split-K choice is introduced. |
+| Arch coverage | The precedence applies wherever the fused gates admit the device; streaming remains the fallback on unregistered architectures and with fused disabled. |
+| Resources | Fused path holds no full weight; streaming allocates the tile workspace only when selected. |
+| Runtime contract | Streaming remains eager (`SUPPORTS_COMPILE_LEVEL = EAGER` on CUDA); the precedence check performs no host synchronization or data-dependent branch on tensor values. |
+| Selectability | `TorchConfig(streaming=True)` enables streaming; `TorchConfig(triton_dequant=False, rocm_gemv=False, rocm_gemm=False)` forces the streaming fallback, and `TorchConfig(streaming=False)` forces eager dispatch. |
+
 ## Contracts
 
 - **Split-K off is bitwise equal** to the pre-rewrite `gptq_gemm`, for FP32 and

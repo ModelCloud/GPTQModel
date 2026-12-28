@@ -483,7 +483,8 @@ stored scales, rounds weights to the activation dtype, and accumulates in
 FP32. TorchLinear adds any bias in FP32 before returning the activation dtype.
 The ROCm tile uses one reduction per output element.
 
-The table applies to eager TorchLinear forwards with streaming disabled.
+The table applies to eager TorchLinear forwards; enabling streaming does not
+bypass these fused kernels when their gates admit the input.
 
 | Input | Previous path | Current path |
 |---|---|---|
