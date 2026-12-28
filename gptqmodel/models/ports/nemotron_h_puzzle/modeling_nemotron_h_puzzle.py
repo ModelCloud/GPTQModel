@@ -33,7 +33,6 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -149,13 +148,13 @@ class NemotronHPuzzleAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
         self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
-    def forward(self, hidden_states, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         q = self.q(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
         k = self.k(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
         v = self.v(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         if attention_mask is None:
             attention_mask = _causal_mask(None, hidden_states, k.shape[-2] - length)
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
@@ -204,13 +203,11 @@ class NemotronHPuzzleBlock(GradientCheckpointingLayer):
         else:
             self.mixer = NemotronHMoE(self.config)
 
-    def forward(self, hidden_states, past_key_values=None, attention_mask=None, **kwargs):
+    def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
         residual = hidden_states.float() if self.residual_in_fp32 else hidden_states
         hidden_states = self.norm(hidden_states.to(self.norm.weight.dtype))
-        if self.block_type == "mamba":
-            hidden_states = self.mixer(hidden_states, cache_params=past_key_values, attention_mask=attention_mask)
-        elif self.block_type == "attention":
-            hidden_states = self.mixer(hidden_states, past_key_values=past_key_values, attention_mask=attention_mask)
+        if self.block_type in {"mamba", "attention"}:
+            hidden_states = self.mixer(hidden_states, cache=cache, attention_mask=attention_mask)
         else:
             hidden_states = self.mixer(hidden_states)
         return residual + hidden_states
@@ -252,7 +249,6 @@ class NemotronHPuzzleModel(NemotronHPuzzleModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, cache=None,
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -264,7 +260,7 @@ class NemotronHPuzzleModel(NemotronHPuzzleModelBase):
         if cache is not None and not isinstance(cache, NemotronHPuzzleCache) and not is_dispatch_cache(cache):
             raise ValueError("Puzzle requires its own dynamic hybrid cache")
         if not use_cache and cache is not None:
-            raise ValueError("Puzzle past_key_values requires use_cache=True")
+            raise ValueError("Puzzle cache requires use_cache=True")
         if use_cache and cache is None:
             cache = NemotronHPuzzleCache(self.config)
         past_length = cache.get_seq_length() if cache is not None else 0
@@ -275,11 +271,11 @@ class NemotronHPuzzleModel(NemotronHPuzzleModelBase):
         hidden_states = inputs_embeds
         for layer in self.layers:
             layer_mask = causal if layer.block_type == "attention" else recurrent_mask
-            hidden_states = layer(hidden_states, past_key_values=cache, attention_mask=layer_mask)
+            hidden_states = layer(hidden_states, cache=cache, attention_mask=layer_mask)
         hidden_states = self.final_layernorm(hidden_states)
         if cache is not None and not is_dispatch_cache(cache):
             cache.advance(inputs_embeds.shape[1])
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=cache)
 
 
 class NemotronHPuzzleForCausalLM(NemotronHPuzzleModelBase, GenerationMixin):
@@ -305,16 +301,15 @@ class NemotronHPuzzleForCausalLM(NemotronHPuzzleModelBase, GenerationMixin):
         return attention_mask
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, cache=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids=input_ids, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-                             past_key_values=cache, use_cache=use_cache, **kwargs)
+                             cache=cache, use_cache=use_cache, **kwargs)
         hidden_states = outputs.last_hidden_state
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(hidden_states[:, indices].to(self.lm_head.weight.dtype)).float()
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
-        return CausalLMOutputWithPast(logits=logits, loss=loss, past_key_values=outputs.past_key_values,
+        return CausalLMOutputWithPast(logits=logits, loss=loss, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states)
