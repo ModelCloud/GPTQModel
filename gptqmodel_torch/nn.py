@@ -163,11 +163,16 @@ def select_multimodal_rotary(table, sections):
     return select_rotary_axes(table, tuple(sections) * 2)
 
 
+def stable_expert_indices(scores, top_k):
+    """Break equal expert scores by ascending expert index."""
+    return scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+
+
 def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     """Route tokens in FP32 with the architecture's expert tie ordering."""
     scores = logits.softmax(dim=-1, dtype=torch.float32)
     if stable:
-        indices = scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+        indices = stable_expert_indices(scores, top_k)
         weights = scores.gather(-1, indices)
     else:
         weights, indices = scores.topk(top_k, dim=-1)

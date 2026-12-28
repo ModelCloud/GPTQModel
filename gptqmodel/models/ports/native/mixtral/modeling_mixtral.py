@@ -7,6 +7,7 @@ from torch import nn
 from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
@@ -29,9 +30,7 @@ class MixtralTopKRouter(nn.Module):
 
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.weight.shape[1]), self.weight)
-        probabilities = logits.softmax(dim=-1, dtype=torch.float32)
-        weights, indices = probabilities.topk(self.top_k, dim=-1)
-        weights = weights / weights.sum(dim=-1, keepdim=True)
+        weights, indices = softmax_expert_topk(logits, self.top_k, renormalize=True, stable=True)
         return logits, weights.to(hidden_states.dtype), indices
 
 
@@ -138,7 +137,7 @@ class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):
         aux_loss = None
         if output_router_logits:
             aux_loss = load_balancing_loss_func(out.router_logits, self.config.local_experts,
-                                                self.config.experts_per_token, attention_mask)
+                                                self.config.experts_per_token, attention_mask, stable=True)
             if loss is not None:
                 loss = loss + self.config.router_aux_loss_coef * aux_loss.to(loss.device)
         return MoeCausalLMOutputWithPast(loss=loss, aux_loss=aux_loss, logits=logits, cache=out.cache,

@@ -3,8 +3,10 @@
 
 import torch
 
+from .nn import stable_expert_indices
 
-def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
+
+def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None, *, stable=False):
     if not isinstance(gate_logits, tuple) or not gate_logits:
         return 0
     device = gate_logits[0].device
@@ -19,8 +21,12 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
         mask = attention_mask.reshape(-1).to(device=device, dtype=torch.float32)
 
     for layer in gate_logits:
-        probabilities = layer.softmax(-1)
-        selected = probabilities.topk(top_k, dim=-1).indices
+        if stable:
+            probabilities = layer.softmax(-1, dtype=torch.float32)
+            selected = stable_expert_indices(probabilities, top_k)
+        else:
+            probabilities = layer.softmax(-1)
+            selected = probabilities.topk(top_k, dim=-1).indices
         if attention_mask is None:
             weights = probabilities.new_ones((), dtype=torch.float32)
             tokens += layer.size(0)
