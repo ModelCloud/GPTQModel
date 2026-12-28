@@ -364,3 +364,89 @@ def test_fp8_bias_free_cuda_out_of_range_weights_stay_wide(monkeypatch):
     assert seen == [torch.float32]
     assert output.dtype == torch.float16
     assert torch.isfinite(output).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+@pytest.mark.parametrize("semantics", ["multiplier", "inverse"])
+@pytest.mark.parametrize("method", ["tensor", "row"])
+@pytest.mark.parametrize("exp,bias_sign", [(123, -1.0), (123, 1.0), (120, -1.0)])
+def test_fp8_lean_epilogue_cancels_scaled_overflow_with_bias(semantics, method, exp, bias_sign):
+    """Scaled FP32 product overflowing before bias cancellation keeps BF16 finite."""
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    k = n = 64
+    scale_val = 2.0**exp if semantics == "multiplier" else 2.0**(-exp)
+    module = TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        sym=True,
+        desc_act=False,
+        in_features=k,
+        out_features=n,
+        bias=True,
+        format="float8_e4m3fn",
+        weight_scale_method=method,
+        weight_scale_semantics=semantics,
+        register_buffers=False,
+    )
+    weight = torch.zeros((n, k), dtype=torch.float32)
+    weight[:, 0] = 16.0 if bias_sign < 0 else -16.0
+    shape = () if method == "tensor" else (n,)
+    bias_mag = 2.0 ** (exp + 4)
+    module.register_buffer("weight", weight.to(torch.float8_e4m3fn))
+    module.register_buffer("weight_scale_inv", torch.full(shape, scale_val, dtype=torch.float32))
+    module.register_buffer("bias", torch.full((n,), bias_sign * bias_mag, dtype=torch.float32))
+    module._invalidate_compiled()
+    module = module.to("cuda").eval()
+
+    x = torch.zeros((1, k), device="cuda", dtype=torch.bfloat16)
+    x[0, 0] = 2.0
+    expected = torch.full((1, n), (-bias_sign) * bias_mag, device="cuda", dtype=torch.bfloat16)
+
+    with torch.inference_mode():
+        assert module._lean_epilogue_eligible(x)
+        output = module(x)
+
+    assert output.dtype == torch.bfloat16
+    assert torch.isfinite(output).all()
+    assert torch.equal(output, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+def test_fp8_lean_epilogue_preserves_genuine_overflow_without_cancel():
+    """Without a cancelling bias, an overflowed scaled product still returns inf."""
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    k = n = 64
+    for has_bias in (False, True):
+        module = TorchFP8Linear(
+            bits=8,
+            group_size=-1,
+            sym=True,
+            desc_act=False,
+            in_features=k,
+            out_features=n,
+            bias=has_bias,
+            format="float8_e4m3fn",
+            weight_scale_method="tensor",
+            weight_scale_semantics="multiplier",
+            register_buffers=False,
+        )
+        weight = torch.zeros((n, k), dtype=torch.float32)
+        weight[:, 0] = 16.0
+        module.register_buffer("weight", weight.to(torch.float8_e4m3fn))
+        module.register_buffer("weight_scale_inv", torch.tensor(2.0**123, dtype=torch.float32))
+        if has_bias:
+            module.register_buffer("bias", torch.full((n,), 2.0**127, dtype=torch.float32))
+        else:
+            module.register_buffer("bias", None)
+        module._invalidate_compiled()
+        module = module.to("cuda").eval()
+
+        x = torch.zeros((1, k), device="cuda", dtype=torch.bfloat16)
+        x[0, 0] = 2.0
+        with torch.inference_mode():
+            assert module._lean_epilogue_eligible(x)
+            output = module(x)
+        assert torch.isinf(output).all()
+        assert (output > 0).all()

@@ -1433,10 +1433,11 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if self.weight_scale_method == "row":
             scale = scale.view(-1)
         scale_output = torch.mul if self.weight_scale_semantics == "multiplier" else torch.div
-        scaled = scale_output(output, scale)
+        unbiased = scale_output(output, scale)
+        scaled = unbiased
         if bias is not None:
             bias = bias.to(device=device, dtype=torch.float32)
-            scaled = scaled + bias
+            scaled = unbiased + bias
         if restore is None:
             return scaled.to(x_flat.dtype)
 
@@ -1446,7 +1447,14 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         restored = scale_output(restored, scale)
         if bias is not None:
             restored = restored + bias
-        return torch.where(restore > 1, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
+        use_wide = restore > 1
+        if bias is not None:
+            # Keep the already-computed FP64 epilogue when scaling overflowed
+            # FP32 before cancelling with bias (elementwise, no host sync).
+            use_wide = use_wide | (
+                torch.isfinite(output) & torch.isfinite(scale) & ~torch.isfinite(unbiased)
+            )
+        return torch.where(use_wide, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
 
     def _prescale_lean_activations(
         self, x_flat: torch.Tensor
