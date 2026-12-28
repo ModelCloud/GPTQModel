@@ -5451,13 +5451,12 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     act_group_aware = resolved_cfg.get("act_group_aware", None)
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
-    # ADMM-Q owns its solver controls. They are validated by
-    # `_validate_dynamic_numeric_overrides` at construction, so copying the
-    # resolved value here cannot introduce an unchecked setting.
+    # Dynamic integer validation accepts integer strings and integral floats.
+    # QuantEase needs the converted count for range() in the coordinate sweep.
     for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS):
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
-            setattr(config, field_name, value)
+            setattr(config, field_name, int(value) if field_name == "rounds" else value)
     config._resolve_activation_ordering(desc_act, act_group_aware)
 
 

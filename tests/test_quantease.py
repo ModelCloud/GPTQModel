@@ -647,3 +647,17 @@ def test_quantease_desc_act_restores_g_idx_and_columns(device, tied):
         torch.testing.assert_close(
             col_weight, col_scale * (codes - col_zero), rtol=1e-5, atol=1e-5
         )
+
+
+@pytest.mark.parametrize("rounds", [2.0, "2"])
+def test_quantease_dynamic_rounds_reach_solver_as_integers(rounds):
+    from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
+
+    config = QuantEaseConfig(group_size=-1, dynamic={"down_proj": {"rounds": rounds}})
+    resolved = clone_gptq_config_for_module(config, "down_proj")
+    weight = torch.tensor([[0.3, -0.7]])
+    x = torch.eye(2).repeat(16, 1)
+    _, result = _run_quantease(weight, x, resolved)
+    _, control = _run_quantease(weight, x, QuantEaseConfig(group_size=-1, rounds=2))
+    assert type(resolved.rounds) is int and resolved.rounds == 2
+    torch.testing.assert_close(result[0], control[0], rtol=0, atol=0)
