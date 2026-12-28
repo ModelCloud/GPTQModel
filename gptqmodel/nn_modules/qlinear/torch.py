@@ -1447,15 +1447,17 @@ class TorchLinear(PackableQuantLinear):
 
     def _lora_prefill_tile(self, x, streaming):
         """Select a range-safe tile for rank-16 inference. See docs/torch-streaming-decode-dtype.md."""
-        if _fused_arch_key(x.device) not in ("gfx1201", "sm_89"):
+        arch = _fused_arch_key(x.device)
+        if arch not in ("gfx1201", "sm_89"):
             return 0
         if streaming:
             tile = self._stream_tile_width()
             if x.shape[0] < 2048 or not 512 <= tile <= 2048:
                 return 0
         elif x.shape[0] in (512, 2048) and x.shape[1] == self.out_features == 4096:
-            # Two half-width reductions avoid the full-size wide output.
-            tile = 2048
+            # At 512 rows on CUDA a second launch costs more than the
+            # smaller workspace saves. Release the weight before allocating out.
+            tile = 4096 if arch == "sm_89" and x.shape[0] == 512 else 2048
         else:
             return 0
         adapter = self.adapter
@@ -1494,7 +1496,7 @@ class TorchLinear(PackableQuantLinear):
         adapter._align_forward_dtype(x)
         with fp32_epilogue_context(x.device.type):
             projection = torch.mm(x, adapter.lora_A, out_dtype=torch.float32)
-            out = x.new_empty((x.shape[0], self.out_features))
+            out = None
             for start in range(0, self.out_features, tile):
                 end = min(start + tile, self.out_features)
                 weights = triton_dequant(
@@ -1506,10 +1508,12 @@ class TorchLinear(PackableQuantLinear):
                     self.bits,
                     self.pack_dtype_bits,
                     self.maxq,
-                    columns=(start, end),
+                    columns=None if tile == self.out_features else (start, end),
                 )
                 base = torch.mm(x, weights, out_dtype=torch.float32)
                 del weights
+                if out is None:
+                    out = x.new_empty((x.shape[0], self.out_features))
                 lora16_into(base, projection, adapter.lora_B[:, start:end], out[:, start:end])
                 del base
         return out
