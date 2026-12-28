@@ -5669,6 +5669,14 @@ def _load_key_converted_safetensors(
         with safe_open(shard, framework="pt", device="cpu") as handle:
             for source_name, runtime_name, param_device in entries:
                 value = handle.get_tensor(source_name)
+                # MOSS stores its triangular boolean mask as bytes in some checkpoints.
+                if (
+                    runtime_name.endswith(".self_attn.causal_mask")
+                    and getattr(model.config, "model_type", None) == "moss"
+                    and value.dtype == torch.uint8
+                    and model_state[runtime_name].dtype == torch.bool
+                ):
+                    value = value.bool()
                 validate_checkpoint_dtype(
                     runtime_name,
                     source_name,

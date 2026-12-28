@@ -171,8 +171,8 @@ def test_independent_decoder_equations_and_multitoken_cache(kvheads, postnorm, p
     cache, reference = None, None
     for start, end in [(0, 3), (3, 7), (7, 8), (8, 12)]:
         expected, reference, states, probs = _source_forward(model.state_dict(), model.config, ids[:, start:end], reference)
-        actual = model(ids[:, start:end], past_key_values=cache, output_hidden_states=True, output_attentions=True)
-        cache = actual.past_key_values
+        actual = model(ids[:, start:end], cache=cache, output_hidden_states=True, output_attentions=True)
+        cache = actual.cache
         torch.testing.assert_close(actual.logits, expected, atol=2e-8, rtol=2e-7)
         for a, b in zip(actual.hidden_states, states, strict=True):
             torch.testing.assert_close(a, b, atol=2e-8, rtol=2e-7)
@@ -195,7 +195,7 @@ def test_dtype_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, impl
         torch.testing.assert_close(actual, expected, atol=0.006 if dtype == torch.bfloat16 else 0.0003,
                                    rtol=0.04 if dtype == torch.bfloat16 else 0.003)
         prefill = model(ids[:, :2])
-        continued = model(ids[:, 2:], past_key_values=prefill.past_key_values)
+        continued = model(ids[:, 2:], cache=prefill.cache)
         torch.testing.assert_close(continued.logits, actual[:, 2:], atol=0.003, rtol=0.03)
         for beams in [1, 3]:
             generated = model.generate(ids, max_new_tokens=4, do_sample=False, eos_token_id=None, num_beams=beams)
@@ -234,7 +234,7 @@ def test_generation_policy_outputs_tuple_loss_and_retry(tmp_path):
     expected = F.cross_entropy(result.logits[:, :-1].float().flatten(0, 1), ids[:, 1:].flatten())
     torch.testing.assert_close(result.loss, expected)
     with pytest.raises(ValueError, match="full cached"):
-        model(ids[:, :1], past_key_values=model(ids).past_key_values, attention_mask=torch.ones(1, 1))
+        model(ids[:, :1], cache=model(ids).cache, attention_mask=torch.ones(1, 1))
     assert torch.isfinite(model(ids).logits).all()
     weightfile = tmp_path / "model.safetensors"
     original = weightfile.read_bytes()
