@@ -89,7 +89,9 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
         for parameter in model.parameters():
             parameter.data = parameter.data.half()
         expected = model(ids, use_cache=False).logits
-        torch.testing.assert_close(wrapped.model(ids, use_cache=False).logits, expected, rtol=0, atol=0)
+        # Defusion turns the right-hand w2 multiply into a contiguous transposed linear.
+        # CPU FP16 GEMM can round the two layouts differently.
+        torch.testing.assert_close(wrapped.model(ids, use_cache=False).logits, expected)
     calibration = [{"input_ids": torch.tensor([[1, 3, 7, 11, 19, 23, 29, 37]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapped.quantize(
