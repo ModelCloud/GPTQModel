@@ -3,8 +3,6 @@
 """Native PyTorch decoder and prediction heads for Exaone4."""
 
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -13,7 +11,14 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import LayerTypeMaskDecoderForward
@@ -54,7 +59,6 @@ class Exaone4Attention(nn.Module):
         self.q_norm = Exaone4RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Exaone4RMSNorm(self.head_dim, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         def project(linear):
@@ -87,7 +91,6 @@ class Exaone4DecoderLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,
