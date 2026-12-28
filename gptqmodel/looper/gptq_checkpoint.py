@@ -21,7 +21,11 @@ from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
 from ..models.ports.runtime import config_format_version
-from ..quantization.config import METHOD, resolve_model_rotation
+from ..quantization.config import (
+    METHOD,
+    _rescomp_active_from_override,
+    resolve_model_rotation,
+)
 from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
@@ -349,6 +353,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or getattr(config, "gptaq", None) is not None
         or getattr(config, "qronos", None) is not None
         or getattr(config, "foem", None) is not None
+        or _rescomp_active_from_override(getattr(config, "rescomp", None))
         or getattr(config, "jointq", None) is not None
         or any(
             isinstance(rule, Mapping)
@@ -359,6 +364,12 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             for pattern, rule in (config.dynamic or {}).items()
             if not pattern.startswith("-")
         )
+        or any(
+            isinstance(rule, Mapping)
+            and _rescomp_active_from_override(rule.get("rescomp"))
+            for pattern, rule in (config.dynamic or {}).items()
+            if not pattern.startswith("-")
+        )
         or (adapter is not None and type(adapter) is not Lora)
         or config.lm_head
         or embed_quant_config is not None
@@ -366,7 +377,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/Qronos/FOEM/JointQ "
+            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp/Qronos "
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type

@@ -57,7 +57,7 @@ as ordinary GPTQ.
 | `device` | `"auto"` | Device for staging the paired native calibration inputs. `"auto"` follows the native capture default; `"cpu"` trades speed for memory. |
 
 Qronos requires `method="gptq"` with calibration. It rejects combinations with
-`gptaq`, `qep`, `lpcd`, `foem`, `g2ptq`, `jointq`, `magr`, `moequant`, GSQ, mock
+`gptaq`, `qep`, `lpcd`, `foem`, `g2ptq`, `jointq`, `magr`, `rescomp`, `moequant`, GSQ, mock
 quantization, and the W4A activation stream. Weight-only lifecycles, EXL3, and
 checkpoint resume are also rejected. These restrictions keep the solver and
 the paired capture state unambiguous.

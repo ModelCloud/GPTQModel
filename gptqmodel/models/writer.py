@@ -50,6 +50,7 @@ from ..quantization.config import (
     META_FIELD_MSE,
     META_FIELD_QRONOS_ENABLED,
     META_FIELD_QUANTIZER,
+    META_FIELD_RESCOMP_ENABLED,
     META_FIELD_STATIC_GROUPS,
     META_FIELD_TRUE_SEQUENTIAL,
     META_FIELD_URI,
@@ -983,6 +984,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
     (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
+    (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
 )
 
 

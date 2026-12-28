@@ -37,6 +37,7 @@ reference inventories, not a promise that every combination works on every devic
 | Rotation                  | ✅          | x | x | x | x             |
 | GPTAQ                     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | FOEM                      | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [ResComp](rescomp.md)     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |

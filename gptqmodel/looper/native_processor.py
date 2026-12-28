@@ -22,6 +22,7 @@ from ..quantization.config import (
     CalibrationConfig,
     QEPConfig,
     QuantizeConfig,
+    ResCompConfig,
     native_correction_config_for_module,
     native_correction_requested,
 )
@@ -239,6 +240,8 @@ class NativeProcessor(LoopProcessor):
         consumer, device = native_correction_config_for_module(
             self.qcfg, module.full_name, residual_path=path,
         )
+        if isinstance(consumer, ResCompConfig) and isinstance(module.module, torch.nn.Embedding):
+            consumer, device = None, None
         routed = module.state.get("is_routed_expert", False)
         paired_expert = routed and isinstance(consumer, QEPConfig) and self.qcfg.moe_routing_bypass()
         if paired_expert:
@@ -298,6 +301,8 @@ class NativeProcessor(LoopProcessor):
                 gptaq_device = self.qcfg.qronos.device
             elif self.qcfg.foem is not None:
                 gptaq_device = self.qcfg.foem.device
+            elif getattr(self.qcfg, "rescomp", None) is not None:
+                gptaq_device = self.qcfg.rescomp.device
             elif getattr(self.qcfg, "method", None) == METHOD.TSGO:
                 gptaq_device = getattr(self.qcfg, "drift_device", "cpu")
             else:

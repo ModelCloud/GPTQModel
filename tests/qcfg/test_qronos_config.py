@@ -138,10 +138,11 @@ def test_qronos_writer_stamps_meta_and_reloads():
         ({"g2ptq": G2PTQConfig()}, "g2ptq"),
         ({"jointq": JointQConfig()}, "jointq"),
         ({"magr": MagRConfig()}, "magr"),
+        ({"rescomp": True}, "rescomp"),
         ({"gsq": GSQConfig(enabled=True)}, "GSQ"),
         ({"mock_quantization": True}, "mock"),
     ],
-    ids=["gptaq", "foem", "g2ptq", "jointq", "magr", "gsq", "mock"],
+    ids=["gptaq", "foem", "g2ptq", "jointq", "magr", "rescomp", "gsq", "mock"],
 )
 def test_qronos_rejects_unsupported_combinations(kwargs, fragment):
     options = {"bits": 4, "group_size": 128, "qronos": QronosConfig()}
@@ -244,4 +245,15 @@ def test_qronos_dynamic_override_conflicts_with_run_level_gptaq():
         dynamic={layer: {"qronos": True}},
     )
     with pytest.raises(ValueError, match="qronos"):
+        clone_gptq_config_for_module(config, layer)
+
+
+def test_qronos_dynamic_override_conflicts_with_run_level_rescomp():
+    from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
+
+    layer = "model.layers.0.proj"
+    config = GPTQConfig(
+        rescomp=True, dynamic={"+:.*proj$": {"qronos": True}}, offload_to_disk=False
+    )
+    with pytest.raises(ValueError, match="qronos.*rescomp"):
         clone_gptq_config_for_module(config, layer)

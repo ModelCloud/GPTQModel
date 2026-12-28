@@ -61,6 +61,7 @@ from .config import (
                      QuantEaseConfig,
                      QuantBits,
                      QuantizeConfig,
+                     ResCompConfig,
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
@@ -100,6 +101,7 @@ from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
 from .qronos import Qronos
+from .rescomp import ResComp
 from .twla import TWLA
 from .tsgo import TSGO
 from .gsq_training_config import GSQTrainingConfig
