@@ -120,6 +120,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LLaVA-NeXT | `llava_next` |
 | LightOnOCR 1 and 2 | `lighton_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
+| VideoLLaMA3 | `video_llama_3` |
 | Video-LLaVA | `video_llava` |
 | ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
@@ -1335,6 +1336,23 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### VideoLLaMA3
+
+Load [VideoLLaMA3-2B-Image-HF](https://huggingface.co/lkhl/VideoLLaMA3-2B-Image-HF/tree/8694f8ccf5df92ac306ed46149e1e96cb319d90e)
+with `GPTQModel.load`. Its processor accepts images with `<|image_pad|>` slots
+and sampled video frames with `<|video_pad|>` slots. Provide video FPS and
+frame indices to render timestamps. The processor retains all tokens for the
+first frame and keeps changed tokens from later frames, retaining at least
+one token per frame. Pass the resulting tensors to `model.generate`.
+
+GPTQ and plain AWQ pack seven Qwen2 linears per decoder block. The shared
+vision tower, projector, and tied token embedding and language head stay in
+floating point. Processor batches can be used directly for calibration.
+
+Validation used the stock `video_llama_3` safetensors conversion for images
+and sampled video tensors. The original DAMO release uses a custom
+`videollama3_qwen2` checkpoint layout.
 
 ### Video-LLaVA
 

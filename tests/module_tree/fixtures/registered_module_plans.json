@@ -235,6 +235,7 @@
     "vipllava": "VipLlavaQModel",
     "llava_next_video": "LlavaNextVideoQModel",
     "video_llava": "VideoLlavaQModel",
+    "video_llama_3": "VideoLlama3QModel",
     "llava_onevision": "LlavaOnevisionQModel",
     "llava_qwen2": "LlavaQwen2QModel",
     "locateanything": "LocateAnythingQModel",
@@ -4972,6 +4973,17 @@
       ]
     },
     "VideoLlavaQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "VideoLlama3QModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
