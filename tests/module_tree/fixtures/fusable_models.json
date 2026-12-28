@@ -3453,6 +3453,10 @@
       "definition": "SEWCTCQModel",
       "reason": "Projection fusion has not been qualified for SEW's pooled acoustic encoder."
     },
+    "sew-d": {
+      "definition": "SEWDCTCQModel",
+      "reason": "SEW-D attention projects both acoustic states and relative position embeddings through shared query and key weights."
+    },
     "wavlm": {
       "definition": "WavLMCTCQModel",
       "reason": "WavLM CTC keeps split projections alongside its content-dependent relative position gate."

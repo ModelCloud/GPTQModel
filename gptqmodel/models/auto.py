@@ -407,6 +407,7 @@ from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
 from .definitions.hubert import HubertCTCQModel  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
 from .definitions.sew import SEWCTCQModel  # noqa: E402
+from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
@@ -555,6 +556,7 @@ MODEL_MAP = {
     "wav2vec2-bert": Wav2Vec2BertCTCQModel,
     "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
     "sew": SEWCTCQModel,
+    "sew-d": SEWDCTCQModel,
     "wavlm": WavLMCTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,

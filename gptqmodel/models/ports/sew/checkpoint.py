@@ -5,11 +5,12 @@
 from ..wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
 
 
-def checkpoint_key(name):
-    if name.startswith("sew.layer_norm."):
-        return "sew.feature_projection.layernorm." + name.removeprefix("sew.layer_norm.")
-    if name in ("sew.feature_projection.weight", "sew.feature_projection.bias"):
-        return "sew.feature_projection.projection." + name.rsplit(".", 1)[-1]
-    if name.startswith("sew.encoder.upsample.projection."):
-        return "sew.encoder.upsample." + name.removeprefix("sew.encoder.upsample.projection.")
+def checkpoint_key(name, *, prefix="sew"):
+    owner, _, leaf = name.rpartition(".")
+    if owner == f"{prefix}.layer_norm":
+        return f"{prefix}.feature_projection.layernorm.{leaf}"
+    if owner == f"{prefix}.feature_projection" and leaf in ("weight", "bias"):
+        return f"{prefix}.feature_projection.projection.{leaf}"
+    if owner == f"{prefix}.encoder.upsample.projection":
+        return f"{prefix}.encoder.upsample.{leaf}"
     return acoustic_checkpoint_key(name)
