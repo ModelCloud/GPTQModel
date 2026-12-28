@@ -68,7 +68,7 @@ class BartLearnedPositionalEmbedding(nn.Embedding):
 
 class BartAttention(nn.Module):
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
-                 config=None, layer_idx=None, context_layer_norm_eps=None):
+                 config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
         super().__init__()
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -81,13 +81,16 @@ class BartAttention(nn.Module):
         self.is_causal = is_causal
         self.is_decoder = is_decoder
         self.dropout = dropout
-        self.k = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.k = nn.Linear(embed_dim, embed_dim, bias=bias and key_bias)
         self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.context_layernorm = (
             nn.Identity() if context_layer_norm_eps is None else nn.LayerNorm(embed_dim, eps=context_layer_norm_eps)
         )
+
+    def _project_query(self, hidden_states):
+        return self.q(hidden_states), self.scaling
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
@@ -98,7 +101,8 @@ class BartAttention(nn.Module):
             # Decoder defaults apply to self-attention. Every target can see the full source.
             kwargs["is_causal"] = False
         source = key_value_states if cross else hidden_states
-        query = split_heads(self.q(hidden_states))
+        query, scaling = self._project_query(hidden_states)
+        query = split_heads(query)
         bank = cache
         has_cross_cache = hasattr(cache, "cross_attention_cache")
         if has_cross_cache:
@@ -113,7 +117,7 @@ class BartAttention(nn.Module):
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
-        context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
+        context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
         context = self.context_layernorm(context.reshape_as(hidden_states))
         return self.out(context), weights
