@@ -13,6 +13,9 @@ from transformers import AutoConfig, PreTrainedTokenizerFast
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
+from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaTextConfig
+from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import Gemma4TextConfig
+from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import Gemma4UnifiedTextConfig
 from gptqmodel.quantization.config import AutoDtypeCast, CalibrationConfig
 
 
@@ -29,6 +32,30 @@ def test_gemma4_local_variants_select_multimodal_definition(model_path):
 
     assert config.model_type == "gemma4"
     assert auto.check_and_get_model_definition(model_path) is Gemma4ForConditionalGenerationGPTQ
+
+
+@pytest.mark.parametrize("config_class", [Gemma4TextConfig, Gemma4UnifiedTextConfig, DiffusionGemmaTextConfig])
+@pytest.mark.parametrize("window", [64, 65])
+def test_gemma4_bidirectional_window_roundtrips(config_class, window, tmp_path):
+    config = config_class(use_bidirectional_attention="all", sliding_window=window)
+    assert config.sliding_window == window // 2 + 1
+    assert not config.is_causal
+    config.save(tmp_path)
+    saved = json.loads((tmp_path / "config.json").read_text())
+
+    assert saved["sliding_window"] == window
+    restored = config_class.from_dict(saved)
+    assert restored.sliding_window == config.sliding_window
+    assert restored.to_dict() == config.to_dict()
+
+
+@pytest.mark.parametrize("config_class", [Gemma4TextConfig, Gemma4UnifiedTextConfig, DiffusionGemmaTextConfig])
+def test_gemma4_text_config_owns_normalized_schedule(config_class):
+    layer_types = ["sliding_attention"] * 2
+    config = config_class(num_hidden_layers=2, layer_types=layer_types)
+
+    assert config.layer_types == ["sliding_attention", "full_attention"]
+    assert layer_types == ["sliding_attention"] * 2
 
 
 def test_gemma4_text_model_type_selects_text_definition(tmp_path):
