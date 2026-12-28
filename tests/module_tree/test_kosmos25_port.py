@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import shutil
 
 import numpy as np
 import pytest
@@ -126,6 +127,34 @@ def test_processor_uses_tokenicer_and_signed_slots(checkpoint):
     assert result.width.tolist() == [6, 12]
     assert result.height.tolist() == [12, 6]
     assert processor.tokenizer.convert_tokens_to_ids("<x_1>") == 9
+
+
+def test_local_loader_selects_nested_processor_assets(checkpoint, tmp_path):
+    source, _ = checkpoint
+    root = shutil.copytree(source, tmp_path / "repo")
+    subfolder = "releases/receipt"
+    selected = shutil.copytree(source, root / subfolder)
+    root_preprocessor = root / "preprocessor_config.json"
+    preprocessor = json.loads(root_preprocessor.read_text())
+    preprocessor["max_patches"] = 16
+    root_preprocessor.write_text(json.dumps(preprocessor))
+    selected_tokenizer = selected / "tokenizer.json"
+    tokenizer = json.loads(selected_tokenizer.read_text())
+    tokenizer["model"]["vocab"]["<receipt>"] = 12
+    selected_tokenizer.write_text(json.dumps(tokenizer))
+
+    load_options = {"revision": "fixture", "auth": "fixture-token", "local_files_only": True}
+    direct = Kosmos25QModel.loader.load_processor(selected, **load_options)
+    root_processor = Kosmos25QModel.loader.load_processor(root, **load_options)
+    model = GPTQModel.load(root, subfolder=subfolder, device="cpu", backend=BACKEND.TORCH, **load_options)
+    inputs = {"images": images()[:1], "text": "<ocr> <receipt>"}
+    actual = model.processor(**inputs)
+    root_batch = root_processor(**inputs)
+    torch.testing.assert_close(dict(actual), dict(direct(**inputs)), rtol=0, atol=0)
+    assert actual.input_ids.tolist() == [[0, 4, 0, 0, 0, 5, 6, 12]]
+    assert root_batch.input_ids.tolist() == [[0, 4, 0, 0, 0, 5, 6, 3]]
+    assert actual.flattened_patches.shape == (1, 24, 14)
+    assert root_batch.flattened_patches.shape == (1, 16, 14)
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
