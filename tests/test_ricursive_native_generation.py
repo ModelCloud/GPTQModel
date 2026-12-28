@@ -38,14 +38,14 @@ def test_cached_logits_match_full_forward(model, cache_type, past_length, new_le
             input_ids=tokens[:, :past_length],
             attention_mask=mask[:, :past_length],
             position_ids=positions(mask[:, :past_length]),
-            past_key_values=cache,
+            cache=cache,
             use_cache=True,
         )
     actual = model(
         input_ids=tokens[:, past_length:],
         attention_mask=mask,
         position_ids=positions(mask)[:, past_length:],
-        past_key_values=cache,
+        cache=cache,
         use_cache=True,
     ).logits
     expected = model(

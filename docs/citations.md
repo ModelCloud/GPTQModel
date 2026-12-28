@@ -28,6 +28,9 @@
 * FOEM: Zheng, Xingyu and Qin, Haotong and Li, Yuye and Chu, Haoran and Wang, Jiakai and Guo, Jinyang and Magno, Michele and Liu, Xianglong [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123)
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [TSGO guide](tsgo.md)
+* **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
+* **LPCD** by Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai introduced relaxed submodule optimization followed by layer-wise quantization. [Paper](https://arxiv.org/abs/2512.01546) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/lpcd/)
+* **MDBF** by Yuma Ichikawa, Yoshihiko Fujisawa, Yudai Fujimoto, Akira Sakai, and Katsuki Fujisawa introduced multi-envelope double-binary factors. GPT-QModel independently implements these three methods from the published research. [Paper](https://arxiv.org/abs/2512.24545) · [GPT-QModel guide](onecompression-ptq.md)
 * **MoEQuant** by Zhixuan Chen, Xing Hu, Dawei Yang, Zukang Xu, Xu Chen, Zhihang Yuan, Sifan Zhou, and Jiangyong Yu introduced Expert-Balanced Self-Sampling (EBSS) and Affinity-Guided Quantization (AGQ). GPT-QModel implements the paper's EBSS search (Algorithm 1, Eqs. 3-4 and 13) and AGQ (Eqs. 18-19) clean-room in `gptqmodel/utils/ebss.py` and `gptqmodel/utils/moe_affinity.py`. [Paper](https://arxiv.org/abs/2505.03804) · [PMLR](https://proceedings.mlr.press/v267/chen25aa.html) · [Official implementation](https://github.com/chenzx921020/MoEQuant) · [Later release](https://github.com/Strandding/MoEQuant) (behaviour reference only; no code copied) · [MoEQuant guide](moequant.md)
 * GSQ: [IST-DASLab's GSQ paper](https://arxiv.org/abs/2604.18556) and [reference implementation](https://github.com/IST-DASLab/GSQ), by Alireza Dadgarnia, Soroush Tabesh, Mahdi Nikdan, Michael Helcig, Eldar Kurtić, Max Kleinegger, and Dan Alistarh. The optional local refinement and staged Llama training in GPT-QModel are adaptations of this work.
 * RCO: [IST-DASLab's RCO paper](https://arxiv.org/abs/2605.00649) and [reference implementation](https://github.com/IST-DASLab/RCO), by Michael Helcig and Dan Alistarh. `gptqmodel/quantization/rco.py` and the `scripts/gsq_paper/rco_*.py` drivers are a port of this work.
@@ -197,6 +200,35 @@
   number={34},
   pages={28883--28891},
   year={2026}
+}
+
+# QEP
+@inproceedings{arai2025qep,
+  title={Quantization Error Propagation: Revisiting Layer-Wise Post-Training Quantization},
+  author={Arai, Yamato and Ichikawa, Yuma},
+  booktitle={Advances in Neural Information Processing Systems},
+  year={2025},
+  url={https://arxiv.org/abs/2504.09629}
+}
+
+# LPCD
+@misc{ichikawa2025lpcd,
+  title={{LPCD}: Unified Framework from Layer-Wise to Submodule Quantization},
+  author={Ichikawa, Yuma and Fujimoto, Yudai and Sakai, Akira},
+  year={2025},
+  eprint={2512.01546},
+  archivePrefix={arXiv},
+  url={https://arxiv.org/abs/2512.01546}
+}
+
+# MDBF
+@misc{ichikawa2025mdbf,
+  title={More Than Bits: Multi-Envelope Double Binary Factorization for Extreme Quantization},
+  author={Ichikawa, Yuma and Fujisawa, Yoshihiko and Fujimoto, Yudai and Sakai, Akira and Fujisawa, Katsuki},
+  year={2025},
+  eprint={2512.24545},
+  archivePrefix={arXiv},
+  url={https://arxiv.org/abs/2512.24545}
 }
 
 # JointQ

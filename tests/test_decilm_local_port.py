@@ -239,10 +239,10 @@ def test_cache_chunk_generation_and_reset(alias, dtype):
     pos = (mask.cumsum(-1) - 1).clamp_min(0)
     full = model(ids, attention_mask=mask, position_ids=pos, use_cache=False).logits
     prefill = model(ids[:, :3], attention_mask=mask[:, :3], position_ids=pos[:, :3])
-    cache = prefill.past_key_values
+    cache = prefill.cache
     assert isinstance(cache, DeciLMCache)
-    tail = model(ids[:, 3:5], attention_mask=mask[:, :5], position_ids=pos[:, 3:5], past_key_values=cache)
-    last = model(ids[:, 5:], attention_mask=mask, position_ids=pos[:, 5:], past_key_values=cache)
+    tail = model(ids[:, 3:5], attention_mask=mask[:, :5], position_ids=pos[:, 3:5], cache=cache)
+    last = model(ids[:, 5:], attention_mask=mask, position_ids=pos[:, 5:], cache=cache)
     tolerance = 2e-3 if dtype == torch.bfloat16 else 3e-4 if dtype == torch.float16 else 1e-6
     torch.testing.assert_close(tail.logits, full[:, 3:5], rtol=2e-2, atol=tolerance)
     torch.testing.assert_close(last.logits, full[:, 5:], rtol=2e-2, atol=tolerance)
@@ -259,7 +259,7 @@ def test_cache_chunk_generation_and_reset(alias, dtype):
     assert beams.shape == (2, 7)
     cache.reset()
     assert cache.get_seq_length() == 0
-    again = model(ids, attention_mask=mask, position_ids=pos, past_key_values=cache)
+    again = model(ids, attention_mask=mask, position_ids=pos, cache=cache)
     torch.testing.assert_close(again.logits[:, 1:], full[:, 1:], rtol=0, atol=0)
 
 
@@ -309,7 +309,7 @@ def test_shifted_sink_initial_prefill_can_fill_or_exceed_window(length):
     ids = torch.arange(1, length + 1)[None]
     actual = model(ids)
     torch.testing.assert_close(actual.logits, reference_forward(model, ids), rtol=2e-5, atol=1e-6)
-    assert actual.past_key_values.layers[0].keys.shape[-2] == length
+    assert actual.cache.layers[0].keys.shape[-2] == length
 
 
 @pytest.mark.parametrize("unshifted,sinks,window", [(False, None, 3), (True, 1, 3), (True, 1, 0)])
@@ -325,8 +325,8 @@ def test_window_and_unshifted_sink_prefill_decode(unshifted, sinks, window):
     cache = None
     outputs = []
     for i in range(ids.shape[1]):
-        result = model(ids[:, i:i + 1], past_key_values=cache)
-        cache = result.past_key_values
+        result = model(ids[:, i:i + 1], cache=cache)
+        cache = result.cache
         outputs.append(result.logits)
     torch.testing.assert_close(torch.cat(outputs, 1), expected, rtol=2e-5, atol=1e-6)
 
@@ -376,7 +376,7 @@ def test_shifted_sink_cache_retention_rerotation_and_reorder():
 def test_cache_failure_after_first_layer_rolls_back_and_retry_matches_fresh(monkeypatch):
     model = tiny()
     ids = torch.tensor([[1, 4, 7, 9, 2]])
-    cache = model(ids[:, :3]).past_key_values
+    cache = model(ids[:, :3]).cache
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     original = model.model.layers[1].forward
     triggered = []
@@ -387,13 +387,13 @@ def test_cache_failure_after_first_layer_rolls_back_and_retry_matches_fresh(monk
 
     monkeypatch.setattr(model.model.layers[1], "forward", fail)
     with pytest.raises(RuntimeError, match="injected"):
-        model(ids[:, 3:], past_key_values=cache)
+        model(ids[:, 3:], cache=cache)
     assert triggered and cache.get_seq_length() == 3
     for layer, (key, value) in zip(cache.layers, before):
         torch.testing.assert_close(layer.keys, key, rtol=0, atol=0)
         torch.testing.assert_close(layer.values, value, rtol=0, atol=0)
     monkeypatch.setattr(model.model.layers[1], "forward", original)
-    retry = model(ids[:, 3:], past_key_values=cache).logits
+    retry = model(ids[:, 3:], cache=cache).logits
     fresh = model(ids, use_cache=False).logits[:, 3:]
     torch.testing.assert_close(retry, fresh, rtol=2e-5, atol=1e-6)
 
@@ -442,10 +442,10 @@ def test_public_lm_cache_transaction_through_head_and_loss(layout, fault, return
     model = transaction_model(layout)
     ids = torch.tensor([[1, 4, 7, 9, 2, 5, 8]])
     prefix, tail = ids[:, :5], ids[:, 5:]
-    cache = model(prefix).past_key_values
-    control_cache = model(prefix).past_key_values
+    cache = model(prefix).cache
+    control_cache = model(prefix).cache
     before = snapshot_cache(cache)
-    expected = model(tail, labels=tail, past_key_values=control_cache, return_dict=return_dict)
+    expected = model(tail, labels=tail, cache=control_cache, return_dict=return_dict)
     reached = []
 
     def fail_head(*args):
@@ -458,7 +458,7 @@ def test_public_lm_cache_transaction_through_head_and_loss(layout, fault, return
         labels = torch.full_like(tail, model.config.vocab_size + 3) if fault == "loss" else tail
         kind, pattern = (IndexError, "out of bounds") if fault == "loss" else (RuntimeError, "injected LM")
         with pytest.raises(kind, match=pattern):
-            model(tail, labels=labels, past_key_values=cache, return_dict=return_dict)
+            model(tail, labels=labels, cache=cache, return_dict=return_dict)
     finally:
         decoder_hook.remove()
         if head_hook is not None:
@@ -467,9 +467,9 @@ def test_public_lm_cache_transaction_through_head_and_loss(layout, fault, return
     if fault != "loss":
         assert f"{fault} failure" in reached
     assert_cache_unchanged(cache, before)
-    retry = model(tail, labels=tail, past_key_values=cache, return_dict=return_dict)
+    retry = model(tail, labels=tail, cache=cache, return_dict=return_dict)
     if return_dict:
-        assert retry.past_key_values is cache
+        assert retry.cache is cache
         actual_values, expected_values = (retry.loss, retry.logits), (expected.loss, expected.logits)
     else:
         assert retry[2] is cache
@@ -493,8 +493,8 @@ def test_incremental_cache_matches_full_forward_and_greedy_generation(layout):
     full = model(ids, use_cache=False).logits
     cache, chunks = None, []
     for start, stop in [(0, 5), (5, 6), (6, 7)]:
-        out = model(ids[:, start:stop], past_key_values=cache)
-        cache = out.past_key_values
+        out = model(ids[:, start:stop], cache=cache)
+        cache = out.cache
         chunks.append(out.logits)
     assert cache.get_seq_length() == ids.shape[1]
     torch.testing.assert_close(torch.cat(chunks, 1), full, rtol=2e-5, atol=1e-6)

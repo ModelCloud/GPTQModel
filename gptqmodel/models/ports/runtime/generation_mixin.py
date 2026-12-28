@@ -2402,7 +2402,6 @@ class GenerationMixin(ContinuousMixin):
         return generation_mode_kwargs
 
     @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
-    @deprecate_kwarg("cache_params", "6.0.0", new_name="cache")
     @torch.no_grad()
     def generate(
         self: "ModelBase",

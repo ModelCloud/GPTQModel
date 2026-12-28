@@ -1975,6 +1975,9 @@ class LoopProcessor:
         del moe_block, moe_block_name, handles
         return False
 
+    def install_residual_capture_hooks(self, layer_module, subset, handles) -> None:
+        """Optionally capture residual inputs during this subset's forward."""
+
     def install_moe_affinity_hooks(
         self,
         layer_module: Module,

@@ -62,9 +62,9 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
     with torch.no_grad():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefill = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        cache = prefill.past_key_values
+        cache = prefill.cache
         assert cache.get_seq_length() == 3
-        continuation = model(ids[:, 3:], attention_mask=mask, past_key_values=cache)
+        continuation = model(ids[:, 3:], attention_mask=mask, cache=cache)
         assert cache.get_seq_length() == ids.shape[1]
         tolerance = 2e-3 if dtype == torch.bfloat16 else 2e-6
         torch.testing.assert_close(continuation.logits, full[:, 3:], rtol=tolerance, atol=tolerance)
@@ -155,12 +155,12 @@ def test_failure_invalidates_partial_cache_then_reset_replays_exactly(layout):
     model = BailingForCausalLM(tiny_config(layout)).eval()
     ids = torch.tensor([[3, 7, 5, 9]])
     with torch.no_grad():
-        cache = model(ids[:, :2]).past_key_values
+        cache = model(ids[:, :2]).cache
         handle = model.model.layers[1].register_forward_pre_hook(
             lambda *args: (_ for _ in ()).throw(RuntimeError("injected second-layer failure"))
         )
         with pytest.raises(RuntimeError, match="injected"):
-            model(ids[:, 2:], past_key_values=cache)
+            model(ids[:, 2:], cache=cache)
         handle.remove()
         assert cache.incomplete
         if layout == "hybrid":
@@ -168,10 +168,10 @@ def test_failure_invalidates_partial_cache_then_reset_replays_exactly(layout):
         else:
             assert cache.layers[0].get_seq_length() == 4
         with pytest.raises(ValueError, match="failed partial forward"):
-            model(ids[:, 2:], past_key_values=cache)
+            model(ids[:, 2:], cache=cache)
         cache.reset()
         assert not cache.incomplete and cache.get_seq_length() == 0 and not recurrent_states(cache)
-        replay = model(ids, past_key_values=cache).logits
+        replay = model(ids, cache=cache).logits
         fresh = model(ids, use_cache=False).logits
         torch.testing.assert_close(replay, fresh, rtol=0, atol=0)
 
@@ -211,7 +211,7 @@ def test_public_forward_failure_invalidates_advanced_cache_until_reset(layout, b
         return original_loss(*args, **kwargs)
 
     with torch.no_grad():
-        cache = model(ids[:, :3], attention_mask=mask[:, :3]).past_key_values
+        cache = model(ids[:, :3], attention_mask=mask[:, :3]).cache
         assert not cache.incomplete and cache.get_seq_length() == 3
         previous_recurrent = {idx: state.clone() for idx, state in recurrent_states(cache).items()}
         with monkeypatch.context() as patch:
@@ -223,7 +223,7 @@ def test_public_forward_failure_invalidates_advanced_cache_until_reset(layout, b
                 patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", loss)
             with pytest.raises(RuntimeError, match=f"injected public {boundary}"):
                 model(
-                    ids[:, 3:], attention_mask=mask, labels=ids[:, 3:], past_key_values=cache,
+                    ids[:, 3:], attention_mask=mask, labels=ids[:, 3:], cache=cache,
                 )
             assert fired
             assert cache.get_seq_length() == ids.shape[1]
@@ -233,18 +233,18 @@ def test_public_forward_failure_invalidates_advanced_cache_until_reset(layout, b
                 assert cache.layers[0].get_seq_length() == ids.shape[1]
             assert cache.incomplete
             with pytest.raises(ValueError, match="failed partial forward"):
-                model(ids[:, 3:], attention_mask=mask, past_key_values=cache)
+                model(ids[:, 3:], attention_mask=mask, cache=cache)
         cache.reset()
         assert not cache.incomplete and cache.get_seq_length() == 0 and not recurrent_states(cache)
         fresh = model(ids, attention_mask=mask, labels=ids, use_cache=False)
-        replay = model(ids, attention_mask=mask, labels=ids, past_key_values=cache)
+        replay = model(ids, attention_mask=mask, labels=ids, cache=cache)
         torch.testing.assert_close(replay.logits, fresh.logits, rtol=0, atol=0)
         torch.testing.assert_close(replay.loss, fresh.loss, rtol=0, atol=0)
         for actual, expected in zip(replay.mtp_logits, fresh.mtp_logits, strict=True):
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         assert not cache.incomplete and cache.get_seq_length() == ids.shape[1]
         extended = torch.cat((ids, torch.tensor([[13]])), dim=-1)
-        continued = model(extended[:, -1:], attention_mask=(extended != 0).long(), past_key_values=cache)
+        continued = model(extended[:, -1:], attention_mask=(extended != 0).long(), cache=cache)
         reference = model(extended, attention_mask=(extended != 0).long(), use_cache=False)
         torch.testing.assert_close(continued.logits, reference.logits[:, -1:], rtol=1e-5, atol=1e-6)
         assert not cache.incomplete
@@ -254,11 +254,11 @@ def test_recurrent_cache_reorder_repeat_select_and_crop_rejection():
     model = BailingForCausalLM(tiny_config("hybrid")).eval()
     ids = torch.tensor([[3, 7, 9], [8, 4, 5]])
     with torch.no_grad():
-        cache = model(ids[:, :2]).past_key_values
+        cache = model(ids[:, :2]).cache
         original_state = recurrent_states(cache)[0].clone()
         cache.reorder_cache(torch.tensor([1, 0]))
         torch.testing.assert_close(recurrent_states(cache)[0], original_state.flip(0))
-        out = model(ids.flip(0)[:, 2:], past_key_values=cache).logits
+        out = model(ids.flip(0)[:, 2:], cache=cache).logits
         torch.testing.assert_close(out, model(ids.flip(0), use_cache=False).logits[:, 2:], atol=2e-6, rtol=2e-6)
         cache.batch_repeat_interleave(2)
         assert recurrent_states(cache)[0].shape[0] == 4
@@ -270,7 +270,7 @@ def test_recurrent_cache_reorder_repeat_select_and_crop_rejection():
         cache.reset()
         assert cache.get_seq_length() == 0 and not recurrent_states(cache)
     with pytest.raises(TypeError, match="BailingCache"):
-        model(ids, past_key_values=DynamicCache())
+        model(ids, cache=DynamicCache())
 
 
 def test_mtp_owned_weights_and_loss_survive_round_trip(tmp_path):
@@ -291,9 +291,9 @@ def test_validation_fails_before_cache_mutation_and_retry_works():
     ids = torch.tensor([[3, 5]])
     cache = BailingCache(model.config)
     with pytest.raises(ValueError, match="attention_mask"):
-        model(ids, past_key_values=cache, attention_mask=torch.ones(1, 3))
+        model(ids, cache=cache, attention_mask=torch.ones(1, 3))
     assert not cache.incomplete and not recurrent_states(cache) and cache.get_seq_length() == 0
-    assert model(ids, past_key_values=cache).past_key_values.get_seq_length() == 2
+    assert model(ids, cache=cache).cache.get_seq_length() == 2
     with pytest.raises(ValueError, match="group-limited"):
         tiny_config("dense", n_group=4)
 

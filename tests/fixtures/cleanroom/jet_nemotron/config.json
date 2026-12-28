@@ -1,0 +1,47 @@
+{
+  "architectures": [
+    "JetNemotronForCausalLM"
+  ],
+  "attention_dropout": 0.0,
+  "bos_token_id": 1,
+  "efficient_attention_config": {
+    "jet": {
+      "conv_size": 4,
+      "dconv_generator_reduction": 8,
+      "dconv_implementation": "triton",
+      "expand_v": 2.6666666667,
+      "head_dim": 96,
+      "mode": "chunk",
+      "norm_eps": "1e-5",
+      "num_heads": 4
+    },
+    "swa": {
+      "window_size": 16
+    }
+  },
+  "eos_token_id": 2,
+  "hidden_act": "silu",
+  "hidden_size": 512,
+  "initializer_range": 0.02,
+  "intermediate_size": 512,
+  "layer_types": [
+    "jet",
+    "attn",
+    "swa"
+  ],
+  "max_position_embeddings": 131072,
+  "max_window_layers": 28,
+  "model_type": "jet_nemotron",
+  "num_attention_heads": 4,
+  "num_hidden_layers": 3,
+  "num_key_value_heads": 2,
+  "rms_norm_eps": 1e-06,
+  "rope_scaling": null,
+  "rope_theta": 1000000.0,
+  "tie_word_embeddings": true,
+  "torch_dtype": "bfloat16",
+  "transformers_version": "4.51.3",
+  "use_cache": true,
+  "use_mrope": false,
+  "vocab_size": 128
+}

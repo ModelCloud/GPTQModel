@@ -163,10 +163,10 @@ def test_independent_full_decoder_equations_and_cache(qlora, bias, interleave, d
         torch.testing.assert_close(full.double(), expected, atol=atol, rtol=0.015 if dtype != torch.float32 else 2e-5)
         first = model(ids[:, :1], use_cache=True)
         other = model(ids[:, :2], use_cache=True)
-        second = model(ids[:, 1:5], past_key_values=first.past_key_values, use_cache=True)
-        last = model(ids[:, 5:], past_key_values=second.past_key_values, use_cache=True)
-        assert other.past_key_values.get_seq_length() == 2
-        assert last.past_key_values.get_seq_length() == 6
+        second = model(ids[:, 1:5], cache=first.cache, use_cache=True)
+        last = model(ids[:, 5:], cache=second.cache, use_cache=True)
+        assert other.cache.get_seq_length() == 2
+        assert last.cache.get_seq_length() == 6
         torch.testing.assert_close(second.logits, full[:, 1:5], atol=atol, rtol=0.015)
         torch.testing.assert_close(last.logits, full[:, 5:], atol=atol, rtol=0.015)
 
@@ -446,7 +446,7 @@ def test_multihead_multishared_hyperconnection_variants_and_left_padded_cache(he
         expected = source_oracle(model, ids, positions=positions, keep=keep)
         torch.testing.assert_close(output.logits[keep.bool()].double(), expected[keep.bool()], atol=4e-7, rtol=3e-5)
         first = model(ids[:, :3], attention_mask=keep[:, :3], position_ids=positions[:, :3], use_cache=True)
-        last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], past_key_values=first.past_key_values)
+        last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], cache=first.cache)
         torch.testing.assert_close(last.logits, output.logits[:, 3:], atol=4e-7, rtol=3e-5)
         embedded = model(inputs_embeds=model.model.token_embedding(ids), attention_mask=keep,
                          position_ids=positions, use_cache=False)
@@ -580,3 +580,26 @@ def test_unweighted_rms_norm_preserves_cast_gradients(dtype):
     torch.testing.assert_close(
         torch.autograd.grad(actual, x, scale)[0], torch.autograd.grad(expected, x, scale)[0], atol=0, rtol=0,
     )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_negative_corrected_scores_cannot_reactivate_excluded_group(device):
+    from gptqmodel_torch.xing4_0 import _XingMoE
+
+    config = tiny_config(n_group=2, topk_group=1, routed_scaling_factor=2.5)
+    router = Xing4_0ForCausalLM(config).model.layers[1].mlp.router.to(device)
+    packed = _XingMoE({
+        "model_type": "xing4_0", "n_group": 2, "topk_group": 1, "experts_per_token": 2,
+        "n_routed_experts": 4, "n_shared_experts": 1, "hidden_size": 16, "moe_intermediate_size": 16,
+        "routed_scaling_factor": 2.5, "norm_topk_prob": True, "quantization_config": {"quant_method": "awq"},
+    }, 16).to(device)
+    router.weight.zero_()
+    router.e_score_correction_bias.copy_(torch.tensor([-0.6, -0.7, -0.8, -0.9]))
+    packed.router.e_score_correction_bias.copy_(router.e_score_correction_bias)
+    logits, weights, indices = router(torch.ones(3, 16, device=device))
+    for values, selected in ((weights, indices), packed.route(logits)):
+        assert torch.equal(selected.sort(stable=True).values, torch.tensor([[0, 1]], device=device).expand(3, 2))
+        torch.testing.assert_close(values, torch.full_like(values, 1.25))

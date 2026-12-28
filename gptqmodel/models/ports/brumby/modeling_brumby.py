@@ -32,7 +32,6 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from .configuration_brumby import BrumbyConfig
@@ -124,7 +123,7 @@ class BrumbyAttention(nn.Module):
         self.k_norm = BrumbyRMSNorm(self.head_dim, config.rms_norm_eps)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
 
-    def forward(self, hidden_states, position_embeddings, attention_mask, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
         query = self.q_norm(self.q(hidden_states).view(shape)).transpose(1, 2)
         key = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
@@ -132,28 +131,28 @@ class BrumbyAttention(nn.Module):
         gate = nn.functional.logsigmoid(self.g_proj(hidden_states).float()).transpose(1, 2)
         gate = gate * attention_mask[:, None, :]
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        paged = is_dispatch_cache(past_key_values)
+        paged = is_dispatch_cache(cache)
         if paged:
             layer = _PowerCacheLayer()
-            seen = past_key_values.get_seq_length()
+            seen = cache.get_seq_length()
             layer.cumulative_length = seen
             bounded_tail = not self.config.use_exp and self.config.chunk_size is not None
             if bounded_tail:
                 if seen % self.config.chunk_size:
                     for name in ("keys", "values", "gates", "valid"):
-                        setattr(layer, name, past_key_values.get_recurrent_state(("brumby", self.layer_idx, name)))
+                        setattr(layer, name, cache.get_recurrent_state(("brumby", self.layer_idx, name)))
                 for name in ("state", "normalizer"):
-                    setattr(layer, name, past_key_values.get_recurrent_state(("brumby", self.layer_idx, name)))
+                    setattr(layer, name, cache.get_recurrent_state(("brumby", self.layer_idx, name)))
             else:
-                history_k, history_v = past_key_values.update(key, value, self.layer_idx)
-                history_g, history_mask = past_key_values.update(
+                history_k, history_v = cache.update(key, value, self.layer_idx)
+                history_g, history_mask = cache.update(
                     gate.unsqueeze(-1), attention_mask[:, None, :, None], ("brumby_gates", self.layer_idx)
                 )
                 if seen:
                     layer.keys, layer.values = history_k[:, :, :seen], history_v[:, :, :seen]
                     layer.gates, layer.valid = history_g[:, :, :seen, 0], history_mask[:, 0, :seen, 0]
         else:
-            layer = past_key_values.layers[self.layer_idx] if past_key_values is not None else _PowerCacheLayer()
+            layer = cache.layers[self.layer_idx] if cache is not None else _PowerCacheLayer()
         if self.config.use_exp:
             pending = layer.cumulative_length
             key = torch.cat((layer.keys, key), 2) if layer.keys is not None else key
@@ -183,7 +182,7 @@ class BrumbyAttention(nn.Module):
             for name in ("keys", "values", "gates", "valid", "state", "normalizer"):
                 state = getattr(layer, name)
                 if state is not None:
-                    past_key_values.update_recurrent_state(state, ("brumby", self.layer_idx, name))
+                    cache.update_recurrent_state(state, ("brumby", self.layer_idx, name))
         return self.out(output.transpose(1, 2).reshape(*hidden_states.shape[:-1], -1).contiguous()), None
 
 
@@ -195,10 +194,10 @@ class BrumbyDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual = hidden_states
         hidden_states, _ = self.self_attn(
-            self.input_layernorm(hidden_states), position_embeddings, attention_mask, past_key_values
+            self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache
         )
         hidden_states = residual + hidden_states
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
@@ -226,7 +225,6 @@ class BrumbyModel(BrumbyModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -265,7 +263,7 @@ class BrumbyModel(BrumbyModelBase):
         try:
             for decoder_layer in self.layers:
                 hidden_states = decoder_layer(
-                    hidden_states, attention_mask=valid, position_embeddings=position_embeddings, past_key_values=active_cache
+                    hidden_states, attention_mask=valid, position_embeddings=position_embeddings, cache=active_cache
                 )
             hidden_states = self.norm(hidden_states)
         except Exception:
@@ -274,7 +272,7 @@ class BrumbyModel(BrumbyModelBase):
                     layer.__dict__.clear()
                     layer.__dict__.update(snapshot)
             raise
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=active_cache)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=active_cache)
 
 
 class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
@@ -305,7 +303,6 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
             model_kwargs["cache"] = PowerAttentionDynamicCache(self.config)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -328,7 +325,7 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 inputs_embeds=inputs_embeds,
                 use_cache=use_cache,
                 **kwargs,
@@ -350,5 +347,5 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
                     layer.__dict__.update(snapshot)
             raise
         return CausalLMOutputWithPast(
-            loss=loss, logits=logits, past_key_values=outputs.past_key_values, hidden_states=outputs.hidden_states
+            loss=loss, logits=logits, cache=outputs.cache, hidden_states=outputs.hidden_states
         )

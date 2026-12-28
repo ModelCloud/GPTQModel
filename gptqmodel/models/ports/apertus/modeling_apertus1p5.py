@@ -33,7 +33,6 @@ from ..runtime import (
     Unpack,
     auto_docstring,
     can_return_tuple,
-    deprecate_kwarg,
     slice_logits_to_keep,
     torch_compilable_check,
 )
@@ -201,7 +200,6 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
 
     @can_return_tuple
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -228,7 +226,7 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -245,7 +243,7 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
@@ -417,7 +415,6 @@ class Apertus1p5Model(Apertus1p5ModelBase):
 
     @can_return_tuple
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -499,7 +496,7 @@ class Apertus1p5Model(Apertus1p5ModelBase):
         return self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -562,7 +559,6 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
 
     @can_return_tuple
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -620,7 +616,7 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
             padding_mask=padding_mask,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             mm_encoder_outputs=mm_encoder_outputs,
@@ -638,7 +634,7 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

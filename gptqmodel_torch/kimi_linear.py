@@ -19,6 +19,8 @@ class _KimiRoutedMLP(_RoutedMLP):
     def __init__(self, config, group):
         super().__init__(config, group)
         self.wide_expert_sum = config["kimi_release_layout"]
+        if self.wide_expert_sum:
+            self.inactive_router_score = 0
 
     def route(self, logits):
         # The released remote-code router adds its correction to the score

@@ -327,10 +327,6 @@
       "definition": "DbrxQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
     },
-    "dbrx_converted": {
-      "definition": "DbrxConvertedQModel",
-      "reason": "Fused projection execution has not been qualified for package-owned converted DBRX."
-    },
     "deci": {
       "definition": "DeciLMQModel",
       "reason": "Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor."
@@ -5666,6 +5662,10 @@
       "definition": "JetMoeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "jet_nemotron": {
+      "definition": "JetNemotronQModel",
+      "reason": "Mixed recurrent Jet mixer and full/sliding attention branches; projection fusion executor remains unqualified."
+    },
     "jev": {
       "definition": "JevQModel",
       "reason": "Definition does not opt this model type into projection fusion."
@@ -5913,6 +5913,10 @@
     "step_robotics": {
       "definition": "StepRoboticsQModel",
       "reason": "Step3-VL-10B multimodal decoder has not been qualified for projection fusion."
+    },
+    "iquest_q1": {
+      "definition": "IQuestQ1QModel",
+      "reason": "Package-owned hybrid full/sliding attention with learned sink, sandwich norms and dense/MoE layers; fusion executor has not been qualified."
     }
   }
 }

@@ -118,9 +118,6 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.data2vec_audio.configuration.Data2VecAudioConfig": [
         "data2vec-audio"
     ],
-    "gptqmodel.models.ports.dbrx_converted.configuration_dbrx.DbrxConfig": [
-        "dbrx_converted"
-    ],
     "gptqmodel.models.ports.decilm.configuration_decilm.DeciLMConfig": [
         "deci",
         "nemotron-nas"
@@ -288,11 +285,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig": [
         "internvl_chat"
     ],
+    "gptqmodel.models.ports.iquest_q1.IQuestQ1Config": [
+        "iquest_q1"
+    ],
     "gptqmodel.models.ports.iquestloopcoder.IQuestLoopCoderConfig": [
         "iquestloopcoder"
     ],
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
+    ],
+    "gptqmodel.models.ports.jet_nemotron.JetNemotronConfig": [
+        "jet_nemotron"
     ],
     "gptqmodel.models.ports.jetmoe.JetMoeConfig": [
         "jetmoe"

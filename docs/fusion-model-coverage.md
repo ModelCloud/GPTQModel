@@ -226,7 +226,6 @@ layout alone does not authorize it.
 | `data2vec-audio` | `Data2VecAudioCTCQModel` | Data2Vec Audio CTC keeps split projections in its acoustic encoder. |
 | `data2vec-text` | `Data2VecTextDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `dbrx` | `DbrxQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
-| `dbrx_converted` | `DbrxConvertedQModel` | Fused projection execution has not been qualified for package-owned converted DBRX. |
 | `deci` | `DeciLMQModel` | Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor. |
 | `decision_transformer` | `DecisionTransformerQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `deepseek_v2` | `DeepSeekV2QModel` | MLA has normalized low-rank Q/KV stages; no dense or expert projection fusion is qualified. |
@@ -313,10 +312,12 @@ layout alone does not authorize it.
 | `interns1` | `InternS1QModel` | Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified. |
 | `interns2_mobius` | `InternS2MobiusQModel` | Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts. |
 | `internvl_chat` | `InternVLChatQModel` | Package-owned legacy wrapper; decoder-specific fusion execution is unqualified. |
+| `iquest_q1` | `IQuestQ1QModel` | Package-owned hybrid full/sliding attention with learned sink, sandwich norms and dense/MoE layers; fusion executor has not been qualified. |
 | `iquestcoder` | `IQuestCoderQModel` | Definition does not opt this model type into projection fusion. |
 | `iquestloopcoder` | `IQuestLoopCoderQModel` | Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified. |
 | `jais2` | `Jais2QModel` | Definition does not opt this model type into projection fusion. |
 | `jamba` | `JambaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `jet_nemotron` | `JetNemotronQModel` | Mixed recurrent Jet mixer and full/sliding attention branches; projection fusion executor remains unqualified. |
 | `jetmoe` | `JetMoeQModel` | Definition does not opt this model type into projection fusion. |
 | `jev` | `JevQModel` | Definition does not opt this model type into projection fusion. |
 | `k2_horizon` | `K2HorizonQModel` | Package-owned K2-Horizon dense/MoVA implementation; fusion executor has not been qualified. |

@@ -33,6 +33,7 @@
     "minimax_m3_vl_text": "MiniMaxM3VLTextQModel",
     "megatron-bert": "MegatronBertDecoderQModel",
     "kolibri1": "Kolibri1QModel",
+    "jet_nemotron": "JetNemotronQModel",
     "jetmoe": "JetMoeQModel",
     "inkling_text": "InklingTextQModel",
     "inkling2_text": "Inkling2TextQModel",
@@ -117,7 +118,6 @@
     "cohere2_moe": "Cohere2MoeQModel",
     "cohere_compass": "CohereCompassQModel",
     "dbrx": "DbrxQModel",
-    "dbrx_converted": "DbrxConvertedQModel",
     "deci": "DeciLMQModel",
     "decision_transformer": "DecisionTransformerQModel",
     "deepseek_ocr2": "DeepSeekOCR2QModel",
@@ -289,6 +289,7 @@
     "opt": "OptQModel",
     "ouro": "OuroQModel",
     "iquestloopcoder": "IQuestLoopCoderQModel",
+    "iquest_q1": "IQuestQ1QModel",
     "ovis": "OvisQModel",
     "ovis2": "Ovis2QModel",
     "ovis2_5": "Ovis2_5QModel",
@@ -1028,6 +1029,18 @@
         ["mlp.router.layer:!"],
         ["mlp.input_linear.{expert_index}.linear"],
         ["mlp.output_linear.{expert_index}.linear"]
+      ]
+    },
+    "JetNemotronQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate", "self_attn.a", "self_attn.b", "self_attn.norm:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.dynamic_conv1d.kernel_generator.input"],
+        ["self_attn.out", "self_attn.dynamic_conv1d.kernel_generator.output"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Kolibri1QModel/gptq": {
@@ -3759,20 +3772,15 @@
       ]
     },
     "DbrxQModel/gptq": {
-      "layers": [],
-      "blocks": [
-      ]
-    },
-    "DbrxConvertedQModel/gptq": {
       "layers": ["transformer.blocks"],
       "blocks": [
         ["norm_attn_norm.norm_1:!"],
-        ["norm_attn_norm.self_attn.q", "norm_attn_norm.self_attn.k", "norm_attn_norm.self_attn.v"],
+        ["norm_attn_norm.self_attn.fused_qkv"],
         ["norm_attn_norm.self_attn.out"],
         ["norm_attn_norm.norm_2:!"],
         ["ffn.router.layer:!"],
-        ["ffn.experts.mlp.{expert_index}.w1", "ffn.experts.mlp.{expert_index}.v1"],
-        ["ffn.experts.mlp.{expert_index}.w2"]
+        ["ffn.experts.{expert_index}.gate", "ffn.experts.{expert_index}.up"],
+        ["ffn.experts.{expert_index}.down"]
       ]
     },
     "DeepSeekV2QModel/gptq": {
@@ -4205,6 +4213,24 @@
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.query_gate:!"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "IQuestQ1QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.sink_key:!"],
+        ["self_attn.out"],
+        ["post_self_attn_layernorm:!"],
+        ["post_attention_layernorm:!"],
+        ["post_feedforward_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]

@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import Cache, DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -14,13 +11,18 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )
@@ -54,6 +56,7 @@ class GraniteAttention(nn.Module):
         self.out = nn.Linear(queries, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         def heads(projection):
@@ -96,6 +99,7 @@ class GraniteDecoderLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @lpcd_residual_paths(lambda layer: sequential_residual_paths(layer, multiplier=layer.residual_multiplier))
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         delta, _ = self.self_attn(

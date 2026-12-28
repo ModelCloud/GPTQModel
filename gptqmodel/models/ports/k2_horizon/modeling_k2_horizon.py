@@ -20,14 +20,16 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import sliced_mask_eager_attention as eager_attention_forward
+from gptqmodel_torch.k2_horizon import calc_router_weights
+from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
 from ..model_entry import TypedModelBase
+from ..native.dense_mlp import ActivatedGatedMLP
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -92,67 +94,6 @@ def interleaved_to_split(x):
     # Interleaved:   x0 y0 x1 y1 x2 y2 x3 y3 ...
     # Split halves:  x0 x1 x2 x3 ... y0 y1 y2 y3 ...
     return x.reshape(*x.shape[:-1], -1, 2).transpose(-1, -2).reshape(*x.shape[:-1], -1)
-
-
-def calc_router_weights(
-    router_logits: torch.Tensor,
-    router_bias: Optional[torch.Tensor],
-    score_func: str,
-    top_k: int,
-    scaling_factor: Optional[float],
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return native-XLLM-compatible routing weights and selected experts.
-
-    XLLM applies router bias only to the values used for top-k selection. The
-    selected routes are still weighted by the original router probabilities,
-    then optionally normalized and scaled.
-    """
-    if score_func == "softmax":
-        routing_scores = F.softmax(router_logits, dim=-1, dtype=torch.float32)
-    elif score_func == "sigmoid":
-        routing_scores = torch.sigmoid(router_logits.to(torch.float32))
-    else:
-        raise ValueError(f"Unsupported router score function: {score_func}")
-
-    selection_scores = routing_scores
-    if router_bias is not None:
-        selection_scores = selection_scores + router_bias.to(selection_scores)
-
-    selected_indices = torch.topk(selection_scores, top_k, dim=-1).indices
-    routing_weights = torch.gather(routing_scores, dim=-1, index=selected_indices)
-    if top_k > 1:
-        routing_weights = routing_weights / routing_weights.sum(dim=-1, keepdim=True)
-    if scaling_factor is not None:
-        routing_weights = routing_weights * scaling_factor
-    return routing_weights, selected_indices
-
-
-def combine_routed_experts(
-    hidden_states: torch.Tensor,
-    routing_weights: torch.Tensor,
-    selected_indices: torch.Tensor,
-    experts: nn.ModuleList,
-    activation: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
-) -> torch.Tensor:
-    num_tokens, hidden_dim = hidden_states.shape
-    final_hidden_states = torch.zeros(
-        (num_tokens, experts[0].out_features),
-        dtype=hidden_states.dtype,
-        device=hidden_states.device,
-    )
-    expert_mask = torch.nn.functional.one_hot(
-        selected_indices, num_classes=len(experts)
-    ).permute(2, 1, 0)
-
-    for expert_idx in torch.nonzero(expert_mask.sum(dim=(-1, -2)), as_tuple=False).flatten():
-        topk_positions, token_positions = torch.where(expert_mask[int(expert_idx)])
-        expert_states = experts[int(expert_idx)](hidden_states[token_positions])
-        if activation is not None:
-            expert_states = activation(expert_states)
-        expert_states = expert_states * routing_weights[token_positions, topk_positions, None].to(expert_states.dtype)
-        final_hidden_states.index_add_(0, token_positions, expert_states.to(hidden_states.dtype))
-
-    return final_hidden_states
 
 
 class K2HorizonAttention(nn.Module):
@@ -389,12 +330,10 @@ class K2HorizonMoVAAttention(nn.Module):
             scaling_factor=self.router_scaling_factor,
         )
 
-        mixed_value_states = combine_routed_experts(
-            hidden_states=flat_hidden_states,
-            routing_weights=routing_weights,
-            selected_indices=selected_values,
-            experts=self.v_experts,
-            activation=F.silu)
+        mixed_value_states = apply_experts(
+            flat_hidden_states, self.v_experts, selected_values, routing_weights.to(flat_hidden_states.dtype),
+            output_width=self.v_experts[0].out_features, activation=F.silu,
+        )
 
         value_states = mixed_value_states.view(hidden_shape).transpose(1, 2)
 
@@ -464,20 +403,11 @@ class K2HorizonMoVAAttention(nn.Module):
         return attn_output, attn_weights
 
 
-class K2HorizonMLP(nn.Module):
+class K2HorizonMLP(ActivatedGatedMLP):
     def __init__(self, config, intermediate_size=None):
-        super().__init__()
+        width = config.intermediate_size if intermediate_size is None else intermediate_size
+        super().__init__(config.hidden_size, width, config.hidden_act, bias=False)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = intermediate_size if intermediate_size is not None else config.intermediate_size
-        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        down = self.down(self.act_fn(self.gate(x)) * self.up(x))
-        return down
 
 
 class K2HorizonSparseMoeBlock(nn.Module):
@@ -502,63 +432,17 @@ class K2HorizonSparseMoeBlock(nn.Module):
                 intermediate_size=config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        """ """
-        residuals = hidden_states
-
-        batch_size, sequence_length, hidden_dim = hidden_states.shape
-        hidden_states = hidden_states.view(-1, hidden_dim)
-        # router_logits: (batch * sequence_length, n_experts)
-        # router_logits = self.router(hidden_states)
-        router_logits = F.linear(hidden_states, self.router.weight)
-
-        if self.router_score_func == "softmax":
-            routing_weights = F.softmax(router_logits, dim=1, dtype=torch.float)
-        else:
-            assert self.router_score_func == "sigmoid"
-            routing_weights = F.sigmoid(router_logits.to(torch.float32))
-
-        routing_weights_for_choice = routing_weights
-        if self.router.bias is not None:
-            routing_weights_for_choice = routing_weights + self.router.bias.to(routing_weights.dtype)
-
-        _, selected_experts = torch.topk(routing_weights_for_choice, self.top_k, dim=-1)
-        routing_weights = torch.gather(routing_weights, dim=-1, index=selected_experts)
-
-        if self.norm_topk_prob:  # only diff with mixtral sparse moe block!
-            routing_weights /= routing_weights.sum(dim=-1, keepdim=True)
-        routing_weights = routing_weights * self.router_scaling_factor
-        # we cast back to the input dtype
-        routing_weights = routing_weights.to(hidden_states.dtype)
-
-        final_hidden_states = torch.zeros(
-            (batch_size * sequence_length, hidden_dim), dtype=hidden_states.dtype, device=hidden_states.device
+        tokens = hidden_states.reshape(-1, hidden_states.size(-1))
+        router_logits = F.linear(tokens, self.router.weight)
+        weights, selected = calc_router_weights(
+            router_logits, self.router.bias, self.router_score_func, self.top_k, self.router_scaling_factor,
+            normalize=self.norm_topk_prob,
         )
-
-        # One hot encode the selected experts to create an expert mask
-        # this will be used to easily index which expert is going to be sollicitated
-        expert_mask = torch.nn.functional.one_hot(selected_experts, num_classes=self.num_experts).permute(2, 1, 0)
-
-        # Loop over all available experts in the model and perform the computation on each expert
-        expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero()
-        for expert_idx in expert_hit:
-            expert_layer = self.experts[expert_idx]
-            idx, top_x = torch.where(expert_mask[expert_idx].squeeze(0))
-
-            # Index the correct hidden states and compute the expert hidden state for
-            # the current expert. We need to make sure to multiply the output hidden
-            # states by `routing_weights` on the corresponding tokens (top-1 and top-2)
-            current_state = hidden_states[None, top_x].reshape(-1, hidden_dim)
-            current_hidden_states = expert_layer(current_state) * routing_weights[top_x, idx, None]
-
-            # However `index_add_` only support torch tensors for indexing so we'll use
-            # the `top_x` tensor here.
-            final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
-        final_hidden_states = final_hidden_states.reshape(batch_size, sequence_length, hidden_dim)
-
+        routed = apply_experts(tokens, self.experts, selected, weights.to(tokens.dtype)).reshape_as(hidden_states)
         if self.num_shared_experts > 0:
-            final_hidden_states = final_hidden_states + self.shared_experts(residuals)
+            routed = routed + self.shared_experts(hidden_states)
+        return routed, router_logits
 
-        return final_hidden_states, router_logits
 
 
 # @use_kernel_forward_from_hub("RMSNorm")

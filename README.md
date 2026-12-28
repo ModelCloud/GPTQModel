@@ -153,6 +153,8 @@ compatible deployment engine.
 | **[TSGO](docs/tsgo.md)** | Two-stage grid optimization: a per-row, per-group affine grid from a coarse beta ladder, frozen-grid GPTQ error feedback, and Hessian/drift scale refinement. Exports standard GPTQ checkpoints for 2–8 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
+| **[QEP and LPCD](docs/onecompression-ptq.md)** | Sequential GPTQ refinements for input drift, affine residuals, and alternating Q/K, V/O, and up/down projections across compatible dense, MoE, and hybrid decoders. |
+| **[MDBF](docs/onecompression-ptq.md#mdbf)** | Model-independent affine weight packing with double-binary factors, FP16 envelopes, a per-projection bit budget, and Triton CUDA/ROCm inference. |
 | **[AWQ](https://github.com/ModelCloud/GPTQModel/wiki/AWQ)** | Activation-aware weight quantization, including dense and MoE workflows. |
 | **[MoEQuant](docs/moequant.md)** | Expert-Balanced Self-Sampling (EBSS) and Affinity-Guided Quantization (AGQ) for GPTQ/AWQ MoE calibration. It is not a checkpoint format. |
 | **[RTN](https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization-guide.md#rtn-w4a16-without-calibration)** | Round-to-nearest weight quantization when a calibration-free baseline is useful. [CPU and CUDA group batching](docs/rtn-group-batching.md). |
@@ -365,7 +367,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | CPM-Ant | `cpmant` |
 | CTRL | `ctrl` |
 | Data2Vec Text | `data2vec-text` |
-| DBRX / DBRX Converted | `dbrx`, `dbrx_converted` |
+| DBRX | `dbrx` |
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
 | DeepSeek V2 / V3 / V3.2 / V4 / V4.1 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2`, `deepseek_v41` |
@@ -416,9 +418,11 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
+| [IQuest-Q1](docs/transformers5-model-ports.md#iquest-q1-hybrid-attention-and-retained-cache) | `iquest_q1` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
+| Jet-Nemotron 2B | `jet_nemotron` |
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
@@ -804,6 +808,9 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
 | [TSGO](docs/tsgo.md) | Junhan Kim et al., Samsung Research | [Paper](https://arxiv.org/abs/2602.02126) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
+| [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |
+| [LPCD](docs/onecompression-ptq.md#alternating-lpcd) | Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai | [Paper](https://arxiv.org/abs/2512.01546) |
+| [MDBF](docs/onecompression-ptq.md#mdbf) | Yuma Ichikawa, Yoshihiko Fujisawa, Yudai Fujimoto, Akira Sakai, and Katsuki Fujisawa | [Paper](https://arxiv.org/abs/2512.24545) |
 | [AWQ](https://github.com/ModelCloud/GPTQModel/wiki/AWQ) | Ji Lin et al. | [Paper](https://arxiv.org/abs/2306.00978) |
 | [Paro](https://github.com/ModelCloud/GPTQModel/wiki/ParoQuant) | Yesheng Liang et al., Z-Lab | [Paper](https://openreview.net/forum?id=1USeVjsKau) · [Code](https://github.com/z-lab/paroquant) |
 | [MACaQ](https://github.com/ModelCloud/GPTQModel/blob/main/docs/macaq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2611.10649) · [Code](https://github.com/huawei-csl/MACaQ) |

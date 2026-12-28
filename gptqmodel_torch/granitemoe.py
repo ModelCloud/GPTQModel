@@ -10,6 +10,7 @@ from .checkpoint import CheckpointIndexView
 from .granite import StandaloneGranite, _GraniteSWAAttention
 from .llama import _MLP, _Attention, _positive_int, _RMSNorm, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
+from .nn import topk_softmax
 
 
 class _GraniteExperts(nn.Module):
@@ -23,13 +24,10 @@ class _GraniteExperts(nn.Module):
 
     def forward(self, x):
         tokens = x.flatten(0, 1)
-        scores = self.router(tokens)
-        if self.stable_routing:
-            selected = scores.argsort(dim=-1, descending=True, stable=True)[:, : self.top_k]
-            chosen = scores.gather(-1, selected)
-        else:
-            chosen, selected = scores.topk(self.top_k, dim=-1)
-        weights = chosen.softmax(-1, dtype=torch.float32).to(x.dtype)
+        weights, selected = topk_softmax(
+            self.router(tokens), self.top_k, stable=self.stable_routing, dtype=torch.float32
+        )
+        weights = weights.to(x.dtype)
         return apply_experts(tokens, self.experts, selected, weights).reshape_as(x)
 
 

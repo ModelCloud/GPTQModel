@@ -138,11 +138,17 @@ flowchart LR
 
 ## Reuse a native model cache
 
-For Baichuan, Clover MoE, InternLM, LLaDA2, LLaVA-Qwen2, Ouro and Ovis,
-request a cache with `use_cache=True`. Read `output.cache` and pass it to the next forward call
-as `cache=output.cache`. Supply only the new tokens and an attention mask
-that covers both the cached prefix and the new tokens. For LLaVA-Qwen2 and Ovis, count
-the expanded image tokens when sizing the mask.
+Use `cache` for generation and model outputs. Request a cache with
+`use_cache=True` on Agnes, Apertus, Apertus 1.5, Baichuan, Bailing MoE,
+Brumby, Clover MoE, DeciLM, EXAONE, EXAONE 4, GRIN-MoE, Hymba, Instella,
+InternLM, InternLM2, Intern-S2 Preview, Klear, LLaDA2, LLaVA-Qwen2,
+LongLLaMA, MobileLLM, MOSS, Nanbeige, Nemotron-H, Nemotron-H Puzzle, Ouro,
+Ovis, PanGu-Alpha, Ricursive, Solar Open2, Spark 2.5, TeleChat2, Xing 4.0,
+XVERSE and ZDTaichu5.
+
+Pass `cache=output.cache` and only the new tokens on the next forward call.
+If you supply an attention mask, cover both the cached prefix and the new
+tokens. Count expanded image tokens when sizing a multimodal mask.
 
 ## Generation settings during checkpoint loading
 

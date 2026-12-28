@@ -9,7 +9,7 @@ from ...runtime import DynamicCache
 from ...runtime import GenerationMixin
 from ...runtime import create_causal_mask
 
-from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.activations import dbrx_activation
 from gptqmodel_torch.nn import dbrx_topk
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func, router_query_mask
@@ -104,7 +104,7 @@ class DbrxExpertGLU(nn.Module):
         self.w1 = nn.Parameter(torch.empty(shape))
         self.v1 = nn.Parameter(torch.empty(shape))
         self.w2 = nn.Parameter(torch.empty(shape))
-        self.activation_fn = ACT2FN[config.ffn_act_fn["name"]]
+        self.activation_fn = dbrx_activation(config.ffn_act_fn)
 
     def forward(self, x, expert_w1, expert_v1, expert_w2):
         features = self.activation_fn(F.linear(x, expert_w1)) * F.linear(x, expert_v1)

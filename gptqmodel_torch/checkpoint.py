@@ -528,7 +528,9 @@ def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_for
             tensor = ref.load()
             # The head may be the sole source name for tied weights.
             for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
-                if not torch.isfinite(tile).all() and not (allow_nonfinite and allow_nonfinite(name, tile)):
+                # CPU isfinite lacks E4M3FN support. Preserve the original bytes for serialization.
+                finite = torch.isfinite(tile.float() if tile.dtype == torch.float8_e4m3fn else tile).all()
+                if not finite and not (allow_nonfinite and allow_nonfinite(name, tile)):
                     raise ValueError(f"Non-finite dense checkpoint tensor: {ref.name}")
             yield (tied_keys[0] if tied_keys and name == tied_keys[1] else name), tensor
 

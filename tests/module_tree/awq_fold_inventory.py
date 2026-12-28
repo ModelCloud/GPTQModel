@@ -165,7 +165,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "qk_layernorm": {"overrides": {"qk_layernorm": True}},
     },
     "ricursive": {"ffn_clamp": {"overrides": {"ffn_clamp_threshold": 20.0}}},
-    "dbrx_converted": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
+    "dbrx": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
     # rw.py selects the two-norm tree and drops ALiBi folds from the live config.
     "falcon": {
         "new_decoder_architecture": {"overrides": {"new_decoder_architecture": True, "num_kv_heads": 8}},
@@ -219,6 +219,18 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "exaone": {"gqa": {"overrides": {"num_key_value_heads": 16}}},
     "minimax": {"mha": {"overrides": {"num_key_value_heads": 32}}},
     "hymba": {"released": _released("hymba/upstream_config.json")},
+    "jet_nemotron": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "num_hidden_layers": 3,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "max_position_embeddings": 64,
+        "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 2,
+        "layer_types": ["jet", "attn", "swa"],
+        "efficient_attention_config": {
+            "jet": {"mode": "chunk", "conv_size": 4, "dconv_generator_reduction": 4,
+                    "dconv_implementation": "triton", "norm_eps": "1e-5",
+                    "num_heads": 4, "head_dim": 8, "expand_v": 2.0},
+            "swa": {"window_size": 4},
+        },
+    }}},
     "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
     "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
     "nemotron_h_puzzle": {"released": _released("nemotron_h_puzzle/checkpoint_config.json")},
@@ -292,6 +304,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kimi_k3": {"released": _released("kimi_k3/checkpoint_config.json")},
     # Kimi-VL AWQ search is explicitly unqualified; build its tiny fixture geometry.
     "kimi_vl": {"default": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"}},
+    "iquest_q1": {"default": {"fixture": "fixtures/cleanroom/iquest_q1/config.json"}},
     "lfm2_moe": {"parity": _released("native_parity/lfm2_moe.json", "config")},
     # The eight pinned LLaDA2 audits reduce to these two layouts.
     "llada2_moe": {
@@ -435,7 +448,6 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
 
 # Model types that cannot be built from any config the repository carries.
 UNBUILDABLE: dict[str, str] = {
-    "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
     "ernie5_5_moe": "Ernie5_5QModel rejects METHOD.AWQ and has no AWQ fold plan",
     "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",

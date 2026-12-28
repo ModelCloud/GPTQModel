@@ -131,11 +131,7 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
 
 
 class Dots3NoteTextTopkRouter(mla.DeepseekV3TopkRouter):
-    def __init__(self, config):
-        super().__init__(config)
-        self.num_group = config.n_group
-        self.topk_group = config.topk_group
-        self.top_k = config.experts_per_token
+    pass
 
 
 class Dots3NoteTextMoE(mla.DeepseekV3MoE):

@@ -165,7 +165,9 @@ def select_multimodal_rotary(table, sections):
 
 def stable_expert_indices(scores, top_k):
     """Break equal expert scores by ascending expert index."""
-    return scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+    order = scores.argsort(dim=-1, descending=True, stable=True)
+    # A sliced view would pin the full permutation throughout expert execution.
+    return order if top_k == scores.size(-1) else order[..., :top_k].clone()
 
 
 def laguna_route(projection, correction_bias, top_k, softcap, normalize):
@@ -177,6 +179,16 @@ def laguna_route(projection, correction_bias, top_k, softcap, normalize):
     if normalize:
         weights = weights / weights.sum(-1, keepdim=True)
     return logits, weights.to(projection.dtype), indices
+
+
+def topk_softmax(logits, top_k, *, stable, dtype=None):
+    """Normalize only selected logits. GPT-OSS keeps the projection dtype."""
+    if stable:
+        indices = stable_expert_indices(logits, top_k)
+        selected = logits.gather(-1, indices)
+    else:
+        selected, indices = logits.topk(top_k, dim=-1)
+    return selected.softmax(-1, dtype=dtype), indices
 
 
 def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
@@ -192,13 +204,11 @@ def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     return weights.to(logits.dtype), indices
 
 
-def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
+def dbrx_topk(probabilities, top_k, norm_order):
     """Select DBRX expert weights and apply the configured p-norm."""
     weights, indices = probabilities.topk(top_k, dim=-1)
     if norm_order:
         weights = weights / weights.norm(p=norm_order, dim=-1, keepdim=True)
-    if uniform:
-        indices = (torch.arange(indices.numel(), device=indices.device) % probabilities.shape[-1]).reshape_as(indices)
     return weights, indices
 
 

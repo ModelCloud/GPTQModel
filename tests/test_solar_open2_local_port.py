@@ -10,9 +10,9 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions.solar_open2 import SolarOpen2QModel
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import Cache
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2DynamicCache, SolarOpen2ForCausalLM
 from gptqmodel.utils.hf import build_shell_model, load_model_config
@@ -82,9 +82,9 @@ def write_tokenizer(path):
             {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, **{f"w{i}": i for i in range(4, 64)}}, unk_token="<unk>"
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="</s>", unk_token="<unk>"
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def linear(x, module):
@@ -263,12 +263,12 @@ def test_cache_continuation_generation_and_causality(dtype, layout, implementati
     with torch.inference_mode():
         expected = model(ids, use_cache=False).logits
         part = model(ids[:, :1], use_cache=True)
-        assert isinstance(part.past_key_values, SolarOpen2DynamicCache)
-        assert isinstance(part.past_key_values, Cache)
-        part = model(ids[:, 1:5], past_key_values=part.past_key_values)
-        part = model(ids[:, 5:], past_key_values=part.past_key_values)
-        assert part.past_key_values.get_seq_length() == ids.shape[1]
-        assert all(part.past_key_values.has_previous_state(i) for i, kind in enumerate(layout) if kind != "full_attention")
+        assert isinstance(part.cache, SolarOpen2DynamicCache)
+        assert isinstance(part.cache, Cache)
+        part = model(ids[:, 1:5], cache=part.cache)
+        part = model(ids[:, 5:], cache=part.cache)
+        assert part.cache.get_seq_length() == ids.shape[1]
+        assert all(part.cache.has_previous_state(i) for i, kind in enumerate(layout) if kind != "full_attention")
         tolerance = 1e-6 if dtype == torch.float32 else 2e-3
         torch.testing.assert_close(part.logits, expected[:, -1:], atol=tolerance, rtol=tolerance)
         changed = ids.clone()
@@ -285,12 +285,12 @@ def test_cache_continuation_generation_and_causality(dtype, layout, implementati
             ids[:, :3], max_new_tokens=3, num_beams=3, do_sample=False, eos_token_id=None, use_cache=False
         )
         assert torch.equal(beams_cached, beams_uncached)
-        part.past_key_values.reset()
-        assert part.past_key_values.get_seq_length() == 0
+        part.cache.reset()
+        assert part.cache.get_seq_length() == 0
         assert not any(
-            part.past_key_values.has_previous_state(i) for i, kind in enumerate(layout) if kind != "full_attention"
+            part.cache.has_previous_state(i) for i, kind in enumerate(layout) if kind != "full_attention"
         )
-        restarted = model(ids, past_key_values=part.past_key_values).logits
+        restarted = model(ids, cache=part.cache).logits
         torch.testing.assert_close(restarted, expected, atol=tolerance, rtol=tolerance)
 
 
@@ -514,20 +514,20 @@ def test_independent_kda_final_state_and_interleaved_cache_ownership(full_proj):
     with torch.no_grad():
         expected, state = kda_oracle(inputs.double(), attention, padding)
         cache = SolarOpen2DynamicCache(model.config)
-        actual, _ = attention(inputs, attention_mask=padding, past_key_values=cache)
+        actual, _ = attention(inputs, attention_mask=padding, cache=cache)
         torch.testing.assert_close(actual.double(), expected, atol=1e-6, rtol=1e-5)
         torch.testing.assert_close(cache.layers[0].recurrent_states[0].double(), state, atol=1e-6, rtol=1e-5)
         ids = torch.tensor([[1, 7, 8, 9, 10, 11], [1, 12, 6, 4, 7, 8]])
-        first = model(ids[:, :2]).past_key_values
-        other = model(ids.flip(-1)[:, :4]).past_key_values
+        first = model(ids[:, :2]).cache
+        other = model(ids.flip(-1)[:, :4]).cache
         assert first is not other
         before = other.layers[0].recurrent_states[0].clone()
-        continued = model(ids[:, 2:], past_key_values=first).logits
+        continued = model(ids[:, 2:], cache=first).logits
         torch.testing.assert_close(continued, model(ids, use_cache=False).logits[:, 2:], atol=1e-6, rtol=1e-5)
         assert torch.equal(other.layers[0].recurrent_states[0], before)
         with pytest.raises(RuntimeError, match="past states"):
             first.crop(1)
-        fresh = model(ids).past_key_values
+        fresh = model(ids).cache
         assert all(fresh.has_previous_state(i) for i in range(2))
         assert fresh.get_seq_length() == ids.shape[1]
 
@@ -546,7 +546,7 @@ def test_left_padded_prefill_and_continuation(implementation, layout):
         expected = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
         part = model(ids[:, :5], attention_mask=mask[:, :5], position_ids=positions[:, :5])
         part = model(
-            ids[:, 5:], attention_mask=mask, position_ids=positions[:, 5:], past_key_values=part.past_key_values
+            ids[:, 5:], attention_mask=mask, position_ids=positions[:, 5:], cache=part.cache
         )
         torch.testing.assert_close(part.logits, expected[:, -1:], atol=1e-6, rtol=1e-5)
         unpadded = model(ids[:1, 2:], use_cache=False).logits
@@ -591,7 +591,7 @@ def test_layer_replay_rebuilds_each_attention_mask_from_padded_capture(implement
 
     hidden = captured["hidden"]
     mask_kwargs = {"config": model.config, "inputs_embeds": hidden, "attention_mask": example["attention_mask"],
-                   "past_key_values": None, "position_ids": captured["kwargs"]["position_ids"]}
+                   "cache": None, "position_ids": captured["kwargs"]["position_ids"]}
     for layer, expected in zip(layers, native):
         kwargs = wrapper.prepare_layer_replay_kwargs(
             layer, [hidden], {**captured["kwargs"], "attention_mask": captured["mask"], "use_cache": False},

@@ -87,15 +87,15 @@ def test_input_validation_and_return_forms():
     with pytest.raises(ValueError):
         model()
     legacy = tuple((torch.zeros(2, 2, 1, 8), torch.zeros(2, 2, 1, 8)) for _ in range(2))
-    with pytest.raises(TypeError, match="Transformers Cache"):
-        model(IDS, past_key_values=legacy)
+    with pytest.raises(TypeError, match="Cache instance"):
+        model(IDS, cache=legacy)
     out = model(IDS, labels=IDS, return_dict=False, use_cache=False)
     assert isinstance(out, tuple) and torch.isfinite(out[0])
     full = model(IDS, use_cache=False, output_hidden_states=True, output_attentions=True)
     assert len(full.hidden_states) == 3 and len(full.attentions) == 2
     torch.testing.assert_close(full.hidden_states[-1], model.model(IDS, use_cache=False).last_hidden_state,
                                atol=0, rtol=0)
-    assert full.past_key_values is None
+    assert full.cache is None
     torch.testing.assert_close(model(IDS, logits_to_keep=1).logits, full.logits[:, -1:], atol=2e-6, rtol=2e-5)
 
 
@@ -108,8 +108,8 @@ def test_cache_continuation_causality_and_generation(dtype, implementation, rope
     atol = 2e-6 if dtype == torch.float32 else 5e-2
     full = model(IDS, attention_mask=MASK, use_cache=False).logits
     for cache in (DynamicCache(config=model.config), StaticCache(config=model.config, max_cache_len=16)):
-        first = model(IDS[:, :6], attention_mask=MASK[:, :6], past_key_values=cache, use_cache=True).logits
-        second = model(IDS[:, 6:], attention_mask=MASK, past_key_values=cache, use_cache=True).logits
+        first = model(IDS[:, :6], attention_mask=MASK[:, :6], cache=cache, use_cache=True).logits
+        second = model(IDS[:, 6:], attention_mask=MASK, cache=cache, use_cache=True).logits
         stitched = torch.cat([first, second], dim=1)
         valid = MASK.bool()
         torch.testing.assert_close(stitched[valid].float(), full[valid].float(), atol=atol, rtol=1e-2)
@@ -178,7 +178,7 @@ def test_missing_weights_raise_and_retry_succeeds(tmp_path):
 @torch.no_grad()
 def test_partial_cache_failure_reset_and_retry(monkeypatch):
     model = tiny_model()
-    expected = model(IDS, past_key_values=DynamicCache(config=model.config), use_cache=True).logits
+    expected = model(IDS, cache=DynamicCache(config=model.config), use_cache=True).logits
     cache = DynamicCache(config=model.config)
     broken = model.model.layers[1]
 
@@ -187,11 +187,11 @@ def test_partial_cache_failure_reset_and_retry(monkeypatch):
 
     monkeypatch.setattr(broken, "forward", fail)
     with pytest.raises(RuntimeError, match="boom"):
-        model(IDS, past_key_values=cache, use_cache=True)
+        model(IDS, cache=cache, use_cache=True)
     assert cache.get_seq_length(0) == IDS.shape[1]  # layer 0 wrote before the failure; no rollback
     monkeypatch.undo()
     cache.reset()
-    retry = model(IDS, past_key_values=cache, use_cache=True).logits
+    retry = model(IDS, cache=cache, use_cache=True).logits
     torch.testing.assert_close(retry, expected, atol=0, rtol=0)
 
 
@@ -201,10 +201,10 @@ def test_dynamic_rope_attention_keeps_written_keys_and_publishes_warm_buffer():
     attn = model.model.layers[0].self_attn
     hidden = torch.randn(1, 10, 32)
     cache = DynamicCache(config=model.config)
-    attn(hidden[:, :6], attention_mask=None, position_ids=torch.arange(6)[None], past_key_values=cache)
+    attn(hidden[:, :6], attention_mask=None, position_ids=torch.arange(6)[None], cache=cache)
     first_keys = cache.layers[0].keys.clone()
     cold = attn.rotary_emb.inv_freq.clone()
-    attn(hidden[:, 6:], attention_mask=None, position_ids=torch.arange(6, 10)[None], past_key_values=cache)
+    attn(hidden[:, 6:], attention_mask=None, position_ids=torch.arange(6, 10)[None], cache=cache)
     torch.testing.assert_close(cache.layers[0].keys[:, :, :6], first_keys, atol=0, rtol=0)
     base = 10000.0 * (2.0 * 10 / 8 - 1.0) ** (8 / 6)
     warm = 1.0 / (base ** (torch.arange(0, 8, 2).float() / 8))

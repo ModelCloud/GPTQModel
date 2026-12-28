@@ -1872,34 +1872,11 @@ def _routed_experts_forward(self, hidden_states, top_k_index, top_k_weights):
     search) therefore stay bit-identical to the replacement block.
     """
 
-    shape = hidden_states.shape
-    hidden_dim = shape[-1]
-    hidden_states = hidden_states.reshape(-1, hidden_dim)
-    top_k_index = top_k_index.reshape(hidden_states.shape[0], -1)
-    top_k_weights = top_k_weights.reshape(hidden_states.shape[0], -1).to(hidden_states.dtype)
-    final_hidden_states = torch.zeros_like(hidden_states)
+    from gptqmodel_torch.defusing.modeling.moe_experts_interface import routed_experts_forward
 
-    expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.num_experts).permute(2, 1, 0)
-    expert_hit = torch.nonzero(expert_mask.sum(dim=(-1, -2)), as_tuple=False).flatten()
-    for expert_idx in expert_hit.tolist():
-        expert = getattr(self, str(expert_idx))
-        top_k_pos, token_idx = torch.where(expert_mask[expert_idx])
-        current_state = hidden_states[token_idx]
-        if hasattr(expert, "gate"):
-            gate_out = expert.gate(current_state)
-            up_out = expert.up(current_state)
-            if hasattr(self, "_apply_gate"):
-                from gptqmodel_torch.defusing.modeling.moe_experts_interface import _fuse_gate_up
-
-                current = self._apply_gate(_fuse_gate_up(self, gate_out, up_out))
-            else:
-                current = self.act_fn(gate_out) * up_out
-        else:
-            current = self.act_fn(expert.up(current_state))
-        current = expert.down(current) * top_k_weights[token_idx, top_k_pos, None]
-        final_hidden_states.index_add_(0, token_idx, current.to(final_hidden_states.dtype))
-
-    return final_hidden_states.reshape(shape)
+    return routed_experts_forward(
+        self, hidden_states, top_k_index, top_k_weights, slot_first=True, dtype=hidden_states.dtype
+    )
 
 
 def _bind_converted_experts_forwards(routed_blocks) -> None:

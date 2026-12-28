@@ -423,3 +423,27 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     assert {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == quantized_names
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits, expected, rtol=2e-3, atol=2e-4)
+
+
+@pytest.mark.parametrize("score_func", ["sigmoid", "softmax"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_tied_routes_keep_first_experts_and_original_probabilities(device, score_func):
+    from gptqmodel.models.ports.k2_horizon.modeling_k2_horizon import K2HorizonSparseMoeBlock, calc_router_weights
+
+    config = variant_config("moe", num_experts=4, num_shared_experts=0, router_score_func=score_func,
+                            norm_topk_prob=False)
+    block = K2HorizonSparseMoeBlock(config).to(device).eval()
+    block.router.weight.zero_()
+    block.router.bias.fill_(0.25)
+    hidden = torch.randn(2, 3, 16, device=device)
+    actual, logits = block(hidden)
+    probability = 0.5 if score_func == "sigmoid" else 0.25
+    expected = (block.experts[0](hidden) + block.experts[1](hidden)) * (2.5 * probability)
+    torch.testing.assert_close(actual, expected)
+    # MoVA always normalizes multiple selected values independently of the MLP setting.
+    weights, indices = calc_router_weights(logits, block.router.bias, score_func, 2, 2.5)
+    assert torch.equal(indices, torch.tensor([[0, 1]], device=device).expand(6, 2))
+    torch.testing.assert_close(weights, torch.full_like(weights, 1.25))

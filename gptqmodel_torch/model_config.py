@@ -10,6 +10,31 @@ from .dimensions import embedding_rows, model_dimensions
 from .mla_config import LatentProjectionConfig
 
 
+def normalize_iquest_q1_router_dtype(value) -> str:
+    import torch
+
+    if isinstance(value, torch.dtype):
+        name = str(value).removeprefix("torch.")
+    elif isinstance(value, str):
+        name = value.strip().lower().removeprefix("torch.")
+    else:
+        raise ValueError(f"`moe_router_dtype` must name a floating torch dtype, got {value!r}")
+
+    aliases = {
+        "fp32": "float32",
+        "float32": "float32",
+        "fp16": "float16",
+        "float16": "float16",
+        "bf16": "bfloat16",
+        "bfloat16": "bfloat16",
+    }
+    normalized = aliases.get(name)
+    if normalized is None:
+        raise ValueError(f"`moe_router_dtype` must be fp32, fp16, or bf16, got {value!r}")
+
+    return normalized
+
+
 def rotary_parameters(config):
     """Resolve families where empty current parameters fall back to legacy scaling."""
     return config.get("rope_parameters") or config.get("rope_scaling") or {}
@@ -150,7 +175,7 @@ def _rope_config(config):
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax", "minimax_m2", "laguna", "bailing_moe",
             "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2", "mimo_v2_flash", "zaya",
-            "spark2_5", "llada2_moe",
+            "spark2_5", "llada2_moe", "iquest_q1",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -263,6 +288,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "minicpm": "MiniCPM",
         "minicpm3": "MiniCPM3",
         "iquestloopcoder": "IQuestLoopCoder",
+        "iquest_q1": "IQuestQ1",
         "minicpm5_moe": "MiniCPM5MoE",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
@@ -339,12 +365,12 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "minimax_m3_vl_text": "MiniMaxM3VL",
         "spark2_5": "Spark2_5",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
+    mixed_schedule = family in ("afmoe", "exaone_moe", "ergo", "iquest_q1") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
         "spark2_5", "ouro", "olmo3", "inkling2_text", "inkling2_loop_text", "muse_glimmer_text",
     )
-    uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3")
+    uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3", "iquest_q1")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     architecture = {
@@ -466,7 +492,19 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         )
     else:
         windows = (window,) * config["layers_hidden"]
-    if family in ("mellum", "dory", "beam", "spark2_5", "olmo3"):
+    if family == "iquest_q1":
+        parameters = config["rope_parameters"]
+        if not isinstance(parameters, dict) or not set(config["layer_types"]).issubset(parameters):
+            raise ValueError("IQuestQ1 requires rotary parameters for each attention type")
+        rope = {}
+        for window, kind in zip(windows, config["layer_types"], strict=True):
+            if window in rope:
+                continue
+            spec = parameters[kind]
+            value = _rope_config(dict(config, rope_parameters=spec))
+            value["partial_rotary_factor"] = float(spec["partial_rotary_factor"])
+            rope[window] = value
+    elif family in ("mellum", "dory", "beam", "spark2_5", "olmo3"):
         parameters = config["rope_parameters"]
         if not isinstance(parameters, dict) or (family != "beam" and not set(config["layer_types"]).issubset(parameters)):
             raise ValueError(f"{title} requires rotary parameters for each attention type")

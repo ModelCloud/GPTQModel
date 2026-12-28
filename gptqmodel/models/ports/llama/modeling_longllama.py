@@ -33,6 +33,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
+from ..residual_paths import lpcd_residual_paths, sequential_residual_paths
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -42,7 +43,6 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     logging,
     merge_with_config_defaults,
 )
@@ -338,6 +338,7 @@ class LongLlamaDecoderLayer(nn.Module):
         self.input_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(
         self,
         hidden_states: torch.Tensor,
@@ -514,7 +515,7 @@ class LongLlamaModelBase(TypedModelBase):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["LongLlamaDecoderLayer"]
-    _skip_keys_device_placement = "past_key_values"
+    _skip_keys_device_placement = "cache"
     _keys_to_ignore_on_load_unexpected = ["decoder\\.version"]
     _can_record_outputs = {
         "hidden_states": LongLlamaDecoderLayer,
@@ -533,13 +534,13 @@ class LongLlamaModelBase(TypedModelBase):
             )
 
 
-def _prepare_pos_ids(past_key_values, batch_size, input_length, device):
+def _prepare_pos_ids(cache, batch_size, input_length, device):
     """Continue absolute positions after the local window (FoT keeps no positions for memory)."""
-    if past_key_values is not None and past_key_values.get_local_length():
-        positions = past_key_values.layers[0].positions
+    if cache is not None and cache.get_local_length():
+        positions = cache.layers[0].positions
         if positions.shape[0] != batch_size:
             raise ValueError(
-                f"first dimension of past_key_values should match batch size: {batch_size}but got {positions.shape[0]}"
+                f"first dimension of cache should match batch size: {batch_size} but got {positions.shape[0]}"
             )
         next_pos = torch.max(positions.view(batch_size, -1), dim=-1)[0] + 1
         next_pos = next_pos.view(batch_size, 1)
@@ -607,7 +608,6 @@ class LongLlamaModel(LongLlamaModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -645,7 +645,7 @@ class LongLlamaModel(LongLlamaModelBase):
         for idx, decoder_layer in enumerate(self.layers):
             cache_layer = cache.layers[idx] if cache is not None else None
             if cache_layer is not None and cache_layer.memory is not None and idx not in self.mem_layers:
-                raise ValueError("Memory cache provided for a non-memory leayer")
+                raise ValueError("Memory cache provided for a non-memory layer")
             if (
                 self.gradient_checkpointing
                 and self.training
@@ -673,7 +673,7 @@ class LongLlamaModel(LongLlamaModelBase):
         next_cache = None
         if any(layer is not None for layer in next_layers):
             next_cache = LongLlamaCache([layer or LongLlamaCacheLayer() for layer in next_layers])
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=next_cache)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=next_cache)
 
 
 def _handle_long_input(
@@ -681,7 +681,7 @@ def _handle_long_input(
     input_ids,
     attention_mask,
     position_ids,
-    past_key_values,
+    cache,
     inputs_embeds,
     use_cache,
     context_window_length,
@@ -689,18 +689,18 @@ def _handle_long_input(
     **kwargs,
 ):
     """Feed all but the last `last_context_length` tokens through FoT memory in context-window chunks."""
-    if past_key_values is not None and not isinstance(past_key_values, LongLlamaCache):
+    if cache is not None and not isinstance(cache, LongLlamaCache):
         raise ValueError("LongLLaMA requires its own six-tensor memory/local cache")
-    local_length = past_key_values.get_local_length() if past_key_values is not None else 0
+    local_length = cache.get_local_length() if cache is not None else 0
     if local_length and use_cache is False:
-        raise ValueError("past_key_values it not None should imply use_cache == True")
+        raise ValueError("Set use_cache=True when continuing from a local cache")
     if input_ids is not None:
         batch_size, input_length = input_ids.shape
     else:
         batch_size, input_length, _ = inputs_embeds.shape
     if position_ids is None:
         device = input_ids.device if input_ids is not None else inputs_embeds.device
-        position_ids = _prepare_pos_ids(past_key_values, batch_size, input_length, device)
+        position_ids = _prepare_pos_ids(cache, batch_size, input_length, device)
     if position_ids.shape != (batch_size, input_length):
         raise ValueError(f"Shape of position_ids [{position_ids}] should match [{(batch_size, input_length)}]")
     if attention_mask is not None:
@@ -713,7 +713,6 @@ def _handle_long_input(
     mem_input_length = max(input_length - last_context_length, 0)
     outputs_list = []
     attn_offset = local_length
-    cache = past_key_values
     for beg in range(0, mem_input_length, context_window_length):
         end = min(mem_input_length, beg + context_window_length)
         local_size = cache.get_local_length() if cache is not None else 0
@@ -726,12 +725,12 @@ def _handle_long_input(
             input_ids=input_ids[..., beg:end] if input_ids is not None else None,
             attention_mask=attention_mask[..., attn_beg:attn_end] if attention_mask is not None else None,
             position_ids=position_ids[..., beg:end],
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds[..., beg:end, :] if inputs_embeds is not None else None,
             use_cache=use_cache if local_size else False,
             **kwargs,
         )
-        cache = outputs.past_key_values
+        cache = outputs.cache
         outputs_list.append(outputs)
     beg = mem_input_length
     attn_length = input_length - mem_input_length
@@ -741,7 +740,7 @@ def _handle_long_input(
         input_ids=input_ids[..., beg:] if input_ids is not None else None,
         attention_mask=attention_mask[..., -attn_length:] if attention_mask is not None else None,
         position_ids=position_ids[..., beg:],
-        past_key_values=cache,
+        cache=cache,
         inputs_embeds=inputs_embeds[..., beg:, :] if inputs_embeds is not None else None,
         use_cache=use_cache,
         **kwargs,
@@ -752,7 +751,7 @@ def _handle_long_input(
         hidden_states = tuple(torch.cat(hd, dim=-2) for hd in zip(*[x.hidden_states for x in outputs_list]))
     return BaseModelOutputWithPast(
         last_hidden_state=torch.concat([x.last_hidden_state for x in outputs_list], dim=-2),
-        past_key_values=outputs.past_key_values,
+        cache=outputs.cache,
         hidden_states=hidden_states,
         attentions=outputs.attentions,
     )
@@ -791,7 +790,6 @@ class LongLlamaForCausalLM(LongLlamaModelBase, GenerationMixin):
         return self.model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -818,7 +816,7 @@ class LongLlamaForCausalLM(LongLlamaModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             context_window_length=self.context_window_length,
@@ -831,19 +829,18 @@ class LongLlamaForCausalLM(LongLlamaModelBase, GenerationMixin):
             shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab)
             shift_labels = labels[..., 1:].contiguous().view(-1).to(shift_logits.device)
             loss = CrossEntropyLoss()(shift_logits, shift_labels)
-        result_cache = outputs.past_key_values
+        result_cache = outputs.cache
         if dispatch_cache is not None and use_cache:
             _save_dispatch_fot_cache(dispatch_cache.requests, result_cache)
             result_cache = dispatch_cache
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=result_cache,
+            cache=result_cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,

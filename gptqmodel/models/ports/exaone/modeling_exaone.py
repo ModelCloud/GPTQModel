@@ -34,7 +34,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     is_exact_cache_class,
     merge_with_config_defaults,
 )
@@ -50,10 +49,7 @@ _SUPPORTED_LAZY_CACHE_LAYER_KINDS = frozenset({"dynamic"})
 def _rollback_cache_on_error(forward):
     @wraps(forward)
     def wrapped(self, *args, **kwargs):
-        if "cache" in kwargs:
-            cache = kwargs["cache"]
-        else:
-            cache = kwargs.get("past_key_values", args[3] if len(args) > 3 else None)
+        cache = kwargs.get("cache", args[3] if len(args) > 3 else None)
         inputs = kwargs.get("input_ids", args[0] if args else None)
         if inputs is None:
             inputs = kwargs.get("inputs_embeds", args[4] if len(args) > 4 else None)
@@ -162,7 +158,7 @@ class ExaoneSelfAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
         self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
-    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         if position_embeddings is None:
             raise ValueError("EXAONE attention requires rotary position_embeddings")
         batch, length, _ = hidden_states.shape
@@ -170,8 +166,8 @@ class ExaoneSelfAttention(nn.Module):
         k = self.k(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         v = self.v(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -264,13 +260,12 @@ class ExaoneModel(ExaoneModelBase):
     @_rollback_cache_on_error
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs) -> BaseModelOutputWithPast:
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
-            raise TypeError("EXAONE requires a GPT-QModel Cache. Foreign caches and legacy tuple past_key_values are unsupported.")
+            raise TypeError("EXAONE requires a GPT-QModel Cache.")
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids)
         seen = cache.get_seq_length() if cache is not None else 0
@@ -294,7 +289,7 @@ class ExaoneModel(ExaoneModelBase):
             position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + seen).unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=cache, position_ids=position_ids,
+            cache=cache, position_ids=position_ids,
             allow_is_causal_skip=False,
         )
         hidden_states = self.drop(inputs_embeds)
@@ -302,11 +297,11 @@ class ExaoneModel(ExaoneModelBase):
         for block in self.h:
             hidden_states = block(
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
-                past_key_values=cache, use_cache=use_cache, **kwargs,
+                cache=cache, use_cache=use_cache, **kwargs,
             )
         hidden_states = self.final_layernorm(hidden_states)
         return BaseModelOutputWithPast(
-            last_hidden_state=hidden_states, past_key_values=cache if use_cache else None,
+            last_hidden_state=hidden_states, cache=cache if use_cache else None,
         )
 
 
@@ -327,12 +322,11 @@ class ExaoneForCausalLM(ExaoneModelBase, GenerationMixin):
 
     @_rollback_cache_on_error
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs) -> CausalLMOutputWithPast:
         outputs = self.transformer(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
         )
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(outputs.last_hidden_state[:, indices]).float()
@@ -342,6 +336,6 @@ class ExaoneForCausalLM(ExaoneModelBase, GenerationMixin):
             logits = logits.to(outputs.last_hidden_state.dtype)
             loss = loss.to(outputs.last_hidden_state.dtype)
         return CausalLMOutputWithPast(
-            loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+            loss=loss, logits=logits, cache=outputs.cache,
             hidden_states=outputs.hidden_states, attentions=outputs.attentions,
         )

@@ -242,10 +242,10 @@ def test_prefill_cache_continuation_generation_and_causality(implementation, dty
     positions = (mask.cumsum(-1) - 1).clamp_min(0)
     full = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
     prefill = model(ids[:, :4], attention_mask=mask[:, :4], position_ids=positions[:, :4])
-    assert isinstance(prefill.past_key_values, DynamicCache)
-    cache = prefill.past_key_values
-    continuation = model(ids[:, 4:], attention_mask=mask, position_ids=positions[:, 4:], past_key_values=cache)
-    assert continuation.past_key_values is cache
+    assert isinstance(prefill.cache, DynamicCache)
+    cache = prefill.cache
+    continuation = model(ids[:, 4:], attention_mask=mask, position_ids=positions[:, 4:], cache=cache)
+    assert continuation.cache is cache
     assert cache.get_seq_length() == 6
     torch.testing.assert_close(continuation.logits, full[:, 4:], atol=2e-3 if dtype == torch.bfloat16 else 1e-7,
                                rtol=2e-2 if dtype == torch.bfloat16 else 1e-5)
@@ -302,14 +302,14 @@ def test_explicit_additive_attention_mask_and_inputs_embeds_match_padding_mask()
 def test_failed_mask_validation_preserves_cache_and_retry_matches_fresh():
     model = tiny_model()
     ids = torch.tensor([[1, 4, 8, 3, 7]])
-    cache = model(ids[:, :3]).past_key_values
+    cache = model(ids[:, :3]).cache
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     with pytest.raises(ValueError, match="complete KV length"):
-        model(ids[:, 3:], attention_mask=torch.ones(1, 2), past_key_values=cache)
+        model(ids[:, 3:], attention_mask=torch.ones(1, 2), cache=cache)
     assert cache.get_seq_length() == 3
     for layer, (key, value) in zip(cache.layers, before):
         assert torch.equal(layer.keys, key) and torch.equal(layer.values, value)
-    retried = model(ids[:, 3:], attention_mask=torch.ones(1, 5), past_key_values=cache).logits
+    retried = model(ids[:, 3:], attention_mask=torch.ones(1, 5), cache=cache).logits
     torch.testing.assert_close(retried, model(ids, use_cache=False).logits[:, 3:], atol=1e-7, rtol=1e-5)
 
 
@@ -355,7 +355,7 @@ def test_invalid_architecture_and_unsupported_cache_fail_explicitly():
     with pytest.raises(ValueError, match="exactly one"):
         model(torch.ones(1, 2, dtype=torch.long), inputs_embeds=torch.ones(1, 2, 16))
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(torch.ones(1, 2, dtype=torch.long), past_key_values=StaticCache(model.config, max_cache_len=8))
+        model(torch.ones(1, 2, dtype=torch.long), cache=StaticCache(model.config, max_cache_len=8))
 
 
 def test_no_exact_native_grinmoe_or_global_registration():

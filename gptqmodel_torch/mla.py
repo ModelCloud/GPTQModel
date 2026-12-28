@@ -4,6 +4,8 @@
 
 import torch
 
+from .nn import stable_expert_indices
+
 
 def expand_mla_key_value(projected, position_key, heads, key_width, value_width):
     batch, _, length, _ = position_key.shape
@@ -19,11 +21,13 @@ def rotate_complex_pairs(x, frequencies):
 
 def _expert_indices(scores, count, stable):
     if stable:
-        return scores.argsort(dim=-1, descending=True, stable=True)[..., :count]
+        return stable_expert_indices(scores, count)
     return scores.topk(count, dim=-1, sorted=False).indices
 
 
-def grouped_expert_indices(scores, groups, keep, top_k, *, stable=False, inactive_score=0):
+def grouped_expert_indices(scores, groups, keep, top_k, *, stable=False, inactive_score=-torch.inf):
+    if keep == groups:
+        return _expert_indices(scores, top_k, stable)
     grouped = scores.reshape(-1, groups, scores.size(-1) // groups)
     ranking = grouped.topk(min(2, grouped.size(-1)), dim=-1).values.sum(-1)
     retained = _expert_indices(ranking, keep, stable)
@@ -33,16 +37,23 @@ def grouped_expert_indices(scores, groups, keep, top_k, *, stable=False, inactiv
 
 
 def deepseek_v3_topk(
-    logits, correction_bias, groups, keep, top_k, normalize, scale, *, stable=False, inactive_score=0,
+    logits, correction_bias, groups, keep, top_k, normalize, scale, *, stable=False, inactive_score=-torch.inf,
     corrected_weights=False,
 ):
     probabilities = logits.sigmoid()
     corrected = probabilities + correction_bias
     indices = grouped_expert_indices(corrected, groups, keep, top_k, stable=stable, inactive_score=inactive_score)
-    weights = (corrected if corrected_weights else probabilities).gather(1, indices)
+    weights = (corrected if corrected_weights else probabilities).gather(-1, indices)
     if normalize:
         weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
     return weights * scale, indices
+
+
+def mimo_v2_topk(logits, correction_bias, groups, keep, top_k, normalize, scale):
+    return deepseek_v3_topk(
+        logits, correction_bias, groups, keep, top_k, top_k > 1 and normalize, scale,
+        stable=True, inactive_score=-torch.inf,
+    )
 
 
 def deepseek_v2_topk(logits, method, groups, keep, top_k, normalize, scale):

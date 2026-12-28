@@ -11,13 +11,13 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _block_model_dependencies
 from tests.test_standalone_mixtral import check_packed_moe
 
 
 @pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2", "sarvam_mla", "axk1"])
 def packed(request, tmp_path_factory):
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
     from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
     from gptqmodel.models.ports.deepseek_v3 import DeepseekV3Config, DeepseekV3ForCausalLM

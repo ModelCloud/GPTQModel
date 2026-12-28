@@ -16,7 +16,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, DynamicCache, GenerationMixin, deprecate_kwarg
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, DynamicCache, GenerationMixin
 from ..runtime import initialization as init
 from .configuration_pangu import GPTPanguConfig
 
@@ -169,7 +169,6 @@ class GPTPanguModel(GPTPanguModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -261,7 +260,7 @@ class GPTPanguModel(GPTPanguModelBase):
             states.append(hidden)
         output = BaseModelOutputWithPast(
             last_hidden_state=hidden,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
             hidden_states=tuple(states) if output_hidden_states else None,
             attentions=tuple(attentions) if output_attentions else None,
         )
@@ -294,7 +293,6 @@ class GPTPanguForCausalLM(GPTPanguModelBase, GenerationMixin):
         mask = model_kwargs.get("attention_mask")
         return positions if mask is None else positions.masked_fill(mask == 0, 1)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -314,7 +312,7 @@ class GPTPanguForCausalLM(GPTPanguModelBase, GenerationMixin):
     ):
         outputs = self.transformer(
             input_ids=input_ids,
-            past_key_values=cache,
+            cache=cache,
             attention_mask=attention_mask,
             token_type_ids=token_type_ids,
             position_ids=position_ids,
@@ -337,7 +335,7 @@ class GPTPanguForCausalLM(GPTPanguModelBase, GenerationMixin):
         output = CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

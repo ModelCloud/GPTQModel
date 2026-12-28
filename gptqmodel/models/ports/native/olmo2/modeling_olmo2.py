@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from ...residual_paths import lpcd_gqa
 from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification
 
@@ -50,6 +51,7 @@ class Olmo2Attention(DenseGqaAttention):
         self.q_norm = self.norm_class(config.attention_heads * self.head_dim, config.rms_norm_eps)
         self.k_norm = self.norm_class(config.key_value_heads * self.head_dim, config.rms_norm_eps)
 
+    @lpcd_gqa(norm_layout="flat")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)

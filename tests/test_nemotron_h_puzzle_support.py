@@ -25,23 +25,23 @@ def test_nemotron_h_puzzle_module_tree_covers_hybrid_mixers_and_moe():
 
     assert NemotronHPuzzleQModel.require_trust_remote_code is False
     assert NemotronHPuzzleQModel.layer_modules_strict is False
-    assert NemotronHPuzzleQModel.pre_lm_head_norm_module == "model.norm_f"
+    assert NemotronHPuzzleQModel.pre_lm_head_norm_module == "model.final_layernorm"
     assert NemotronHPuzzleQModel.extract_layers_node() == ["model.layers"]
 
-    assert "mixer.q_proj" in flat_modules
-    assert "mixer.k_proj" in flat_modules
-    assert "mixer.v_proj" in flat_modules
-    assert "mixer.o_proj" in flat_modules
+    assert "mixer.q" in flat_modules
+    assert "mixer.k" in flat_modules
+    assert "mixer.v" in flat_modules
+    assert "mixer.out" in flat_modules
     assert "mixer.in_proj" in flat_modules
     assert "mixer.out_proj" in flat_modules
     assert "mixer.fc1_latent_proj" in flat_modules
     assert "mixer.fc2_latent_proj" in flat_modules
-    assert "mixer.experts.0.up_proj" in flat_modules
-    assert "mixer.experts.1.down_proj" in flat_modules
-    assert "mixer.experts.2.up_proj" in flat_modules
-    assert "mixer.shared_experts.up_proj" in flat_modules
-    assert "mixer.shared_experts.down_proj" in flat_modules
-    assert "mixer.gate" not in flat_modules
+    assert "mixer.experts.0.up" in flat_modules
+    assert "mixer.experts.1.down" in flat_modules
+    assert "mixer.experts.2.up" in flat_modules
+    assert "mixer.shared_experts.up" in flat_modules
+    assert "mixer.shared_experts.down" in flat_modules
+    assert "mixer.router" not in flat_modules
 
 
 def test_nemotron_h_puzzle_module_tree_matches_checkpoint_layout():
@@ -60,9 +60,9 @@ def test_nemotron_h_puzzle_moe_projection_order_matches_forward():
     )
 
     fc1_index = next(i for i, block in enumerate(layer_modules) if "mixer.fc1_latent_proj" in block)
-    expert_index = next(i for i, block in enumerate(layer_modules) if "mixer.experts.0.up_proj" in block)
+    expert_index = next(i for i, block in enumerate(layer_modules) if "mixer.experts.0.up" in block)
     fc2_index = next(i for i, block in enumerate(layer_modules) if "mixer.fc2_latent_proj" in block)
-    shared_index = next(i for i, block in enumerate(layer_modules) if "mixer.shared_experts.up_proj" in block)
+    shared_index = next(i for i, block in enumerate(layer_modules) if "mixer.shared_experts.up" in block)
 
     assert fc1_index < expert_index < fc2_index < shared_index
 

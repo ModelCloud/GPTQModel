@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel.models.definitions.ricursive import RicursiveQModel
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel.models.ports.ricursive.modeling_ricursive import RicursiveForCausalLM
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from tests.port_assets import iter_port_assets, read_port_asset
 
 
@@ -166,8 +166,6 @@ def test_independent_equations(kv_heads, features, layout, dtype):
 @pytest.mark.parametrize("window", [1, 4, 32, None])
 @torch.inference_mode()
 def test_cache_multitoken_eviction_padding_and_independent_keys(cache_kind, window):
-    if window == 1 and cache_kind == "hybrid":
-        pytest.skip("framework DynamicSlidingWindowLayer keeps every key when sliding_window == 1")
     model = _model(sliding_window=window)
     ids = torch.arange(3, 16)[None].repeat(2, 1)
     mask = torch.ones_like(ids)
@@ -179,8 +177,8 @@ def test_cache_multitoken_eviction_padding_and_independent_keys(cache_kind, wind
              "static": lambda: StaticCache(config=model.config, max_cache_len=24)}[cache_kind]()
     for start, end in ((0, 1), (1, 5), (5, 6), (6, 12), (12, 13)):
         actual = model(ids[:, start:end], attention_mask=mask[:, :end], position_ids=positions[:, start:end],
-                       past_key_values=cache, use_cache=True)
-        cache = actual.past_key_values
+                       cache=cache, use_cache=True)
+        cache = actual.cache
         assert int(cache.get_seq_length()) == end
         valid = mask[:, start:end].bool()
         torch.testing.assert_close(actual.logits[valid], expected[:, start:end][valid], atol=3e-6, rtol=3e-5)
@@ -264,11 +262,12 @@ def test_assignment_chunk_budget_and_failed_checkpoint_repair(tmp_path, assign, 
 def _tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                   **{str(i): i for i in range(4, 64)}}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
-                            eos_token="[EOS]", unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
+                            eos_token="[EOS]", unk_token="[UNK]").save(path)
 
 
 def _released_tokenizer(path, release="preview"):

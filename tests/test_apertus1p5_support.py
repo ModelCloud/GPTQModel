@@ -241,7 +241,7 @@ def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
 def tiny_apertus1p5_checkpoint(tmp_path, monkeypatch):
     """A random tiny Apertus 1.5 checkpoint that follows the released key layout.
 
-    `save_pretrained` writes the port's runtime names, so the vision tokenizer
+    `save` writes the port's runtime names, so the vision tokenizer
     encoder tensors are renamed to the EMU3.5/U-ViT layout the released
     `swiss-ai/Apertus-v1.5-8B` checkpoint uses.
     """

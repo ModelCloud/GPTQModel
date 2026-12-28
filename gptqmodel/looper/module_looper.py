@@ -1879,7 +1879,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if not getattr(processor, "reuses_native_capture", False):
             return None
         qcfg = self.gptq_model.quantize_config
-        if getattr(qcfg, "gptaq", None) is None and getattr(qcfg, "foem", None) is None:
+        if all(getattr(qcfg, name, None) is None for name in ("gptaq", "foem", "qep", "lpcd")):
             return None
         # A distinct adapter/rotation dataset must run its own capture; only the
         # shared prepared object can stand in for the second pass.

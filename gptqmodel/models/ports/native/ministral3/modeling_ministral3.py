@@ -4,6 +4,7 @@
 
 import torch
 
+from ...residual_paths import lpcd_gqa
 from ..mistral import modeling_mistral as mistral
 from .configuration_ministral3 import Ministral3Config
 
@@ -22,6 +23,7 @@ class Ministral3Attention(mistral.MistralAttention):
         factor = get_llama_4_attn_scale(position_ids, beta, parameters["original_max_position_embeddings"])
         return queries * factor.to(queries.dtype)
 
+    @lpcd_gqa(window=lambda module: module.config.sliding_window)
     def forward(self, hidden_states, position_embeddings, attention_mask, position_ids, cache=None, **kwargs):
         return super().forward(hidden_states, position_embeddings, attention_mask,
                                cache=cache, position_ids=position_ids, **kwargs)

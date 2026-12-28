@@ -105,7 +105,6 @@ from .definitions.clover_moe import CloverMoeQModel  # noqa: E402
 from .definitions.cohere2_moe import Cohere2MoeQModel  # noqa: E402
 from .definitions.cohere_compass import CohereCompassQModel  # noqa: E402
 from .definitions.dbrx import DbrxQModel  # noqa: E402
-from .definitions.dbrx_converted import DbrxConvertedQModel  # noqa: E402
 from .definitions.dots3_note import Dots3NoteQModel  # noqa: E402
 from .definitions.decilm import DeciLMQModel  # noqa: E402
 from .definitions.decision_transformer import DecisionTransformerQModel  # noqa: E402
@@ -202,6 +201,7 @@ from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
 from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
 from .definitions.inkling2 import Inkling2QModel  # noqa: E402
 from .definitions.jev import JevQModel  # noqa: E402
+from .definitions.jet_nemotron import JetNemotronQModel  # noqa: E402
 from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
@@ -268,6 +268,7 @@ from .definitions.openvla import OpenVLAQModel  # noqa: E402
 from .definitions.opt import OptQModel  # noqa: E402
 from .definitions.ouro import OuroQModel  # noqa: E402
 from .definitions.iquestloopcoder import IQuestLoopCoderQModel  # noqa: E402
+from .definitions.iquest_q1 import IQuestQ1QModel  # noqa: E402
 from .definitions.ovis import OvisQModel  # noqa: E402
 from .definitions.ovis2 import Ovis2QModel  # noqa: E402
 from .definitions.ovis2_5 import Ovis2_5QModel  # noqa: E402
@@ -736,7 +737,6 @@ MODEL_MAP = {
     "qwen4moe": Qwen4MoeQModel,
     "qwen4dense": Qwen4QModel,
     "dbrx": DbrxQModel,
-    "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
     "deepseek_v3": DeepSeekV3QModel,
     "deepseek_v32": DeepSeekV32QModel,
@@ -777,6 +777,7 @@ MODEL_MAP = {
     "openvla": OpenVLAQModel,
     "ouro": OuroQModel,
     "iquestloopcoder": IQuestLoopCoderQModel,
+    "iquest_q1": IQuestQ1QModel,
     "ovis": OvisQModel,
     "ovis2": Ovis2QModel,
     "ovis2_5": Ovis2_5QModel,
@@ -845,6 +846,7 @@ MODEL_MAP = {
     "unlimited_ocr": UnlimitedOCRQModel,
     "unlimited-ocr": UnlimitedOCRQModel,
     "voxtral": VoxtralGPTQ,
+    "jet_nemotron": JetNemotronQModel,
 }
 
 MODEL_MAP["qwen3_5"] = Qwen3_5QModel
@@ -893,6 +895,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.LLVQ,
     METHOD.FITQ,
     METHOD.FTQ,
+    METHOD.MDBF,
     METHOD.MACAQ,
     METHOD.NF12,
     METHOD.CPTC,
