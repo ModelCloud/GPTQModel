@@ -293,19 +293,39 @@ def _update_centroids(
     count = centers.shape[0]
     device = vectors.device
     dtype = vectors.dtype
-    sums = torch.zeros((count, dim), dtype=dtype, device=device)
-    counts = torch.zeros((count,), dtype=dtype, device=device)
-    chunk = _chunk_size(length, count, chunk_elements)
+    use_segments = device.type in {"cpu", "cuda"}
+    sum_dtype = torch.float64 if use_segments else dtype
+    sums = torch.zeros((count, dim), dtype=sum_dtype, device=device)
+    counts = torch.zeros((count,), dtype=torch.long, device=device)
+    if use_segments:
+        # Budget the widened rows and the per-row sort metadata.
+        chunk = _chunk_size(length, 2 * dim + 4, chunk_elements)
+        boundaries = torch.arange(count + 1, device=device)
+    else:
+        chunk = _chunk_size(length, count, chunk_elements)
     for start in range(0, length, chunk):
         end = min(length, start + chunk)
         block = vectors[start:end]
         labels_block = labels[start:end]
-        one_hot = torch.nn.functional.one_hot(labels_block, count).to(dtype=dtype)
-        sums += one_hot.transpose(0, 1) @ block
-        counts += one_hot.sum(dim=0)
+        if use_segments:
+            if count == 1:
+                sums += block.sum(dim=0, keepdim=True, dtype=sum_dtype)
+                counts += end - start
+                continue
+            sorted_labels, order = labels_block.sort(stable=True)
+            offsets = torch.searchsorted(sorted_labels, boundaries)
+            # Fixed row order avoids floating-point atomics. Keep totals wide
+            # across chunks to retain the low bits before hardening.
+            sums += torch.segment_reduce(block.index_select(0, order).to(sum_dtype), "sum", offsets=offsets)
+            counts += offsets.diff()
+        else:
+            # Preserve the tensor-only fallback on other accelerator backends.
+            one_hot = torch.nn.functional.one_hot(labels_block, count)
+            sums += one_hot.to(dtype).transpose(0, 1) @ block
+            counts += one_hot.sum(dim=0)
     populated = counts > 0
     safe_counts = torch.where(populated, counts, torch.ones_like(counts))
-    updated = sums / safe_counts.unsqueeze(1)
+    updated = (sums / safe_counts.unsqueeze(1)).to(dtype)
     return torch.where(populated.unsqueeze(1), updated, centers)
 
 

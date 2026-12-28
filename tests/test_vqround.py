@@ -366,6 +366,22 @@ def test_kmeans_centroids_initialization_and_determinism():
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("chunk_elements", [1, 64])
+@pytest.mark.parametrize("codebook_size", [1, 2])
+def test_kmeans_centroid_mean_keeps_rounding_sign_after_cancellation(device, chunk_elements, codebook_size):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    vectors = torch.tensor([[-2.0, 0.0], [-2.0**-24, 0.0], [2.0, 0.0], [0.0, 10.0]], device=device)
+    centers, _ = kmeans_centroids(vectors, codebook_size=codebook_size, iters=1, chunk_elements=chunk_elements)
+    first_cluster = vectors if codebook_size == 1 else vectors[:3]
+    expected = first_cluster.double().mean(dim=0, keepdim=True).float()
+    if codebook_size == 2:
+        expected = torch.cat((expected, vectors[3:]))
+    torch.testing.assert_close(centers, expected, rtol=0, atol=0)
+    assert not harden_rounding(centers)[0, 0]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_nearest_centroid_labels_breaks_ties_by_lowest_index(device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires an accelerator")
