@@ -66,10 +66,10 @@ TSGO also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 runtimes consume it as GPTQ. It supports 2–8 bits; see
 [two-stage grid optimization](tsgo.md).
 
-VQRound also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
-`method: vqround` and the solver settings recorded under `meta`, so external
-runtimes consume it as GPTQ. It supports 2–8 bits; see
-[VQRound weight quantization](vqround.md).
+VQRound exports an ordinary GPTQ checkpoint with `quant_method: gptq` and
+`method: vqround`. Its solver settings are stored under `meta`. External runtimes
+consume it as GPTQ. See [VQRound weight quantization](vqround.md) for the
+supported 2–8 bit settings.
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves

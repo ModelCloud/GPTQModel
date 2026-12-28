@@ -10270,8 +10270,8 @@ class VQRoundConfig(GPTQConfig):
     residual, reparameterizes the latent rounding matrix into a vector
     codebook, hardens the codebook lookup into floor/ceil decisions, and packs
     the resulting codes with the ordinary GPTQ layout. Checkpoints publish
-    ``quant_method: gptq`` and keep ``method: vqround`` plus these solver
-    settings under ``meta``.
+    ``quant_method: gptq`` and ``method: vqround``, with the solver settings
+    under ``meta``.
     """
 
     method: METHOD = field(default=METHOD.VQROUND)
