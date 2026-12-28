@@ -1209,6 +1209,7 @@ def _run_single_subset_pass(
     if execute_forward:
         try:
             processor.install_moe_affinity_hooks(module, subset, handle, model=looper.gptq_model)
+            processor.install_residual_capture_hooks(module, subset, handle)
             if subset_event_cb:
                 subset_event_cb(
                     stage="forward_start",

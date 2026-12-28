@@ -181,6 +181,7 @@ class FORMAT(str, Enum):
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
     FITQ = "fitq"
     FTQ = "ftq"
+    MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
     # a per-input-channel `sinq_scale` buffer. Distinct from the official
     # Transformers SINQ layout (`W_q` + `meta`).
@@ -238,6 +239,7 @@ class METHOD(str, Enum):
     LLVQ = "llvq"
     FITQ = "fitq"
     FTQ = "ftq"
+    MDBF = "mdbf"
     MACAQ = "macaq"
     # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
     # Schur-Replay block-scale selection (arXiv:2609.36654).
@@ -330,6 +332,7 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # format, so 12 is the only valid request.
     METHOD.NF12: (12,),
     METHOD.CPTC: (1, 2, 3, 4, 5, 6),
+    METHOD.MDBF: (1,),
     # SINQ is bit-width agnostic; the native kernel reuses the GPTQ packer
     # and Torch decoder. 5/6-bit use the planar layout and are not exposed
     # by this first version.
@@ -1487,6 +1490,8 @@ def resolve_quant_format(
         return FORMAT.NF12
     if method == METHOD.CPTC:
         return FORMAT.CPTC
+    if method == METHOD.MDBF:
+        return FORMAT.MDBF
     if method == METHOD.SINQ:
         return FORMAT.SINQ
 
@@ -2825,6 +2830,82 @@ class GPTAQConfig:
             raise ValueError("GPTAQConfig: `device` must be a string or torch.device.")
 
 
+def _validate_propagation_options(config) -> None:
+    owner = type(config).__name__
+    config.perccorr = _validate_finite_float(owner, "perccorr", config.perccorr, minimum=0.0)
+    config.percdamp = _validate_finite_float(owner, "percdamp", config.percdamp, minimum=0.0)
+    if config.perccorr > 1:
+        raise ValueError(f"{owner}: `perccorr` must be at most 1.")
+    if config.percdamp <= 0:
+        raise ValueError(f"{owner}: `percdamp` must be positive.")
+    if not isinstance(config.device, (str, torch.device)) or not config.device:
+        raise ValueError(f"{owner}: `device` must be a device or 'auto'.")
+    if config.device != "auto":
+        config.device = torch.device(config.device)
+
+
+@dataclass
+class QEPConfig:
+    """Correct dense weights for input drift before layer-wise quantization."""
+
+    perccorr: float = 0.5
+    percdamp: float = 0.01
+    device: Union[str, torch.device] = "cpu"
+    exclude_layer_keywords: Tuple[str, ...] = ()
+
+    def __post_init__(self):
+        _validate_propagation_options(self)
+        if not isinstance(self.exclude_layer_keywords, (tuple, list)) or any(
+            not isinstance(keyword, str) or not keyword for keyword in self.exclude_layer_keywords
+        ):
+            raise ValueError("QEPConfig: `exclude_layer_keywords` must contain non-empty strings.")
+        self.exclude_layer_keywords = tuple(self.exclude_layer_keywords)
+
+    def applies_to(self, name: str) -> bool:
+        return self.perccorr > 0 and not any(keyword in name for keyword in self.exclude_layer_keywords)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "perccorr": self.perccorr,
+            "percdamp": self.percdamp,
+            "device": str(self.device),
+            "exclude_layer_keywords": list(self.exclude_layer_keywords),
+        }
+
+
+@dataclass
+class LPCDConfig:
+    """Closed-form refinement of attention and MLP residual projections."""
+
+    perccorr: float = 0.5
+    percdamp: float = 0.01
+    device: Union[str, torch.device] = "cpu"
+
+    def __post_init__(self):
+        _validate_propagation_options(self)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"perccorr": self.perccorr, "percdamp": self.percdamp, "device": str(self.device)}
+
+
+# Canonical module paths of the supported native Llama residual endpoints.
+LPCD_RESIDUAL_TARGETS = {"self_attn.out": None, "mlp.down": "post_attention_layernorm"}
+
+
+def lpcd_residual_target(name: str) -> Optional[str]:
+    return next((target for target in LPCD_RESIDUAL_TARGETS if name.endswith("." + target)), None)
+
+
+def propagation_config_for_module(config, module_name: str):
+    qep = getattr(config, "qep", None)
+    lpcd = getattr(config, "lpcd", None)
+    if qep is not None and not qep.applies_to(module_name):
+        qep = None
+    if lpcd is not None and (lpcd.perccorr == 0 or lpcd_residual_target(module_name) is None):
+        lpcd = None
+    return qep, lpcd
+
+
 @dataclass
 class FOEMConfig:
     r"""Configuration parameters for the FOEM calibration process, including `alpha` and `beta`.
@@ -3365,6 +3446,7 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.FITQ,
     },
     METHOD.FTQ: {FORMAT.FTQ},
+    METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
         FORMAT.MXFP4_MACAQ,
         FORMAT.MXFP4,
@@ -3497,6 +3579,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.FTQ: METHOD.FTQ,
+    FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
     FORMAT.NVFP4: METHOD.NVFP4,
@@ -4992,6 +5075,12 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     model, so one such rule is enough to require it (#5762).
     """
 
+    if any(
+        option is not None and option.perccorr > 0
+        for option in (getattr(config, "qep", None), getattr(config, "lpcd", None))
+    ):
+        return True
+
     gptaq = getattr(config, "gptaq", None)
     if gptaq is not None and _gptaq_alpha_from_override(gptaq) > 0:
         return True
@@ -5023,7 +5112,7 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
 
 def native_correction_config_for_module(
     config: "BaseQuantizeConfig", module_name: str
-) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig]], Optional[Union[str, torch.device]]]:
+) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig]], Optional[Union[str, torch.device]]]:
     """Return the native-input consumer and its staging device override.
 
     Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ, then FOEM. Zero-alpha
@@ -5047,6 +5136,11 @@ def native_correction_config_for_module(
         else:
             device = override.device if isinstance(override, cls) and override.device != cls.device else None
         return value, inherited_device if device is None else device
+
+    qep, lpcd = propagation_config_for_module(config, module_name)
+    propagation = lpcd or qep
+    if propagation is not None:
+        return propagation, propagation.device
 
     gptaq, device = setting("gptaq", _normalize_gptaq, GPTAQConfig)
     if gptaq is not None:
@@ -6433,6 +6527,8 @@ _SERIALIZED_META_FIELD_NAMES = (
     "fallback",
     "hessian",
     "gptaq",
+    "qep",
+    "lpcd",
     "foem",
     "g2ptq",
     "jointq",
@@ -6715,7 +6811,7 @@ _FALLBACK_SMOOTHER_METHODS = frozenset(
 #: block-float and FP8 packers have no smoothing step at all. Rejecting here
 #: fails at construction instead of after a model load (#5401).
 _SMOOTHERLESS_WEIGHT_ONLY_METHODS = frozenset(
-    {METHOD.CPTC, METHOD.FTQ, METHOD.NF12, METHOD.TT_BLOCKFLOAT, METHOD.FP8, METHOD.SINQ}
+    {METHOD.CPTC, METHOD.FTQ, METHOD.MDBF, METHOD.NF12, METHOD.TT_BLOCKFLOAT, METHOD.FP8, METHOD.SINQ}
 )
 
 #: Methods whose weight-only lifecycle reads `smooth` in its own packing path.
@@ -6728,6 +6824,7 @@ _WEIGHT_ONLY_METHODS = frozenset(
         METHOD.NF12,
         METHOD.CPTC,
         METHOD.FTQ,
+        METHOD.MDBF,
         METHOD.FP8,
         METHOD.TT_BLOCKFLOAT,
         METHOD.SINQ,
@@ -8828,6 +8925,8 @@ class GPTQConfig(PreProcessorConfig):
     act_group_aware: Optional[bool] = field(default=None)
     static_groups: bool = field(default=False)
     gptaq: Optional[GPTAQConfig] = field(default=None)
+    qep: Optional[QEPConfig] = field(default=None)
+    lpcd: Optional[LPCDConfig] = field(default=None)
     foem: Optional[FOEMConfig] = field(default=None)
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
@@ -8864,6 +8963,14 @@ class GPTQConfig(PreProcessorConfig):
 
         self.hessian = _normalize_hessian(self.hessian)
         self.gptaq = _normalize_gptaq(self.gptaq)
+        if isinstance(self.qep, dict):
+            self.qep = QEPConfig(**self.qep)
+        if isinstance(self.lpcd, dict):
+            self.lpcd = LPCDConfig(**self.lpcd)
+        if self.qep is not None and not isinstance(self.qep, QEPConfig):
+            raise ValueError("GPTQConfig: `qep` must be a QEPConfig or dict.")
+        if self.lpcd is not None and not isinstance(self.lpcd, LPCDConfig):
+            raise ValueError("GPTQConfig: `lpcd` must be an LPCDConfig or dict.")
         self.foem = _normalize_foem(self.foem)
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
@@ -8876,6 +8983,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_gsq()
         self.validate_jointq()
         self._validate_moequant()
+        self.validate_propagation()
 
         if act_group_aware_user_value is None:
             self.act_group_aware = self.method == METHOD.GPTQ
@@ -8887,6 +8995,23 @@ class GPTQConfig(PreProcessorConfig):
         self._resolve_activation_ordering(desc_act_user_value, act_group_aware_user_value)
         if self.act_group_aware and self.desc_act:
             raise ValueError("QuantizeConfig:: `act_group_aware` == `True` requires `desc_act` == `False`.")
+
+    def validate_propagation(self) -> None:
+        for rule in (self.dynamic or {}).values():
+            if isinstance(rule, dict) and ({"qep", "lpcd"} & rule.keys()):
+                raise ValueError("Set QEP/LPCD at run level. Use QEP exclusions to skip projections.")
+        if self.qep is None and self.lpcd is None:
+            return
+        if self.method != METHOD.GPTQ or self.mock_quantization or not self.true_sequential:
+            raise ValueError("QEP/LPCD require sequential GPTQ calibration.")
+        if self.preprocessors or self.activation is not None or self.moequant is not None:
+            raise ValueError("QEP/LPCD require the unmodified GPTQ calibration stream.")
+        if any(value is not None for value in (self.gptaq, self.foem, self.g2ptq)):
+            raise ValueError("QEP/LPCD cannot be combined with GPTAQ, FOEM or G2PTQ.")
+        if (self.gsq and self.gsq.enabled) or (self.gsq_training and self.gsq_training.enabled):
+            raise ValueError("QEP/LPCD cannot be combined with GSQ.")
+        if self.lpcd is not None and self.jointq is not None:
+            raise ValueError("LPCD requires the GPTQ projector.")
 
     def validate_g2ptq(self) -> None:
         if self.g2ptq is not None and self.jointq is not None:
@@ -9042,6 +9167,11 @@ class GPTQConfig(PreProcessorConfig):
         # this call dropped `smoother` from every GPTQ-family checkpoint, and
         # QQQ/VPTQ inherit this hook.
         super()._update_meta_payload(meta_payload)
+
+        if self.qep is not None:
+            meta_payload["qep"] = self.qep.to_dict()
+        if self.lpcd is not None:
+            meta_payload["lpcd"] = self.lpcd.to_dict()
 
         # GPTAQ and FOEM are independent switches: a run can enable both, and
         # the old `elif` chain wrote FOEM only when GPTAQ was also set while
@@ -11520,6 +11650,64 @@ class FTQConfig(PreProcessorConfig):
         log.info("FTQ payload rate: %s bpw plus row scales, padding and rotation signs.", self.bits)
 
 @dataclass
+class MDBFConfig(PreProcessorConfig):
+    """Weight-only MDBF with a continuous budget including FP16 envelopes."""
+
+    bits: int = 1
+    method: METHOD = METHOD.MDBF
+    format: FORMAT = FORMAT.MDBF
+    group_size: int = -1
+    desc_act: Optional[bool] = False
+    target_bits: float = 1.0
+    envelope_rank: int = 2
+    paths: int = 1
+    admm_steps: int = 16
+    admm_inner_iters: int = 3
+    admm_reg: float = 0.03
+    seed: int = 0
+
+    _METHOD = METHOD.MDBF
+    _EXPORT_FORMATS = (FORMAT.MDBF,)
+    _FACTORY_FORMATS = _EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
+    _OUTPUT_FIELDS = ("target_bits", "envelope_rank", "paths", "admm_steps", "admm_inner_iters", "admm_reg", "seed")
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.format != FORMAT.MDBF or self.group_size != -1 or self.desc_act or not self.sym:
+            raise ValueError("MDBF requires mdbf_v1, group_size=-1, desc_act=False and sym=True.")
+        if self.preprocessors:
+            raise ValueError("MDBF does not use calibration preprocessors.")
+        self.target_bits = _validate_finite_float("MDBFConfig", "target_bits", self.target_bits)
+        self.admm_reg = _validate_finite_float("MDBFConfig", "admm_reg", self.admm_reg)
+        if self.target_bits <= 0 or self.admm_reg <= 0:
+            raise ValueError("MDBF requires positive target_bits and admm_reg.")
+        for field_name, minimum, maximum in (
+            ("envelope_rank", 1, None), ("paths", 1, 2), ("admm_steps", 0, None),
+            ("admm_inner_iters", 1, None), ("seed", 0, 2**64 - 1),
+        ):
+            value = getattr(self, field_name)
+            if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+                raise ValueError(f"MDBFConfig: invalid {field_name}={value!r}.")
+
+    def _normalize_dynamic_layer_config(self, layer_name, layer_dict, **kwargs):
+        if layer_dict:
+            raise ValueError("MDBF uses one recipe per checkpoint. Dynamic rules may exclude modules.")
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().quant_linear_init_kwargs()
+        kwargs.update({name: getattr(self, name) for name in self._OUTPUT_FIELDS})
+        return kwargs
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        out["sym"] = True
+
+    def calculate_bits_per_weight(self):
+        log.info("MDBF projection payload budget: %s bpw including packed signs and FP16 envelopes.", self.target_bits)
+
+
+@dataclass
 class NF12Config(PreProcessorConfig):
     """Configuration for NF12 (NyoomFloat12, tiled layout).
 
@@ -12600,12 +12788,12 @@ class GGUFConfig(PreProcessorConfig):
         )
 
 def clone_weight_only_config_for_module(
-    qcfg: Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, FTQConfig, NF12Config],
+    qcfg: Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, FTQConfig, MDBFConfig, NF12Config],
     module_full_name: str,
     *,
     resolved_cfg: Optional[ResolvedModuleConfig] = None,
     in_features: Optional[int] = None,
-) -> Optional[Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, FTQConfig, NF12Config]]:
+) -> Optional[Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, FTQConfig, MDBFConfig, NF12Config]]:
     resolved_cfg = resolved_cfg or qcfg.resolve_module_config(module_full_name)
     if resolved_cfg.excluded:
         return None
@@ -12805,6 +12993,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
+    (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
     (METHOD.NF12, FORMAT.NF12, NF12Config),
@@ -12908,7 +13097,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

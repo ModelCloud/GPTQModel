@@ -19,12 +19,15 @@ from ..models import BaseQModel
 from ..quantization.config import (
     CalibrationConfig,
     QuantizeConfig,
+    lpcd_residual_target,
     native_correction_config_for_module,
     native_correction_requested,
+    propagation_config_for_module,
 )
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.logger import setup_logger
 from ..utils.torch import CPU, DEVICE_1
+from .residual_capture import NATIVE_RESIDUAL_STATE_KEY, ResidualCapture
 
 
 log = setup_logger()
@@ -68,6 +71,9 @@ class NativeProcessor(LoopProcessor):
 
         self.native_inp_caches = {}
         self._native_devices = {}
+        self._residual_capture = ResidualCapture()
+        self._residual_targets = {}
+        self._residual_inputs = {}
         # GPTAQ and FOEM (alpha > 0) consume one native entry per *sample*:
         # GPTQProcessor preserves the batch keep-mask and calls `add_batch`
         # once per sample, while this processor captures one entry per
@@ -227,6 +233,15 @@ class NativeProcessor(LoopProcessor):
         else:
             self._native_devices[module.name] = device
 
+    def install_residual_capture_hooks(self, layer_module, subset, handles):
+        self._residual_targets = {
+            name: lpcd_residual_target(named.full_name)
+            for name, named in subset.items()
+            if not self.qcfg.resolve_module_config(named.full_name).excluded
+            and propagation_config_for_module(self.qcfg, named.full_name)[1] is not None
+        }
+        self._residual_capture.install(layer_module, handles, self._residual_targets.values())
+
     def is_skipped(self, module: NamedModule) -> bool:
         """Keep dense replay enabled even when this module does not store inputs."""
 
@@ -276,6 +291,14 @@ class NativeProcessor(LoopProcessor):
                 # across devices, so the consumer must pair by this key rather
                 # than by list position.
                 self.native_inp_caches[name] += [(batch_index, entry) for entry in entries]
+                if name in self._residual_targets:
+                    residual = self._residual_capture.take(self._residual_targets[name])
+                    residual_entries = self._split_batch_samples(
+                        residual, keep_mask, target_device, batch_index=batch_index
+                    )
+                    self._residual_inputs.setdefault(name, []).extend(
+                        (batch_index, entry) for entry in residual_entries
+                    )
             else:
                 self.native_inp_caches[name] += [inp.to(device=target_device)]
             del inp, out
@@ -297,11 +320,15 @@ class NativeProcessor(LoopProcessor):
         # the sibling cache for that pass is no longer needed.
         self._release_native_share_cache()
         module.state[NATIVE_INPUTS_STATE_KEY] = self.native_inp_caches.pop(module.name) or []
+        if module.name in self._residual_targets:
+            module.state[NATIVE_RESIDUAL_STATE_KEY] = self._residual_inputs.pop(module.name, [])
+
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         """Clears cached native inputs after module finalization."""
 
         module.state.pop(NATIVE_INPUTS_STATE_KEY, None)
+        module.state.pop(NATIVE_RESIDUAL_STATE_KEY, None)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Releases processor-level caches once the full loop has completed.
@@ -320,6 +347,8 @@ class NativeProcessor(LoopProcessor):
         # before the first layer), so do not require the cache to exist.
         self.native_inp_caches = {}
         self._native_devices = {}
+        self._residual_inputs.clear()
+        self._residual_targets.clear()
         super().finalize(model=model, **kwargs)
 
     calibration_dataset_owner = "NativeProcessor"

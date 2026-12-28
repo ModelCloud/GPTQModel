@@ -1274,6 +1274,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.FTQ: BACKEND.FTQ,
+    METHOD.MDBF: BACKEND.MDBF_TORCH,
     METHOD.NF12: BACKEND.NF12,
     METHOD.CPTC: BACKEND.CPTC,
     METHOD.PARO: BACKEND.PARO_CUDA,
@@ -3849,6 +3850,14 @@ class BaseQModel(nn.Module):
         # norms and rotated the weights first and only then rejected the
         # backend, so a refused run left an unusable in-session model (#4666).
         rotation = None if self.quantized else resolve_model_rotation(self.quantize_config)
+        qep = getattr(self.quantize_config, "qep", None)
+        lpcd = getattr(self.quantize_config, "lpcd", None)
+        if lpcd is not None and lpcd.perccorr > 0 and self.model.config.model_type not in ("llama", "qwen3"):
+            raise ValueError("Residual LPCD requires a native Llama or Qwen3 decoder.")
+        if any(option is not None and option.perccorr > 0 for option in (qep, lpcd)):
+            if rotation or calibration.has_attention_sink_weight:
+                raise ValueError("QEP/LPCD do not support rotation or weighted sink tokens.")
+
         if rotation:
             validate_rotation_format(self.quantize_config, format_code=format_code)
             validate_rotation_model_support(self)
@@ -10132,6 +10141,7 @@ class BaseQModel(nn.Module):
             METHOD.LLVQ,
             METHOD.FITQ,
             METHOD.FTQ,
+            METHOD.MDBF,
             METHOD.MACAQ,
             METHOD.TWLA,
             METHOD.NF12,
@@ -10139,7 +10149,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/FTQ/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

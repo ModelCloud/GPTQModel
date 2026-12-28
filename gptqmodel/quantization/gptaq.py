@@ -45,15 +45,13 @@ from .gptq import (
 log = setup_logger()
 
 
-class GPTAQ(GPTQ):
-    """GPTAQ quantizer with GPTQ-compatible public sample and loss reporting.
+class NativeHessianGPTQ(GPTQ):
+    """Capture paired dense and replay inputs with a private Hessian per device."""
 
-    GPTAQ's upstream Hessian recurrence is normalized by calibration requests.
-    Keep that internal normalization intact while exposing token counts and a
-    token-normalized average loss so logs remain comparable with GPTQ.
-    """
-
-    def __init__(self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+    def __init__(
+        self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None,
+        region_timer=None, *, use_native_delta: bool,
+    ):
         from ..looper.native_processor import NATIVE_INPUTS_STATE_KEY  # avoid import loop
 
         super().__init__(module, qcfg, region_timer=region_timer)
@@ -70,18 +68,11 @@ class GPTAQ(GPTQ):
         self._gptaq_active_device = None
         self._gptaq_active_count = 0
 
-        # ``alpha == 0`` zeroes the whole correction term, so the native pass
-        # and its ``dXXT`` product cannot change a weight. Keep the plain GPTQ
-        # recurrence and packet path, but skip the capture pairing and the
-        # matrix accumulation (#8286). A config without a ``gptaq`` section
-        # keeps the historical behaviour for direct callers.
-        gptaq_config = getattr(self.qcfg, "gptaq", None)
-        alpha_active = gptaq_config is None or float(gptaq_config.alpha) > 0.0
         # Routed experts receive a different token subset on the quantized path
         # than they did on the full-precision pass, so `native_inps` cannot be
         # paired by call order. Fall back to dXXT = 0 (plain GPTQ) for them;
         # the structural mark comes from the model's module plan.
-        self._use_native_delta = alpha_active and not bool(
+        self._use_native_delta = use_native_delta and not bool(
             module.state.get("is_routed_expert", False)
         )
         if self._use_native_delta:
@@ -104,7 +95,8 @@ class GPTAQ(GPTQ):
             self.process_batch(inp, batch_index=batch_index)
 
     def process_batch(
-        self, inp: torch.Tensor, batch_index: Optional[int] = None
+        self, inp: torch.Tensor, batch_index: Optional[int] = None, *,
+        residual_delta: Optional[torch.Tensor] = None,
     ) -> Tuple[int, Optional[torch.Tensor], torch.device]:
         """Accumulate one batch; ``batch_index`` pairs it with its native input."""
         inp = inp.to(dtype=torch.float32)
@@ -139,7 +131,7 @@ class GPTAQ(GPTQ):
                     self.module, native_inp, columns_first=True
                 )
 
-        self._accumulate_device_batch(inp, native_inp, batch_request_count)
+        self._accumulate_device_batch(inp, native_inp, batch_request_count, residual_delta)
         self._gptaq_batch_request_count += batch_request_count
         token_count = inp.shape[1]
         self.nsamples += token_count
@@ -152,6 +144,7 @@ class GPTAQ(GPTQ):
         inp: torch.Tensor,
         native_inp: Optional[torch.Tensor],
         batch_request_count: int,
+        residual_delta: Optional[torch.Tensor] = None,
     ) -> None:
         """Accumulate one batch into its own device's Hessian/dXXT partial."""
 
@@ -220,6 +213,11 @@ class GPTAQ(GPTQ):
             inp = inp * cap_scale
             if use_native:
                 native_inp = native_inp * cap_scale
+
+        if residual_delta is not None:
+            if cap_scale is not None:
+                residual_delta = residual_delta * cap_scale.T
+            self._accumulate_residual(inp, residual_delta)
 
         device_count += batch_request_count
         scale = math.sqrt(2 / device_count)
@@ -292,7 +290,7 @@ class GPTAQ(GPTQ):
         if self.dXXT.device != self.H.device:
             self.dXXT = safe_move_to(self.dXXT, self.H.device, dtype=torch.float32)
 
-    def adopt_hessian_from(self, leader: "GPTAQ") -> None:
+    def adopt_hessian_from(self, leader: "NativeHessianGPTQ") -> None:
         """Copy a sibling leader's ``H`` and ``dXXT`` instead of recomputing both.
 
         ``GPTAQ.add_batch`` depends only on the module input and the paired
@@ -363,6 +361,35 @@ class GPTAQ(GPTQ):
             # The follower no longer replays batches, so its native inputs are
             # dead references to the shared sibling storage.
             self.native_inps = []
+
+    def free(self):
+        super().free()
+
+        self.native_inps = []
+        self._gptaq_device_hessian.clear()
+        self._gptaq_device_dxxT.clear()
+        self._gptaq_device_counts.clear()
+        if hasattr(self, 'dXXT'):
+            del self.dXXT
+
+
+class GPTAQ(NativeHessianGPTQ):
+    """GPTAQ quantizer with GPTQ-compatible public sample and loss reporting.
+
+    GPTAQ's upstream Hessian recurrence is normalized by calibration requests.
+    Keep that internal normalization intact while exposing token counts and a
+    token-normalized average loss so logs remain comparable with GPTQ.
+    """
+
+    def __init__(self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+        # ``alpha == 0`` zeroes the whole correction term, so the native pass
+        # and its ``dXXT`` product cannot change a weight. Keep the plain GPTQ
+        # recurrence and packet path, but skip the capture pairing and the
+        # matrix accumulation (#8286). A config without a ``gptaq`` section
+        # keeps the historical behaviour for direct callers.
+        gptaq_config = getattr(qcfg, "gptaq", None)
+        alpha_active = gptaq_config is None or float(gptaq_config.alpha) > 0.0
+        super().__init__(module, qcfg, region_timer, use_native_delta=alpha_active)
 
     @staticmethod
     def _token_normalized_avg_loss(loss_sum: float, batch_request_count: int, token_count: int) -> float:
@@ -773,15 +800,6 @@ class GPTAQ(GPTQ):
         duration = time.time() - start
 
         return Q, scale, zero, g_idx, duration, avg_loss, damp, self.nsamples
-
-    def free(self):
-        super().free()
-
-        self._gptaq_device_hessian.clear()
-        self._gptaq_device_dxxT.clear()
-        self._gptaq_device_counts.clear()
-        if hasattr(self, 'dXXT'):
-            del self.dXXT
 
 
 __all__ = ["GPTAQ"]

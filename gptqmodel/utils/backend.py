@@ -102,6 +102,7 @@ class BACKEND(str, Enum):
     FITQ_CUDA = "fitq_cuda"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
+    MDBF_TORCH = "mdbf_torch"
 
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
@@ -209,6 +210,7 @@ _LEGACY_BACKEND_BY_METHOD = {
         BACKEND.TORCH: BACKEND.FITQ_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
+    "mdbf": {BACKEND.TORCH: BACKEND.MDBF_TORCH},
     "nf12": {
         BACKEND.TORCH: BACKEND.NF12,
     },

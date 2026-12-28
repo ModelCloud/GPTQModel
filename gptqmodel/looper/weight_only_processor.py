@@ -37,6 +37,7 @@ from ..quantization.config import (
     CPTCConfig,
     FTQConfig,
     GGUFConfig,
+    MDBFConfig,
     NF12Config,
     RTNConfig,
     SINQConfig,
@@ -57,7 +58,7 @@ from ..utils.module_locks import parent_module_lock
 log = setup_logger()
 
 WeightOnlyProcessorConfig = (
-    RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig | FTQConfig
+    RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig | FTQConfig | MDBFConfig
 )
 
 
@@ -130,7 +131,7 @@ class WeightOnlyProcessor(LoopProcessor):
     ) -> bool:
         """Returns whether the method packs directly from the original dense weights."""
 
-        return qcfg.method in {METHOD.GGUF, METHOD.BITSANDBYTES, METHOD.NF12, METHOD.CPTC, METHOD.FTQ}
+        return qcfg.method in {METHOD.GGUF, METHOD.BITSANDBYTES, METHOD.NF12, METHOD.CPTC, METHOD.FTQ, METHOD.MDBF}
 
     def _update_logged_stat(self, module: NamedModule, **fields: str) -> None:
         """Backfills fields the direct packer measures after the row is logged."""
@@ -468,7 +469,7 @@ class WeightOnlyProcessor(LoopProcessor):
                 pack_start = time.perf_counter()
                 # Finalization keeps the checkpoint on CPU while CPTC encodes on
                 # the concrete device assigned to this module.
-                pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method in (METHOD.CPTC, METHOD.FTQ) else {}
+                pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method in (METHOD.CPTC, METHOD.FTQ, METHOD.MDBF) else {}
                 if self.cptc_hessian_sketches is not None:
                     pack_kwargs["sketch"] = self.cptc_hessian_sketches[module.full_name]
                 with log_time_block("module.pack_original", logger=log, module_name=module_label):
