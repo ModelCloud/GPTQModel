@@ -604,10 +604,21 @@ class TTNNLinear(GPTQQuantLinear):
         """
 
         planes = []
-        for shift in _NIBBLE_SHIFTS:
-            shifted = words if shift == 0 else ttnn.logical_right_shift(words, shift)
-            planes.append(ttnn.bitwise_and(shifted, 0xF))
-        return ttnn.stack(planes, 0)
+        try:
+            for shift in _NIBBLE_SHIFTS:
+                if shift == 0:
+                    plane = ttnn.bitwise_and(words, 0xF)
+                else:
+                    shifted = ttnn.logical_right_shift(words, shift)
+                    try:
+                        plane = ttnn.bitwise_and(shifted, 0xF)
+                    finally:
+                        ttnn.deallocate(shifted)
+                planes.append(plane)
+            return ttnn.stack(planes, 0)
+        finally:
+            for plane in planes:
+                ttnn.deallocate(plane)
 
     def _extract_codes(self, ttnn, words, rows):
         """Expand packed uint32 words into integer codes ``[rows, in]``."""
@@ -630,27 +641,47 @@ class TTNNLinear(GPTQQuantLinear):
         stacked = ttnn.reshape(ttnn.permute(planes, (1, 2, 0)), (groups, packed_width))
         if packed_width != shard_out:
             stacked = stacked[:, :shard_out]
-        return ttnn.typecast(stacked, ttnn.bfloat16)
+        try:
+            return ttnn.typecast(stacked, ttnn.bfloat16)
+        finally:
+            ttnn.deallocate(stacked)
 
     def _dequantize(self, ttnn, layer: TTNNPackedLayer):
         """Build the transient weight tile ``[in, shard_out]`` on device."""
 
         if layer.scale_residual is not None:
             return self._dequantize_wide(ttnn, layer)
-        codes = ttnn.typecast(
-            self._extract_codes(ttnn, layer.weight_words, layer.shard_out_features), ttnn.bfloat16
-        )
-        codes = ttnn.transpose(codes, 0, 1)
-        zeros = self._logical_zeros(
-            ttnn, layer.zero_words, int(self.scales.shape[0]), layer.shard_out_features
-        )
-        # Advance g_idx per input row so scale/zero stay aligned with codes.
-        group_scales = ttnn.embedding(layer.g_idx, layer.scales, layout=ttnn.TILE_LAYOUT)
-        group_zeros = ttnn.embedding(layer.g_idx, zeros, layout=ttnn.TILE_LAYOUT)
-        group_scales = ttnn.reshape(group_scales, (self.in_features, layer.shard_out_features))
-        group_zeros = ttnn.reshape(group_zeros, (self.in_features, layer.shard_out_features))
-        weights = ttnn.multiply(ttnn.subtract(codes, group_zeros), group_scales)
-        return ttnn.typecast(weights, ttnn.bfloat16)
+        raw_codes = self._extract_codes(ttnn, layer.weight_words, layer.shard_out_features)
+        try:
+            codes = ttnn.typecast(raw_codes, ttnn.bfloat16)
+        finally:
+            ttnn.deallocate(raw_codes)
+        zeros = group_scales = group_zeros = diff = product = None
+        try:
+            codes = ttnn.transpose(codes, 0, 1)
+            zeros = self._logical_zeros(
+                ttnn, layer.zero_words, int(self.scales.shape[0]), layer.shard_out_features
+            )
+            # Advance g_idx per input row so scale/zero stay aligned with codes.
+            group_scales = ttnn.embedding(
+                layer.g_idx, layer.scales, layout=ttnn.TILE_LAYOUT
+            )
+            group_zeros = ttnn.embedding(
+                layer.g_idx, zeros, layout=ttnn.TILE_LAYOUT
+            )
+            group_scales = ttnn.reshape(
+                group_scales, (self.in_features, layer.shard_out_features)
+            )
+            group_zeros = ttnn.reshape(
+                group_zeros, (self.in_features, layer.shard_out_features)
+            )
+            diff = ttnn.subtract(codes, group_zeros)
+            product = ttnn.multiply(diff, group_scales)
+            return ttnn.typecast(product, ttnn.bfloat16)
+        finally:
+            for tensor in (product, diff, group_scales, group_zeros, zeros, codes):
+                if tensor is not None:
+                    ttnn.deallocate(tensor)
 
     def _dequantize_wide(self, ttnn, layer: TTNNPackedLayer):
         """Build the transient FP32 weight tile ``[in, shard_out]`` (#5822).
@@ -664,23 +695,46 @@ class TTNNLinear(GPTQQuantLinear):
 
         # Codes and zero points are small integers, so their difference is
         # exact in BF16; only the scale multiply needs FP32 (#5822).
-        codes = ttnn.typecast(
-            self._extract_codes(ttnn, layer.weight_words, layer.shard_out_features), ttnn.bfloat16
-        )
-        codes = ttnn.transpose(codes, 0, 1)
-        zeros = self._logical_zeros(
-            ttnn, layer.zero_words, int(self.scales.shape[0]), layer.shard_out_features
-        )
-        high = ttnn.embedding(layer.g_idx, layer.scales, layout=ttnn.TILE_LAYOUT)
-        residual = ttnn.embedding(layer.g_idx, layer.scale_residual, layout=ttnn.TILE_LAYOUT)
-        # ``dtype=float32`` makes the binary op read BF16 and write FP32, so
-        # the recombined scale is exact without a separate typecast tile.
-        group_scales = ttnn.add(high, residual, dtype=ttnn.float32)
-        group_scales = ttnn.reshape(group_scales, (self.in_features, layer.shard_out_features))
-        group_zeros = ttnn.embedding(layer.g_idx, zeros, layout=ttnn.TILE_LAYOUT)
-        group_zeros = ttnn.reshape(group_zeros, (self.in_features, layer.shard_out_features))
-        codes = ttnn.subtract(codes, group_zeros, dtype=ttnn.float32)
-        return ttnn.multiply(codes, group_scales, dtype=ttnn.float32)
+        raw_codes = self._extract_codes(ttnn, layer.weight_words, layer.shard_out_features)
+        try:
+            codes = ttnn.typecast(raw_codes, ttnn.bfloat16)
+        finally:
+            ttnn.deallocate(raw_codes)
+        zeros = high = residual = group_scales = group_zeros = diff = None
+        try:
+            codes = ttnn.transpose(codes, 0, 1)
+            zeros = self._logical_zeros(
+                ttnn, layer.zero_words, int(self.scales.shape[0]), layer.shard_out_features
+            )
+            high = ttnn.embedding(
+                layer.g_idx, layer.scales, layout=ttnn.TILE_LAYOUT
+            )
+            residual = ttnn.embedding(
+                layer.g_idx, layer.scale_residual, layout=ttnn.TILE_LAYOUT
+            )
+            try:
+                # ``dtype=float32`` makes the binary op read BF16 and write FP32, so
+                # the recombined scale is exact without a separate typecast tile.
+                group_scales = ttnn.add(high, residual, dtype=ttnn.float32)
+            finally:
+                ttnn.deallocate(high)
+                ttnn.deallocate(residual)
+                high = residual = None
+            group_zeros = ttnn.embedding(
+                layer.g_idx, zeros, layout=ttnn.TILE_LAYOUT
+            )
+            group_scales = ttnn.reshape(
+                group_scales, (self.in_features, layer.shard_out_features)
+            )
+            group_zeros = ttnn.reshape(
+                group_zeros, (self.in_features, layer.shard_out_features)
+            )
+            diff = ttnn.subtract(codes, group_zeros, dtype=ttnn.float32)
+            return ttnn.multiply(diff, group_scales, dtype=ttnn.float32)
+        finally:
+            for tensor in (diff, group_scales, group_zeros, zeros, codes, high, residual):
+                if tensor is not None:
+                    ttnn.deallocate(tensor)
 
     def _compute_on_device(self, ttnn, layer: TTNNPackedLayer, activation):
         """Run dequant + GEMM (+ all_gather) on a resident activation.

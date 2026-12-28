@@ -381,7 +381,34 @@ def _GRID_WEIGHT_CACHE_KEY(codes, nk, gw, gh, device):
 def clear_grid_weight_cache() -> None:
     """Drop cached packed grid weights (call on device close or weight mutation)."""
 
+    entries = list(_GRID_WEIGHT_CACHE.values())
     _GRID_WEIGHT_CACHE.clear()
+    if not entries:
+        return
+    try:
+        from .ttnn_runtime import current_mesh, import_ttnn
+
+        # ``close_mesh`` clears this cache after the device is already gone;
+        # there is nothing to deallocate then. A clear while the mesh is live
+        # must release the device buffers, not only drop the Python handles.
+        if current_mesh() is None:
+            return
+        ttnn = import_ttnn()
+    except Exception:
+        return
+    for value in entries:
+        _release_grid_entry(ttnn, value)
+
+
+def _release_grid_entry(ttnn, value) -> None:
+    """Release one cached grid operand without masking teardown errors."""
+
+    tensors = value if isinstance(value, tuple) else (value,)
+    for tensor in tensors:
+        try:
+            ttnn.deallocate(tensor)
+        except Exception:  # pragma: no cover - teardown must not mask errors
+            pass
 
 
 FUSED_GRID_READER = r"""
@@ -524,7 +551,8 @@ def run_fused_gemm_grid(act, codes, scale, zero, *, device, grid=(8, 8)):
         _GRID_WEIGHT_CACHE[cache_key] = tuple(wd)
         _GRID_WEIGHT_CACHE.move_to_end(cache_key)
         while len(_GRID_WEIGHT_CACHE) > _GRID_WEIGHT_CACHE_MAX:
-            _GRID_WEIGHT_CACHE.popitem(last=False)
+            _, evicted = _GRID_WEIGHT_CACHE.popitem(last=False)
+            _release_grid_entry(ttnn, evicted)
     actd = ttnn.to_device(ttnn.from_torch(act.to(torch.bfloat16).reshape(1, m, nk * 32),
                                           dtype=ttnn.bfloat16,
                                           layout=ttnn.TILE_LAYOUT), device)
@@ -540,7 +568,8 @@ def run_fused_gemm_grid(act, codes, scale, zero, *, device, grid=(8, 8)):
         _GRID_WEIGHT_CACHE[lut_key] = lutd
         _GRID_WEIGHT_CACHE.move_to_end(lut_key)
         while len(_GRID_WEIGHT_CACHE) > _GRID_WEIGHT_CACHE_MAX:
-            _GRID_WEIGHT_CACHE.popitem(last=False)
+            _, evicted = _GRID_WEIGHT_CACHE.popitem(last=False)
+            _release_grid_entry(ttnn, evicted)
     # TILE_LAYOUT is required: the writer pushes raw tile bytes.
     out = ttnn.allocate_tensor_on_device(ttnn.Shape([nt, nm, 32, 32]), ttnn.bfloat16,
                                          ttnn.TILE_LAYOUT, device, ttnn.DRAM_MEMORY_CONFIG)
