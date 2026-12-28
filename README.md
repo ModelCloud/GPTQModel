@@ -49,6 +49,7 @@
 - **InstructBLIPVideo** adds frame-conditioned question answering and captioning for the FLAN-T5 XL release with GPTQ and AWQ decoder quantization. [InstructBLIPVideo](docs/supported-models.md#instructblipvideo)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **PP-Chart2Table** adds native chart-to-table extraction for Chinese and English charts, with GPTQ and AWQ decoder quantization. [PP-Chart2Table](docs/supported-models.md#pp-chart2table)
 - **PP-FormulaNet L and Plus L** add native image-to-LaTeX recognition with GPTQ and AWQ decoder quantization. [PP-FormulaNet](docs/supported-models.md#pp-formulanet)
 - **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
@@ -556,6 +557,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
+| [PP-Chart2Table](docs/supported-models.md#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |

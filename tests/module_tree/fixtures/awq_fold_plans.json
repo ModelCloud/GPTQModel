@@ -246,6 +246,15 @@
       }
     }
   },
+  "pp_chart2table": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "pp_formulanet": {
     "default": {
       "layers": {

@@ -4,6 +4,7 @@
     "kosmos-2": "Kosmos2QModel",
     "kosmos-2.5": "Kosmos25QModel",
     "florence2": "Florence2QModel",
+    "pp_chart2table": "PPChart2TableQModel",
     "pp_formulanet": "PPFormulaNetQModel",
     "blip-2": "Blip2QModel",
     "instructblip": "InstructBlipQModel",
@@ -864,6 +865,17 @@
         ["intermediate.up"],
         ["output.LayerNorm:!"],
         ["output.down"]
+      ]
+    },
+    "PPChart2TableQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "GotOcr2QModel/gptq": {
