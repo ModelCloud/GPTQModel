@@ -867,6 +867,71 @@ The benchmark is reproducible with
 loop; it never materializes a dense weight.
 [Tests](../tests/kernels/test_fp4_nvfp4_scratch_memory.py)
 
+## W4A encoded activation stream scratch
+
+The W4A activation stream keeps the compute-precision residual on the carrier's
+`reference` field and rebuilds the hardware operand at each boundary. The
+pre-fix boundaries materialized extra full-size FP32 planes around that
+reference: `_norm_forward` kept the norm-weight product separate from the
+inverse-RMS product, `_add_stream` cast a model-dtype branch to FP32 before the
+addition, FP8 decode kept the cast and scaled product separate, and
+`rescale_tokens`, the dynamic NVFP4 global maximum, and `fp8_token_qdq`
+materialized full-tensor abs, cast, and product planes.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: separate full-size FP32 planes"]
+        O1["_norm_forward: x * inv_rms"] --> O2["(x * inv_rms) * weight"]
+        O3["_add_stream: branch.float()"] --> O4["residual + branch"]
+        O5["decode: codes.float()"] --> O6["cast * scales"]
+        O7["pack_activation / fp8_token_qdq: x.abs()"] --> O8["amax + full-size isfinite"]
+        O9["fp8_token_qdq: x / scale"] --> O10["clamp and dequant products"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one reused FP32 plane per consumer"]
+        N1["_norm_forward: x * inv_rms"] --> N2["mul_(weight) in place"]
+        N3["_add_stream: promotion during add"] --> N4["residual + branch"]
+        N5["decode: codes.float()"] --> N6["mul_(scales) in place"]
+        N7["vector_norm(ord=inf)"] --> N8["amax without an abs plane"]
+        N9["fp8_token_qdq: one work buffer"] --> N10["div, clamp, fp8, copy back, mul_"]
+    end
+```
+
+| Site | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| `_norm_forward` | `x * inv_rms` stayed live while the norm-weight product allocated a second FP32 plane | The product buffer is multiplied by the weight in place |
+| `_add_stream` | A model-dtype branch was cast to a full FP32 copy before the addition | Type promotion casts while adding; only the sum plane is allocated |
+| `W4AActivation.decode` | `codes.float()` and the broadcast product were separate FP32 planes | One FP32 plane is multiplied in place (FP8 and NVFP4 token scale) |
+| `W4AActivation.rescale_tokens` | A model-dtype reference was cast and multiplied into a second FP32 plane | The cast plane is multiplied in place before the model-dtype round trip |
+| `pack_activation` dynamic NVFP4 scale | `x.abs()` materialized a full plane before `amax()` | `torch.linalg.vector_norm(..., ord=inf)` computes the maximum absolute value without a plane |
+| `fp8_token_qdq` | `isfinite`, `abs`, division, clamp, and dequantization kept separate full planes | One FP32 work buffer is reused for scale, clamp, and dequantization; the infinity norm also detects non-finite rows |
+
+Measured on an RTX 4090 (SM 89, torch 2.15.0+cu132, CUDA 13) with
+`torch.cuda.max_memory_allocated` deltas at `2048 x 4096` stream operands.
+One FP32 plane at that shape is 32.0 MiB. Latencies are medians of three
+alternating base/candidate rounds, each five timing rounds of 20 iterations:
+
+| Operation | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: |
+| `_norm_forward` | 64.03 MiB | 40.02 MiB | 135.5 us | 89.7 us |
+| `_add_stream` | 64.00 MiB | 40.01 MiB | 130.6 us | 89.8 us |
+| `W4AActivation.decode` (FP8) | 64.00 MiB | 32.00 MiB | 59.6 us | 40.9 us |
+| `rescale_tokens` | 64.00 MiB | 48.00 MiB | 104.4 us | 69.7 us |
+| dynamic NVFP4 `pack_activation` | 32.00 MiB | 4.50 MiB | 134.5 us | 134.2 us |
+| `fp8_token_qdq` | 72.02 MiB | 40.02 MiB | 339.8 us | 146.1 us |
+
+At the decode-shaped `8 x 4096` input the same operations drop their peaks
+(for example `_add_stream` 0.25 to 0.16 MiB and dynamic NVFP4 pack 0.13 to
+0.05 MiB) and their median latencies stay equal or lower. The decoded codes,
+scales, residuals, and packed NVFP4 payloads are bitwise equal to the
+independent Torch formulas, including NaN and infinity handling for the
+infinity norm. [Tests](../tests/kernels/test_w4a_stream_scratch.py) and the
+[measurement script](../scripts/bench_w4a_scratch_memory.py) reproduce the
+numbers.
+
 ## TritonV2 and AWQ transient buffers
 
 Two Triton-backed linear paths kept an extra full-sized tensor alive while

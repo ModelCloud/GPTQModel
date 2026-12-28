@@ -125,7 +125,14 @@ def _add_stream(left: W4AActivation,
     # The residual stream is not a GEMM operand. Add the exact compute-dtype
     # values and re-pack only the hardware operand, so the running hidden state
     # never accumulates 4-bit rounding across a decoder stack.
-    summed = left.exact(torch.float32) + _decode(right, torch.float32).float()
+    left_exact = left.exact(torch.float32)
+    right_decoded = _decode(right, torch.float32)
+    if right_decoded.dtype in (torch.float16, torch.bfloat16):
+        # Type promotion casts the model-dtype operand while adding, so the
+        # addition never materializes a full FP32 copy of the branch.
+        summed = left_exact + right_decoded
+    else:
+        summed = left_exact + right_decoded.float()
     mode, recipe = _boundary_policy(owner, boundary)
     return pack_boundary(owner, boundary, summed, mode, model_dtype=left.model_dtype, recipe=recipe,
                          reference=summed)
@@ -149,7 +156,9 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
         # Keep that result and any nonfinite inputs in the tensor path.
         return hidden_states._rescale_tokens(inv_rms.reshape(-1), validate_finiteness=False)
     y = x * inv_rms
-    y = y * self.weight.float()
+    # Reuse the product buffer for the norm-weight multiply instead of
+    # allocating a second full FP32 activation plane.
+    y.mul_(self.weight.float())
     consumers = getattr(self, "_w4a_output_scale_consumers", (None,))
     return pack_activation(
         y, mode,
@@ -160,11 +169,23 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
 
 def _final_norm_forward(self, hidden_states: torch.Tensor | W4AActivation) -> torch.Tensor:
     """Consume the encoded final decoder output at the unquantized head edge."""
-    x = hidden_states.exact() if isinstance(hidden_states, W4AActivation) else hidden_states
-    y = x.float()
+    if isinstance(hidden_states, W4AActivation):
+        output_dtype = hidden_states.model_dtype
+        if hidden_states.reference is not None:
+            # Match `exact()` then `float()` without retaining both planes.
+            y = hidden_states.reference.to(output_dtype).float()
+        else:
+            y = hidden_states.decode().float()
+    else:
+        output_dtype = hidden_states.dtype
+        y = hidden_states.float()
     variance = y.square().mean(dim=-1, keepdim=True)
-    y = y * torch.rsqrt(variance + self.variance_epsilon)
-    return self.weight * y.to(x.dtype)
+    inv_rms = torch.rsqrt(variance + self.variance_epsilon)
+    if y.requires_grad:
+        y = y * inv_rms
+    else:
+        y.mul_(inv_rms)
+    return self.weight * y.to(output_dtype)
 
 
 def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=None,
