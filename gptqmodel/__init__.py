@@ -501,6 +501,7 @@ from .quantization import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     RTNConfig,
+    SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
     TelemetryConfig,

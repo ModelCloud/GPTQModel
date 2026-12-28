@@ -261,6 +261,8 @@ NOT_EXECUTED_BLOCKS = {
           "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/quantease.md", 0): (
         "a83f99fe1130", "uses placeholder `/path/to/model` checkpoint paths"),
+    ("docs/signround.md", 0): (
+        "0a8be79adabb", "uses placeholder `/path/to/model` checkpoint paths"),
     ("docs/leapquant.md", 0): (
           "dce56ec99148", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 0): (

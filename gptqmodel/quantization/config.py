@@ -232,6 +232,9 @@ class METHOD(str, Enum):
     # QuantEase: cyclic coordinate descent over the GPTQ grid. It exports the
     # ordinary GPTQ packing.
     QUANTEASE = "quantease"
+    # SignRound: learned rounding/clipping trained with SignSGD. It exports the
+    # ordinary GPTQ_V2 affine packing.
+    SIGNROUND = "signround"
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
     # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
     OSTQUANT = "ostquant"
@@ -310,6 +313,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.ADMMQ: (3, 4, 5, 6, 7, 8),
     # QuantEase is a GPTQ-family coordinate-descent solver over the same grids.
     METHOD.QUANTEASE: (2, 3, 4, 5, 6, 7, 8),
+    # SignRound trains rounding/clipping over GPTQ_V2 affine grids.
+    METHOD.SIGNROUND: (2, 3, 4, 5, 6, 7, 8),
     # TSGO shares GPTQ's 2-8 bit affine grids and packing.
     METHOD.TSGO: (2, 3, 4, 5, 6, 7, 8),
     # OSTQuant is a GPTQ-family pre-transform: it produces the same packed
@@ -3502,6 +3507,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.SIGNROUND: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.TSGO: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
@@ -5558,11 +5570,17 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
     # Dynamic integer validation accepts integer strings and integral floats.
-    # QuantEase needs the converted count for range() in the coordinate sweep.
-    for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS):
+    # QuantEase/SignRound need converted counts for loops and sampling.
+    for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS, *_SIGNROUND_META_KEYS):
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
-            setattr(config, field_name, int(value) if field_name == "rounds" else value)
+            setattr(
+                config,
+                field_name,
+                int(value)
+                if field_name in ("rounds", "iters", "batch_size", "seed", "calibration_rows")
+                else value,
+            )
     for field_name in _TSGO_META_KEYS:
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
@@ -6175,6 +6193,7 @@ _DYNAMIC_NUMERIC_BOUNDS: Dict[str, Tuple[float, Optional[float], bool, bool, str
     "opt_sgd_dampening": (0.0, None, True, True, "non-negative"),
     "opt_channel_scale_clamp_min": (0.0, None, False, True, "positive"),
     "opt_channel_scale_clamp_max": (0.0, None, False, True, "positive"),
+    "learning_rate": (0.0, None, False, True, "positive"),
     "ridge": (0.0, None, True, True, "non-negative"),
     "pre_alpha": (0.0, 1.0, True, True, "between 0 and 1"),
     # ADMM-Q solver schedule.
@@ -6206,6 +6225,11 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     "pairswap_pairs": (1, None, True, True, "a positive integer"),
     "pairswap_batch": (1, None, True, True, "a positive integer"),
     "pairswap_seed": (0, None, True, True, "a non-negative integer"),
+    # SignRound training schedule.
+    "iters": (1, None, True, True, "a positive integer"),
+    "batch_size": (1, None, True, True, "a positive integer"),
+    "seed": (0, None, True, True, "a non-negative integer"),
+    "calibration_rows": (1, None, True, True, "a positive integer"),
     # QuantEase coordinate-descent round count.
     "rounds": (1, None, True, True, "a positive integer"),
     # TSGO grid and refinement controls.
@@ -6344,7 +6368,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         number = _validate_finite_float(owner_name, label, value)
         if (
             canonical == "damp_percent"
-            and getattr(owner, "method", None) is METHOD.QUANTEASE
+            and getattr(owner, "method", None) in (METHOD.QUANTEASE, METHOD.SIGNROUND)
             and number == 0.0
         ):
             # QuantEase's default is the unregularized paper objective; a
@@ -6392,11 +6416,15 @@ def _default_damp_percent(method: METHOD) -> float:
         # QuantEase's coordinate updates use the unregularized calibration
         # Gram, as defined by the paper; damping is opt-in.
         return 0.0
+    if method == METHOD.SIGNROUND:
+        # SignRound trains directly against captured outputs; it has no
+        # Hessian damping step.
+        return 0.0
     return 0.05
 
 
 def _default_damp_auto_increment(method: METHOD) -> float:
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.TSGO):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6674,6 +6702,16 @@ _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
 )
+# SignRound training controls. They only change calibration math and are
+# restored from `meta` on reload.
+_SIGNROUND_META_KEYS = (
+    "iters",
+    "batch_size",
+    "learning_rate",
+    "seed",
+    "use_best_mse",
+    "calibration_rows",
+)
 # TSGO grid/solver settings. They only change calibration math, so they are
 # persisted under `meta` and lifted back on reload.
 _TSGO_META_KEYS = (
@@ -6754,6 +6792,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "scale_search_chunked_activations",
     *_ADMMQ_SOLVER_FIELDS,
     *_QUANTEASE_SOLVER_FIELDS,
+    *_SIGNROUND_META_KEYS,
     *_TSGO_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
@@ -6986,6 +7025,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
         METHOD.QQQ,
@@ -7004,7 +7044,7 @@ _CALIBRATED_METHODS = frozenset(
 #: Calibrated methods whose fallback path does read a smoother. The others
 #: have no smoothing step anywhere, so pointing at `fallback` would be wrong.
 _FALLBACK_SMOOTHER_METHODS = frozenset(
-    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO, METHOD.QQQ}
+    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.OSTQUANT, METHOD.TSGO, METHOD.QQQ}
 )
 
 #: Weight-only methods whose packing path never applies a top-level `smooth`.
@@ -7314,6 +7354,103 @@ _UNAPPLIED_OPTION_RULES = (
         "leave `damp_auto_increment=0` (the default).",
     ),
     (
+        METHOD.SIGNROUND,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "SignRound does not run GPTQ's incremental damp-recovery grid; "
+        "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "damp_percent",
+        lambda value: value not in (None, 0, 0.0),
+        "SignRound has no Hessian damping step; leave `damp_percent=0`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "desc_act",
+        lambda value: value is True,
+        "SignRound keeps input-column groups in order; leave `desc_act=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "static_groups",
+        lambda value: value is True,
+        "SignRound fits every group independently; leave `static_groups=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "act_group_aware",
+        lambda value: value is True,
+        "SignRound has no activation-group-aware calibration; leave `act_group_aware=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "mock_quantization",
+        lambda value: value is True,
+        "SignRound does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "activation",
+        lambda value: value is not None,
+        "SignRound is weight-only; remove `activation`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "gptaq",
+        lambda value: value is not None,
+        "SignRound does not run GPTAQ; remove `gptaq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "foem",
+        lambda value: value is not None,
+        "SignRound does not run FOEM; remove `foem`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "g2ptq",
+        lambda value: value is not None and value is not False,
+        "SignRound does not run G2PTQ; remove `g2ptq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "jointq",
+        lambda value: value is not None and value is not False,
+        "SignRound does not run JointQ; remove `jointq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "moequant",
+        lambda value: value is not None,
+        "SignRound does not run MoEQuant; remove `moequant`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "qep",
+        lambda value: value is not None,
+        "SignRound does not run QEP; remove `qep`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "lpcd",
+        lambda value: value is not None,
+        "SignRound does not run LPCD; remove `lpcd`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "gsq",
+        _option_enabled,
+        "SignRound does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "gsq_training",
+        _option_enabled,
+        "SignRound does not run staged GSQ; remove `gsq_training`.",
+    ),
+    (
         METHOD.TSGO,
         "desc_act",
         lambda value: value is True,
@@ -7554,7 +7691,7 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                 field_prefix=f"{label}.mse",
             )
 
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND):
         incompatible = [
             key for key in ("activation", "gptaq", "foem")
             if layer_dict.get(key) is not None
@@ -7573,7 +7710,11 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                 incompatible.append(key)
         if incompatible:
             options = ", ".join(f"`{label}.{key}`" for key in incompatible)
-            method_label = "ADMM-Q" if method is METHOD.ADMMQ else "QuantEase"
+            method_label = {
+                METHOD.ADMMQ: "ADMM-Q",
+                METHOD.QUANTEASE: "QuantEase",
+                METHOD.SIGNROUND: "SignRound",
+            }.get(method, "QuantEase")
             raise ValueError(f"{owner_name}: {method_label} does not support {options}.")
 
     if method is METHOD.TSGO:
@@ -9333,7 +9474,10 @@ class GPTQConfig(PreProcessorConfig):
             self.damp_auto_increment = _default_damp_auto_increment(self.method)
         if not (
             (0 < self.damp_percent < 1)
-            or (self.method is METHOD.QUANTEASE and self.damp_percent == 0.0)
+            or (
+                self.method in (METHOD.QUANTEASE, METHOD.SIGNROUND)
+                and self.damp_percent == 0.0
+            )
         ):
             raise ValueError("QuantizeConfig: `damp_percent` must between 0 and 1.")
         self.damp_auto_increment = _validate_finite_float(
@@ -10095,6 +10239,71 @@ class QuantEaseConfig(GPTQConfig):
             raise ValueError(
                 f"QuantEaseConfig: `rounds` must be a positive integer, got {self.rounds!r}."
             )
+
+
+@dataclass
+class SignRoundConfig(GPTQConfig):
+    """Configuration for the SignRound rounding/clipping training solver.
+
+    SignRound (arXiv:2309.05516v5) learns a per-weight rounding offset and
+    per-group clipping multipliers by descending the sign of the
+    reconstruction-loss gradient.  Exported tensors use the ordinary GPTQ_V2
+    affine packing, so checkpoints publish ``quant_method: gptq`` while
+    keeping ``method: signround`` and the training controls in ``meta``.
+    """
+
+    method: METHOD = field(default=METHOD.SIGNROUND)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    sym: bool = field(default=False)
+    iters: int = field(default=200)
+    batch_size: int = field(default=8)
+    learning_rate: float = field(default=0.005)
+    seed: int = field(default=42)
+    use_best_mse: bool = field(default=True)
+    calibration_rows: int = field(default=2048)
+
+    _METHOD = METHOD.SIGNROUND
+    _META_FIELDS = _SIGNROUND_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        super().__post_init__()
+        owner = "SignRoundConfig"
+        if self.activation is not None:
+            raise ValueError(f"{owner}: activation stream quantization is not supported.")
+        if self.mock_quantization:
+            raise ValueError(f"{owner}: `mock_quantization` is not supported.")
+        for name in ("gptaq", "foem", "g2ptq", "jointq", "moequant", "qep", "lpcd"):
+            if getattr(self, name, None) is not None:
+                raise ValueError(f"{owner}: `{name}` is not supported.")
+        if self.gsq is not None and self.gsq.enabled:
+            raise ValueError(f"{owner}: per-linear GSQ is not supported.")
+        if self.gsq_training is not None and self.gsq_training.enabled:
+            raise ValueError(f"{owner}: staged GSQ is not supported.")
+        if self.static_groups:
+            raise ValueError(f"{owner}: `static_groups` is not supported.")
+        if self.act_group_aware:
+            raise ValueError(f"{owner}: `act_group_aware` is not supported.")
+        if self.desc_act:
+            raise ValueError(f"{owner}: activation ordering (`desc_act=True`) is not supported.")
+        if self.damp_percent != 0.0:
+            raise ValueError(f"{owner}: SignRound has no Hessian damping step; leave `damp_percent=0`.")
+        if self.damp_auto_increment != 0.0:
+            raise ValueError(f"{owner}: SignRound does not run damp recovery; leave `damp_auto_increment=0`.")
+        for name, minimum in (
+            ("iters", 1),
+            ("batch_size", 1),
+            ("seed", 0),
+            ("calibration_rows", 1),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(f"{owner}: `{name}` must be an integer >= {minimum}, got {value!r}.")
+        lr = _validate_finite_float(owner, "learning_rate", self.learning_rate, minimum=0.0)
+        if lr <= 0.0:
+            raise ValueError(f"{owner}: `learning_rate` must be greater than 0, got {lr!r}.")
 
 
 @dataclass
@@ -13760,6 +13969,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TWLA, FORMAT.TWLA, TWLAConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
     (METHOD.QUANTEASE, None, QuantEaseConfig),
+    (METHOD.SIGNROUND, None, SignRoundConfig),
     (METHOD.TSGO, None, TSGOConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.AWQ, None, AWQConfig),
@@ -13854,7 +14064,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,

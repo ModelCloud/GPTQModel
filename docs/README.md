@@ -24,6 +24,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [Two-stage grid optimization (TSGO)](tsgo.md)
