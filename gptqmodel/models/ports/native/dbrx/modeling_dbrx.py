@@ -5,9 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import dbrx_activation
 from gptqmodel_torch.nn import dbrx_topk
@@ -15,20 +12,22 @@ from gptqmodel_torch.nn import dbrx_topk
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func, router_query_mask
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..mistral.modeling_mistral import MistralRotaryEmbedding
 from .configuration_dbrx import DbrxConfig
-from ...runtime import initialization as init
 
 
 class DbrxRotaryEmbedding(MistralRotaryEmbedding):
@@ -192,7 +191,6 @@ class DbrxModel(DbrxModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -220,7 +218,6 @@ class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
 
     @can_return_tuple
     @merge_with_config_defaults
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, output_router_logits=None, logits_to_keep=0, **kwargs):
         router_mask = None

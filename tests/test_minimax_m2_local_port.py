@@ -272,7 +272,7 @@ def test_native_cache_causality_generation_and_safetensors(tmp_path, model_type,
         out = model(ids[:, :1], use_cache=True)
         pieces = [out.logits]
         for a, z in [(1, 5), (5, 7)]:
-            out = model(ids[:, a:z], past_key_values=out.past_key_values, use_cache=True)
+            out = model(ids[:, a:z], cache=out.cache, use_cache=True)
             pieces.append(out.logits)
         torch.testing.assert_close(torch.cat(pieces, 1), whole, rtol=tolerance, atol=tolerance)
         perturbed = ids.clone()
@@ -388,25 +388,25 @@ def test_original_cache_layouts_beam_reset_and_foreign_cache(layout):
     model = tiny_model("minimax", layout=layout)
     with torch.inference_mode():
         start = model(IDS[:, :3], use_cache=True)
-        cache = start.past_key_values
+        cache = start.cache
         # Only softmax-attention KV layers carry a token count; recurrent-only caches report none.
         tracked = 0 if layout == "linear" else 1
         assert cache.get_seq_length() == 3 * tracked
         index = torch.tensor([1, 0, 1])
         cache.reorder_cache(index)
-        actual = model(IDS[index, 3:6], past_key_values=cache, use_cache=True).logits
+        actual = model(IDS[index, 3:6], cache=cache, use_cache=True).logits
         expected = model(IDS[index, :6], use_cache=False).logits[:, 3:]
         torch.testing.assert_close(actual, expected, rtol=2e-5, atol=3e-7)
         assert cache.get_seq_length() == 6 * tracked
         cache.reset()
         assert cache.get_seq_length() == 0 and not cache.linear_cache
-        retry = model(IDS[:1], past_key_values=cache, use_cache=True).logits
+        retry = model(IDS[:1], cache=cache, use_cache=True).logits
         torch.testing.assert_close(retry, model(IDS[:1], use_cache=False).logits, rtol=2e-5, atol=3e-7)
         generated = model.generate(IDS[:1, :3], num_beams=2, max_new_tokens=3)
         expected = model.generate(IDS[:1, :3], num_beams=2, max_new_tokens=3, use_cache=False)
         assert torch.equal(generated, expected)
     with pytest.raises(ValueError, match="foreign or M2"):
-        model(IDS, past_key_values=DynamicCache(), use_cache=True)
+        model(IDS, cache=DynamicCache(), use_cache=True)
 
 
 def test_released_rotary_width_64_of_128_has_independent_source_equations():
@@ -589,7 +589,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
         logits = wrapper.model(IDS, use_cache=False).logits
         assert torch.isfinite(logits).all()
         prefill = wrapper.model(IDS[:, :1], use_cache=True)
-        continued = wrapper.model(IDS[:, 1:], past_key_values=prefill.past_key_values, use_cache=True).logits
+        continued = wrapper.model(IDS[:, 1:], cache=prefill.cache, use_cache=True).logits
         torch.testing.assert_close(continued, logits[:, 1:], rtol=0.01, atol=0.002)
     for cycle in range(2):
         target = tmp_path / f"awq-{cycle}"

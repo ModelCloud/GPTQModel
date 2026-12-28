@@ -16,7 +16,7 @@ from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
-from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth, validate_checkpoint_load_options
 from gptqmodel_torch.tokenization._framework import register_asset_loaders as _register_asset_loaders
 from gptqmodel_torch.tokenization._hf_assets import (
     register_owned_providers as _register_owned_providers,
@@ -364,10 +364,7 @@ def _require_vendored_config(config):
 
 def _hub_options(auth, kwargs):
     """Keep credential names local to the Hub transport."""
-    validate_checkpoint_auth(auth)
-    for key in ("token", "use_auth_token", "torch_dtype"):
-        if key in kwargs:
-            raise TypeError(f"Unexpected load option `{key}`")
+    validate_checkpoint_load_options(auth, kwargs)
     return {**kwargs, "token": auth} if auth is not None else kwargs.copy()
 
 

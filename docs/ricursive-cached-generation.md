@@ -1,80 +1,46 @@
 # Ricursive generation, attention, and training contracts
 
-Ripple's native model and GPT-QModel's compatibility hooks must agree on which
-inputs are new, which cache slots are visible, and which outputs the caller
-requested. The compatibility layer recognizes native contract version `2026-11-09.1`; older
-`2026-11-05` checkpoints still receive the generation and masking fixes.
+Ricursive uses the native `cache` argument for prompt prefill and continuation.
+The model creates a configured `DynamicCache` when you pass `use_cache=True`
+without an existing cache. Keep the returned state with the request.
 
-The initial warm-cache fix was introduced in
-[GPT-QModel #3703](https://github.com/ModelCloud/GPTQModel/pull/3703). The complete
-modeling fixes and regression suite are in
-[GPT-QModel #3709](https://github.com/ModelCloud/GPTQModel/pull/3709) and
-[Ripple HF #11](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/discussions/11).
-**All unit tests live in GPT-QModel.** The test file previously added to HF #11
-has been removed; the HF PR contains only the native modeling implementation.
-
-## Generation flow
+## Continue a cached prompt
 
 ```mermaid
 flowchart TD
-    A["_prepare_inputs_for_generation"] --> B["Choose prompt embeddings on prefill; otherwise input_ids"]
-    B --> C{"cache_position supplied?"}
-    C -->|Yes| P["Use explicit cache positions"]
-    C -->|No| D{"next_sequence_length supplied?"}
-    D -->|Yes| E["Use generation backend's new-token count"]
-    D -->|No| F{"Warm cache and input longer than cached prefix?"}
-    F -->|Yes| G["Ambiguous layout: default to full prompt; subtract past_length"]
-    F -->|No| H["Treat input as a new-only block"]
-    E --> I["Build cache_position starting at past_length"]
-    G --> I
-    H --> I
-    P --> J["Select unprocessed suffix when cached tokens remain in the input"]
-    I --> J
-    J --> K["Extend short 2D masks with a visible cached prefix"]
-    K --> L["Preserve supplied current-block positions or select positions at cache slots"]
-    L --> M["Forward output flags and explicit logits_to_keep"]
-    M --> N["Model forward"]
-    N --> O["_update_model_kwargs_for_generation calls GenerationMixin"]
-    O --> Q["Advance explicit position vectors only if the backend left them unchanged"]
-    Q --> A
-    style G fill:#ffe1e1,stroke:#b42318
+    A[Prompt tokens] --> B[Forward with use_cache=True]
+    B --> C[Read output.cache]
+    C --> D[Forward new tokens with the full attention mask]
+    D --> C
 ```
 
-Without explicit `cache_position` or the generation backend's length hint, a
-warm-cache input longer than the cached prefix defaults to a full prompt. A
-longer new-only block must supply `cache_position`. A capacity-sized mask cannot
-resolve that ambiguity, even when its final slot is visible.
+For an unpadded batch, split a sequence at `split` and pass only the suffix
+to the second call. Its attention mask covers the entire sequence.
 
 ```python
-past_length = past_key_values.get_seq_length()
-cache_position = torch.arange(
-    past_length, past_length + new_input_ids.shape[1], device=new_input_ids.device
+prefix = model(
+    input_ids=input_ids[:, :split],
+    attention_mask=attention_mask[:, :split],
+    use_cache=True,
 )
-outputs = model.generate(
-    new_input_ids,
-    past_key_values=past_key_values,
-    attention_mask=full_attention_mask,
-    cache_position=cache_position,
-    max_new_tokens=16,
+output = model(
+    input_ids=input_ids[:, split:],
+    attention_mask=attention_mask,
+    cache=prefix.cache,
+    use_cache=True,
 )
 ```
 
-Generation maintains explicit cache positions on Transformers 5 without
-advancing them twice on Transformers 4. Continuation buffers can omit the cached
-prefix, so input slicing uses the unprocessed suffix instead of applying an
-absolute cache index to a shorter buffer. Embeddings-only prefill takes its
-length from the embeddings, and later decode steps switch to token IDs.
+With left padding, supply `position_ids` for the current block using positions
+computed from the full mask. The native generation tests compare continuation
+logits against a full forward with dynamic, hybrid and static caches.
 
-The default cache is version-aware. Transformers 5 builds the configured hybrid
-cache, so sliding layers keep only their window. Transformers 4 keeps a plain
-full-attention `DynamicCache`: its configured `DynamicSlidingWindowLayer` cannot
-be cropped after passing the window, which breaks assisted decoding and any
-cache rollback.
+## Historical Ripple compatibility work
 
-A short 2D mask assumes its omitted prefix was visible. Callers with padding in
-the cached prefix must provide the full mask to retain that information. Caller
-4D masks retain their boolean visibility or additive bias; local attention also
-applies its sliding window.
+These notes describe the earlier integration and its validation. See
+[GPT-QModel #3703](https://github.com/ModelCloud/GPTQModel/pull/3703),
+[GPT-QModel #3709](https://github.com/ModelCloud/GPTQModel/pull/3709) and
+[Ripple HF #11](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/discussions/11).
 
 ## Model and compatibility lifecycle
 

@@ -708,10 +708,10 @@ def _sample_ebss_sequences(
                         input_ids=torch.tensor([[first]], dtype=torch.long, device=device),
                         use_cache=True,
                     )
-                    cache = getattr(output, "past_key_values", None)
+                    cache = getattr(output, "cache", None)
                     if cache is None:
                         raise ValueError(
-                            "EBSS requires a model forward that returns `past_key_values`; "
+                            "EBSS requires a model forward that returns `cache`; "
                             f"{type(model).__name__} returned none."
                         )
                     logits = output.logits[0, -1].to(dtype=torch.float32)
@@ -780,12 +780,12 @@ def _sample_ebss_sequences(
                                     tokens, dtype=torch.long, device=device
                                 ).unsqueeze(1),
                                 use_cache=True,
-                                past_key_values=batched_cache,
+                                cache=batched_cache,
                             )
-                            child_cache = getattr(output, "past_key_values", None)
+                            child_cache = getattr(output, "cache", None)
                             if child_cache is None:
                                 raise ValueError(
-                                    "EBSS incremental forward returned no `past_key_values`."
+                                    "EBSS incremental forward returned no `cache`."
                                 )
                             child_usage = observer.end_forward_split()
                             next_candidates = []
@@ -822,7 +822,7 @@ def _sample_ebss_sequences(
                                 # candidate, so it cannot hand over to the
                                 # per-candidate path: that path would deepcopy
                                 # ``parent.cache`` and forward with
-                                # ``past_key_values=None``, silently dropping
+                                # ``cache=None``, silently dropping
                                 # the prompt. A cache that changes reorder
                                 # capability mid-generation is a model bug we
                                 # must surface, not paper over.
@@ -846,12 +846,12 @@ def _sample_ebss_sequences(
                             output = model(
                                 input_ids=torch.tensor([[token]], dtype=torch.long, device=device),
                                 use_cache=True,
-                                past_key_values=child_cache,
+                                cache=child_cache,
                             )
-                            child_cache = getattr(output, "past_key_values", None)
+                            child_cache = getattr(output, "cache", None)
                             if child_cache is None:
                                 raise ValueError(
-                                    "EBSS incremental forward returned no `past_key_values`."
+                                    "EBSS incremental forward returned no `cache`."
                                 )
                             child_usage = observer.end_forward()
                             next_candidates.append(

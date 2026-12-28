@@ -5,8 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import topk_softmax
@@ -18,8 +16,9 @@ from ...runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     can_return_tuple,
-    deprecate_kwarg,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..granite.modeling_granite import (
     GraniteAttention,
     GraniteForCausalLM,
@@ -168,7 +167,6 @@ class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.logits_scaling = config.logits_scaling
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, output_router_logits=None, logits_to_keep=0, **kwargs):

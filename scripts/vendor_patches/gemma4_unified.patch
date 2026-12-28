@@ -1,42 +1,43 @@
 --- a/gemma4_unified/configuration_gemma4_unified.py
 +++ b/gemma4_unified/configuration_gemma4_unified.py
-@@ -16,9 +16,14 @@
- from typing import Any, Literal
+@@ -17,16 +17,17 @@
  
  from huggingface_hub.dataclasses import strict
--
+ 
 -from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring, logging
-+from ...runtime import SubConfigSpec
-+from ...runtime import auto_docstring
-+from ...runtime import logging
-+
+-
+-
+-logger = logging.get_logger(__name__)
+-
+-
+-@auto_docstring(checkpoint="google/gemma-4-12B-it")
+-@strict
+-class Gemma4UnifiedAudioConfig(ConfigBase):
 +from gptqmodel_torch.gemma4_unified_patch_config import PatchEmbeddingConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
- 
- 
- logger = logging.get_logger(__name__)
-@@ -26,7 +31,7 @@
- 
- @auto_docstring(checkpoint="google/gemma-4-12B-it")
- @strict
--class Gemma4UnifiedAudioConfig(ConfigBase):
++from ...gemma4_text_configuration import Gemma4TextConfigMixin
++from ...runtime import SubConfigSpec, auto_docstring
++
++
++@auto_docstring(checkpoint="google/gemma-4-12B-it")
++@strict
 +class Gemma4UnifiedAudioConfig(ModelingConfig):
      r"""
      audio_embed_dim (`int`, defaults to 640):
          Dimension of audio features input to the multimodal embedder. Each audio soft
-@@ -78,7 +83,7 @@
+@@ -78,7 +79,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
 -class Gemma4UnifiedTextConfig(ConfigBase):
-+class Gemma4UnifiedTextConfig(ModelingConfig):
++class Gemma4UnifiedTextConfig(Gemma4TextConfigMixin, ModelingConfig):
      r"""
      use_bidirectional_attention (`str`, *optional*):
          Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
-@@ -96,19 +101,19 @@
+@@ -96,19 +97,19 @@
  
      model_type = "gemma4_unified_text"
      base_model_tp_plan = {
@@ -64,7 +65,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -118,6 +123,7 @@
+@@ -118,6 +119,7 @@
      intermediate_size: int = 9216
      num_hidden_layers: int = 30
      num_attention_heads: int = 8
@@ -72,16 +73,84 @@
      num_key_value_heads: int = 4
      head_dim: int = 256
      hidden_activation: str = "gelu_pytorch_tanh"
-@@ -227,7 +233,7 @@
+@@ -141,48 +143,6 @@
+     num_kv_shared_layers: int = 0
+     use_double_wide_mlp: bool = False
  
- @auto_docstring(checkpoint="google/gemma-4-12B-it")
- @strict
+-    def __post_init__(self, **kwargs):
+-        if self.use_bidirectional_attention == "all":
+-            self.is_causal = False
+-            self.sliding_window = (self.sliding_window // 2) + 1  # due to fa we set exclusive bounds
+-
+-        if self.layer_types is None:
+-            sliding_window_pattern = 6  # by default 5:1
+-            self.layer_types = [
+-                "sliding_attention" if bool((i + 1) % sliding_window_pattern) else "full_attention"
+-                for i in range(self.num_hidden_layers)
+-            ]
+-
+-        if self.layer_types and (last_layer_type := self.layer_types[-1]) != "full_attention":
+-            logger.warning(
+-                f"Last layer must use `full_attention`, but got `{last_layer_type}`. Forcing last layer to `full_attention`."
+-            )
+-            self.layer_types[-1] = "full_attention"
+-
+-        default_rope_params: dict[Literal["full_attention", "sliding_attention"], dict[str, Any]] = {
+-            "sliding_attention": {"rope_type": "default", "rope_theta": 10_000.0},
+-            "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1_000_000.0},
+-        }
+-        if self.rope_parameters is None:
+-            self.rope_parameters = default_rope_params
+-
+-        global_head_dim = kwargs.pop("global_head_dim", 512)
+-        num_global_key_value_heads = kwargs.pop("num_global_key_value_heads", None)
+-        if "per_layer_config" not in kwargs:
+-            layer_overrides: dict[str, Any] = {"head_dim": global_head_dim}
+-            # `attention_k_eq_v` gates the kv-head override for the models that declare it;
+-            # models that drop the attribute entirely are ungated, hence the `True` fallback.
+-            num_key_value_heads = num_global_key_value_heads if getattr(self, "attention_k_eq_v", True) else None
+-            if num_key_value_heads is not None:
+-                layer_overrides["num_key_value_heads"] = num_key_value_heads
+-            kwargs["per_layer_config"] = {
+-                layer_idx: layer_overrides
+-                for layer_idx, layer_type in enumerate(self.layer_types)
+-                if layer_type == "full_attention"
+-            }
+-
+-        super().__post_init__(**kwargs)
+-
+     @property
+     def kv_sharing_modes(self) -> list[str | None]:
+         # In this case all layers are shared
+@@ -211,23 +171,10 @@
+ 
+         return kv_sharing_modes
+ 
+-    def to_dict(self) -> dict[str, Any]:
+-        output = super().to_dict()
+-        # Serialize the value `__post_init__` converted *from*, so that a reload converts once more
+-        # instead of halving the already-halved window. Configs that inherit this one without the
+-        # flag never convert, hence the `None` fallback.
+-        if getattr(self, "use_bidirectional_attention", None) == "all":
+-            output["sliding_window"] = (self.sliding_window - 1) * 2
+-        return output
+-
+-    def convert_rope_params_to_dict(self, **kwargs):
+-        # No need to handle BC for new models, because they have no old-format `rope_scaling`
+-        return kwargs
+-
+-
+-@auto_docstring(checkpoint="google/gemma-4-12B-it")
+-@strict
 -class Gemma4UnifiedVisionConfig(ConfigBase):
++
++@auto_docstring(checkpoint="google/gemma-4-12B-it")
++@strict
 +class Gemma4UnifiedVisionConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      patch_size (`int`, defaults to 16):
          Size of the image patches in pixels. Images are first patchified at this resolution.
-@@ -244,6 +250,8 @@
+@@ -244,6 +191,8 @@
          This is set by the composite config's text_config.hidden_size at runtime.
      """
  
@@ -90,7 +159,7 @@
      model_type = "gemma4_unified_vision"
  
      patch_size: int = 16
-@@ -272,7 +280,7 @@
+@@ -272,7 +221,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict

@@ -152,7 +152,7 @@ def test_source_decoder_oracle_and_cache(heads, mode, attention):
         expected, cache = _oracle(model, ids, mode, padding, positions)
         actual = model(ids, input_mode=mode, attention_mask=padding, position_ids=positions, use_cache=True)
         torch.testing.assert_close(actual.logits.double(), expected, atol=3e-6, rtol=3e-6)
-        for layer, (key, value) in zip(actual.past_key_values.layers, cache):
+        for layer, (key, value) in zip(actual.cache.layers, cache):
             torch.testing.assert_close(layer.keys.double(), key, atol=2e-6, rtol=2e-6)
             torch.testing.assert_close(layer.values.double(), value, atol=2e-6, rtol=2e-6)
 
@@ -165,8 +165,8 @@ def test_generation_cache_safetensors_and_failure_retry(tmp_path, dtype, mode):
     with torch.inference_mode():
         expected = model(ids, input_mode=mode).logits
         first = model(ids[:, :1], input_mode=mode, use_cache=True)
-        second = model(ids[:, 1:5], input_mode=mode, past_key_values=first.past_key_values, use_cache=True)
-        final = model(ids[:, 5:], input_mode=mode, past_key_values=second.past_key_values, use_cache=True)
+        second = model(ids[:, 1:5], input_mode=mode, cache=first.cache, use_cache=True)
+        final = model(ids[:, 5:], input_mode=mode, cache=second.cache, use_cache=True)
         tolerance = 3e-6 if dtype == torch.float32 else 0.006
         torch.testing.assert_close(
             torch.cat((first.logits, second.logits, final.logits), 1), expected, atol=tolerance, rtol=tolerance
@@ -528,7 +528,7 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
         expected = model(**inputs, use_cache=True)
         assert torch.isfinite(expected.logits).all()
         token = torch.tensor([[11]])
-        continued = model(token, input_mode=mode, past_key_values=expected.past_key_values).logits
+        continued = model(token, input_mode=mode, cache=expected.cache).logits
         extended = dict(inputs, input_ids=torch.cat((inputs["input_ids"], token), -1))
         reference = model(**extended).logits[:, -1:]
         tolerance = 3e-6 if dtype == torch.float32 else 0.008

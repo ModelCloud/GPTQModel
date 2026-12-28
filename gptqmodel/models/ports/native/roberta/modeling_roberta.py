@@ -5,9 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache, EncoderDecoderCache
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention as eager_attention_forward
@@ -18,6 +15,9 @@ from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     BaseModelOutputWithPoolingAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MaskedLMOutput,
     MultipleChoiceModelOutput,
@@ -26,7 +26,8 @@ from ...runtime import (
     TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_bidirectional_mask,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -279,7 +280,6 @@ class RobertaModel(RobertaModelBase):
     def set_input_embeddings(self, value):
         self.embeddings.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -360,7 +360,6 @@ class _RobertaLanguageModel(RobertaModelBase):
 
 
 class RobertaForCausalLM(_RobertaLanguageModel, GenerationMixin):
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

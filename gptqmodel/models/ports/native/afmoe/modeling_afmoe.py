@@ -4,20 +4,19 @@
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import DynamicCache
-from ...runtime import create_masks_for_generate
 
 from gptqmodel_torch.mixtral import select_expert_scores
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_masks_for_generate,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from ..qwen3 import modeling_qwen3 as qwen
@@ -175,7 +174,6 @@ class AfmoeModel(AfmoeModelBase, mla.DeepseekV3Model):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

@@ -8,7 +8,7 @@ Issue #4660: `transformers` 5.22 `GPT2Model.forward` calls every block as
 ```python
 hidden_states = block(
     hidden_states,
-    past_key_values,
+    cache,
     causal_mask,            # attention_mask as args[2]
     encoder_hidden_states,
     encoder_attention_mask=...,
@@ -214,7 +214,7 @@ def test_replayed_layers_reproduce_native_layer_output(attn_implementation):
         extra = {
             key: value
             for key, value in cache.layer_input_kwargs[0].items()
-            if key not in ("past_key_values", "past_key_value")
+            if key != "cache"
         }
         extra["attention_mask"] = mask
         extra["position_ids"] = position_ids

@@ -542,10 +542,10 @@ def test_native_decoder_multimodal_cache_and_causality(definition, config_class,
         full = model(**inputs).logits
         first = model(**{**inputs, "input_ids": inputs["input_ids"][:, :6]}, use_cache=True)
         cached = [first.logits]
-        cache = first.past_key_values
+        cache = first.cache
         for token in inputs["input_ids"][:, 6:].split(1, dim=-1):
-            step = model(token, past_key_values=cache, use_cache=True)
-            cache = step.past_key_values
+            step = model(token, cache=cache, use_cache=True)
+            cache = step.cache
             cached.append(step.logits)
         tolerance = {torch.float32: 3e-6, torch.float16: 4e-3, torch.bfloat16: 3e-2}[dtype]
         torch.testing.assert_close(torch.cat(cached, 1), full, atol=tolerance, rtol=tolerance)

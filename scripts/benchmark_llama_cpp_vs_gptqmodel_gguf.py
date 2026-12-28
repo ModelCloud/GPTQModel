@@ -230,15 +230,15 @@ def _gptq_decode(model, tokenizer, prompt: str, decode_tokens: int, device: str)
     def run_once() -> None:
         with torch.inference_mode():
             out = model.model(**inputs, use_cache=True)
-            past_key_values = out.past_key_values
+            cache = out.cache
             next_token = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             for _ in range(decode_tokens):
                 out = model.model(
                     input_ids=next_token,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     use_cache=True,
                 )
-                past_key_values = out.past_key_values
+                cache = out.cache
                 next_token = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
 
     return run_once, decode_tokens

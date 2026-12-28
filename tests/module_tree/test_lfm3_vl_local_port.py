@@ -61,13 +61,13 @@ def test_every_native_checkpoint_owner_has_an_explicit_plan(monkeypatch, kv_head
     inputs = media_inputs(tiny_processor())
     with torch.inference_mode():
         reference = model(**inputs, use_cache=False).logits[:, -1]
-        cache = model(**inputs, use_cache=True).past_key_values
+        cache = model(**inputs, use_cache=True).cache
         token = torch.tensor([[5]])
         ids = torch.cat((inputs.input_ids, token), dim=1)
         mask = torch.ones_like(ids)
         reference = model(**{**inputs, "input_ids": ids, "attention_mask": mask}, use_cache=False).logits[:, -1]
         continued = model(input_ids=token, attention_mask=mask,
-                          past_key_values=cache, use_cache=True).logits[:, -1]
+                          cache=cache, use_cache=True).logits[:, -1]
     assert torch.isfinite(reference).all()
     torch.testing.assert_close(continued, reference, rtol=3e-5, atol=3e-6)
 

@@ -86,7 +86,7 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
                 token = want.logits[:, -1].argmax(-1).unsqueeze(1)
                 tokens.append(int(token))
                 actual = run(token, cache=actual.cache, use_cache=True)
-                want = ref(token, cache=want.past_key_values, use_cache=True)
+                want = ref(token, cache=want.cache, use_cache=True)
                 torch.testing.assert_close(actual.logits, want.logits, atol=5e-5, rtol=3e-4)
             reference_tokens.append(tokens)
     dispatch = run.continuous_dispatch(page_size=3, max_batch_size=2)
@@ -108,6 +108,6 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
             result = run(padded, **options, attention_mask=keep, use_cache=True)
             for width in (1, 2):
                 continued = torch.nn.functional.pad(keep, (0, width), value=1)
-                target = ref(token, attention_mask=continued, cache=target.past_key_values, use_cache=True)
+                target = ref(token, attention_mask=continued, cache=target.cache, use_cache=True)
                 result = run(token, attention_mask=continued, cache=result.cache, use_cache=True)
                 torch.testing.assert_close(result.logits, target.logits, atol=5e-5, rtol=3e-4)

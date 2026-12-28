@@ -7,7 +7,8 @@ from math import sqrt
 import torch
 from torch import nn
 
-from ...runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
+from ...runtime import CausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
+from ...runtime import initialization as init
 from ..deepseek_v3 import modeling_deepseek_v3 as latent
 from ..granite import modeling_granite as granite
 from ..llama.modeling_llama import (
@@ -19,7 +20,6 @@ from ..llama.modeling_llama import (
 )
 from ..mistral.modeling_mistral import MistralForSequenceClassification
 from .configuration_minicpm3 import MiniCPM3Config
-from ...runtime import initialization as init
 
 
 class MiniCPM3ScaledWordEmbedding(nn.Embedding):
@@ -90,7 +90,6 @@ class MiniCPM3ForCausalLM(MiniCPM3ModelBase, granite.GraniteForCausalLM):
     model_class = MiniCPM3Model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

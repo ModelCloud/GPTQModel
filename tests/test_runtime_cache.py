@@ -55,6 +55,9 @@ _EXPECTED_LAYER_KINDS = {
 def test_package_cache_classes_are_owned_and_reject_framework_instances():
     for name in cache.__all__:
         value = getattr(cache, name)
+        if name in {"CacheLayerStorageSnapshot", "CacheStorageSnapshot", "snapshot_cache_storage"}:
+            assert value.__module__ == cache.__name__
+            continue
         framework_value = getattr(framework, name)
         if not isinstance(value, type):
             assert value == framework_value

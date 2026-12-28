@@ -1065,7 +1065,7 @@ def test_cache_rollback_contract_works_without_transformers():
         ids = torch.tensor([[1, 3, 7]])
         exaone_cache = DynamicCache()
         output = exaone(ids, cache=exaone_cache, use_cache=True)
-        assert output.past_key_values is exaone_cache
+        assert output.cache is exaone_cache
         assert exaone_cache.get_seq_length() == 3
 
         from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
@@ -1084,7 +1084,7 @@ def test_cache_rollback_contract_works_without_transformers():
         deepseek = DeepseekV2ForCausalLM(deepseek_config).eval()
         deepseek_cache = DynamicCache()
         output = deepseek(ids, cache=deepseek_cache, use_cache=True)
-        assert output.past_key_values is deepseek_cache
+        assert output.cache is deepseek_cache
         assert deepseek_cache.get_seq_length() == 3
 
         assert not any(

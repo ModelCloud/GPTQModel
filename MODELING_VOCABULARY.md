@@ -100,7 +100,7 @@ serialization.
 | Config save | `checkpoint_dimensions`, `ModelingConfig.to_dict`, and `FlatConfigGroup.to_checkpoint` | Emit the family's published schema while retaining omitted versus explicit-null behavior. |
 | Weight load | `gptqmodel/models/definitions`, `lazy_checkpoint_aliases`, `checkpoint_key_for_load`, and `gptqmodel.weight_loader.translate` | Resolve external tensor paths and layouts into the canonical runtime module tree. |
 | Weight save | `checkpoint_key_for_save`, conversion maps, and the checkpoint writer | Map canonical runtime paths to the selected published checkpoint schema. New GPT-QModel exports use canonical paths where the schema permits them. |
-| Framework integration | Model wrapper and public forward signature | Adapt required framework names such as `inputs_embeds`, `attention_mask`, `past_key_values`, and `hidden_states` before internal modeling. |
+| Framework integration | Model wrapper and public forward signature | Adapt required framework names such as `inputs_embeds`, `attention_mask`, `cache`, and `hidden_states` before internal modeling. |
 
 Hub file resolution (tokenizer, processor, and checkpoint assets) goes through
 `gptqmodel/utils/hub.py`; modeling and processing ports do not import
@@ -160,7 +160,7 @@ Modeling code imports framework primitives from
 | `runtime.outputs` | output dataclasses (`BaseModelOutput*`, `CausalLMOutput*`, `Moe*Output*`, multimodal, classification and seq2seq outputs) |
 | `runtime.generation_outputs` | package-owned generate output dataclasses (`GenerateDecoderOnlyOutput`, `GenerateEncoderDecoderOutput`, `GenerateBeamDecoderOnlyOutput`, `GenerateBeamEncoderDecoderOutput`) and the `GenerateOutput` union |
 | `runtime.base` | `ModelBase` re-export, `AudioTokenizerBase`, `load_checkpoint` |
-| `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr`, `forward_wrapper_callback` (fusion decorator unwrapping) |
+| `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `merge_with_config_defaults`, `deprecate_attr`, `forward_wrapper_callback` (fusion decorator unwrapping) |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
 | `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, `to_numpy`, `to_py_obj`, torch/numpy type predicates |
 | `runtime.import_utils` | optional-dependency availability checks (`is_torch_available`, `is_vision_available`, `is_torchvision_available`, `is_rocm_platform`, ...), `transformers_version`, torch/torchvision/torchcodec version comparisons, `requires`, `requires_backends` |

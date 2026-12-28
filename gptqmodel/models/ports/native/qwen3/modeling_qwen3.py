@@ -20,7 +20,7 @@ from ...runtime import (
     GradientCheckpointingLayer,
 )
 from ..auto import NativeModelBase
-from ..causal_lm_forward import SlicedCausalLMForward528
+from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
 from ..dense_attention import DenseGqaAttention
@@ -106,7 +106,7 @@ class Qwen3Model(Qwen3ModelBase):
     forward = Qwen2Model.forward
 
 
-class Qwen3ForCausalLM(SlicedCausalLMForward528, Qwen3ModelBase, GenerationMixin):
+class Qwen3ForCausalLM(SlicedCausalLMForward, Qwen3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}

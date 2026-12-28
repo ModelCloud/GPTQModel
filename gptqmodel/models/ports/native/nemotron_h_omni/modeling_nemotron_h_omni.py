@@ -12,7 +12,6 @@ from ...runtime import (
     GenerationMixin,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
-    deprecate_kwarg,
     torch_compilable_check,
 )
 from ..auto import NativeForCausalLM, NativeModel, NativeModelBase
@@ -156,7 +155,6 @@ class NemotronH_Omni_Reasoning_V3(NativeModelBase, GenerationMixin):
         return mask.unsqueeze(-1)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

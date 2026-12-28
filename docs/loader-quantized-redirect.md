@@ -138,16 +138,11 @@ flowchart LR
 
 ## Reuse a native model cache
 
-Use `cache` for generation and model outputs. Request a cache with
-`use_cache=True` on Agnes, Apertus, Apertus 1.5, Baichuan, Bailing MoE,
-Brumby, ChatGLM, Clover MoE, DeciLM, DeepSeek V2, DeepSeek V3, DeepSeek VL2,
-EXAONE, EXAONE 4, GRIN-MoE, Hymba, Inkling, Inkling2 Loop, Instella, InternLM, InternLM2,
-Intern-S1, Intern-S2 Preview, K2 Horizon, Klear, LFM3, LFM3-Omni, LFM3-VL, LLaDA2, LLaVA-Qwen2, LocateAnything,
-LongLLaMA, MAGE-VL, MiMo, MiMo V2, MiniCPM, MiniCPM-O (2.6 and 4.5), MiniCPM-SALA, MiniCPM-V,
-MobileLLM, MOSS, Nanbeige, Nemotron-H, Nemotron-H Puzzle,
-OpenVLA, Ouro, Ovis, PanGu-Alpha, Qwen, Raon1 Mini, Ricursive, Solar Open2, Spark 2.5, TeleChat2,
-Xing 4.0, XVERSE and ZDTaichu5. For original Qwen, reuse the returned `QWenCache`
-so the rotary scaling factors stay with their corresponding keys and values.
+For native decoders that support caching, request `use_cache=True` on
+the first call. Read the returned state as `output.cache` or
+`output["cache"]`. The forward and generation keyword is `cache`.
+For original Qwen, reuse the returned `QWenCache` so the rotary scaling
+factors stay with their corresponding keys and values.
 
 Pass `cache=output.cache` and only the new tokens on the next forward call.
 If you supply an attention mask, cover both the cached prefix and the new

@@ -29,7 +29,6 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -805,9 +804,6 @@ class IQuestQ1Model(NativeModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = inherit_module_node(self.token_embedding, value)
 
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     @merge_with_config_defaults
     @capture_outputs(tie_last_hidden_states=False)
     def forward(
@@ -1072,9 +1068,6 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
         )
 
     @can_return_tuple
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     @merge_with_config_defaults
     def forward(
         self,

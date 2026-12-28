@@ -5710,8 +5710,7 @@ class BaseQModel(nn.Module):
         from ..utils.turboquant import TurboQuantDynamicCache, make_kv_quant_cache
 
         merged = dict(kwargs)
-        legacy_cache = merged.pop("past_key_values", None)
-        existing = merged.get("cache", legacy_cache)
+        existing = merged.get("cache")
         if existing is not None:
             expected = SealKVDynamicCache if isinstance(config, SealKVConfig) else TurboQuantDynamicCache
             if not isinstance(existing, expected):

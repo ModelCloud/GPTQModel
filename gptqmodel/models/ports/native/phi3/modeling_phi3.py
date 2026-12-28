@@ -25,7 +25,6 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
@@ -154,7 +153,6 @@ class Phi3Model(Phi3ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

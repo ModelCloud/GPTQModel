@@ -25,7 +25,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -611,9 +610,6 @@ class Step3p5Model(NativeModelBase):
 
     @capture_outputs
     @merge_with_config_defaults
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     def forward(
         self,
         input_ids=None,
@@ -830,9 +826,6 @@ class Step3p5ForCausalLM(NativeModelBase, GenerationMixin):
         )
 
     @can_return_tuple
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     @merge_with_config_defaults
     def forward(
         self,

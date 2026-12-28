@@ -4,10 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
@@ -18,6 +14,8 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
+    DynamicCache,
+    GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
@@ -25,9 +23,12 @@ from ...runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
@@ -35,7 +36,6 @@ from ..dense_mlp import ActivatedGatedMLP
 from ..expert_forward import GatedExpertsForward
 from ..qwen2.modeling_qwen2 import Qwen2Attention
 from .configuration_qwen2_moe import Qwen2MoeConfig
-from ...runtime import initialization as init
 
 
 class Qwen2MoeRotaryEmbedding(RotaryEmbedding):
@@ -153,7 +153,6 @@ class Qwen2MoeModel(Qwen2MoeModelBase):
         self.has_sliding_layers = "sliding_attention" in config.layer_types
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,

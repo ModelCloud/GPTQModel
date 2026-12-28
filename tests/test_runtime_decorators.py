@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The package-owned ``can_return_tuple`` and ``deprecate_kwarg`` decorators."""
+"""Forward decorators and fusion wrapper handling."""
 
 import ast
 from pathlib import Path
@@ -15,7 +15,6 @@ from gptqmodel.models.ports.runtime import (
     auto_docstring,
     can_return_tuple,
     deprecate_attr,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from gptqmodel.models.ports.runtime.outputs import CausalLMOutputWithPast
@@ -45,45 +44,8 @@ def test_can_return_tuple_treats_none_as_default():
     assert isinstance(_Model().forward(1, return_dict=None), CausalLMOutputWithPast)
 
 
-def test_deprecate_kwarg_renames_and_warns():
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, cache=None):
-        return cache
-
-    with pytest.warns(FutureWarning, match="past_key_values"):
-        assert forward(object(), past_key_values=7) == 7
-    assert forward(object(), cache=8) == 8
-
-
-def test_deprecate_kwarg_prefers_the_new_name_when_both_are_set():
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, cache=None):
-        return cache
-
-    with pytest.warns(FutureWarning, match="Both"):
-        assert forward(object(), past_key_values=1, cache=2) == 2
-
-
-def test_deprecate_kwarg_raises_when_requested():
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", raise_if_both_names=True)
-    def forward(self, cache=None):
-        return cache
-
-    with pytest.raises(ValueError, match="Both"):
-        forward(object(), past_key_values=1, cache=2)
-
-
-def test_deprecate_kwarg_without_a_new_name_only_warns():
-    @deprecate_kwarg("_deprecated", "0")
-    def forward(**kwargs):
-        return kwargs
-
-    with pytest.warns(FutureWarning, match="_deprecated"):
-        assert forward(_deprecated=3) == {"_deprecated": 3}
-
-
 class _DecoratedParent:
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @can_return_tuple
     def forward(self, hidden_states, cache=None):
         return self.q(hidden_states), self.k(hidden_states), self.v(hidden_states)
 
@@ -95,7 +57,7 @@ def test_fusion_strips_the_package_decorators():
 
 
 class _FrameworkDecoratedParent:
-    @framework_deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @framework_deprecate_kwarg("old_arg", "5.40.0", new_name="cache")
     def forward(self, hidden_states, cache=None):
         return self.q(hidden_states), self.k(hidden_states), self.v(hidden_states)
 
@@ -109,9 +71,6 @@ def test_fusion_strips_the_framework_decorators():
 def test_forward_wrapper_callback_covers_package_and_framework_decorators():
     from gptqmodel.models.ports.runtime import decorators
 
-    assert decorators.forward_wrapper_callback(
-        deprecate_kwarg("_deprecated", "0")(lambda: None)
-    ) == "func"
     assert decorators.forward_wrapper_callback(can_return_tuple(lambda self: None)) == "func"
     assert decorators.forward_wrapper_callback(
         framework_deprecate_kwarg("_deprecated", "0")(lambda: None)

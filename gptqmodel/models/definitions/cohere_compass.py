@@ -177,7 +177,7 @@ class CohereCompassQModel(BaseQModel):
                     config=text_config,
                     inputs_embeds=hidden_states,
                     attention_mask=raw_attention_mask,
-                    past_key_values=None,
+                    cache=None,
                     position_ids=text_position_ids,
                 )
 

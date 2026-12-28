@@ -7,18 +7,14 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask, create_compression_mask
-from ...runtime import is_flash_attention_requested
-from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
@@ -27,16 +23,21 @@ from ...runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_compression_mask,
+    get_vision_attention_seqlens,
+    get_vision_position_ids,
+    is_flash_attention_requested,
     merge_with_config_defaults,
     slice_logits_to_keep,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from .._qwen_delta import OffsetRMSNorm
 from ..auto import NativeModelBase
 from ..mistral import modeling_mistral as mistral
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_minimax_m3_vl import MiniMaxM3VLConfig, MiniMaxM3VLTextConfig, MiniMaxM3VLVisionConfig
-from ...runtime import initialization as init
 
 
 @dataclass
@@ -288,7 +289,6 @@ class MiniMaxM3VLTextModel(MiniMaxM3VLModelBase, mistral.MistralModel):
     config_class = MiniMaxM3VLTextConfig
     layer_class, rotary_class, norm_class = MiniMaxM3VLDecoderLayer, MiniMaxM3VLRotaryEmbedding, MiniMaxM3VLRMSNorm
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

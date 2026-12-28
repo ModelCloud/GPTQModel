@@ -24,7 +24,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
-from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_load_options
 
 from ...._model_global_state import model_global_state_lock
 from .checkpoint import (
@@ -1004,10 +1004,7 @@ def load(
     proxies = kwargs.pop("proxies", None)
     kwargs.pop("tqdm_class", None)
     output_loading_info = kwargs.pop("output_loading_info", False)
-    validate_checkpoint_auth(auth)
-    for key in ("token", "use_auth_token", "torch_dtype"):
-        if key in kwargs:
-            raise TypeError(f"Unexpected load option `{key}`")
+    validate_checkpoint_load_options(auth, kwargs)
     device_map = kwargs.pop("device_map", None)
     kwargs.pop("max_memory", None)
     kwargs.pop("offload_folder", None)

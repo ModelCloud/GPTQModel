@@ -23,7 +23,6 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
@@ -55,7 +54,6 @@ class GraniteAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
         self.out = nn.Linear(queries, config.hidden_size, bias=config.attention_bias)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
@@ -98,7 +96,6 @@ class GraniteDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @lpcd_residual_paths(lambda layer: sequential_residual_paths(layer, multiplier=layer.residual_multiplier))
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
@@ -141,7 +138,6 @@ class GraniteModel(GraniteModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache: Cache | None = None,
@@ -183,7 +179,6 @@ class GraniteForCausalLM(GraniteModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache: Cache | None = None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):

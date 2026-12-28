@@ -10,7 +10,7 @@ tensor math; the cache classes are package-owned in :mod:`runtime.cache`, and
 
 Adapted from ``transformers.masking_utils`` (Apache-2.0, Copyright 2025 The
 HuggingFace Inc. team) so modeling code does not import the framework for mask
-construction. ``deprecate_kwarg``, ``is_tracing`` and
+construction. ``is_tracing`` and
 ``is_flash_attention_requested`` come from the package modules that already own
 them.
 """
@@ -26,7 +26,6 @@ from .attention import attention_backend_name
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .configuration import ConfigBase
-from .decorators import deprecate_kwarg
 from .generic import GeneralInterface, is_flash_attention_requested
 from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
 from .paged_attention_cache import PagedAttentionCache
@@ -890,7 +889,6 @@ def find_first_full_attention_index(cache: Cache | None) -> int:
     return layer_idx
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_causal_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
@@ -1020,7 +1018,6 @@ def create_causal_mask(
     return causal_mask
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_bidirectional_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
@@ -1145,7 +1142,6 @@ def create_bidirectional_padding_mask(config, inputs_embeds, attention_mask, enc
     return create_bidirectional_mask(config, inputs_embeds, attention_mask, encoder_hidden_states=encoder_hidden_states)
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_sliding_window_causal_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
@@ -1283,7 +1279,6 @@ def create_sliding_window_causal_mask(
     return causal_mask
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_bidirectional_sliding_window_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
@@ -1394,7 +1389,6 @@ def create_bidirectional_sliding_window_mask(
     return attention_mask
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_chunked_causal_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
@@ -1533,7 +1527,6 @@ def create_chunked_causal_mask(
     return causal_mask
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_recurrent_attention_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
@@ -1736,7 +1729,6 @@ LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING = {
 }
 
 
-@deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_masks_for_generate(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,

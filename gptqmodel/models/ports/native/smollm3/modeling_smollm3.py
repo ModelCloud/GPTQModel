@@ -4,25 +4,25 @@
 
 import torch
 from torch import nn
-from ...residual_paths import lpcd_gqa
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
+from ...residual_paths import lpcd_gqa
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import CacheAliasPreNormForward
+from ..decoder_forward import PreNormDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..llama.modeling_llama import LlamaMLP as SmolLM3MLP
 from ..llama.modeling_llama import LlamaRMSNorm as SmolLM3RMSNorm
@@ -38,7 +38,6 @@ class SmolLM3Attention(DenseGqaAttention):
         window=lambda module: module.config.sliding_window
         if module.config.layer_types[module.layer_idx] == "sliding_attention" else None,
     )
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -69,7 +68,7 @@ class SmolLM3Attention(DenseGqaAttention):
         return self.out(context.reshape(batch, length, -1)), weights
 
 
-class SmolLM3DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
+class SmolLM3DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -104,7 +103,6 @@ class SmolLM3Model(SmolLM3ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

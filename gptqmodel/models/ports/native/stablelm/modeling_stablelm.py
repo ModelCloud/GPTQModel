@@ -12,7 +12,6 @@ from ...runtime import (
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
-    deprecate_kwarg,
 )
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
@@ -62,7 +61,6 @@ class StableLmAttention(nn.Module):
             )
 
     @lpcd_gqa(norm_layout="heads_tokens")
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -106,7 +104,6 @@ class StableLmDecoderLayer(GradientCheckpointingLayer):
             self.post_attention_layernorm = nn.LayerNorm(self.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @lpcd_residual_paths(lambda layer: (parallel_residual_paths(layer) if layer.use_parallel_residual else sequential_residual_paths(layer)))
     def forward(
         self,

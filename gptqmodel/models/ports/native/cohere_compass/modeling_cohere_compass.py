@@ -8,14 +8,6 @@ from math import isqrt
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
-from ...runtime import (
-    get_vision_attention_seqlens,
-    get_vision_interpolation_indices_and_weights,
-    get_vision_position_ids,
-)
 
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -32,13 +24,19 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     SequenceClassifierOutputWithPast,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
+    get_vision_attention_seqlens,
+    get_vision_interpolation_indices_and_weights,
+    get_vision_position_ids,
     merge_with_config_defaults,
 )
 from ..cohere.modeling_cohere import (
@@ -138,7 +136,6 @@ class CohereCompassTextModel(CohereModel, CohereCompassModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -471,7 +468,6 @@ class CohereCompassModel(CohereCompassModelBase):
         return tuple(masks)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -575,7 +571,6 @@ class CohereCompassForConditionalGeneration(CohereCompassModelBase, GenerationMi
         return self.model.get_video_features(pixel_values_videos, video_grid_thw, **kwargs)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -641,7 +636,6 @@ class CohereCompassTextForSequenceClassification(CohereCompassModelBase):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

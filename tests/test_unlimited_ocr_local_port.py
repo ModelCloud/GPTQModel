@@ -187,11 +187,11 @@ def test_native_task_forward_image_and_cache():
     with torch.no_grad():
         first = model(ids, pixel_values=pixels, use_cache=True)
         assert first.image_hidden_states[0].shape == (7, 32)
-        continued = model(torch.tensor([[6, 7]]), past_key_values=first.past_key_values,
+        continued = model(torch.tensor([[6, 7]]), cache=first.cache,
                           attention_mask=torch.ones(1, 11, dtype=torch.long), use_cache=True)
         full = model(torch.cat((ids, torch.tensor([[6, 7]])), dim=1), pixel_values=pixels, use_cache=False)
     torch.testing.assert_close(continued.logits, full.logits[:, -2:], atol=1e-6, rtol=1e-5)
-    assert continued.past_key_values.get_seq_length() == 11
+    assert continued.cache.get_seq_length() == 11
 
 
 def test_native_legacy_config_does_not_mutate_caller():
@@ -355,8 +355,8 @@ def test_native_layout_cache_and_safetensors(tmp_path, implementation, kv_heads,
     ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
     with torch.inference_mode():
         first = model(ids, use_cache=True)
-        assert first.past_key_values.get_seq_length() == 6
-        continuation = model(torch.tensor([[10, 11]]), past_key_values=first.past_key_values, use_cache=True)
+        assert first.cache.get_seq_length() == 6
+        continuation = model(torch.tensor([[10, 11]]), cache=first.cache, use_cache=True)
         full = model(torch.cat([ids, torch.tensor([[10, 11]])], dim=1), use_cache=False)
         torch.testing.assert_close(continuation.logits, full.logits[:, -2:], atol=0.004, rtol=0.04)
         expected = model.generate(ids, max_new_tokens=4, num_beams=3, do_sample=False)
@@ -666,7 +666,7 @@ def test_native_global_local_image_cache_greedy_beam_and_media_retry(tmp_path, s
         prefill = loaded.model(**row, use_cache=True)
         assert prefill.image_hidden_states[0].shape == (expected_images, 32)
         assert torch.isfinite(prefill.logits).all()
-        continuation = loaded.model(torch.tensor([[6, 9]]), past_key_values=prefill.past_key_values, use_cache=True).logits
+        continuation = loaded.model(torch.tensor([[6, 9]]), cache=prefill.cache, use_cache=True).logits
         full_row = dict(row)
         full_row["input_ids"] = torch.cat([row["input_ids"], torch.tensor([[6, 9]])], dim=1)
         full_row["attention_mask"] = torch.ones_like(full_row["input_ids"])

@@ -310,13 +310,13 @@ def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
 
     runtime_config.use_cache = True
     with torch.inference_mode():
-        assert live(ids).past_key_values is not None
+        assert live(ids).cache is not None
     target = tmp_path / "published"
     model.save(str(target), shard=ShardConfig(layout="single"))
 
     live.config.use_cache = False
     with torch.inference_mode():
-        assert live(ids).past_key_values is None
+        assert live(ids).cache is None
     assert live.config is live.model.config is runtime_config
     saved = json.loads((target / "config.json").read_text(encoding="utf-8"))
     assert saved["quantization_config"]["bits"] == 4

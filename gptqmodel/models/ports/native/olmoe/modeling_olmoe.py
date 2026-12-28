@@ -4,17 +4,17 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..llama.modeling_llama import (
     LlamaAttention,
     LlamaRotaryEmbedding,
@@ -26,7 +26,6 @@ from ..llama.modeling_llama import (
 from ..mixtral import modeling_mixtral as mixtral
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP, Qwen3MoeTopKRouter
 from .configuration_olmoe import OlmoeConfig
-from ...runtime import initialization as init
 
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
@@ -110,7 +109,6 @@ class OlmoeModel(OlmoeModelBase, mixtral.MixtralModel):
     norm_class = OlmoeRMSNorm
     rotary_class = OlmoeRotaryEmbedding
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -133,7 +131,7 @@ class OlmoeModel(OlmoeModelBase, mixtral.MixtralModel):
 
 class OlmoeForCausalLM(OlmoeModelBase, mixtral.MixtralForCausalLM):
     decoder_class = OlmoeModel
-    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(mixtral.MixtralForCausalLM.forward)
+    forward = mixtral.MixtralForCausalLM.forward
 
 
 __all__ = ["OlmoeForCausalLM", "OlmoeModel", "OlmoeModelBase"]

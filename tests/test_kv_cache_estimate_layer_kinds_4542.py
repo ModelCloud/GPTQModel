@@ -41,7 +41,7 @@ def _estimate(config):
     return estimate
 
 
-def _allocated_cache_layers(past_key_values):
+def _allocated_cache_layers(cache):
     """Cache layers that actually hold K/V storage.
 
     Transformers 5.22 drops KV-shared layers from the cache entirely, while 5.23
@@ -53,7 +53,7 @@ def _allocated_cache_layers(past_key_values):
 
     return [
         layer
-        for layer in past_key_values.layers
+        for layer in cache.layers
         if layer.keys is not None
         and layer.values is not None
         and layer.keys.numel() > 0
@@ -67,7 +67,7 @@ def _measured(config, model_cls, tokens):
     model = model_cls(config).eval().to(torch.bfloat16)
     with torch.no_grad():
         output = model(torch.randint(3, config.vocab_size, (1, tokens)), use_cache=True)
-    layers = _allocated_cache_layers(output.past_key_values)
+    layers = _allocated_cache_layers(output.cache)
     measured = sum(
         tensor.numel() * tensor.element_size()
         for layer in layers

@@ -232,11 +232,11 @@
   "status": "verbatim"
  },
  "diffusion_gemma/configuration_diffusion_gemma.py": {
-  "sha256": "3fa9c0e53589669eed84e1bb58fcfd6b4e5586e8204b100de5fe4b6fa488f748",
+  "sha256": "f9d33d8f2a07ef4f933a8569795008145ddc03e1f824ea1da139616d0e8c43e3",
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
-  "sha256": "fa8fe14c0e54889c516a32384b83aec27f086b0131d6a6d1c3da5d96e4df150e",
+  "sha256": "a2619f06303a6fa69dd69d1f4d92b2705926e74b9664b59b681a6f425dd0976c",
   "status": "patched"
  },
  "dots1/__init__.py": {
@@ -412,7 +412,7 @@
   "status": "verbatim"
  },
  "gemma4/configuration_gemma4.py": {
-  "sha256": "d4dea5d04ce1140702c8df45e49e5cf593189d6a7b503a63c9e934d9576ef1d7",
+  "sha256": "dd7bc9f143ac87c271f2276a3eadc6a6247efe0a755884d17aa3b021d1173f88",
   "status": "patched"
  },
  "gemma4/feature_extraction_gemma4.py": {
@@ -440,7 +440,7 @@
   "status": "verbatim"
  },
  "gemma4_unified/configuration_gemma4_unified.py": {
-  "sha256": "6d53c0394a64287f5fee88461c410fe087d60d57a5bd9b5421a36f70ac3e4c35",
+  "sha256": "66e3d75165b3e8cdef2ae4395775110e4a9d89c4cb7a57b0a597ed8a2a9650d0",
   "status": "patched"
  },
  "gemma4_unified/feature_extraction_gemma4_unified.py": {
@@ -1240,7 +1240,7 @@
   "status": "patched"
  },
  "parakeet/generation_parakeet.py": {
-  "sha256": "366be1b43e20b296599c6f21f99b4d7ca25f93ba1a304e3f704560ff11d1d136",
+  "sha256": "80694839ebceec15892e878cc0b397fe8feb0d85e27199586dcd3a09eff04b79",
   "status": "patched"
  },
  "parakeet/processing_parakeet.py": {
@@ -1672,7 +1672,7 @@
   "status": "patched"
  },
  "whisper/generation_whisper.py": {
-  "sha256": "fccba30ec4240380847e157e4d9d26769367200b5eb4b74aacde8b1dd5912043",
+  "sha256": "78800fc0d3bed887a760d50502a6eaab7f9a622532b8fd5a216f0ae890edb8b6",
   "status": "patched"
  },
  "whisper/processing_whisper.py": {

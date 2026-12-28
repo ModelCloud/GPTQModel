@@ -212,7 +212,7 @@ def test_inkling_replay_rebuilds_sliding_and_full_attention_masks():
         "config": model.config.text_config,
         "inputs_embeds": hidden_states,
         "attention_mask": padding_mask,
-        "past_key_values": None,
+        "cache": None,
         "position_ids": None,
     }
     captured_sliding_mask = create_sliding_window_causal_mask(
@@ -222,7 +222,7 @@ def test_inkling_replay_rebuilds_sliding_and_full_attention_masks():
     base_inputs = {
         "attention_mask": captured_sliding_mask,
         "conv_mask": padding_mask,
-        "past_key_values": None,
+        "cache": None,
     }
 
     sliding_inputs = wrapper.prepare_layer_replay_kwargs(

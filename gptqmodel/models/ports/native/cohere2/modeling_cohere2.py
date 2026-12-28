@@ -12,7 +12,6 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..cohere.modeling_cohere import (
@@ -94,7 +93,6 @@ class Cohere2Model(CohereModel, Cohere2ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

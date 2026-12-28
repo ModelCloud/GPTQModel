@@ -46,10 +46,10 @@ def tokenizer_asset_dir(architecture):
 @lru_cache(maxsize=None)
 def expected_tokenizer_module(architecture):
     if architecture == "InternLM2ForCausalLM":
-        return "gptqmodel.models.ports.internlm2"
+        return "tokenicer.compat.models.internlm2_tokenization_internlm2"
     if architecture in {"LlamaForCausalLM", "Phi3ForCausalLM"}:
-        return ("gptqmodel.models.ports.native.llama.", "gptqmodel.models.ports.llama_byte_fallback")
-    return ("gptqmodel.models.ports.native.qwen2.", "gptqmodel.models.ports.qwen.tokenization_qwen2")
+        return "tokenicer.compat.models.llama_byte_fallback"
+    return "tokenicer.compat.models.qwen_tokenization_qwen2"
 
 
 def _sentencepiece_processor(path):
@@ -495,24 +495,24 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
         torch.testing.assert_close(result.logits, oracle, atol=1e-6, rtol=1e-5)
         assert type(model.language_model) is decoder_model_class(architecture)
         assert result.hidden_states is not None
-        continued = model(input_ids=torch.tensor([[9]]), past_key_values=result.past_key_values,
+        continued = model(input_ids=torch.tensor([[9]]), cache=result.cache,
                           attention_mask=torch.ones(1, 7), use_cache=True).logits
         full = model(pixel_values=pixels, input_ids=torch.cat((ids, torch.tensor([[9]])), dim=1)).logits
         torch.testing.assert_close(continued[:, -1], full[:, -1], atol=1e-6, rtol=1e-5)
-        assert result.past_key_values.get_seq_length() == 7
+        assert result.cache.get_seq_length() == 7
         generated = model.generate(pixel_values=pixels, input_ids=ids, max_new_tokens=2, do_sample=False, eos_token_id=None)
         direct = model.language_model.generate(inputs_embeds=expected_embeds, max_new_tokens=2, do_sample=False, eos_token_id=None)
         assert torch.equal(generated, direct)
         assert generated.shape == (1, 2)
         for cache_class in (DynamicCache, StaticCache):
             cache = cache_class(config=model.config.llm_config, **({"max_cache_len": 12} if cache_class is StaticCache else {}))
-            model(pixel_values=pixels, input_ids=ids, past_key_values=cache, use_cache=True)
+            model(pixel_values=pixels, input_ids=ids, cache=cache, use_cache=True)
             continuation = model(input_ids=torch.tensor([[9]]), attention_mask=torch.ones(1, 7),
-                                 past_key_values=cache, use_cache=True).logits
+                                 cache=cache, use_cache=True).logits
             torch.testing.assert_close(continuation[:, -1], full[:, -1], atol=1e-6, rtol=1e-5)
             cache.reset()
             short_ids = torch.tensor([[7, 8]])
-            retried = model(input_ids=short_ids, past_key_values=cache, use_cache=True).logits
+            retried = model(input_ids=short_ids, cache=cache, use_cache=True).logits
             torch.testing.assert_close(retried, model(input_ids=short_ids, use_cache=False).logits, atol=1e-6, rtol=1e-5)
         beam = model.generate(pixel_values=pixels, input_ids=ids, max_new_tokens=2, num_beams=2, do_sample=False, eos_token_id=None)
         direct_beam = model.language_model.generate(inputs_embeds=expected_embeds, max_new_tokens=2, num_beams=2,

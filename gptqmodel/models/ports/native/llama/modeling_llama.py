@@ -20,11 +20,10 @@ from ...runtime import (
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
-    deprecate_kwarg,
 )
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
+from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_llama import LlamaConfig
@@ -46,7 +45,6 @@ class LlamaRotaryEmbedding(RotaryEmbedding):
 
 class LlamaAttention(DenseGqaAttention):
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -68,7 +66,7 @@ class LlamaAttention(DenseGqaAttention):
         return self.out(context.reshape(batch, length, -1)), weights
 
 
-class LlamaDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
+class LlamaDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size

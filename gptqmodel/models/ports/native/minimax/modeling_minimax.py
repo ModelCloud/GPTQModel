@@ -6,17 +6,16 @@ import math
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
+    DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from ...runtime import initialization as init
@@ -203,7 +202,6 @@ class MiniMaxModel(MiniMaxModelBase, MixtralModel):
     layer_class = MiniMaxDecoderLayer
     rotary_class = MiniMaxRotaryEmbedding
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -242,7 +240,7 @@ class MiniMaxModel(MiniMaxModelBase, MixtralModel):
 
 class MiniMaxForCausalLM(MiniMaxModelBase, MixtralForCausalLM):
     decoder_class = MiniMaxModel
-    forward = deprecate_kwarg("past_key_values", "5.40", new_name="cache")(MixtralForCausalLM.forward)
+    forward = MixtralForCausalLM.forward
 
     @classmethod
     def _supports_default_dynamic_cache(cls):

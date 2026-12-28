@@ -430,7 +430,7 @@ def test_failed_calibration_restores_default_model_cache(tiny_llama_dir, device)
     def forward_cache():
         embedding_device = model.model.get_input_embeddings().weight.device
         with torch.inference_mode():
-            return model.model(input_ids=torch.tensor([[4, 5, 6, 7]], device=embedding_device)).past_key_values
+            return model.model(input_ids=torch.tensor([[4, 5, 6, 7]], device=embedding_device)).cache
 
     assert forward_cache() is not None
 

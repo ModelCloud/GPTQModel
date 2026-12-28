@@ -6,27 +6,27 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...rope_parameters import ROPE_INIT_FUNCTIONS
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..liquid_config import normalize_liquid_decoder_config
 from .configuration_lfm2 import Lfm2Config
-from ...runtime import initialization as init
 
 
 def eager_attention_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **kwargs):
@@ -281,7 +281,6 @@ class Lfm2Model(Lfm2ModelBase):
     def final_norm(self, x):
         return self.embedding_norm(x)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -334,7 +333,6 @@ class Lfm2ForCausalLM(Lfm2ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

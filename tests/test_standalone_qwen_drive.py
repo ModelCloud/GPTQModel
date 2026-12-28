@@ -77,7 +77,7 @@ def test_qwen_drive_native_checkpoint_and_dispatch(tmp_path, mode, device):
                 token = ref.logits[:, -1].argmax(-1).unsqueeze(1)
                 expected[label].append(int(token))
                 result = model(token, cache=result.cache, use_cache=True)
-                ref = oracle(token, cache=ref.past_key_values, use_cache=True)
+                ref = oracle(token, cache=ref.cache, use_cache=True)
             dispatcher.submit(label, tokens[0].tolist(), max_new_tokens=3, processor_inputs=full or None)
     received = [[], [], []]
     for _ in range(12):

@@ -4,11 +4,16 @@
 
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
-from ..runtime import CausalLMOutputWithCrossAttentions, CausalLMOutputWithPast, MoeCausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
+from ..runtime import (
+    CausalLMOutputWithCrossAttentions,
+    CausalLMOutputWithPast,
+    MoeCausalLMOutputWithPast,
+    can_return_tuple,
+    slice_logits_to_keep,
+)
 
 
 class IndexedCausalLMForward:
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):
@@ -26,7 +31,6 @@ class IndexedCausalLMForward:
 
 
 class RoutedCausalLMForward:
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, output_router_logits=None, logits_to_keep=0, **kwargs):
@@ -49,7 +53,6 @@ class TransformerCausalLMForward:
     def _project_logits(self, hidden_states):
         return self.lm_head(hidden_states)
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -85,7 +88,7 @@ class TransformerCausalLMForward:
         )
 
 
-class SlicedCausalLMProjection:
+class SlicedCausalLMForward:
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):
@@ -95,11 +98,3 @@ class SlicedCausalLMProjection:
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
                                       attentions=output.attentions)
-
-
-class SlicedCausalLMForward(SlicedCausalLMProjection):
-    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(SlicedCausalLMProjection.forward)
-
-
-class SlicedCausalLMForward528(SlicedCausalLMProjection):
-    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(SlicedCausalLMProjection.forward)

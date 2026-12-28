@@ -8,23 +8,23 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import Cache, DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
 from ...runtime import (
+    Cache,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    ModelOutput,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm
 from ..mamba_scan import mamba_steps, parallel_mamba_scan, should_parallel_mamba_scan
@@ -221,7 +221,6 @@ class FalconMambaModel(FalconMambaModelBase):
     def set_input_embeddings(self, value):
         self.embeddings = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, inputs_embeds=None, cache=None, use_cache=None, attention_mask=None, **kwargs):
@@ -265,7 +264,6 @@ class FalconMambaForCausalLM(FalconMambaModelBase, GenerationMixin):
             inputs["attention_mask"] = None
         return inputs
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

@@ -4,15 +4,13 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.hunyuan_layers import hunyuan_route
 
 from ...runtime import (
+    DynamicCache,
+    GenerationMixin,
     GenericForSequenceClassification,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
@@ -20,17 +18,18 @@ from ...runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
-from ..decoder_forward import CacheAliasPreNormForward
+from ..decoder_forward import PreNormDecoderForward
 from ..expert_forward import GatedExpertsForward
 from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention, HunYuanDenseV1MLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanMoEV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanMoEV1RotaryEmbedding
 from .configuration_hunyuan_v1_moe import HunYuanMoEV1Config
-from ...runtime import initialization as init
 
 
 class HunYuanMoEV1MLP(HunYuanDenseV1MLP):
@@ -83,7 +82,7 @@ class HunYuanMoEV1Moe(nn.Module):
         return self.shared_experts(hidden_states) + routed.reshape_as(hidden_states)
 
 
-class HunYuanMoEV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
+class HunYuanMoEV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -130,7 +129,6 @@ class HunYuanMoEV1Model(HunYuanMoEV1ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -179,7 +177,6 @@ class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

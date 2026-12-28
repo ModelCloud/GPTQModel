@@ -146,7 +146,7 @@ _RECURRENT_CASES = [case for case in _TINY_CASES if case[2] is not None]
 
 
 def _cache_bytes(cache):
-    """Every byte ``past_key_values`` retains, recurrent state included."""
+    """Every byte ``cache`` retains, recurrent state included."""
 
     total = 0
     for layer in cache.layers:
@@ -165,7 +165,7 @@ def _cache_bytes(cache):
 
 @pytest.mark.parametrize("model_type,overrides,dtype", _TINY_CASES, ids=_TINY_IDS)
 def test_prediction_matches_the_cache_transformers_allocates(model_type, overrides, dtype):
-    """Ground truth: run the model and measure ``past_key_values``.
+    """Ground truth: run the model and measure ``cache``.
 
     ``dtype`` must be the weight dtype - a cache is only as small as the
     activations that fill it - so the estimate is asked for that dtype too.
@@ -186,7 +186,7 @@ def test_prediction_matches_the_cache_transformers_allocates(model_type, overrid
     for tokens in (4, 32):
         with torch.no_grad(), eager_torch_ssm_kernels():
             output = model(torch.randint(3, 20, (1, tokens)), use_cache=True)
-        measured = _cache_bytes(output.past_key_values)
+        measured = _cache_bytes(output.cache)
         assert measured == estimate.kv_bytes_for(tokens), (
             model_type, tokens, measured, estimate.kv_bytes_for(tokens))
 

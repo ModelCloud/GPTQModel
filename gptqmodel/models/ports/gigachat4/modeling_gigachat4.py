@@ -39,7 +39,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     maybe_autocast,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -917,7 +916,6 @@ class GigaChat4Model(GigaChat4ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -1029,7 +1027,6 @@ class GigaChat4ForCausalLM(GigaChat4ModelBase, GenerationMixin):
         return (torch.tanh(logits.to(torch.float32) / cap) * cap).to(logits.dtype)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,

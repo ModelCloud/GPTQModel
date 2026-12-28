@@ -8,22 +8,21 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
 
-from ...runtime import DynamicCache
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
-
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, repeat_kv
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_gpt_oss import GptOssConfig
-from ...runtime import initialization as init
 
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
@@ -209,7 +208,6 @@ class GptOssModel(GptOssModelBase, mixtral.MixtralModel):
     norm_class = GptOssRMSNorm
     rotary_class = GptOssRotaryEmbedding
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -254,7 +252,7 @@ class GptOssModel(GptOssModelBase, mixtral.MixtralModel):
 
 class GptOssForCausalLM(GptOssModelBase, mixtral.MixtralForCausalLM):
     decoder_class = GptOssModel
-    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(mixtral.MixtralForCausalLM.forward)
+    forward = mixtral.MixtralForCausalLM.forward
 
 
 class GptOssForSequenceClassification(GptOssModelBase, mixtral.MixtralForSequenceClassification):

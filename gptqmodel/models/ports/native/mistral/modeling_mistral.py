@@ -11,7 +11,6 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
-from ..dense_mlp import ActivatedGatedMLP
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
@@ -28,10 +27,10 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
+from ..dense_mlp import ActivatedGatedMLP
 from .configuration_mistral import MistralConfig
 
 
@@ -145,7 +144,6 @@ class MistralModel(MistralModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (inputs_embeds is None) == (input_ids is None):
@@ -181,7 +179,6 @@ class MistralForCausalLM(MistralModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,

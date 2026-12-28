@@ -10,12 +10,11 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 
 
-class _DenseDecoderForward:
+class DenseDecoderForward:
     input_error = "Supply exactly one of input_ids and inputs_embeds"
 
     @merge_with_config_defaults
@@ -38,21 +37,15 @@ class _DenseDecoderForward:
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class DenseDecoderForward(_DenseDecoderForward):
-    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(_DenseDecoderForward.forward)
-
-
 class CausalMaskDecoderForward(DenseDecoderForward):
     input_error = "Specify exactly one of input_ids and inputs_embeds"
 
 
-class CausalMaskDecoderForward528(_DenseDecoderForward):
+class CausalMaskDecoderForward528(DenseDecoderForward):
     input_error = "Supply exactly one of input_ids and inputs_embeds."
-    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(_DenseDecoderForward.forward)
 
 
 class LayerTypeMaskDecoderForward:
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -87,10 +80,6 @@ class PreNormDecoderForward:
         )
         residual = hidden_states + update
         return residual + self.mlp(self.post_attention_layernorm(residual))
-
-
-class CacheAliasPreNormForward(PreNormDecoderForward):
-    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(PreNormDecoderForward.forward)
 
 
 class PostNormDecoderForward:
