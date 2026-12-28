@@ -17,7 +17,7 @@ from .llama import _MLP, _StandaloneDecoder, packed_linear
 from .llama_layers import Float32GainRMSNorm
 from .model_config import _positive_float, _positive_int, attention_head_dim, normalize_iquest_q1_router_dtype
 from .model_nodes import describe_text_model
-from .nn import apply_rotary_prefix, rotary_cos_sin
+from .nn import apply_rotary_prefix, rotary_cos_sin, topk_softmax
 from .outputs import DecoderOutput
 
 
@@ -370,12 +370,9 @@ class _IQuestQ1MoE(nn.Module):
         )
 
     def forward(self, hidden):
-        logits = F.linear(hidden.to(self.router_dtype), self.router.weight.to(self.router_dtype))
-        order = torch.argsort(logits, dim=-1, descending=True, stable=True)
-        top = order[:, : self.top_k]
-        selected = logits.gather(-1, top)
-        weights = torch.softmax(selected, dim=-1, dtype=torch.float32)
         flat = hidden.reshape(-1, self.hidden_size)
+        logits = F.linear(flat.to(self.router_dtype), self.router.weight.to(self.router_dtype))
+        weights, top = topk_softmax(logits, self.top_k, stable=True, dtype=torch.float32)
         tokens = flat.shape[0]
         selected_count = top.shape[-1]
         expert_ids, slots = top.flatten().sort(stable=True)

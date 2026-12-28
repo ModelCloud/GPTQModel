@@ -70,3 +70,41 @@ def test_standalone_routes_keep_only_selected_indices(device):
         torch.testing.assert_close(weights, torch.full_like(weights, 0.5))
         torch.testing.assert_close(ids, torch.arange(2, device=device).expand(3, -1))
         assert ids.untyped_storage().nbytes() == ids.numel() * ids.element_size()
+
+
+@pytest.mark.parametrize("length", [1, 5])
+def test_iquest_routes_every_token_independently(device, length):
+    from gptqmodel_torch.iquest_q1 import _IQuestQ1MoE
+
+    config = {
+        "local_experts": 4, "experts_per_token": 2, "hidden_size": 4,
+        "moe_router_dtype": "float32", "moe_intermediate_size": 4,
+    }
+    moe = _IQuestQ1MoE(config, None).to(device)
+    identity = torch.eye(4, device=device)
+    with torch.no_grad():
+        moe.router.weight.copy_(identity)
+        for index, expert in enumerate(moe.experts):
+            expert.gate.weight.copy_(identity)
+            expert.up.weight.copy_(identity)
+            expert.down.weight.copy_(identity * (index + 1))
+        x = identity[torch.arange(2 * length, device=device) % 4].reshape(2, length, 4)
+        # Each token selects its active coordinate and the first remaining tied expert.
+        active = x.argmax(-1)
+        other = (active == 0).long()
+        weights = x.new_tensor([1., 0.]).softmax(0)
+        scale = weights[0] * (active + 1) + weights[1] * (other + 1)
+        expected = F.silu(x) * x * scale.unsqueeze(-1)
+        torch.testing.assert_close(moe(x), expected)
+        torch.testing.assert_close(moe(x), moe(x.flatten(0, 1)).reshape_as(x))
+
+
+def test_iquest_port_keeps_only_selected_indices(device):
+    from gptqmodel.models.ports.iquest_q1.modeling_iquest_q1 import IQuestQ1MoE
+
+    router = SimpleNamespace(config=SimpleNamespace(experts_per_token=2))
+    logits = torch.zeros(8, 64, device=device, dtype=torch.bfloat16)
+    indices, weights = IQuestQ1MoE._route(router, logits)
+    torch.testing.assert_close(indices, torch.arange(2, device=device).expand(8, 2))
+    torch.testing.assert_close(weights, torch.full((8, 2), 0.5, device=device))
+    assert indices.untyped_storage().nbytes() == indices.numel() * indices.element_size()
