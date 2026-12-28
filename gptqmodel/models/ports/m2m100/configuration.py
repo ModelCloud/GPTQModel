@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Encoder and decoder geometry for M2M100 and dense NLLB."""
 
-from ..configuration import ModelingConfig
-from ..speech_to_text.configuration import FairseqStackConfig
+from ..speech_to_text.configuration import FairseqEncoderDecoderConfig, FairseqStackConfig
 
 
 class M2M100StackConfig(FairseqStackConfig):
     model_type = "m2m_100_stack"
 
 
-class M2M100Config(ModelingConfig):
+class M2M100Config(FairseqEncoderDecoderConfig):
     model_type = "m2m_100"
     attribute_map = {"hidden_size": "d_model", "num_hidden_layers": "encoder_layers",
                      "num_attention_heads": "encoder_attention_heads"}
@@ -44,23 +43,5 @@ class M2M100Config(ModelingConfig):
         super().__post_init__(**kwargs)
         if self.hidden_size < 4:
             raise ValueError("M2M100 sinusoidal positions require a model width of at least four")
-        common = {
-            "hidden_size": self.hidden_size, "vocab_size": self.vocab, "activation_function": self.activation_function,
-            "dropout": self.dropout, "attention_dropout": self.attention_dropout, "activation_dropout": self.activation_dropout,
-            "init_std": self.init_std, "scale_embedding": self.scale_embedding, "pad_token_id": self.pad_token_id,
-            "use_cache": self.use_cache, "max_position_embeddings": self.max_position_embeddings,
-        }
-        self.encoder = M2M100StackConfig(
-            **common, intermediate_size=self.encoder_ffn_dim, num_hidden_layers=self.layers_hidden,
-            num_attention_heads=self.attention_heads, layerdrop=self.encoder_layerdrop,
-        )
-        self.decoder = M2M100StackConfig(
-            **common, intermediate_size=self.decoder_ffn_dim, num_hidden_layers=self.decoder_layers,
-            num_attention_heads=self.decoder_attention_heads, layerdrop=self.decoder_layerdrop, is_causal=True,
-        )
-
-    def to_dict(self):
-        result = super().to_dict()
-        result.pop("encoder", None)
-        result.pop("decoder", None)
-        return result
+        self.encoder = M2M100StackConfig.from_parent(self)
+        self.decoder = M2M100StackConfig.from_parent(self, decoder=True)

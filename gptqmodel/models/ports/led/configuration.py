@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Normalize the released LED encoder and decoder geometry."""
 
-from ..configuration import ModelingConfig
-from ..speech_to_text.configuration import FairseqStackConfig
+from ..speech_to_text.configuration import FairseqEncoderDecoderConfig, FairseqStackConfig
 
 
 class LEDStackConfig(FairseqStackConfig):
@@ -11,7 +10,7 @@ class LEDStackConfig(FairseqStackConfig):
     attention_window: tuple[int, ...] = ()
 
 
-class LEDConfig(ModelingConfig):
+class LEDConfig(FairseqEncoderDecoderConfig):
     model_type = "led"
     attribute_map = {
         "d_model": "hidden_size",
@@ -61,26 +60,11 @@ class LEDConfig(ModelingConfig):
             or self.hidden_size % self.decoder_attention_heads
         ):
             raise ValueError("LED layer counts must be positive and attention heads must divide the hidden width")
-        common = {
-            "hidden_size": self.hidden_size, "vocab_size": self.vocab, "scale_embedding": False,
-            "init_std": self.init_std, "dropout": self.dropout, "attention_dropout": self.attention_dropout,
-            "activation_dropout": self.activation_dropout, "activation_function": self.activation_function,
-            "pad_token_id": self.pad_token_id, "use_cache": self.use_cache,
-        }
-        self.encoder = LEDStackConfig(
-            **common, num_hidden_layers=self.encoder_layers, num_attention_heads=self.encoder_attention_heads,
-            intermediate_size=self.encoder_ffn_dim, max_position_embeddings=self.max_encoder_position_embeddings,
-            layerdrop=self.encoder_layerdrop, attention_window=self.attention_window,
+        self.encoder = LEDStackConfig.from_parent(
+            self, max_positions=self.max_encoder_position_embeddings, scale_embedding=False,
+            attention_window=self.attention_window,
         )
-        self.decoder = LEDStackConfig(
-            **common, num_hidden_layers=self.decoder_layers, num_attention_heads=self.decoder_attention_heads,
-            intermediate_size=self.decoder_ffn_dim, max_position_embeddings=self.max_decoder_position_embeddings,
-            layerdrop=self.decoder_layerdrop, is_causal=True, is_encoder_decoder=True,
-            attn_implementation=self._attn_implementation,
+        self.decoder = LEDStackConfig.from_parent(
+            self, decoder=True, max_positions=self.max_decoder_position_embeddings, scale_embedding=False,
+            is_encoder_decoder=True, attn_implementation=self._attn_implementation,
         )
-
-    def to_dict(self):
-        config = super().to_dict()
-        config.pop("encoder", None)
-        config.pop("decoder", None)
-        return config
