@@ -78,6 +78,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GPTQ INT4 weights with FP8 or NVFP4 activations on GB10](gptq-w4a-gb10.md)
 - [G²PTQ block-refresh gradient compensation](g2ptq.md)
 - [JointQ joint scale-and-integer refinement](jointq.md)
+- [MagR weight-magnitude preprocessing](magr.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)
 - [Quantized-checkpoint redirect](loader-quantized-redirect.md)
 - [MACaQ (MXFP4 W4A4)](macaq.md)

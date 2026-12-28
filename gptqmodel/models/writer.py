@@ -45,6 +45,7 @@ from ..quantization.config import (
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
     META_FIELD_JOINTQ_ENABLED,
+    META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
     META_FIELD_QUANTIZER,
     META_FIELD_STATIC_GROUPS,
@@ -920,6 +921,10 @@ def _jointq_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _magr_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 # Save-only config fields, in their historical write order. `meta` is
 # serialized in insertion order, so the table order is part of the checkpoint
 # contract.
@@ -932,6 +937,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
+    (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
 )
 

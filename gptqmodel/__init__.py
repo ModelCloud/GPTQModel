@@ -484,6 +484,7 @@ from .quantization import (
     LLVQConfig,
     LPCDConfig,
     MacaqConfig,
+    MagRConfig,
     MDBFConfig,
     MoEQuantConfig,
     MSEConfig,

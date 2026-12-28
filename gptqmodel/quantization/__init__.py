@@ -46,6 +46,7 @@ from .config import (
                      HessianConfig,
                      JointQConfig,
                      MacaqConfig,
+                     MagRConfig,
                      MoEQuantConfig,
                      MSEConfig,
                      NF12Config,
