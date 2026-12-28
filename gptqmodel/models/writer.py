@@ -2868,6 +2868,14 @@ def ModelWriter(cls):
                 mdbf_envelope_rank=str(quantize_config.envelope_rank),
                 mdbf_paths=str(quantize_config.paths),
             )
+        elif quant_method == METHOD.CDQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.CDQUANT.value,
+                checkpoint_format=FORMAT.CDQUANT.value,
+                layout_version=quantize_config.layout_version,
+                cdquant_bits=str(quantize_config.bits),
+                cdquant_group_size=str(quantize_config.group_size),
+            )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
         elif quant_method == METHOD.CPTC:

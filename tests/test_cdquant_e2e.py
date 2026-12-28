@@ -72,7 +72,7 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         before = model.model(input_ids).logits.clone()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir))
+    model.save(str(output_dir), meta={"layout_version": "caller-value", "description": "CDQuant fixture"})
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]
@@ -101,8 +101,20 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
     checkpoint_path = output_dir / "model.safetensors"
     resave_dir = tmp_path / "resaved"
     reloaded.save(str(resave_dir))
+    header_fields = {
+        "format": "pt",
+        "quant_method": "cdquant",
+        "checkpoint_format": "cdquant",
+        "layout_version": "cdquant-affine-v1",
+        "cdquant_bits": "3",
+        "cdquant_group_size": "16",
+    }
     with safe_open(checkpoint_path, framework="pt") as checkpoint:
         with safe_open(resave_dir / "model.safetensors", framework="pt") as resaved:
+            for key, value in header_fields.items():
+                assert checkpoint.metadata().get(key) == value
+                assert resaved.metadata().get(key) == value
+            assert checkpoint.metadata()["description"] == "CDQuant fixture"
             for name, module in modules.items():
                 payload_bytes = 0
                 for suffix, dtype in (

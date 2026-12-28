@@ -74,6 +74,10 @@ The persisted layout is `cdquant-affine-v1`:
 * `cdquant_scales`: `float16`, one positive scale per row and group.
 * `cdquant_offsets`: `float16`, one offset per row and group.
 
+The safetensors header records the method, checkpoint format, layout version,
+default bit width, and group size. Per-layer bit-width overrides are recorded
+in the quantization config.
+
 With `K = in_features`, `N = out_features`, and `G` equal to the effective
 group size, each projection stores `N * (ceil(K * bits / 8) + 4 * ceil(K / G))`
 payload bytes. Use `G = K` for `group_size=-1`. For widths divisible by 128
