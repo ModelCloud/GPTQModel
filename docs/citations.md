@@ -74,7 +74,7 @@
   year          = {2026},
   eprint        = {2612.19368},
   archivePrefix = {arXiv},
-  primaryClass  = {cs.LG},
+  primaryClass  = {cs.AI},
   url           = {https://arxiv.org/abs/2612.19368}
 }
 
