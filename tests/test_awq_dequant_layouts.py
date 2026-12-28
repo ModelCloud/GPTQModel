@@ -182,3 +182,84 @@ def test_dequantize_model_dispatches_on_the_saved_layout(
     with safe_open(str(tmp_path / "out" / "model.safetensors"), framework="pt") as reader:
         weight = reader.get_tensor(f"{_PREFIX}.weight")
     torch.testing.assert_close(weight, expected, rtol=0.0, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    "bits,out_features,in_features,group_size",
+    [
+        (2, 40, 64, 32),
+        (2, 48, 64, 32),
+        (3, 40, 64, 32),
+        (3, 48, 64, 32),
+        (4, 40, 64, 32),
+        (8, 40, 64, 32),
+    ],
+    ids=["2bit-40", "2bit-48", "3bit-40", "3bit-48", "4bit-40", "8bit-40"],
+)
+def test_awq_gemm_dense_export_preserves_logical_output_width(
+    tmp_path, bits, out_features, in_features, group_size
+):
+    """Packed padding columns must not leak into a GEMM dense export.
+
+    AWQ packs the output axis; when the logical width does not fill the last
+    packed word, ``unpack_awq`` returns padding columns unless the caller
+    supplies the logical width. Runtime ``AwqTorchLinear`` reads that width
+    from ``scales`` and works, while the dense export used to treat the
+    padding as real output columns.
+    """
+
+    groups = in_features // group_size
+    high = (1 << bits) - 1
+    codes = torch.randint(0, high + 1, (out_features, in_features), dtype=torch.int32)
+    zeros = torch.randint(0, high + 1, (out_features, groups), dtype=torch.int32)
+    scale = torch.full((out_features, groups), _SCALE, dtype=torch.float16)
+    group_index = torch.arange(in_features) // group_size
+    expected = (
+        (codes.to(torch.float64) - zeros.to(torch.float64)[:, group_index])
+        * scale.to(torch.float64)[:, group_index]
+    ).to(torch.float32)
+
+    linear = torch.nn.Linear(in_features, out_features, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(expected)
+
+    module = AwqTorchLinear(
+        bits=bits,
+        group_size=group_size,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        register_buffers=True,
+    )
+    module.pack(linear, scale, zeros.clone())
+
+    x = torch.randn(3, in_features, dtype=torch.float32)
+    torch.testing.assert_close(
+        module(x),
+        torch.nn.functional.linear(x, expected),
+        rtol=1e-4,
+        atol=1e-4,
+    )
+
+    path = tmp_path / f"awq-gemm-{bits}bit-{out_features}.safetensors"
+    save_file(
+        {
+            f"{_PREFIX}.qweight": module.qweight.contiguous(),
+            f"{_PREFIX}.qzeros": module.qzeros.contiguous(),
+            f"{_PREFIX}.scales": module.scales.contiguous(),
+        },
+        str(path),
+    )
+
+    decoded = convert_awq_file(
+        path,
+        torch.float32,
+        "cpu",
+        config={"bits": bits, "group_size": group_size},
+    )
+
+    weight = decoded[f"{_PREFIX}.weight"]
+    assert weight.shape == expected.shape
+    torch.testing.assert_close(weight, expected, rtol=0.0, atol=0.0)

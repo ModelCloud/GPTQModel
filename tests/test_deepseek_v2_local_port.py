@@ -154,14 +154,14 @@ def test_native_numerics_conversion_and_compressed_cache(q_rank, method):
     assert not any(k.endswith(("experts.gate_up_proj", "experts.down_proj")) for k in actual.state_dict())
     torch.testing.assert_close(actual(ids, attention_mask=mask, use_cache=False).logits, expected, rtol=2e-5, atol=2e-6)
     prefix = actual(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-    cache = prefix.past_key_values
+    cache = prefix.cache
     assert cache.get_seq_length() == 3
     assert cache.layers[0].keys.shape[-1] == actual.config.kv_lora_rank
     assert cache.layers[0].values.shape[-1] == actual.config.qk_rope_head_dim
-    continuation = actual(ids[:, 3:], attention_mask=mask, past_key_values=cache, use_cache=True)
+    continuation = actual(ids[:, 3:], attention_mask=mask, cache=cache, use_cache=True)
     assert cache.get_seq_length() == 5
-    assert continuation.past_key_values is cache
-    assert continuation.past_key_values.get_seq_length() == 5
+    assert continuation.cache is cache
+    assert continuation.cache.get_seq_length() == 5
     torch.testing.assert_close(continuation.logits, expected[:, 3:], rtol=2e-5, atol=2e-6)
     changed = ids.clone()
     changed[:, -1] = 19
@@ -268,7 +268,7 @@ def test_public_cache_failure_retry_is_transactional(
         n_shared_experts=2 if routed else None, moe_layer_freq=freq, initializer_range=0.2,
     ).to(dtype).to(device)
     ids = torch.tensor([[1, 4, 7, 9, 12]], device=device)
-    prefix = hf_model(ids[:, :2], use_cache=True).past_key_values
+    prefix = hf_model(ids[:, :2], use_cache=True).cache
     layers = prefix.layers
     metadata = [(layer, vars(layer).copy()) for layer in layers]
     before = [(layer.keys.clone(), layer.values.clone()) for layer in prefix.layers]
@@ -290,7 +290,7 @@ def test_public_cache_failure_retry_is_transactional(
             handle = module.register_forward_hook(fail)
         try:
             with pytest.raises(RuntimeError, match="injected after cache update"):
-                hf_model(ids[:, 2:], past_key_values=prefix, use_cache=True, return_dict=return_dict, **kwargs)
+                hf_model(ids[:, 2:], cache=prefix, use_cache=True, return_dict=return_dict, **kwargs)
         finally:
             if handle is not None:
                 handle.remove()
@@ -306,9 +306,9 @@ def test_public_cache_failure_retry_is_transactional(
         torch.testing.assert_close(layer.keys, keys, rtol=0, atol=0)
         torch.testing.assert_close(layer.values, values, rtol=0, atol=0)
 
-    retry = hf_model(ids[:, 2:], past_key_values=prefix, use_cache=True, return_dict=return_dict, **kwargs)
+    retry = hf_model(ids[:, 2:], cache=prefix, use_cache=True, return_dict=return_dict, **kwargs)
     logits = retry.logits if return_dict else retry[1 if kwargs else 0]
-    cache = retry.past_key_values if return_dict else retry[2 if kwargs else 1]
+    cache = retry.cache if return_dict else retry[2 if kwargs else 1]
     assert type(cache) in (RuntimeDynamicCache, DynamicCache)
     assert cache is prefix
     assert cache.layers is layers
@@ -320,7 +320,7 @@ def test_public_cache_failure_retry_is_transactional(
     # same drift); fp32 atol is torch.testing's float32 default.
     rtol, atol = {torch.float32: (2e-5, 1e-5), torch.float16: (2e-3, 2e-3), torch.bfloat16: (2e-2, 2e-2)}[dtype]
     torch.testing.assert_close(logits, full.logits[:, 2:], rtol=rtol, atol=atol)
-    for layer, expected in zip(cache.layers, full.past_key_values.layers):
+    for layer, expected in zip(cache.layers, full.cache.layers):
         torch.testing.assert_close(layer.keys, expected.keys, rtol=rtol, atol=atol)
         torch.testing.assert_close(layer.values, expected.values, rtol=rtol, atol=atol)
 
@@ -356,8 +356,8 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
         layers = external.layers
         chunks = []
         for start, end in ((0, 1), (1, 5), (5, 6)):
-            output = consumer(ids[:, start:end], past_key_values=external, return_dict=return_dict)
-            logits, published = (output.logits, output.past_key_values) if return_dict else output[:2]
+            output = consumer(ids[:, start:end], cache=external, return_dict=return_dict)
+            logits, published = (output.logits, output.cache) if return_dict else output[:2]
             assert published is external
             assert external.layers is layers
             assert [layer.get_seq_length() for layer in external.layers] == [end] * 3
@@ -396,7 +396,7 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, devi
     ids = torch.tensor([[1, 4, 7]], device=device)
     cache = RuntimeDynamicCache() if kind == "lazy" else RuntimeDynamicCache(config=hf_model.config)
     if kind == "reset":
-        hf_model(ids[:, :1], past_key_values=cache, use_cache=True)
+        hf_model(ids[:, :1], cache=cache, use_cache=True)
         cache.reset()
     layers = cache.layers
     states = [(layer, vars(layer).copy()) for layer in layers]
@@ -418,7 +418,7 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, devi
             handle = target.register_forward_hook(fail)
         try:
             with pytest.raises(RuntimeError, match="injected empty cache failure"):
-                consumer(ids, past_key_values=cache, use_cache=True, return_dict=return_dict, **kwargs)
+                consumer(ids, cache=cache, use_cache=True, return_dict=return_dict, **kwargs)
         finally:
             if handle is not None:
                 handle.remove()
@@ -430,13 +430,13 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, devi
         assert vars(layer).keys() == state.keys()
         assert all(vars(layer)[key] is value for key, value in state.items())
     assert cache.get_seq_length() == 0
-    retry = consumer(ids, past_key_values=cache, use_cache=True, return_dict=return_dict, **kwargs)
-    published = retry.past_key_values if return_dict else retry[2 if kwargs else 1]
+    retry = consumer(ids, cache=cache, use_cache=True, return_dict=return_dict, **kwargs)
+    published = retry.cache if return_dict else retry[2 if kwargs else 1]
     assert published is cache
     assert [layer.get_seq_length() for layer in cache.layers] == [3, 3]
     reference = consumer(ids, use_cache=True)
     torch.testing.assert_close(retry[1 if kwargs else 0], reference[0], rtol=0, atol=0)
-    for layer, expected in zip(cache.layers, reference.past_key_values.layers):
+    for layer, expected in zip(cache.layers, reference.cache.layers):
         torch.testing.assert_close(layer.keys, expected.keys, rtol=0, atol=0)
         torch.testing.assert_close(layer.values, expected.values, rtol=0, atol=0)
 
@@ -448,7 +448,7 @@ def test_tuple_conversion_failure_rolls_back_public_cache(monkeypatch, device):
 
     hf_model = model(initializer_range=0.2).to(device)
     ids = torch.tensor([[1, 4, 7, 9, 12]], device=device)
-    cache = hf_model(ids[:, :2], use_cache=True).past_key_values
+    cache = hf_model(ids[:, :2], use_cache=True).cache
     before = [(layer.keys, layer.values) for layer in cache.layers]
 
     def fail(*args, **kwargs):
@@ -458,10 +458,10 @@ def test_tuple_conversion_failure_rolls_back_public_cache(monkeypatch, device):
     with monkeypatch.context() as patch:
         patch.setattr(MoeCausalLMOutputWithPast, "to_tuple", fail)
         with pytest.raises(RuntimeError, match="injected tuple conversion failure"):
-            hf_model(ids[:, 2:], past_key_values=cache, use_cache=True, return_dict=False)
+            hf_model(ids[:, 2:], cache=cache, use_cache=True, return_dict=False)
     assert [layer.get_seq_length() for layer in cache.layers] == [2, 2]
     assert all(layer.keys is keys and layer.values is values for layer, (keys, values) in zip(cache.layers, before))
-    retry = hf_model(ids[:, 2:], past_key_values=cache, use_cache=True, return_dict=False)
+    retry = hf_model(ids[:, 2:], cache=cache, use_cache=True, return_dict=False)
     assert retry[1] is cache
     torch.testing.assert_close(retry[0], hf_model(ids, use_cache=False).logits[:, 2:], rtol=2e-5, atol=2e-6)
 
@@ -471,7 +471,7 @@ def test_tuple_conversion_failure_rolls_back_public_cache(monkeypatch, device):
 def test_native_cache_conversion_methods_and_reset_replay(return_dict):
     hf_model = model()
     ids = torch.tensor([[1, 4, 7, 9, 12], [1, 3, 8, 5, 6]])
-    prefix = hf_model(ids[:, :3], use_cache=True).past_key_values
+    prefix = hf_model(ids[:, :3], use_cache=True).cache
     # Exercise native DDP cache conversion.
     cache = RuntimeDynamicCache(ddp_cache_data=list(prefix))
     assert all(type(layer) is RuntimeDynamicLayer for layer in cache.layers)
@@ -480,9 +480,9 @@ def test_native_cache_conversion_methods_and_reset_replay(return_dict):
     cache.batch_select_indices(torch.tensor([0, 1]))
     cache.crop(-1)
     reordered = ids.flip(0)
-    result = hf_model(reordered[:, 2:], past_key_values=cache, use_cache=True, return_dict=return_dict)
+    result = hf_model(reordered[:, 2:], cache=cache, use_cache=True, return_dict=return_dict)
     logits = result.logits if return_dict else result[0]
-    continued = result.past_key_values if return_dict else result[1]
+    continued = result.cache if return_dict else result[1]
     torch.testing.assert_close(logits, hf_model(reordered, use_cache=False).logits[:, 2:], rtol=2e-5, atol=2e-6)
     assert cache.get_seq_length() == 5
     assert continued is cache
@@ -490,11 +490,11 @@ def test_native_cache_conversion_methods_and_reset_replay(return_dict):
     assert prefix.get_seq_length() == 3
     continued.reset()
     assert continued.get_seq_length() == 0
-    replay = hf_model(ids, past_key_values=continued, use_cache=True)
+    replay = hf_model(ids, cache=continued, use_cache=True)
     torch.testing.assert_close(replay.logits, hf_model(ids, use_cache=False).logits, rtol=0, atol=0)
-    assert replay.past_key_values.get_seq_length() == 5
+    assert replay.cache.get_seq_length() == 5
     assert continued.get_seq_length() == 5
-    assert replay.past_key_values is continued
+    assert replay.cache is continued
 
 
 @pytest.mark.parametrize("decoder_only", [False, True])
@@ -504,12 +504,12 @@ def test_empty_native_cache_publishes_through_public_output(decoder_only):
     consumer = hf_model.model if decoder_only else hf_model
     cache = RuntimeDynamicCache()
     ids = torch.tensor([[1, 4]])
-    output = consumer(ids, past_key_values=cache, use_cache=True)
+    output = consumer(ids, cache=cache, use_cache=True)
     assert len(cache.layers) == hf_model.config.num_hidden_layers
     assert cache.get_seq_length() == 2
-    assert output.past_key_values is cache
-    assert type(output.past_key_values) is RuntimeDynamicCache
-    assert output.past_key_values.get_seq_length() == 2
+    assert output.cache is cache
+    assert type(output.cache) is RuntimeDynamicCache
+    assert output.cache.get_seq_length() == 2
     expected = consumer(ids, use_cache=False)
     torch.testing.assert_close(output[0], expected[0], rtol=0, atol=0)
 
@@ -520,42 +520,40 @@ def test_empty_native_cache_publishes_through_public_output(decoder_only):
     ("dynamic", "preallocated"),
     ("dynamic", "populated"),
 ])
-@pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup, keyword):
+def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup):
     hf_model = model().to(device)
     classes = cache_family_classes(family)
     ids = torch.tensor([[1, 4, 7, 9, 12], [1, 8, 5, 3, 11]], device=device)
     cache = classes["dynamic"]() if setup == "lazy" else classes["dynamic"](config=hf_model.config)
     if family == "framework":
         with pytest.raises(TypeError, match="DeepSeek V2.*cache"):
-            hf_model(ids, **{keyword: cache}, use_cache=True)
+            hf_model(ids, cache=cache, use_cache=True)
         assert cache.get_seq_length() == 0
         return
     layers = cache.layers
     prefix_length = 0
     if setup == "populated":
         prefix_length = 2
-        hf_model(ids[:, :prefix_length], **{keyword: cache}, use_cache=True)
-    output = hf_model(ids[:, prefix_length:], **{keyword: cache}, use_cache=True)
-    assert output.past_key_values is cache
+        hf_model(ids[:, :prefix_length], cache=cache, use_cache=True)
+    output = hf_model(ids[:, prefix_length:], cache=cache, use_cache=True)
+    assert output.cache is cache
     assert cache.layers is layers
     assert cache.get_seq_length() == ids.shape[1]
     reference = hf_model(ids, use_cache=False)
     torch.testing.assert_close(output.logits, reference.logits[:, prefix_length:], rtol=2e-5, atol=1e-5)
     full = hf_model(ids, cache=classes["dynamic"](config=hf_model.config), use_cache=True)
-    for layer, expected in zip(cache.layers, full.past_key_values.layers, strict=True):
+    for layer, expected in zip(cache.layers, full.cache.layers, strict=True):
         torch.testing.assert_close(layer.keys, expected.keys, rtol=2e-5, atol=1e-5)
         torch.testing.assert_close(layer.values, expected.values, rtol=2e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("family", ["package", "framework"])
 @pytest.mark.parametrize("kind", ["static", "subclass", "offloaded", "layer", "factory", "sliding"])
-@pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_unsupported_cache_fails_before_decoder_mutation(device, family, kind, keyword):
+def test_unsupported_cache_fails_before_decoder_mutation(device, family, kind):
     hf_model = model().to(device)
     classes = cache_family_classes(family)
 
@@ -585,7 +583,7 @@ def test_unsupported_cache_fails_before_decoder_mutation(device, family, kind, k
     factory = cache.layer_class_to_replicate
     states = [(layer, vars(layer).copy()) for layer in layers]
     with pytest.raises(TypeError, match="DeepSeek V2.*cache"):
-        hf_model(torch.tensor([[1, 4]], device=device), **{keyword: cache}, use_cache=True)
+        hf_model(torch.tensor([[1, 4]], device=device), cache=cache, use_cache=True)
     assert cache.layers is layers
     assert cache.layer_class_to_replicate is factory
     assert len(cache.layers) == len(states)
@@ -614,7 +612,7 @@ def test_static_cache_compilation_is_not_advertised():
 @torch.inference_mode()
 def test_invalid_cache_prefix_rejected_without_mutation(kind):
     hf_model = model()
-    cache = hf_model(torch.tensor([[1, 4]]), use_cache=True).past_key_values
+    cache = hf_model(torch.tensor([[1, 4]]), use_cache=True).cache
     if kind == "partial":
         cache.layers.pop()
     elif kind == "unequal":
@@ -624,7 +622,7 @@ def test_invalid_cache_prefix_rejected_without_mutation(kind):
     layers = cache.layers
     states = [(layer, vars(layer).copy()) for layer in layers]
     with pytest.raises(ValueError, match="complete, uniform decoder prefix"):
-        hf_model(torch.tensor([[7]]), past_key_values=cache, use_cache=True)
+        hf_model(torch.tensor([[7]]), cache=cache, use_cache=True)
     assert cache.layers is layers
     assert len(cache.layers) == len(states)
     for layer, (original, state) in zip(cache.layers, states):
@@ -881,7 +879,7 @@ def test_legacy_yarn_metadata_and_native_cache_roundtrip(tmp_path, q_rank):
     expected = hf_model(ids, use_cache=False).logits
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)
     prefix = loaded(ids[:, :4], use_cache=True)
-    suffix = loaded(ids[:, 4:], past_key_values=prefix.past_key_values, use_cache=True)
+    suffix = loaded(ids[:, 4:], cache=prefix.cache, use_cache=True)
     torch.testing.assert_close(suffix.logits, expected[:, 4:], rtol=2e-5, atol=2e-6)
 
 

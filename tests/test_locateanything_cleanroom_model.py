@@ -87,14 +87,14 @@ def test_cache_type_and_feature_mismatch_leave_cache_untouched():
     model = load("qwen2_gqa", "sdpa")
     lm = model.language_model
     ids = torch.tensor([[1, 59, 59, 7]])
-    with pytest.raises(ValueError, match="DynamicCache only"):
-        lm(input_ids=ids, past_key_values=(), use_cache=True)
+    with pytest.raises(ValueError, match="LocateAnything requires a DynamicCache"):
+        lm(input_ids=ids, cache=(), use_cache=True)
     cache = DynamicCache()
     with pytest.raises(ValueError, match="Image placeholder count does not match visual features"):
-        lm(input_ids=ids, visual_features=torch.ones(3, 32), image_token_index=59, past_key_values=cache, use_cache=True)
+        lm(input_ids=ids, visual_features=torch.ones(3, 32), image_token_index=59, cache=cache, use_cache=True)
     assert cache.get_seq_length() == 0
     features = torch.randn(2, 32)
-    retry = lm(input_ids=ids, visual_features=features, image_token_index=59, past_key_values=cache, use_cache=True)
+    retry = lm(input_ids=ids, visual_features=features, image_token_index=59, cache=cache, use_cache=True)
     fresh = lm(input_ids=ids, visual_features=features, image_token_index=59, use_cache=True)
     assert torch.equal(retry.logits, fresh.logits)
     assert retry.logits.dtype is torch.float32

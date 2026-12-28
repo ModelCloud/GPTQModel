@@ -13,7 +13,7 @@ import math
 from torch import nn
 
 from ..native.llama.modeling_llama import LlamaDecoderLayer, LlamaForCausalLM, LlamaModel
-from ..runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
+from ..runtime import CausalLMOutputWithPast, can_return_tuple
 
 
 class MiniCPMDecoderLayer(LlamaDecoderLayer):
@@ -46,11 +46,10 @@ class MiniCPMForCausalLM(LlamaForCausalLM):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                             past_key_values=cache, inputs_embeds=inputs_embeds,
+                             cache=cache, inputs_embeds=inputs_embeds,
                              use_cache=use_cache, **kwargs)
         hidden = outputs.last_hidden_state
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
@@ -58,5 +57,5 @@ class MiniCPMForCausalLM(LlamaForCausalLM):
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
-        return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)

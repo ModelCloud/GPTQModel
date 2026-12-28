@@ -335,6 +335,101 @@ def fitq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def cdquant_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the CDQuant affine group-grid module."""
+
+    from ...quantization.cdquant_codec import (
+        cdquant_group_count,
+        cdquant_packed_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    groups = cdquant_group_count(in_features, group_size)
+    rules = {
+        "cdquant_codes": TensorRule.fixed(
+            (out_features, cdquant_packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "cdquant_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "cdquant_offsets": TensorRule.fixed((out_features, groups), (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        # CDQuant adds the canonical bias once in the FP32 epilogue.
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
+def kronq_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the KronQ BiIP affine module."""
+
+    from ...quantization.kronq_codec import group_count, packed_bytes
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    groups = group_count(in_features, group_size)
+    rules = {
+        "kronq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "kronq_scale": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "kronq_zero": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "kronq_input_mul": TensorRule.fixed((in_features,), (torch.float16,)),
+        "kronq_output_mul": TensorRule.fixed((out_features,), (torch.float16,)),
+    }
+    if group_size > 0:
+        rules["kronq_gid"] = TensorRule.fixed((in_features,), (torch.int32,))
+    if module_config.get("bias"):
+        # KronQ adds the canonical bias once in the FP32 epilogue.
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
+def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the ReCast uniform group-grid module."""
+
+    from ...quantization.recast_codec import (
+        recast_group_count,
+        recast_mode_for,
+        recast_packed_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    mode = module_config.get("recast_mode")
+    if mode is None:
+        mode = recast_mode_for(
+            sym=bool(module_config.get("sym", True)),
+            ternary=bool(module_config.get("ternary", False)),
+            bits=bits,
+        )
+    groups = recast_group_count(in_features, group_size)
+    rules = {
+        "recast_codes": TensorRule.fixed(
+            (out_features, recast_packed_bytes(in_features, bits, mode)),
+            (torch.uint8,),
+        ),
+        "recast_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+    }
+    if mode == "asymmetric":
+        rules["recast_zeros"] = TensorRule.fixed(
+            (out_features, groups), (torch.float16,)
+        )
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -453,12 +548,15 @@ __all__ = [
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",
+    "cdquant_tensor_rules",
+    "kronq_tensor_rules",
     "cptc_tensor_rules",
     "fitq_tensor_rules",
     "gptq_tensor_rules",
     "macaq_tensor_rules",
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
+    "recast_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",
     "twla_tensor_rules",

@@ -28,16 +28,22 @@ from gptqmodel.quantization.config import (
     ADMMQConfig,
     AWQConfig,
     BitsAndBytesConfig,
+    CDQuantConfig,
     FITQConfig,
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
+    KronQConfig,
     LLVQConfig,
     MSEConfig,
     QQQConfig,
+    QuantEaseConfig,
     QuantizeConfig,
+    ReCastConfig,
     RTNConfig,
     TetraConfig,
+    TSGOConfig,
+    VQRoundConfig,
 )
 
 
@@ -108,6 +114,8 @@ def test_config_rejects_the_unapplied_option(factory, field, remedy):
 def test_gptq_qqq_and_rtn_keep_the_mse_they_apply():
     for config in (
         GPTQConfig(bits=4, group_size=128, mse=2.0),
+        QuantEaseConfig(bits=4, group_size=128, mse=2.0),
+        VQRoundConfig(bits=4, group_size=128, mse=2.0),
         QQQConfig(bits=4, group_size=128, mse=2.0),
         RTNConfig(bits=4, group_size=128, mse=2.0),
     ):
@@ -391,11 +399,24 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
 OPTION_MATRIX = [
     (AWQConfig, "desc_act", True, False),
     (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
+    (QuantEaseConfig, "damp_auto_increment", 0.01, 0.0),
+    (VQRoundConfig, "damp_auto_increment", 0.01, 0.0),
+    (TSGOConfig, "damp_auto_increment", 0.01, 0.0),
     (QQQConfig, "gptaq", {"alpha": 0.25}, None),
     (QQQConfig, "act_group_aware", True, False),
     (TetraConfig, "static_groups", True, False),
     (LLVQConfig, "static_groups", True, False),
     (FITQConfig, "static_groups", True, False),
+    (CDQuantConfig, "static_groups", True, False),
+    (CDQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (KronQConfig, "static_groups", True, False),
+    (KronQConfig, "act_group_aware", True, False),
+    (KronQConfig, "gptaq", {"alpha": 0.25}, None),
+    (KronQConfig, "foem", {"alpha": 0.25}, None),
+    (ReCastConfig, "static_groups", True, False),
+    (ReCastConfig, "act_group_aware", True, False),
+    (ReCastConfig, "damp_auto_increment", 0.01, 0.0),
+    (ReCastConfig, "gptaq", {"alpha": 0.25}, None),
 ]
 
 

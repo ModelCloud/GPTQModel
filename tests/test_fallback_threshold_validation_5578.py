@@ -18,10 +18,13 @@ from gptqmodel.quantization import config as config_module
 
 CONFIG_CLASSES = [
     config_module.GPTQConfig,
+    config_module.QuantEaseConfig,
+    config_module.VQRoundConfig,
     config_module.AWQConfig,
     config_module.RTNConfig,
     config_module.ParoConfig,
     config_module.QQQConfig,
+    config_module.ReCastConfig,
 ]
 
 BAD_THRESHOLDS = [

@@ -25,6 +25,11 @@ SPDX-License-Identifier: Apache-2.0 -->
   per position. Check that the largest comparison uses at most
   `min(k², 64)` booleans per position. Include mask creation in the check
   since an in-place scatter can report zero allocated bytes.
+- For tiled metrics that return Python scalars, check the workspace limit
+  with logits that require gradients and grad mode enabled. Autograd can
+  retain full-vocabulary intermediates from earlier tiles until reduction.
+  Use saved-tensor hooks to verify that intermediates are never saved for
+  backward, and test peak allocation on a shape that spans several tiles.
 - For sampled metrics, hold the input rows and sampling cap fixed. Put the
   only changed prediction in a short row beside longer rows, then vary batch
   size to include a partial final batch. Check the sampled position count

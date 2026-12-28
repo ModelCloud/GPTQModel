@@ -82,6 +82,13 @@ An alias is an ingress or egress spelling. It is not a second modeling term.
 An alias map must identify one canonical runtime target and must reject
 conflicting declarations.
 
+LED encoder attention uses `q_global`, `k_global`, and `v_global` for its
+distinct full-source branch when querying a globally attending source token.
+Regular queries use the ordinary `q`, `k`, and `v` projections, including
+when attending to global source positions. Pegasus-X instead represents its
+learned global stream with `global_embedding` and applies
+`global_input_layernorm` before the same attention projections used for text.
+
 ## Config and checkpoint boundaries
 
 Modeling starts after config normalization and ends before checkpoint
@@ -409,7 +416,7 @@ directly on the decoder layer as `up` and `down`, without an `mlp` container.
 That layout is canonical. The published `fc1` / `fc2` spellings stay at the
 checkpoint boundary.
 
-Granite Speech's Conformer uses `mlp_before` for the half-step feed-forward
+Granite Speech and LASR Conformers use `mlp_before` for the first feed-forward
 block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
@@ -428,7 +435,9 @@ canonical term.
 | `fused_qkv.weight` | `qkv.weight`, `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
 | `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
 | `vision_model.encoder.layers.N.self_attn.out.weight` | BLIP vision attention's released `projection.weight` after fused QKV attention |
-| `qformer.query_tokens` | BLIP-2's released root `query_tokens` learned table with shape `[1, num_query_tokens, qformer_hidden_size]` |
+| `qformer.query_tokens` | BLIP-2 and InstructBLIP's released root `query_tokens` learned table with shape `[1, num_query_tokens, qformer_hidden_size]` |
+| `qformer_input_ids`, `qformer_attention_mask` | Tokenicer BERT IDs and padding mask for the instruction text supplied to the InstructBLIP query transformer. |
+| `text_mlp`, `text_final_layernorm` | The InstructBLIP query transformer applies a separate residual feed-forward block and final normalization to the instruction tokens. |
 | `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, `w1`, `w3`, and `w2` when the family uses SwiGLU semantics, or layer-direct `fc1` / `fc2` |
 | `self_attn.gate.weight` | `self_attn.gate_proj.weight` and `self_attn.g_proj.weight` when the projection gates the attention output |
 | `fused_gate_up.weight` | `gate_up.weight`, `gate_up_proj.weight`, and equivalent fused gate/up paths with a declared layout |
@@ -538,6 +547,7 @@ that knows the family's external field names.
 | `patches` | `edge`, `pooling_kernel`, `positions` |
 | `patch_embedding` | `embedding_dim`, `positions` |
 | `patch_grid` | `patch_edge`, `merge_edge`, `frames_per_patch`, `max_image_edge` |
+| `stage_widths`, `stage_heads`, `stage_groups` | Florence-2 DaViT channel width, spatial attention head count and channel attention group count per stage. |
 | `attention_window` | Window geometry used by vision or audio attention |
 | `audio_window`, `streaming_audio_window` | Audio chunk and streaming-cache window geometry |
 | `relative_position` | `buckets`, `max_distance` |
@@ -672,15 +682,24 @@ buffer, scaling, or phase plumbing.
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
+| `self_conditioning` | Granite Speech 5 projects mid-encoder states to a CTC posterior, projects that posterior back to the acoustic width, and adds it before the next encoder block. |
 | `position_mode`, `conformer_kernel` | The Conformer positional encoding and depthwise convolution kernel in acoustic frames. |
 | `relative_key_embedding`, `relative_left`, `relative_right` | Wav2Vec2-BERT attention's learned table and its signed distance limits in acoustic frames. Keys beyond the limits share the corresponding boundary row. |
+| `relative_embedding`, `relative_layernorm`, `relative_positions` | SEW-D's learned distance table, its channel normalization, and the signed query-minus-key distance indices in squeezed acoustic frames. |
+| `q_position`, `k_position` | Dedicated relative-position projections in SEW-D when the configuration uses separate weights for acoustic and positional inputs. |
 | `chunk_size`, `left_chunks` | SeamlessM4T v2 uses this many acoustic frames per attention chunk and this many preceding chunks as left context. A negative `left_chunks` allows all preceding chunks. |
 | `depth_layernorm` | Wav2Vec2-BERT applies this channel normalization after the causal depthwise convolution. |
 | `pre_subsampler_mlp` | Add the optional half-step feed-forward residual before the Wav2Vec2-BERT subsampling adapter. |
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |
 | `speech_tokens` | Token IDs for the talker's codec prompt and stopping rules. |
 | `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |
-| `context_layernorm`, `activation_layernorm` | Kosmos-2 normalizes the concatenated attention heads before the output projection and the expanded feed-forward activations before the down projection. |
+| `context_layernorm`, `activation_layernorm` | Normalize cross-attention context or feed-forward activations. Kosmos-2 normalizes concatenated heads before the output projection and expanded activations before the down projection. IDEFICS normalizes vision tokens before constructing Perceiver keys and values. |
+| `perceiver_config`, `perceiver_resampler`, `latents` | In IDEFICS, the configuration, module and learned query table for reducing each vision sequence to a fixed number of tokens. |
+| `latents_layernorm` | Normalize the learned latent queries before projecting them for Perceiver attention. |
+| `gated_cross_attn`, `attention_gate`, `mlp_gate` | IDEFICS attaches gated visual attention to a decoder layer at each `cross_layer_interval`. The two learned gates scale the attention and feed-forward residual updates independently. |
+| `image_attention_mask`, `image_query_mask` | IDEFICS receives a visibility mask over image slots for each text position. Expand it over visual tokens for cross-attention and reduce it over image slots to detect queries with no visible images. |
+| `image_encoder_embeddings`, `perceiver_embeddings`, `image_states` | IDEFICS accepts vision encoder tokens or resampled latents. Pack each sample's image slots into one key/value sequence for cross-attention. |
+| `additional_vocab`, `additional_embedding`, `additional_output` | IDEFICS stores text and added token weights separately. The added vocabulary counts the extra embedding and output rows appended after the base vocabulary. |
 | `image_embeds_position_mask` | A per-token keep mask marking the Kosmos-2 prompt slots whose ordinary token embeddings are replaced by image latents. |
 | `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
 | `video_tower` | A separate vision encoder for the video frames, as in Video-LLaVA. The image tower uses the `vision_tower` module path. |
@@ -689,6 +708,7 @@ buffer, scaling, or phase plumbing.
 | Moonshine `fused_gate_up` | The fused decoder input projection stores up rows first and gate rows second. Apply the activation to the gate half before multiplying. |
 | Moonshine Streaming `frame_length` | Samples in each input waveform frame before the two stride-two convolutions. |
 | Moonshine Streaming `sliding_windows` | Left and right encoder attention bounds in downsampled waveform frames. Zero right excludes future frames. |
+| `layout_bias`, `x_position_embedding`, `y_position_embedding` | UDOP horizontal and vertical attention bias tables and absolute coordinate embeddings for the four edges of each document token or image patch. |
 | `encoder_position_embedding`, `encoder_projection` | Learned audio-frame positions added to Moonshine Streaming encoder states, then the optional linear map from encoder width to decoder cross-attention width. |
 | `position_depth`, `position_kernel`, `position_groups` | Acoustic positional convolution count, kernel width in downsampled frames, and channel groups. |
 | `feature_norm_eps` | Epsilon in the waveform feature encoder normalization. The projected features and Transformer blocks use their own layer-normalization epsilon. |

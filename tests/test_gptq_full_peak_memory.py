@@ -116,9 +116,10 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
         hessian[left, right] = hessian[right, left] = coupling
 
     damp = 0.01
+    sym = method == "qqq"
     config_type = QuantizeConfig if method == "gptq" else QQQConfig
     config = config_type(
-        bits=4, group_size=-1, sym=False, desc_act=False, act_group_aware=False,
+        bits=4, group_size=-1, sym=sym, desc_act=False, act_group_aware=False,
         damp_percent=damp, fallback=None, offload_to_disk=False,
     )
     layer = torch.nn.Linear(columns, rows, device=device_type, bias=False)
@@ -129,7 +130,7 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
         task.quantizer.configure(perchannel=True)
     else:
         task = QQQ(layer, config)
-        task.quantizer.configure(bits=4, perchannel=True, sym=False, groupsize=-1)
+        task.quantizer.configure(bits=4, perchannel=True, sym=True, groupsize=-1)
         task._materialized_samples = 1
     task.H = hessian.to(device_type, copy=True)
     task.nsamples = 1
@@ -154,20 +155,30 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
     damped.diagonal().add_(damp * damped.diagonal().mean())
     factor = torch.linalg.cholesky(torch.linalg.inv(damped), upper=True)
     work = weight.double()
-    scale = (work.amax(1, keepdim=True) - work.amin(1, keepdim=True)) / 15
-    zero = (-work.amin(1, keepdim=True) / scale).round()
-    without_feedback = scale * ((work / scale).round().add(zero).clamp(0, 15) - zero)
+    if sym:
+        scale = work.abs().amax(1, keepdim=True) / 7
+        zero = torch.zeros_like(scale)
+        without_feedback = scale * (work / scale).round().clamp(-7, 7)
+    else:
+        scale = (work.amax(1, keepdim=True) - work.amin(1, keepdim=True)) / 15
+        zero = (-work.amin(1, keepdim=True) / scale).round()
+        without_feedback = scale * ((work / scale).round().add(zero).clamp(0, 15) - zero)
     expected = torch.empty_like(work)
     expected_loss = 0.0
     for column in range(columns):
-        codes = (work[:, column] / scale[:, 0]).round().add(zero[:, 0]).clamp(0, 15)
+        if sym:
+            codes = (work[:, column] / scale[:, 0]).round().clamp(-7, 7)
+        else:
+            codes = (work[:, column] / scale[:, 0]).round().add(zero[:, 0]).clamp(0, 15)
         expected[:, column] = scale[:, 0] * (codes - zero[:, 0])
         error = (work[:, column] - expected[:, column]) / factor[column, column]
         work[:, column + 1:] -= error[:, None] * factor[column, column + 1:]
         expected_loss += error.square().sum().item() / 2
 
     assert (expected[:, blocksize:] != without_feedback[:, blocksize:]).any()
-    torch.testing.assert_close(actual.cpu(), expected.float(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        actual.cpu(), expected.float(), rtol=0, atol=1e-5 if sym else 0
+    )
     torch.testing.assert_close(scales.cpu(), scale.float(), rtol=0, atol=0)
     torch.testing.assert_close(zeros.cpu(), zero.float(), rtol=0, atol=0)
     torch.testing.assert_close(groups.cpu(), torch.zeros(columns, dtype=torch.int32))

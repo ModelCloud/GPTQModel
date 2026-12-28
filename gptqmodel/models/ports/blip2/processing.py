@@ -13,6 +13,7 @@ class Blip2ImageProcessor(BlipImageProcessor):
 
 class Blip2Processor(ProcessorMixin):
     valid_processor_kwargs = BlipProcessingOptions
+    config_class = Blip2Config
 
     def __init__(self, image_processor, tokenizer, num_query_tokens, image_token_id=None, **kwargs):
         super().__init__(image_processor, tokenizer, **kwargs)
@@ -24,7 +25,7 @@ class Blip2Processor(ProcessorMixin):
     @classmethod
     def load(cls, src, config=None, **kwargs):
         if config is None:
-            config = Blip2Config.load(src, **cls._component_options(kwargs))
+            config = cls.config_class.load(src, **cls._component_options(kwargs))
         kwargs["num_query_tokens"] = config.num_query_tokens
         kwargs["image_token_id"] = config.image_token_id
         return super().load(src, config=config, **kwargs)
@@ -35,24 +36,30 @@ class Blip2Processor(ProcessorMixin):
         options = self._merge_kwargs(tokenizer_init_kwargs=self.tokenizer.init_kwargs, **kwargs)
         text_options = options["text_kwargs"]
         return_tensors = text_options.pop("return_tensors", None)
-        prefix_image = images is not None and self.image_token_id is not None
-        inputs = {}
-        if text is not None:
-            prompts = [text] if isinstance(text, str) else text
-            text_options["return_token_type_ids"] = False
-            if prefix_image and text_options.get("max_length") is not None:
-                remaining = text_options["max_length"] - self.num_query_tokens
-                if remaining <= 0:
-                    raise ValueError("BLIP-2 maximum length must leave space for image slots and text")
-                text_options["max_length"] = remaining
-            inputs.update(self.tokenizer(prompts, **text_options))
-            if prefix_image:
-                image_slots = self.tokenizer(
-                    "<image>" * self.num_query_tokens, add_special_tokens=False, return_token_type_ids=False,
-                )
-                for key in ("input_ids", "attention_mask"):
-                    if key in inputs:
-                        inputs[key] = [image_slots[key] + row for row in inputs[key]]
+        prefix_count = self.num_query_tokens if images is not None and self.image_token_id is not None else 0
+        inputs = self._process_text(text, text_options, "<image>", prefix_count)
         if images is not None:
             inputs.update(self.image_processor(images, **options["images_kwargs"]))
         return BatchFeature(inputs, tensor_type=return_tensors)
+
+    def _process_text(self, text, options, prefix_token, prefix_count):
+        if text is None:
+            return {}
+        prompts = [text] if isinstance(text, str) else text
+        options["return_token_type_ids"] = False
+        inputs = self._query_tokens(prompts, options)
+        if prefix_count and options.get("max_length") is not None:
+            remaining = options["max_length"] - prefix_count
+            if remaining <= 0:
+                raise ValueError("BLIP maximum length must leave space for media slots and text")
+            options["max_length"] = remaining
+        inputs.update(self.tokenizer(prompts, **options))
+        if prefix_count:
+            slots = self.tokenizer(prefix_token * prefix_count, add_special_tokens=False, return_token_type_ids=False)
+            for key in ("input_ids", "attention_mask"):
+                if key in inputs:
+                    inputs[key] = [slots[key] + row for row in inputs[key]]
+        return inputs
+
+    def _query_tokens(self, prompts, text_options):
+        return {}

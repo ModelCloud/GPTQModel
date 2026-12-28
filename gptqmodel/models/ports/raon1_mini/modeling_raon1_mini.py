@@ -66,7 +66,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     logging,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -288,7 +287,6 @@ class Raon1MiniModel(Raon1MiniModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -319,7 +317,7 @@ class Raon1MiniModel(Raon1MiniModelBase):
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=cache,
+            cache=cache,
             position_ids=position_ids,
         )
         token_mask = None
@@ -340,7 +338,7 @@ class Raon1MiniModel(Raon1MiniModelBase):
         hidden = self.norm(self.stream_readout(stream))
         return BaseModelOutputWithPast(
             last_hidden_state=hidden,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -414,7 +412,6 @@ class Raon1MiniForCausalLM(Raon1MiniModelBase, GenerationMixin):
         self.lm_head = value
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -431,7 +428,7 @@ class Raon1MiniForCausalLM(Raon1MiniModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -448,7 +445,7 @@ class Raon1MiniForCausalLM(Raon1MiniModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
         )
 

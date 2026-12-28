@@ -216,7 +216,8 @@ def _write_packed_fixture(tmp_path, packed_tensors, **config_overrides):
     return source
 
 
-def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_path):
+@pytest.mark.parametrize("rotation_field", ["macaq_rotation", "rotation"])
+def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_path, rotation_field):
     packed = {
         "W_packed": torch.full((2, 16), 0x22, dtype=torch.uint8),
         "W_scales": torch.full((2, 1), 127, dtype=torch.uint8),
@@ -227,10 +228,9 @@ def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_p
     source = _write_packed_fixture(
         tmp_path,
         packed,
-        rotation=None,
-        macaq_rotation="none",
         pre_mode="none",
         dynamic={"^proj$": {"rotation": "hadamard", "pre_mode": "balance"}},
+        **{rotation_field: "hadamard" if rotation_field == "rotation" else "none"},
     )
     output = tmp_path / "dense"
     dequantize_model(src=source, dst=output, dtype=torch.float32, device="cpu")

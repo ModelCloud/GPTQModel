@@ -7,35 +7,8 @@ from __future__ import annotations
 from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
-from ..rope_parameters import ROPE_INIT_FUNCTIONS, RopeParameters
-
-
-_NORM_TYPES = ("LlamaRMSNorm", "ZeroCenteredRMSNorm", "GatedNorm", "ZeroCenteredGatedNorm")
-_GATING_TYPES = (
-    "gated_rmsnorm",
-    "gated_rmsnorm_sigmoid",
-    "gated_rmsnorm_sigmoid_zero_centered",
-    "sigmoid_gate",
-)
-_ROPE_TYPES = frozenset(ROPE_INIT_FUNCTIONS) | {"default"}
-
-
-def _validate_index_list(name: str, values: list[int] | None, depth: int) -> list[int]:
-    if values is None:
-        return []
-    if not isinstance(values, (list, tuple)):
-        raise ValueError(f"{name} must be a list of layer indices")
-    result = list(values)
-    seen = set()
-    for index in result:
-        if isinstance(index, bool) or not isinstance(index, int):
-            raise ValueError(f"{name} must contain integers, got {index!r}")
-        if index < 0 or index >= depth:
-            raise ValueError(f"{name} contains out-of-range layer index {index}")
-        if index in seen:
-            raise ValueError(f"{name} contains duplicate layer index {index}")
-        seen.add(index)
-    return result
+from ..gigachat_configuration import GATING_TYPES, NORM_TYPES, ROPE_TYPES, validate_layer_indices
+from ..rope_parameters import RopeParameters
 
 
 @strict
@@ -131,7 +104,7 @@ class GigaChat4Config(ModelingConfig):
             rope_parameters.setdefault("rope_type", legacy_type)
         if not rope_parameters.get("rope_type"):
             rope_parameters["rope_type"] = "default"
-        if rope_parameters["rope_type"] not in _ROPE_TYPES:
+        if rope_parameters["rope_type"] not in ROPE_TYPES:
             raise ValueError(f"Unknown rope_type {rope_parameters['rope_type']!r}")
         self.rope_parameters = rope_parameters
 
@@ -150,15 +123,15 @@ class GigaChat4Config(ModelingConfig):
 
         if self.layernorm_type not in {"pre", "post", "pre_post"}:
             raise ValueError(f"layernorm_type must be one of {{'pre', 'post', 'pre_post'}}, got {self.layernorm_type!r}")
-        if self.norm_type not in _NORM_TYPES:
-            raise ValueError(f"norm_type must be one of {_NORM_TYPES}, got {self.norm_type!r}")
-        if self.indexer_norm_type not in _NORM_TYPES:
+        if self.norm_type not in NORM_TYPES:
+            raise ValueError(f"norm_type must be one of {NORM_TYPES}, got {self.norm_type!r}")
+        if self.indexer_norm_type not in NORM_TYPES:
             raise ValueError(
-                f"indexer_norm_type must be one of {_NORM_TYPES}, got {self.indexer_norm_type!r}"
+                f"indexer_norm_type must be one of {NORM_TYPES}, got {self.indexer_norm_type!r}"
             )
-        if self.linear_gating_type not in _GATING_TYPES:
+        if self.linear_gating_type not in GATING_TYPES:
             raise ValueError(
-                f"linear_gating_type must be one of {_GATING_TYPES}, got {self.linear_gating_type!r}"
+                f"linear_gating_type must be one of {GATING_TYPES}, got {self.linear_gating_type!r}"
             )
         if self.hidden_act != "silu":
             raise ValueError(f"hidden_act must be 'silu', got {self.hidden_act!r}")
@@ -193,7 +166,7 @@ class GigaChat4Config(ModelingConfig):
             self.full_attention_layers = list(range(self.num_hidden_layers))
             derived = ["full_attention"] * self.num_hidden_layers
         else:
-            self.full_attention_layers = _validate_index_list(
+            self.full_attention_layers = validate_layer_indices(
                 "full_attention_layers", self.full_attention_layers, self.num_hidden_layers
             )
             full = set(self.full_attention_layers)
@@ -201,7 +174,7 @@ class GigaChat4Config(ModelingConfig):
                 "full_attention" if index in full else "linear_attention"
                 for index in range(self.num_hidden_layers)
             ]
-        self.dense_attention_layers = _validate_index_list(
+        self.dense_attention_layers = validate_layer_indices(
             "dense_attention_layers", self.dense_attention_layers, self.num_hidden_layers
         )
         full_set = set(self.full_attention_layers)

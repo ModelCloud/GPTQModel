@@ -245,6 +245,13 @@ def is_donut_vision_checkpoint(payload):
             and decoder.get("model_type") == "mbart")
 
 
+def is_trocr_vision_checkpoint(payload):
+    encoder, decoder = payload.get("encoder"), payload.get("decoder")
+    return (payload.get("model_type") == "vision-encoder-decoder" and isinstance(encoder, dict)
+            and encoder.get("model_type") == "vit" and isinstance(decoder, dict)
+            and decoder.get("model_type") == "trocr")
+
+
 def local_model_loader_for_config(payload):
     """Select trusted package metadata without executing checkpoint code.
 
@@ -271,6 +278,8 @@ def local_model_loader_for_config(payload):
         return local_model_loader("lighton_ocr")
     if is_donut_vision_checkpoint(payload):
         return local_model_loader("donut")
+    if is_trocr_vision_checkpoint(payload):
+        return local_model_loader("trocr_vision")
     if "model_type" in payload:
         return local_model_loader(payload["model_type"])
     architectures = payload.get("architectures")

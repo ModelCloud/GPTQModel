@@ -1,0 +1,7 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+Independent implementation based on the Longformer paper and the released
+LED checkpoint and Transformers 5.26.0 behavior as an external parity oracle.
+
+Longformer: The Long-Document Transformer, Beltagy et al., arXiv:2004.05150.

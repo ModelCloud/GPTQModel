@@ -3,7 +3,7 @@
 """Original Qwen fused-QKV decoder with cache-owned NTK state.
 
 No checkpoint Python, optional CUDA imports, mutable module rotary tables, or
-automatic dtype conversion. The caller/HF dtype owns parameter precision.
+automatic dtype conversion. The caller selects parameter precision.
 """
 
 import math
@@ -23,7 +23,6 @@ from ..runtime import (
     GenerationMixin,
     LogitsProcessor,
     LogitsProcessorList,
-    deprecate_kwarg,
 )
 from ..runtime import initialization as init
 from .configuration_qwen import QWenConfig
@@ -54,15 +53,6 @@ class QWenCache(DynamicCache):
     def reset(self):
         super().reset()
         self.ntk_alpha = None
-
-
-class QWenLegacyCache(tuple):
-    """Source [batch, sequence, head, dim] tuple layout plus its NTK metadata."""
-
-    def __new__(cls, layers, ntk_alpha=None):
-        obj = super().__new__(cls, layers)
-        obj.ntk_alpha = ntk_alpha
-        return obj
 
 
 class RMSNorm(LlamaRMSNorm):
@@ -98,7 +88,7 @@ class QWenAttention(nn.Module):
         positions,
         ntk_alpha,
         attention_mask=None,
-        past_key_values=None,
+        cache=None,
         output_attentions=False,
         head_mask=None,
     ):
@@ -110,8 +100,8 @@ class QWenAttention(nn.Module):
         ]
         q = apply_rotary_pos_emb(q, positions, ntk_alpha, c)
         k = apply_rotary_pos_emb(k, positions, ntk_alpha, c)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         key_length = k.shape[-2]
         if c.use_logn_attn and not self.training and key_length > c.seq_length:
             gain = torch.log(positions.float() + 1) / math.log(c.seq_length)
@@ -213,7 +203,6 @@ class QWenModel(QWenModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -236,17 +225,8 @@ class QWenModel(QWenModelBase):
         return_dict = c.return_dict if return_dict is None else return_dict
         output_attentions = c.output_attentions if output_attentions is None else output_attentions
         output_hidden_states = c.output_hidden_states if output_hidden_states is None else output_hidden_states
-        legacy = isinstance(cache, tuple)
-        if legacy:
-            old = cache
-            cache = QWenCache()
-            cache.ntk_alpha = getattr(old, "ntk_alpha", None)
-            for idx, (key, value) in enumerate(old):
-                cache.update(key.transpose(1, 2), value.transpose(1, 2), idx)
-            if c.use_dynamic_ntk and cache.ntk_alpha is None:
-                raise ValueError("Dynamic NTK continuation requires Qwen cache-owned ntk_alpha metadata")
         if cache is not None and not isinstance(cache, QWenCache) and not is_dispatch_cache(cache):
-            raise ValueError("Original Qwen requires QWenCache, not a foreign/static/offloaded cache")
+            raise ValueError("Original Qwen requires QWenCache")
         active_cache = cache if cache is not None else (QWenCache() if use_cache else None)
         past_length = active_cache.get_seq_length() if active_cache is not None else 0
         x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
@@ -288,7 +268,7 @@ class QWenModel(QWenModelBase):
                 positions=positions,
                 ntk_alpha=alpha,
                 attention_mask=attention_mask,
-                past_key_values=active_cache,
+                cache=active_cache,
                 output_attentions=output_attentions,
                 head_mask=mask,
             )
@@ -297,13 +277,8 @@ class QWenModel(QWenModelBase):
         x = self.final_layernorm(x)
         if output_hidden_states:
             hidden += (x,)
-        result_cache = active_cache if use_cache else None
-        if legacy and result_cache is not None:
-            result_cache = QWenLegacyCache(
-                [(layer.keys.transpose(1, 2), layer.values.transpose(1, 2)) for layer in active_cache.layers], alpha
-            )
         output = BaseModelOutputWithPast(
-            last_hidden_state=x, past_key_values=result_cache, hidden_states=hidden, attentions=attentions
+            last_hidden_state=x, cache=active_cache if use_cache else None, hidden_states=hidden, attentions=attentions
         )
         return output if return_dict else output.to_tuple()
 
@@ -351,7 +326,6 @@ class QWenLMHeadModel(QWenModelBase, GenerationMixin):
     def set_output_embeddings(self, value):
         self.lm_head = value
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -366,7 +340,7 @@ class QWenLMHeadModel(QWenModelBase, GenerationMixin):
         result = self.transformer(
             input_ids=input_ids,
             attention_mask=attention_mask,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             return_dict=True,
             **kwargs,
@@ -382,7 +356,7 @@ class QWenLMHeadModel(QWenModelBase, GenerationMixin):
         output = CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=result.past_key_values,
+            cache=result.cache,
             hidden_states=result.hidden_states,
             attentions=result.attentions,
         )

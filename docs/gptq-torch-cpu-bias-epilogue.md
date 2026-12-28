@@ -3,14 +3,14 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # GPTQ Torch CPU bias epilogue
 
-`TorchLinear._forward_eager` reconstructs a temporary weight from packed GPTQ
+`TorchLinear._forward_dequantized` reconstructs a temporary weight from packed GPTQ
 codes, multiplies the activation, and adds the stored bias. For CPU FP16 and
 BF16 input, a separate matmul can round or overflow before a bias cancels the
 dot product. The biased CPU path now uses one fused epilogue.
 
 ```mermaid
 flowchart TD
-    A["TorchLinear._forward_eager"] --> B["Decode temporary packed weight"]
+    A["TorchLinear._forward_dequantized"] --> B["Decode temporary packed weight"]
     B --> C{"CPU FP16/BF16 and bias present?"}
     C -- No --> D["Existing matmul_fp32_reduce path"]
     C -- Yes --> E["Disable CPU autocast for this call"]

@@ -23,7 +23,7 @@ def packed(request, tmp_path_factory):
     model = tiny_model(vocab_size=96, hidden_size=64, intermediate_size=128, num_nextn_predict_layers=2)
     with torch.no_grad():
         for layer in model.model.layers:
-            for name in ("q_proj", "k_proj", "v_proj"):
+            for name in ("q", "k", "v"):
                 getattr(layer.self_attn, name).bias.uniform_(-0.1, 0.1)
     model.half().save(source, shard=ShardConfig(layout="flat", max_shard_size="40KB"), save_original_format=False)
     save_tokenizer(source)

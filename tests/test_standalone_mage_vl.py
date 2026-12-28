@@ -66,13 +66,13 @@ def _requests(device):
     }
 
 
-def _trace(model, device, *, standalone):
+def _trace(model, device):
     logits, tokens = {}, {}
     for name, (ids, options) in _requests(device).items():
         ids = torch.tensor([ids], device=device)
         mask = options.get("attention_mask")
         result = model(ids, use_cache=True, **options)
-        cache = result.cache if standalone else result.past_key_values
+        cache = result.cache
         logits[name + ".prefill"] = (result.logits if mask is None else result.logits[:, mask[0].bool()]).cpu()
         tokens[name] = []
         for index in range(3):
@@ -111,7 +111,7 @@ def _worker(source, packed, mode, device):
         groups = weights["model.language_model.layers.0.self_attn.q.g_idx"]
         assert not torch.equal(groups, torch.arange(len(groups), dtype=groups.dtype) // _GROUP)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
-    traces, expected = _trace(model, device, standalone=True)
+    traces, expected = _trace(model, device)
     assert not torch.equal(traces["left_pad_image.prefill"], traces["different_image.prefill"])
     requests = _requests(device)
     dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=3)
@@ -174,7 +174,7 @@ def test_mage_vl_packed_prepared_media_and_dispatch(tmp_path, mode, device):
     }
     model.load_state_dict(unpacked, strict=True)
     model.to(device)
-    expected, _ = _trace(model, device, standalone=False)
+    expected, _ = _trace(model, device)
     with SafeTensors.load(tmp_path / "standalone.safetensors") as result:
         for name, value in expected.items():
             actual = result.torch(name)

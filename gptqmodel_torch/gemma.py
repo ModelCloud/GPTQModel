@@ -52,19 +52,26 @@ class _GemmaNorm(nn.Module):
         return (normalized * (1 + self.weight.float())).to(hidden.dtype)
 
 
-def _gemma_attention(q, k, v, mask, scale, softcap=None):
-    scores = (q @ k.transpose(-1, -2)) * scale
-    if softcap is not None:
-        scores = (scores / softcap).tanh() * softcap
-    if mask is None and q.size(-2) > 1:
-        mask = torch.ones(scores.shape[-2:], device=q.device, dtype=torch.bool).tril()
+def _gemma_attention(q, k, v, mask, scale, softcap=None, *, causal=True, dropout=0.0):
+    """Compute head-major attention with one K/V matrix per group of query heads."""
+    batch, heads, queries, width = q.shape
+    kv_heads, keys = k.shape[1:3]
+    # Stack the query rows sharing each KV head so the matmuls do not expand K/V.
+    rows = (heads // kv_heads) * queries
+    q = q.reshape(batch, kv_heads, rows, width)
+    scores = (q @ k.transpose(-1, -2)).reshape(batch, heads, queries, keys) * scale
+    scores = softcap_logits(scores, softcap)
+    if causal and mask is None and queries > 1:
+        mask = torch.ones(queries, keys, device=q.device, dtype=torch.bool).tril_(keys - queries)
     if mask is not None:
         if mask.dtype == torch.bool:
             scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
         else:
             scores = scores + mask
     weights = scores.softmax(-1, dtype=torch.float32).to(v.dtype)
-    return weights @ v
+    weights = nn.functional.dropout(weights, p=dropout)
+    context = weights.reshape(batch, kv_heads, rows, keys) @ v
+    return context.reshape(batch, heads, queries, v.size(-1))
 
 
 class _GemmaAttention(_Attention):
@@ -90,9 +97,6 @@ class _GemmaAttention(_Attention):
         v = self.v(x).reshape(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        if self.repeats != 1:
-            k = k.repeat_interleave(self.repeats, dim=1)
-            v = v.repeat_interleave(self.repeats, dim=1)
         out = _gemma_attention(q, k, v, mask, self.scale, self.softcap)
         return self.out(out.transpose(1, 2).reshape(*x.shape[:2], -1))
 

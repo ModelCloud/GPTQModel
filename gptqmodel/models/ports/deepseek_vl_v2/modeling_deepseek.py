@@ -45,7 +45,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -343,7 +342,7 @@ class DeepseekV2Attention(nn.Module):
             mscale = yarn_get_mscale(rope_parameters.get("factor", 1.0), mscale_all_dim)
             self.scaling = self.scaling * mscale * mscale
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         bsz, q_len, _ = hidden_states.shape
         if self.q_lora_rank is None:
             q = self.q(hidden_states)
@@ -359,8 +358,8 @@ class DeepseekV2Attention(nn.Module):
         k_pe = k_pe.view(bsz, 1, q_len, self.qk_rope_head_dim)
         cos, sin = position_embeddings
         q_pe, k_pe = apply_rotary_pos_emb_interleave(q_pe, k_pe, cos, sin)
-        if past_key_values is not None:
-            compressed_kv, k_pe = past_key_values.update(compressed_kv, k_pe, self.layer_idx)
+        if cache is not None:
+            compressed_kv, k_pe = cache.update(compressed_kv, k_pe, self.layer_idx)
 
         # Invoke the checkpoint-owned projection (also after quantization) instead of absorbing its weight.
         kv_len = compressed_kv.shape[-2]
@@ -400,15 +399,15 @@ class DenseAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
         q, k, v = (proj(hidden_states).view(hidden_shape).transpose(1, 2) for proj in (self.q, self.k, self.v))
         cos, sin = position_embeddings
         cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
         q, k = q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -433,11 +432,11 @@ class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual = hidden_states
         hidden_states, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-            attention_mask=attention_mask, past_key_values=past_key_values, **kwargs,
+            attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = residual + hidden_states
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
@@ -483,7 +482,6 @@ class DeepseekV2Model(DeepseekV2ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
         inputs_embeds=None, use_cache=None, **kwargs,
@@ -507,7 +505,7 @@ class DeepseekV2Model(DeepseekV2ModelBase):
                 position_ids = torch.arange(past, past + length, device=inputs_embeds.device).unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=cache, position_ids=position_ids,
+            cache=cache, position_ids=position_ids,
         )
         hidden_states = inputs_embeds
         seq_len = max(past + length, int(position_ids.max()) + 1)
@@ -515,9 +513,9 @@ class DeepseekV2Model(DeepseekV2ModelBase):
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
-                position_ids=position_ids, past_key_values=cache, use_cache=use_cache, **kwargs,
+                position_ids=position_ids, cache=cache, use_cache=use_cache, **kwargs,
             )
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), cache=cache)
 
 
 class DeepseekV2ForCausalLM(DeepseekV2ModelBase, GenerationMixin):
@@ -540,7 +538,7 @@ class DeepseekV2ForCausalLM(DeepseekV2ModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

@@ -52,7 +52,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     logging,
     merge_with_config_defaults,
 )
@@ -255,7 +254,7 @@ class MiMoV2Attention(nn.Module):
         input_shape: torch.Size,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: Optional[torch.Tensor],
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         position_ids: Optional[torch.LongTensor] = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if self.v_scale is not None:
@@ -268,8 +267,8 @@ class MiMoV2Attention(nn.Module):
         query_states = torch.cat([query_rope, query_nope], dim=-1)
         key_states = torch.cat([key_rope, key_nope], dim=-1)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attn_implementation = self.config._attn_implementation
         if attn_implementation is not None and attn_implementation.startswith("paged|"):
@@ -318,7 +317,7 @@ class MiMoV2Attention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: Optional[torch.Tensor],
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         position_ids: Optional[torch.LongTensor] = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -342,7 +341,7 @@ class MiMoV2Attention(nn.Module):
             input_shape,
             position_embeddings,
             attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -371,7 +370,7 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         use_cache: Optional[bool] = False,
         position_embeddings: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -382,7 +381,7 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=use_cache,
             position_embeddings=position_embeddings,
             **kwargs,
@@ -995,7 +994,6 @@ class MiMoV2Model(MiMoV2ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -1025,7 +1023,7 @@ class MiMoV2Model(MiMoV2ModelBase):
                 "config": mimo_mask_config(self.config),
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
             }
             causal_mask_mapping = {
@@ -1048,7 +1046,7 @@ class MiMoV2Model(MiMoV2ModelBase):
                 if decoder_layer.attention_type == "full_attention"
                 else swa_position_embeddings,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -1056,7 +1054,7 @@ class MiMoV2Model(MiMoV2ModelBase):
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -1153,7 +1151,6 @@ class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
         return inputs_embeds
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -1189,7 +1186,7 @@ class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -1206,7 +1203,7 @@ class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
