@@ -649,85 +649,57 @@ class MiniCPMO(MiniCPMOModelBase):
         else:
             return []
 
+    def _encode_audio_segments(self, features, attention_mask=None):
+        # LayerDrop may skip layers while training, so preserve the executed-layer indices there.
+        selected_layers = True if self.apm.training else (self.audio_encoder_layer,)
+        output = self.apm(
+            features,
+            attention_mask=attention_mask,
+            output_hidden_states=selected_layers,
+            use_cache=False,
+            return_dict=True,
+        )
+        states = output.hidden_states[self.audio_encoder_layer]
+        embeddings = self.audio_projection_layer(states)
+        return self.audio_avg_pooler(embeddings.transpose(1, 2)).transpose(1, 2)
+
     def get_audio_embedding(self, data, chunk_length=-1, dummy=True):
-        wavforms = data.get("audio_features", [])  # (bs, 80, frames) or [], multi audios need filled in advance
-        audio_feature_lens_raw = data.get("audio_feature_lens", [])  # list, [[x1, x2], [y1], [z1]]
-
-        if len(wavforms) > 0:
-            audio_feature_lens = torch.hstack(audio_feature_lens_raw)
-            batch_size, _, max_mel_seq_len = wavforms.shape
-            max_seq_len = (max_mel_seq_len - 1) // 2 + 1
-
-            # Create a sequence tensor of shape (batch_size, max_seq_len)
-            seq_range = (
-                torch.arange(
-                    0,
-                    max_seq_len,
-                    dtype=audio_feature_lens.dtype,
-                    device=audio_feature_lens.device,
-                )
-                .unsqueeze(0)
-                .expand(batch_size, max_seq_len)
-            )
-            lengths_expand = audio_feature_lens.unsqueeze(1).expand(batch_size, max_seq_len)
-            # Create mask
-            padding_mask = seq_range >= lengths_expand  # 1 for padded values
-
-            audio_attention_mask_ = padding_mask.view(batch_size, 1, 1, max_seq_len).expand(
-                batch_size, 1, max_seq_len, max_seq_len
-            )
-            audio_attention_mask = audio_attention_mask_.to(
-                dtype=self.apm.conv1.weight.dtype, device=self.apm.conv1.weight.device
-            )
-
-            if chunk_length > 0:
-                chunk_num_frame = int(chunk_length * 50)
-                chunk_mask = self.subsequent_chunk_mask(
-                    size=max_seq_len,
-                    chunk_size=chunk_num_frame,
-                    num_left_chunks=-1,
-                    device=audio_attention_mask_.device,
-                )
-                audio_attention_mask_ = torch.logical_or(audio_attention_mask_, torch.logical_not(chunk_mask))
-
-            audio_attention_mask[audio_attention_mask_] = float("-inf")
-            audio_states = self.apm(
-                wavforms, output_hidden_states=True, attention_mask=audio_attention_mask
-            ).hidden_states[self.audio_encoder_layer]
-            audio_embeds = self.audio_projection_layer(audio_states)
-
-            audio_embeds = audio_embeds.transpose(1, 2)
-            audio_embeds = self.audio_avg_pooler(audio_embeds)
-            audio_embeds = audio_embeds.transpose(1, 2)
-
-            _, feature_lens_after_pooling = self._get_feat_extract_output_lengths(audio_feature_lens)
-
-            num_audio_tokens = feature_lens_after_pooling
-
-            final_audio_embeds = []
-            idx = 0
-            for i in range(len(audio_feature_lens_raw)):
-                target_audio_embeds = []
-                for _ in range(len(audio_feature_lens_raw[i])):
-                    target_audio_embeds.append(audio_embeds[idx, : num_audio_tokens[idx], :])
-                    idx += 1
-                final_audio_embeds.append(target_audio_embeds)
-            return final_audio_embeds
-        elif self.training and dummy:
-            dtype = self.apm.embed_positions.weight.dtype
-            device = self.apm.embed_positions.weight.device
-
-            dummy_wavs = torch.zeros((1, 80, 100), device=device, dtype=dtype)
-            audio_states = self.apm(dummy_wavs, output_hidden_states=True).hidden_states[self.audio_encoder_layer]
-
-            audio_embeds = self.audio_projection_layer(audio_states)
-
-            audio_embeds = audio_embeds.transpose(1, 2)
-            audio_embeds = self.audio_avg_pooler(audio_embeds)
-            audio_embeds = audio_embeds.transpose(1, 2)
-            return [audio_embeds]
-        else:
+        """Encode padded mel segments and return the valid embeddings for each input."""
+        features = data.get("audio_features", [])
+        if len(features) == 0:
+            if self.training and dummy:
+                weight = self.apm.conv1.weight
+                features = weight.new_zeros((1, self.apm.config.mel_bins, 100))
+                return [self._encode_audio_segments(features)]
             return []
+
+        segment_lengths = data.get("audio_feature_lens", [])
+        weight = self.apm.conv1.weight
+        mel_lengths = torch.cat([torch.as_tensor(lengths) for lengths in segment_lengths if len(lengths)])
+        mel_lengths = mel_lengths.to(device=weight.device)
+        encoder_lengths, pooled_lengths = self._get_feat_extract_output_lengths(mel_lengths)
+        encoder_width = (features.size(-1) + 1) // 2
+        positions = torch.arange(encoder_width, device=weight.device)
+        blocked = (positions >= encoder_lengths[:, None])[:, None, None, :]
+
+        if chunk_length > 0:
+            chunk_frames = max(1, int(chunk_length * 50))
+            visible = self.subsequent_chunk_mask(encoder_width, chunk_frames, device=weight.device)
+            blocked = blocked | ~visible
+
+        # Full attention broadcasts the padding mask over queries.
+        attention_mask = weight.new_zeros(blocked.shape).masked_fill_(blocked, float("-inf"))
+        embeddings = self._encode_audio_segments(features, attention_mask)
+        result = []
+        segment = 0
+        pooled_lengths = pooled_lengths.tolist()
+        for lengths in segment_lengths:
+            item = []
+            for _ in range(len(lengths)):
+                item.append(embeddings[segment, :pooled_lengths[segment]])
+                segment += 1
+            result.append(item)
+        return result
 
     def get_omni_embedding(self, data, input_embeddings, chunk_length=-1, stream_input=False):
         """
