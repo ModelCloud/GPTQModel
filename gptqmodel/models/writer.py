@@ -41,6 +41,7 @@ from ..quantization.config import (
     META_FIELD_ACT_GROUP_AWARE,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
+    META_FIELD_EMBEDDING_MODULES,
     META_FIELD_EXPORT_ID,
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
@@ -646,6 +647,22 @@ def _checkpoint_module_key(name: str, key_converter: Any) -> str:
     if converted != original:
         return converted[: -len(suffix)] if converted.endswith(suffix) else converted
     return key_converter(name)
+
+
+def _embedding_module_names_for_save(
+    model: torch.nn.Module,
+    key_converter: Any = None,
+) -> List[str]:
+    """Return checkpoint prefixes for modules that store embedding weights."""
+
+    from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
+
+    names = [
+        _checkpoint_module_key(name, key_converter)
+        for name, module in model.named_modules()
+        if isinstance(module, TorchQuantEmbeddings)
+    ]
+    return sorted(set(names))
 
 
 def _gptq_block_name_to_quantize(
@@ -2543,6 +2560,13 @@ def ModelWriter(cls):
             log.warn("Module replacement save: no safetensors index found in `%s`; updated shards only.", save_dir)
 
         serialized_config = copy.deepcopy(self.quantize_config)
+        embedding_modules = _embedding_module_names_for_save(self.model)
+        if embedding_modules:
+            serialized_config.meta_set(
+                META_FIELD_EMBEDDING_MODULES, embedding_modules
+            )
+        elif isinstance(serialized_config.meta, dict):
+            serialized_config.meta.pop(META_FIELD_EMBEDDING_MODULES, None)
         # A module-replacement save can pack an endpoint the source checkpoint
         # declared dense. `requantize(embed=OUTPUT/BOTH)` replaces
         # `lm_head` with a quantized module but leaves the source `lm_head`
@@ -2837,6 +2861,18 @@ def ModelWriter(cls):
         checkpoint_key_for_save = getattr(self, "checkpoint_key_for_save", None)
         if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
             state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
+
+        if checkpoint_passthrough_plan is None:
+            embedding_modules = _embedding_module_names_for_save(
+                model_for_save,
+                checkpoint_key_for_save if callable(checkpoint_key_for_save) else None,
+            )
+            if embedding_modules:
+                quantize_config.meta_set(
+                    META_FIELD_EMBEDDING_MODULES, embedding_modules
+                )
+            elif isinstance(quantize_config.meta, dict):
+                quantize_config.meta.pop(META_FIELD_EMBEDDING_MODULES, None)
 
         # Protect the export root before writing metadata or any split group.
         _validate_nf12_payload_ownership(self)

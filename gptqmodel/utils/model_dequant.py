@@ -28,6 +28,7 @@ from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
     FORMAT,
+    META_FIELD_EMBEDDING_MODULES,
     METHOD,
     QUANT_CONFIG_FILENAME_COMPAT,
     MacaqConfig,
@@ -2714,6 +2715,7 @@ def convert_gptq_file(
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
     sinq: bool = False,
     transpose_weight: Callable[[str], bool] | None = None,
+    embedding_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     def _sinq_codebook_name() -> str:
         from ..quantization.sinq import normalize_sinq_codebook
@@ -2776,6 +2778,8 @@ def convert_gptq_file(
         g_idx = buf["g_idx"].to(torch.long)
 
         bits = _gptq_module_int(config, prefix, "bits", quant_bits_width(config.get("bits", 4)))
+        name = f"{prefix}.weight"
+        is_embedding = embedding_weight is not None and embedding_weight(name)
         format_value = str(
             config.get("checkpoint_format") or config.get("format") or ""
         ).strip().lower()
@@ -2786,7 +2790,7 @@ def convert_gptq_file(
             qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
         weight_int = unpack_rows(qweight, bits, planar=planar)
         zeros = unpack_cols(qzeros, bits, planar=planar)
-        if sinq:
+        if sinq or is_embedding:
             # Group indices and affine scales describe the logical dimensions.
             # Unpacking the last word can expose padding on both matrix axes.
             weight_int = weight_int[:g_idx.numel()]
@@ -2835,8 +2839,12 @@ def convert_gptq_file(
                     weight[:, start:stop].mul_(
                         column_scale[row_tile].to(decode_dtype).unsqueeze(1)
                     )
-        name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
+        if is_embedding:
+            # Embeddings publish ``[vocab, hidden]`` rows, not a transposed
+            # linear ``[out, in]`` matrix.
+            tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, None)
+        else:
+            tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
         LOG.debug(
             "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
             prefix,
@@ -3125,6 +3133,111 @@ def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str]
         return None
     hook = getattr(qmodel_cls, "dense_export_transpose")
     return lambda name: bool(hook(name))
+
+
+_EMBEDDING_MODULE_LEAVES = (
+    "embed_tokens",
+    "wte",
+    "word_embeddings",
+    "tok_embeddings",
+    "embed_in",
+    "token_embedding",
+    "token_embeddings",
+    "tok_embedding",
+    "embedding",
+    "embeddings",
+    "embedding_tokens",
+)
+
+
+def _checkpoint_module_prefix(name: str, converter: Optional[Callable[[str], str]]) -> str:
+    """Map one runtime module prefix through a checkpoint save-key converter."""
+
+    if converter is None:
+        return name
+    suffix = ".weight"
+    original = f"{name}{suffix}"
+    converted = converter(original)
+    if converted != original:
+        return converted[: -len(suffix)] if converted.endswith(suffix) else converted
+    return converter(name)
+
+
+def _resolve_dense_export_embedding_fn(config: Dict[str, Any]) -> Callable[[str], bool]:
+    """Return a predicate matching checkpoint module prefixes that are embeddings."""
+
+    quant_cfg = config.get("quantization_config") if isinstance(config, dict) else None
+    declared: Optional[set[str]] = None
+    if isinstance(quant_cfg, dict):
+        meta = quant_cfg.get("meta")
+        if isinstance(meta, dict) and META_FIELD_EMBEDDING_MODULES in meta:
+            value = meta[META_FIELD_EMBEDDING_MODULES]
+            if not isinstance(value, (list, tuple)) or not all(
+                isinstance(item, str) and item.strip() for item in value
+            ):
+                raise ValueError(
+                    f"quantization_config.meta.{META_FIELD_EMBEDDING_MODULES} "
+                    "must be a list of non-empty module prefixes"
+                )
+            declared = {
+                item.strip()[: -len(".weight")] if item.strip().endswith(".weight") else item.strip()
+                for item in value
+            }
+
+    qmodel_cls = None
+    if isinstance(config, dict) and config.get("model_type"):
+        try:
+            from ..models.auto import MODEL_MAP_CASEFOLD
+
+            qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+        except Exception:
+            qmodel_cls = None
+
+    layer_paths: list[str] = []
+    converter: Optional[Callable[[str], str]] = None
+    if qmodel_cls is not None:
+        extract = getattr(qmodel_cls, "extract_layers_node", None)
+        if callable(extract):
+            try:
+                paths = extract()
+            except Exception:
+                paths = ()
+            if isinstance(paths, str):
+                paths = [paths]
+            layer_paths = [str(path) for path in (paths or ()) if str(path)]
+        raw_converter = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
+        if isinstance(raw_converter, (classmethod, staticmethod)):
+            converter = getattr(qmodel_cls, "checkpoint_key_for_save")
+
+    ancestors = {""}
+    for path in layer_paths:
+        parts = path.split(".")
+        for end in range(len(parts) - 1, -1, -1):
+            ancestors.add(".".join(parts[:end]))
+
+    candidates: set[str] = set()
+    for ancestor in ancestors:
+        for leaf in _EMBEDDING_MODULE_LEAVES:
+            prefix = f"{ancestor}.{leaf}" if ancestor else leaf
+            candidates.add(prefix)
+            mapped = _checkpoint_module_prefix(prefix, converter)
+            candidates.add(mapped)
+
+    # Without a declared list or a resolvable layer tree, fall back to leaf
+    # names so checkpoints from unknown model types can still identify a
+    # token embedding table.
+    use_leaf_fallback = not layer_paths
+
+    def _is_embedding(prefix: str) -> bool:
+        if declared is not None:
+            return prefix in declared
+        if prefix in candidates:
+            return True
+        if use_leaf_fallback:
+            return prefix.rsplit(".", 1)[-1] in _EMBEDDING_MODULE_LEAVES
+        return False
+
+    return _is_embedding
 
 
 def _collect_source_file_keys(
@@ -3486,6 +3599,15 @@ def dequantize_model(
         return export_transpose_fn is not None and export_transpose_fn(export_key_fn(name))
 
     transpose_weight = transpose_published_weight if export_transpose_fn is not None else None
+    embedding_prefix_fn = (
+        _resolve_dense_export_embedding_fn(config)
+        if fmt in {"gptq", "sinq"}
+        else None
+    )
+
+    def embedding_weight(name: str) -> bool:
+        prefix = name[: -len(".weight")] if name.endswith(".weight") else name
+        return embedding_prefix_fn is not None and embedding_prefix_fn(prefix)
 
     # A resume continues only the export this directory already holds. The
     # manifest binds it to the source checkpoint, the shard layout and the
@@ -3675,6 +3797,7 @@ def dequantize_model(
                     open_device,
                     ignored_layers=ignored_layers,
                     transpose_weight=transpose_weight,
+                    embedding_weight=embedding_weight,
                     tensor_lookup=tensor_lookup,
                     sinq=fmt == "sinq",
                     preserved_prefixes=("model.mtp.",) if (

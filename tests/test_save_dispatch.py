@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify save dispatch and round trips for each checkpoint layout."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeEmbed, ShardConfig
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.writer import _embedding_module_names_for_save
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.quantization import QuantizeConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -38,6 +40,25 @@ def _saved_tensors(directory: str | Path) -> dict[str, torch.Tensor]:
             for key in handle.keys():
                 tensors[key] = handle.get_tensor(key)
     return tensors
+
+
+def test_embedding_module_names_follow_checkpoint_key_mapping():
+    """Saved embedding metadata uses the same keys as the serialized tensors."""
+    model = torch.nn.Module()
+    language_model = torch.nn.Module()
+    embedding = TorchQuantEmbeddings.__new__(TorchQuantEmbeddings)
+    torch.nn.Module.__init__(embedding)
+    language_model.embed_tokens = embedding
+    model.language_model = language_model
+
+    def checkpoint_key(name: str) -> str:
+        if name == "language_model.embed_tokens.weight":
+            return "model.embed_tokens.weight"
+        return name
+
+    assert _embedding_module_names_for_save(model, checkpoint_key) == [
+        "model.embed_tokens"
+    ]
 
 
 @pytest.fixture
@@ -204,6 +225,22 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
 
     output = tmp_path / "replacement"
     model.save(str(output))
+
+    saved_quantize_config = json.loads(
+        (output / "quantize_config.json").read_text(encoding="utf-8")
+    )
+    saved_model_config = json.loads(
+        (output / "config.json").read_text(encoding="utf-8")
+    )
+    expected_embedding_modules = ["model.token_embedding"]
+    assert (
+        saved_quantize_config["meta"]["embedding_modules"]
+        == expected_embedding_modules
+    )
+    assert (
+        saved_model_config["quantization_config"]["meta"]["embedding_modules"]
+        == expected_embedding_modules
+    )
 
     keys = _saved_tensor_keys(output)
     for suffix in ("g_idx", "qweight", "qzeros", "scales"):
