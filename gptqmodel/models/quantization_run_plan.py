@@ -231,8 +231,8 @@ class QuantizationRunPlan:
         )
 
         if self.method in (METHOD.OSTQUANT, METHOD.TSGO):
-            # The GPTQ processor can resume its own state, but the preceding
-            # model-wide OST fusion is absent from layer checkpoints.
+            # Layer checkpoints omit OSTQuant's model-wide fusion and
+            # TSGO's solver state.
             return False
         roles = tuple(
             CheckpointSupport(

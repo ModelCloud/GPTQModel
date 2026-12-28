@@ -35,7 +35,6 @@ from .gptq import GPTQ, conv_patch_matrix, native_correction_precision
 from .quantizer import (
     SCALE_STORAGE_FLOOR,
     FitLimits,
-    _neutralize_dead_columns,
 )
 
 
@@ -138,12 +137,10 @@ def _assign_codes(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Round every weight onto the already selected per-row grid."""
 
-    rows, columns = weight.shape
     low, high = _code_bounds(scales, zeros, maxq, value_limit)
     codes = torch.empty_like(weight)
     recon = torch.empty_like(weight)
-    for column in range(columns):
-        group = int(group_of_column[column].item())
+    for column, group in enumerate(group_of_column.tolist()):
         scale = scales[:, group]
         zero = zeros[:, group]
         lo = low[:, group]
@@ -284,12 +281,14 @@ def _factor_damped_hessian(
     """Return upper ``U`` with ``U^T U = (H + lambda I)^-1`` or ``None``."""
 
     h = hessian.to(dtype=torch.float32)
-    diag_mean = torch.diagonal(h).mean()
-    if not torch.isfinite(diag_mean):
-        return None
-    lam = float(damp_percent) * diag_mean
-    eye = torch.eye(h.shape[0], dtype=torch.float32, device=h.device)
-    damped = h + lam * eye
+    damped = h.clone()
+    diagonal = damped.diagonal()
+    live = diagonal != 0
+    live_mean = diagonal.sum() / live.sum().clamp_min(1)
+    # The placeholder regularizes the factor only. Grid scoring and scale
+    # refinement use the original calibration Hessian.
+    diagonal.copy_(torch.where(live, diagonal, live_mean))
+    diagonal.add_(live_mean * damp_percent)
     with quant_blas_backend(h.device), native_correction_precision(h.device):
         try:
             chol, info = torch.linalg.cholesky_ex(damped)
@@ -356,8 +355,6 @@ def assign_codes_gptq(
     h = hessian.to(device=w.device, dtype=torch.float32)
     s = scales.to(device=w.device, dtype=torch.float32)
     z = zeros.to(device=w.device, dtype=torch.float32)
-    gmap = group_map.to(device=w.device)
-
     diagnostics: Dict[str, Any] = {
         "status": "ok",
         "blocksize": int(blocksize),
@@ -366,33 +363,34 @@ def assign_codes_gptq(
     }
     if not bool((h != 0).any()):
         codes, recon = _assign_codes(
-            w, s, z, gmap, maxq=maxq, value_limit=value_limit
+            w, s, z, group_map, maxq=maxq, value_limit=value_limit
         )
         diagnostics["status"] = "no_feedback"
         return codes, recon, diagnostics
 
-    diag_mean = float(torch.diagonal(h).mean().item())
+    diagonal = h.diagonal()
+    diag_mean = float((diagonal.sum() / diagonal.count_nonzero().clamp_min(1)).item())
     diagnostics["damping"] = float(damp_percent) * diag_mean
     upper = _factor_damped_hessian(h, float(damp_percent))
     if upper is None:
         codes, recon = _assign_codes(
-            w, s, z, gmap, maxq=maxq, value_limit=value_limit
+            w, s, z, group_map, maxq=maxq, value_limit=value_limit
         )
         diagnostics["status"] = "factor_failure"
         return codes, recon, diagnostics
 
     low, high = _code_bounds(s, z, maxq, value_limit)
+    groups = group_map.tolist()
     v = w.clone()
     recon = torch.empty_like(w)
     codes = torch.empty_like(w)
     for start in range(0, columns, blocksize):
         stop = min(start + blocksize, columns)
-        original = v[:, start:stop].clone()
-        working = original.clone()
-        block_error = torch.empty_like(original)
+        working = v[:, start:stop].clone()
+        block_error = torch.empty_like(working)
         for local in range(stop - start):
             column = start + local
-            group = int(gmap[column].item())
+            group = groups[column]
             scale = s[:, group]
             zero = z[:, group]
             lo = low[:, group]
@@ -403,11 +401,10 @@ def assign_codes_gptq(
             quantized = scale * (code - zero)
             codes[:, column] = code
             recon[:, column] = quantized
-            error = current - quantized
-            block_error[:, local] = error
-            delta = error / upper[column, column]
+            delta = (current - quantized) / upper[column, column]
+            block_error[:, local] = delta
             if local + 1 < stop - start:
-                working[:, local:] -= delta.unsqueeze(1) * upper[column, start + local : stop].unsqueeze(0)
+                working[:, local + 1:] -= delta.unsqueeze(1) * upper[column, column + 1:stop]
         if stop < columns:
             v[:, stop:] -= block_error @ upper[start:stop, stop:]
 
@@ -508,11 +505,7 @@ def refine_scales(
 
     w = weight.to(dtype=torch.float32)
     h = hessian.to(device=w.device, dtype=torch.float32)
-    d = (
-        torch.zeros_like(h)
-        if drift is None
-        else drift.to(device=w.device, dtype=torch.float32)
-    )
+    d = None if drift is None else drift.to(device=w.device, dtype=torch.float32)
     s = scales.to(device=w.device, dtype=torch.float32).clone()
     z = zeros.to(device=w.device)
     c = codes.to(device=w.device)
@@ -525,21 +518,19 @@ def refine_scales(
     diagnostics: Dict[str, Any] = {
         "status": "ok",
         "sweeps": int(sweeps),
-        "accepted": 0,
         "objective_before": _objective(w, h, d, q),
     }
 
+    residual = w - q
+    accepted = torch.zeros((), device=w.device, dtype=torch.int64)
     for _ in range(sweeps):
         for group, (start, end) in enumerate(ranges):
             u = c[:, start:end] - z[:, group : group + 1]
             h_group = h[start:end, start:end]
             d_quad = torch.sum(u * (u @ h_group), dim=1)
-            residual = w - q
-            h_residual = residual @ h
-            term_h = torch.sum(u * h_residual[:, start:end], dim=1)
-            w_drift = w @ d
-            term_r = torch.sum(u * w_drift[:, start:end], dim=1)
-            b_lin = term_h - term_r
+            b_lin = torch.sum(u * (residual @ h[:, start:end]), dim=1)
+            if d is not None:
+                b_lin -= torch.sum(u * (w @ d[:, start:end]), dim=1)
 
             threshold = 1e-12 * max_diag * torch.sum(u * u, dim=1)
             usable = (
@@ -587,12 +578,12 @@ def refine_scales(
                 best_scale = torch.where(accept, candidate, best_scale)
                 best_delta_loss = torch.where(accept, delta_loss, best_delta_loss)
 
-            changed = best_scale != old
-            if bool(changed.any()):
-                diagnostics["accepted"] += int(changed.sum().item())
+            accepted.add_((best_scale != old).sum())
             s[:, group] = best_scale
             q[:, start:end] = best_scale.unsqueeze(1) * u
+            residual[:, start:end] = w[:, start:end] - q[:, start:end]
 
+    diagnostics["accepted"] = int(accepted.item())
     diagnostics["objective_after"] = _objective(w, h, d, q)
     return s, q, diagnostics
 
@@ -619,7 +610,7 @@ class TSGO(GPTQ):
             state = {}
         routed_expert = bool(state.get("is_routed_expert", False))
         use_drift = bool(getattr(self.qcfg, "use_drift", True))
-        self._use_native_delta = use_drift and not routed_expert
+        self._use_native_delta = use_drift and self.qcfg.stage2 and not routed_expert
         if self._use_native_delta:
             entries = state.pop("native_inp", None)
             if not entries:
@@ -664,7 +655,8 @@ class TSGO(GPTQ):
 
         native = None
         if self._use_native_delta:
-            native = self._take_native_input(batch_index)
+            with self.lock:
+                native = self._take_native_input(batch_index)
 
         inp = inp.detach()
         if len(inp.shape) == 2:
@@ -711,13 +703,19 @@ class TSGO(GPTQ):
             if existing_h is None:
                 self._tsgo_h_partials[device_key] = h_batch
             else:
+                self._wait_partial_ready(device_key)
                 existing_h.add_(h_batch)
+            if existing_h is not None and device_key.type == "cuda":
+                existing_h.record_stream(torch.cuda.current_stream(device_key))
             if r_batch is not None:
                 existing_r = self._tsgo_r_partials.get(device_key)
                 if existing_r is None:
                     self._tsgo_r_partials[device_key] = r_batch
                 else:
                     existing_r.add_(r_batch)
+                    if device_key.type == "cuda":
+                        existing_r.record_stream(torch.cuda.current_stream(device_key))
+            self._record_partial_ready(device_key)
             self._tsgo_counts[device_key] = self._tsgo_counts.get(device_key, 0) + tokens
             self.nsamples += tokens
 
@@ -742,20 +740,19 @@ class TSGO(GPTQ):
                 else None
             )
             for device in sorted(self._tsgo_h_partials, key=_device_reduction_key):
-                h_total.add_(
-                    self._tsgo_h_partials[device].to(device=target_device, dtype=torch.float32),
-                    alpha=2.0 / float(total),
-                )
-                if r_total is not None:
-                    partial = self._tsgo_r_partials.get(device)
-                    if partial is not None:
-                        r_total.add_(
-                            partial.to(device=target_device, dtype=torch.float32),
-                            alpha=2.0 / float(total),
-                        )
-            self._tsgo_h_partials.clear()
-            self._tsgo_r_partials.clear()
-            self._tsgo_counts.clear()
+                self._wait_partial_ready(device, on=target_device)
+                h_partial = self._tsgo_h_partials[device]
+                r_partial = self._tsgo_r_partials.get(device)
+                h_total.add_(h_partial.to(device=target_device), alpha=2.0 / total)
+                if r_partial is not None:
+                    r_total.add_(r_partial.to(device=target_device), alpha=2.0 / total)
+                if device == target_device and device.type == "cuda":
+                    stream = torch.cuda.current_stream(device)
+                    h_partial.record_stream(stream)
+                    if r_partial is not None:
+                        r_partial.record_stream(stream)
+            self.H, self.R = h_total, r_total
+            self._clear_tsgo_partials()
             return h_total, r_total
 
     def _grid_from_quantizer(
@@ -772,43 +769,46 @@ class TSGO(GPTQ):
 
     @torch.inference_mode()
     def quantize(self, blocksize=128):
-        start_time = time.time()
-        result_device = torch.device(self.module.weight.data.device)
-        target_device = result_device
-
-        resolved_strategy = resolve_fallback_strategy(self.fallback)
-        zero_samples = self.nsamples == 0
-        if zero_samples:
-            resolved_strategy = FallbackStrategy.RTN
-        fallback_requested = zero_samples or should_use_fallback(
-            self.fallback, float(self.nsamples), self.expected_nsamples
-        )
-        if fallback_requested:
-            if self._tsgo_h_partials:
-                h, _ = self._finalize_tsgo_moments(target_device)
-                self.H = h
-            else:
-                self.H = None
-            self.R = None
-            self._use_native_delta = False
-            self.native_inps = []
-            self.tsgo_diagnostics = {"status": "fallback", "nsamples": self.nsamples}
-            return self._fallback_quantize(
-                resolved_strategy, blocksize, target_device=target_device
+        result_device = self.module.weight.device
+        # MPS lacks the FP64 scale arithmetic used by the candidate search.
+        target_device = torch.device("cpu") if result_device.type == "mps" else result_device
+        started = time.time()
+        with native_correction_precision(target_device):
+            replay, scales, zeros, g_idx, duration, loss, damp, samples = self._quantize_tsgo(
+                blocksize, target_device, started
             )
+        return (
+            replay.to(result_device),
+            scales.to(result_device),
+            zeros.to(result_device),
+            g_idx.to(result_device),
+            duration,
+            loss,
+            damp,
+            samples,
+        )
 
-        h, r = self._finalize_tsgo_moments(target_device)
-        if h is None:
+    def _quantize_tsgo(self, blocksize, target_device, start_time):
+        zero_samples = self.nsamples == 0
+        h, r = self._finalize_tsgo_moments(target_device) if not zero_samples else (None, None)
+        if not zero_samples and h is None:
             raise ValueError("TSGO: no Hessian is available for quantization.")
-        if not torch.isfinite(h).all():
+        if h is not None and not torch.isfinite(h).all():
             raise ValueError("TSGO: the accumulated Hessian contains non-finite values.")
         if r is not None and not torch.isfinite(r).all():
             raise ValueError("TSGO: the accumulated drift matrix contains non-finite values.")
-        if r is None:
-            r = torch.zeros_like(h)
-
+        no_signal = h is None or not bool(h.diagonal().any())
+        if no_signal or should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples):
+            strategy = FallbackStrategy.RTN if no_signal else resolve_fallback_strategy(self.fallback)
+            result = self._fallback_quantize(
+                strategy, blocksize, target_device=target_device,
+                hessian_diag=None if no_signal else h.diagonal(),
+            )
+            self.release_hessian_state()
+            self.tsgo_diagnostics = {"status": "fallback", "nsamples": self.nsamples}
+            return result
         weight = self.clone_module(device=target_device)
-        _neutralize_dead_columns(h, weight, r)
+        weight.masked_fill_(h.diagonal().eq(0).unsqueeze(0), 0.0)
 
         columns = self.columns
         group_size = int(self.qcfg.group_size)
@@ -835,35 +835,24 @@ class TSGO(GPTQ):
         else:
             scales, zeros = self._grid_from_quantizer(weight, ranges)
 
-        if self.qcfg.stage2:
-            codes, recon, gptq_diagnostics = assign_codes_gptq(
-                weight,
-                h,
-                scales,
-                zeros,
-                group_of_column,
-                bits=bits,
-                damp_percent=float(self.qcfg.damp_percent),
-                blocksize=blocksize,
-                value_limit=value_limit,
-            )
-        else:
-            codes, recon = _assign_codes(
-                weight,
-                scales,
-                zeros,
-                group_of_column,
-                maxq=(1 << bits) - 1,
-                value_limit=value_limit,
-            )
-            gptq_diagnostics = {"status": "stage2_disabled", "blocksize": int(blocksize)}
+        codes, assigned, gptq_diagnostics = assign_codes_gptq(
+            weight,
+            h,
+            scales,
+            zeros,
+            group_of_column,
+            bits=bits,
+            damp_percent=float(self.qcfg.damp_percent),
+            blocksize=blocksize,
+            value_limit=value_limit,
+        )
+        del assigned
 
         if self.qcfg.stage2:
-            drift = r if (self.qcfg.use_drift and self._use_native_delta) else None
-            scales, recon, refine_diagnostics = refine_scales(
+            scales, refined, refine_diagnostics = refine_scales(
                 weight,
                 h,
-                drift,
+                r,
                 scales,
                 zeros,
                 codes,
@@ -872,6 +861,7 @@ class TSGO(GPTQ):
                 sweeps=int(self.qcfg.sweeps),
                 value_limit=value_limit,
             )
+            del refined
         else:
             refine_diagnostics = {"status": "stage2_disabled"}
 
@@ -880,6 +870,7 @@ class TSGO(GPTQ):
         valid_cols = self._original_columns if self._tp_pad_cols else columns
         if self._tp_pad_cols:
             weight = weight[:, :valid_cols]
+            h = h[:valid_cols, :valid_cols]
             codes = codes[:, :valid_cols]
             g_idx = g_idx[:valid_cols]
             group_count = math.ceil(valid_cols / effective_group_size)
@@ -899,20 +890,20 @@ class TSGO(GPTQ):
                 codes[:, start:end] - zeros[:, group : group + 1]
             )
 
-        # Narrow the replay weight and publish the pack handoff atomically.
-        replay = self.finalize_replay_pack(reconstruction).replay
-
         error = reconstruction - weight
         loss = 0.5 * torch.sum((error @ h) * error)
-        avg_loss = float(loss.item()) / float(max(1, self.nsamples))
+        # H already includes 2 / nsamples, so this is the mean squared
+        # calibration output error per token, summed over output channels.
+        avg_loss = float(loss.item())
         if not math.isfinite(avg_loss):
             raise ValueError("TSGO: the reconstruction loss is non-finite.")
 
-        drift_norm = float(torch.linalg.vector_norm(r).item()) if self.qcfg.use_drift else 0.0
+        drift_norm = float(torch.linalg.vector_norm(r).item()) if r is not None else 0.0
+        replay = self.finalize_replay_pack(reconstruction).replay
         self.tsgo_diagnostics = {
             "status": "ok",
             "bits": bits,
-            "group_size": effective_group_size,
+            "group_size": group_size if group_size > 0 else valid_cols,
             "nsamples": self.nsamples,
             "avg_loss": avg_loss,
             "drift_norm": drift_norm,
@@ -924,18 +915,8 @@ class TSGO(GPTQ):
             "objective_after": refine_diagnostics.get("objective_after"),
         }
 
-        self.H = None
-        self.R = None
-        self._tsgo_h_partials.clear()
-        self._tsgo_r_partials.clear()
-        self._tsgo_counts.clear()
-
+        self.release_hessian_state()
         duration = time.time() - start_time
-        if replay.device != result_device:
-            replay = replay.to(result_device)
-        scales = scales.to(result_device)
-        zeros = zeros.to(result_device)
-        g_idx = g_idx.to(result_device)
         return (
             replay,
             scales,
@@ -947,21 +928,17 @@ class TSGO(GPTQ):
             self.nsamples,
         )
 
-    def release_hessian_state(self) -> None:
+    def _clear_tsgo_partials(self) -> None:
         self._tsgo_h_partials.clear()
         self._tsgo_r_partials.clear()
         self._tsgo_counts.clear()
-        super().release_hessian_state()
+        self._device_hessian_partial_ready.clear()
 
-    def free(self):
-        self._tsgo_h_partials.clear()
-        self._tsgo_r_partials.clear()
-        self._tsgo_counts.clear()
-        if hasattr(self, "native_inps"):
-            self.native_inps = []
-        self.H = None
+    def release_hessian_state(self) -> None:
+        self._clear_tsgo_partials()
         self.R = None
-        super().free()
+        self.native_inps = []
+        super().release_hessian_state()
 
 
 __all__ = [

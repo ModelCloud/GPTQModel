@@ -333,10 +333,15 @@ CHECKPOINT_MODEL_TYPES = frozenset({"llama", "qwen2", "qwen3_moe"})
 
 def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None):
     config = model.quantize_config
-    if config.method in (METHOD.OSTQUANT, METHOD.TSGO):
+    if config.method == METHOD.OSTQUANT:
         raise NotImplementedError(
-            f"{config.method.value.upper()} does not support `checkpoint` resume; "
-            "its solver state is not resumable across layer boundaries."
+            "OSTQuant does not support `checkpoint` resume; the transform "
+            "stage runs on the full model before the first layer is packed."
+        )
+    if config.method == METHOD.TSGO:
+        raise NotImplementedError(
+            "TSGO does not support `checkpoint` resume because its "
+            "solver state is not resumable across layer boundaries."
         )
     if (
         config.method not in set(METHOD)

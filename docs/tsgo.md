@@ -23,7 +23,8 @@ layout. It adds two grid steps around the ordinary GPTQ error-feedback pass:
 TSGO is a GPTQ-family method. Its exported tensors are ordinary GPTQ tensors:
 `quant_method` is `gptq`, `method` is `tsgo`, and the solver settings are kept
 under `meta` for provenance and reload. It therefore loads through GPT-QModel
-and any runtime that reads GPTQ-packed checkpoints.
+and external GPTQ readers that support the selected GPTQ layout, bit width,
+and group size.
 
 ## Algorithm
 
@@ -61,23 +62,25 @@ Symmetric mode uses a zero-centered range and the midpoint zero point.
 Every candidate scale is rounded to FP16 before codes and loss are scored,
 matching the checkpoint's scale storage. Candidates are scored with
 `(decode - W)^T H_gg (decode - W)`; the earliest candidate wins ties. A group
-with zero span gets `scale = 1` and zero codes. `FitLimits` clamps decoded
+with zero span starts with a unit scale. `FitLimits` clamps decoded
 values to the module's representable range.
 
-### Stage 2: frozen-grid GPTQ feedback
+### Frozen-grid GPTQ feedback
 
 The chosen `scale` and `zero` stay fixed while GPTQ error feedback assigns the
 integer codes. `H` is damped with `damp_percent * mean(diag(H))` and factored
 to `U^T U = (H + lambda I)^-1`. The block sweep mirrors GPTQ: within a block
 the remaining columns receive the error update, and the block error is
-propagated to later columns.
+propagated to later columns. Both updates use errors divided by their
+diagonal pivots. Calibration-dead columns receive a diagonal placeholder
+during factorization. Grid scoring and scale refinement use the measured
+Hessian.
 
-If `H` is entirely zero, feedback is skipped and codes are rounded directly on
-the frozen grid (`no_feedback`). If the damped factorization fails, the same
-rounding fallback is used and recorded as `factor_failure`. A zero-sample
-module uses the configured fallback strategy (RTN when requested).
+If the damped factorization fails, codes are rounded directly on the frozen
+grid and the solver records `factor_failure`. A module with zero samples or
+zero calibration energy uses RTN on its source weights.
 
-### Stage 3: scale refinement
+### Stage 2: scale refinement
 
 The integer codes and zero points are frozen. Groups are visited left to right
 and the reconstruction is updated immediately. For group `i`, with code vector
@@ -108,8 +111,8 @@ config = TSGOConfig(
     sweeps=1,           # left-to-right refinement passes
     literal=False,      # opt-in literal paper grid; incompatible with sym=True
     use_drift=True,     # add the (X - F) X^T term when native capture is present
-    stage1=True,        # disable to use the ordinary GPTQ grid
-    stage2=True,        # disable to skip frozen-grid GPTQ feedback
+    stage1=True,        # disable to fit the ordinary affine grid on the source groups
+    stage2=True,        # disable to skip post-GPTQ scale refinement
     drift_device="cpu", # staging device for native inputs: auto, cpu, or a device
     sym=False,          # asymmetric affine grid by default
     offload_to_disk=False,
@@ -126,41 +129,40 @@ TSGO does not apply them.
 
 ```mermaid
 flowchart TD
-    A["GPTQProcessor.preprocess"] --> B{"method == TSGO"}
-    B -->|no| C["GPTQ / ADMMQ / JointQ task"]
-    B -->|yes| D["NativeProcessor captures F when use_drift"]
-    D --> E["TSGO.add_batch accumulates H and R"]
-    E --> F["TSGO.quantize"]
-    F --> G{"nsamples == 0 or fallback threshold"}
-    G -->|yes| H["fallback RTN or configured strategy"]
-    G -->|no| I["neutralize dead columns"]
-    I --> J["fit_stage1_grid"]
-    J --> K["assign_codes_gptq frozen grid"]
-    K -->|H all zero| L["no_feedback RTN on grid"]
-    K -->|factor failure| M["factor_failure RTN on grid"]
-    K -->|ok| N["refine_scales with H and optional R"]
-    L --> O["reconstruct and narrow"]
-    M --> O
-    N --> O
-    O --> P["finalize_replay_pack and publish diagnostics"]
-    P --> Q["packer writes standard GPTQ tensors"]
-    H --> Q
-    classDef fail fill:#ffd6d6,stroke:#c00000,color:#000
-    class L,M fail
+    A["GPTQProcessor.preprocess"] --> B["NativeProcessor captures F when refinement uses drift"]
+    B --> C["TSGO.add_batch accumulates H and optional R"]
+    C --> D{"Calibration signal and fallback threshold"}
+    D -->|"No signal"| E["RTN on source weights"]
+    D -->|"Below threshold"| F["Configured fallback"]
+    D -->|"Calibrated"| G["Fit input-aware or standard affine grid"]
+    G --> H["assign_codes_gptq"]
+    H -->|"Factorization failed"| I["Round codes on frozen grid"]
+    H -->|"Factorized"| J{"stage2 enabled"}
+    I --> J
+    J -->|"Yes"| K["refine_scales with H and optional R"]
+    J -->|"No"| L["Reconstruct selected codes"]
+    K --> L
+    L --> M["Validate loss and finalize replay and packing"]
+    E --> N["Write standard GPTQ tensors"]
+    F --> N
+    M --> N
+    classDef fallback fill:#ffd6d6,stroke:#c00000,color:#000
+    class E,F,I fallback
 ```
 
 The solver publishes per-module diagnostics on `model.tsgo_diagnostics`,
 including `drift_norm`, stage statuses, refinement acceptance count, and the
-objective before and after refinement.
+objective before and after refinement. `avg_loss` is the mean squared
+calibration output error per token, summed over output channels.
 
 ## Failure contracts
 
 - Non-finite weights, Hessians, drift, scales, or codes raise `ValueError`.
-- Missing Hessian signal falls back to the configured strategy; zero-sample
-  modules force RTN.
+- Missing calibration signal forces RTN. Positive coverage below the configured
+  threshold uses the selected fallback strategy.
 - A failed damped factorization falls back to frozen-grid rounding and records
   `factor_failure` instead of raising.
-- Stage 3 never accepts a candidate that increases the objective; a guarded
+- Stage 2 never accepts a candidate that increases the objective; a guarded
   or non-improving group keeps its previous scale.
 - Checkpoint resume is rejected because the solver state is not resumable
   across layer boundaries.
@@ -170,7 +172,10 @@ objective before and after refinement.
 - `fit_stage1_grid`, `assign_codes_gptq`, and `refine_scales` are independent
   helpers used by tests and by the solver; callers can score a custom beta
   ladder without touching GPTQ packing.
-- `TSGOConfig.stage1` and `stage2` expose the paper's ablation switches.
+- `TSGOConfig.stage1` and `stage2` control grid initialization and post-GPTQ
+  refinement independently. Both settings retain GPTQ code assignment. With
+  `stage1=False`, the ordinary affine fit runs independently on the source
+  groups before feedback.
 - `drift_device` selects where full-precision inputs are staged; routed
   experts and weighted attention-sink rows do not provide a pair-able native
   input, so they fall back to the no-drift path or raise for weighted rows.

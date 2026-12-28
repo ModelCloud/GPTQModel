@@ -882,3 +882,103 @@ def test_tsgo_task_embedding_and_literal_mode_guards():
     assert result[0].shape == weight.shape
     assert torch.isfinite(result[0]).all()
 
+
+
+def test_tsgo_cross_block_feedback_uses_scaled_pivot_error():
+    weight = torch.tensor([[0.4, 0.35]])
+    hessian = torch.tensor([[4.0, 2.0], [2.0, 4.0]])
+    scales = torch.ones((1, 1))
+    zeros = torch.zeros_like(scales)
+    groups = torch.zeros(2, dtype=torch.long)
+    # The first rounded code is 0, making the second input 0.35 + 0.4 * 2 / 4.
+    for blocksize in (1, 2):
+        codes, _, _ = assign_codes_gptq(
+            weight, hessian, scales, zeros, groups,
+            bits=2, damp_percent=0.0, blocksize=blocksize,
+        )
+        torch.testing.assert_close(codes, torch.tensor([[0.0, 1.0]]), rtol=0, atol=0)
+
+
+def test_tsgo_task_zero_signal_preserves_nonzero_weights():
+    named, _ = _named_linear(torch.tensor([[-1.0, 0.0, 0.5, 1.0]]))
+    task = TSGO(named, _config(bits=4, group_size=-1, use_drift=False))
+    task.add_batch(torch.zeros((8, 4)), None)
+    replay, *_ = task.quantize()
+    assert task.nsamples == 8
+    assert task.tsgo_diagnostics["status"] == "fallback"
+    assert replay.abs().max() > 0.9
+
+
+def test_tsgo_task_quantizes_with_tensor_parallel_padding():
+    weight = torch.tensor([[-1.0, 0.0, 0.5, 1.0]])
+    cfg = _config(bits=4, group_size=-1, use_drift=False)
+    named, _ = _named_linear(weight)
+    padded, _ = _named_linear(weight)
+    padded.state["tp_pad_info"] = {"pad_cols": 4}
+    task = TSGO(named, cfg)
+    padded_task = TSGO(padded, cfg)
+    inputs = torch.eye(4)
+    task.add_batch(inputs, None)
+    padded_task.add_batch(inputs, None)
+    expected = task.quantize()
+    actual = padded_task.quantize()
+    for observed, reference in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(observed, reference, rtol=0, atol=0)
+    assert actual[5] == expected[5]
+
+
+def test_tsgo_task_solve_ignores_ambient_autocast():
+    weight = torch.tensor([[0.13, -0.38, 1.07, 0.57], [0.52, 0.23, -0.91, 0.75]])
+    cfg = _config(bits=3, group_size=2, use_drift=False)
+    inputs = torch.tensor([[1.0, 0.7, 0.0, 0.35], [0.4, -0.2, 1.0, 0.81], [0.4, 0.1, 0.2, -0.62]])
+    named, _ = _named_linear(weight)
+    control = TSGO(named, cfg)
+    named, _ = _named_linear(weight)
+    task = TSGO(named, cfg)
+    control.add_batch(inputs, None)
+    task.add_batch(inputs, None)
+    expected = control.quantize()
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = task.quantize()
+    for observed, reference in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(observed, reference, rtol=0, atol=0)
+    assert actual[5] == expected[5]
+
+
+def test_tsgo_stage2_ablation_keeps_gptq_feedback():
+    weight = torch.tensor([[0.4, 0.35, 3.0]])
+    inputs = torch.tensor([[1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    cfg = _config(bits=2, group_size=-1, stage1=False, stage2=False, use_drift=True)
+    named, _ = _named_linear(weight)
+    task = TSGO(named, cfg)
+    task.add_batch(inputs, None)
+    replay, scales, zeros, *_ = task.quantize(blocksize=1)
+    groups = torch.zeros(3, dtype=torch.long)
+    hessian = inputs.T @ inputs
+    reference = _reference_stage2(
+        weight, hessian, scales, zeros, groups, bits=2, damp_percent=cfg.damp_percent,
+    )
+    nearest = (weight / scales).round().add(zeros).clamp(0, 3)
+    assert not torch.equal(nearest, reference)
+    recovered = (replay / scales).round().add(zeros)
+    torch.testing.assert_close(recovered, reference, rtol=0, atol=0)
+    assert task.tsgo_diagnostics["refine"] == "stage2_disabled"
+    assert not native_correction_requested(cfg)
+    assert native_correction_config_for_module(cfg, named.full_name) == (None, None)
+
+    expected_loss = ((replay.double() - weight.double()) @ inputs.double().T).square().sum() / len(inputs)
+    assert task.tsgo_diagnostics["avg_loss"] == pytest.approx(expected_loss.item())
+
+
+def test_tsgo_literal_lm_head_keeps_the_literal_grid():
+    from types import SimpleNamespace
+
+    from gptqmodel.looper.module_looper import ModuleLooper
+
+    cfg = _config(literal=True, lm_head=True)
+    fake = SimpleNamespace(gptq_model=SimpleNamespace(quantize_config=cfg))
+    override = ModuleLooper._implicit_lm_head_dynamic(fake)
+    cfg = _config(literal=True, lm_head=True, dynamic={r"+:lm_head$": override})
+    named, _ = _named_linear(torch.ones((1, 32)), full_name="lm_head")
+    clone = clone_gptq_config_for_module(cfg, named.full_name)
+    assert clone.literal and not clone.sym

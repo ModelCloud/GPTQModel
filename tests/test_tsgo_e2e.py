@@ -208,6 +208,7 @@ def test_tsgo_literal_mode_roundtrip(tmp_path: Path):
         offload_to_disk=False,
         device="cpu",
         literal=True,
+        lm_head=True,
         sym=False,
         beta_steps=5,
         use_drift=False,
@@ -224,4 +225,5 @@ def test_tsgo_literal_mode_roundtrip(tmp_path: Path):
         str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16
     )
     assert reloaded.quantize_config.literal is True
+    assert "lm_head.qweight" in _packed(output)
 

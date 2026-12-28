@@ -1400,7 +1400,10 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             return None
 
         override = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False}
-        if self.gptq_model.quantize_config.method != METHOD.TSGO:
+        config = self.gptq_model.quantize_config
+        if config.method == METHOD.TSGO:
+            override["sym"] = not config.literal
+        else:
             override["mse"] = 2.4
         return override
 

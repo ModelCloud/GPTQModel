@@ -3,6 +3,8 @@
 
 """Device parity for TSGO's solver and packed inference path."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 import torch
 import torch.nn as nn
@@ -21,6 +23,8 @@ from gptqmodel.quantization.tsgo import (
 def _require_device(device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA or ROCm")
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("requires MPS")
 
 
 def _solve(device):
@@ -50,7 +54,7 @@ def _solve(device):
     return task.quantize(blocksize=4)
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("device", ["cpu", "cuda", "mps"])
 def test_tsgo_solver_device_parity(device):
     _require_device(device)
     cpu_result = _solve("cpu")
@@ -184,3 +188,31 @@ def test_tsgo_helpers_device_parity(device):
     torch.testing.assert_close(dev_refined.cpu(), cpu_refined, rtol=2e-3, atol=2e-4)
     torch.testing.assert_close(dev_q.cpu(), cpu_q, rtol=2e-3, atol=2e-4)
 
+
+
+def test_tsgo_captures_hessian_and_drift_on_worker_streams():
+    if torch.cuda.device_count() < 2:
+        pytest.skip("requires two CUDA or ROCm devices")
+
+    layer = nn.Linear(4, 2, bias=False, device="cuda:0")
+    named = NamedModule(layer, "proj", "model.layers.0.proj", 0)
+    features = torch.arange(32, dtype=torch.float32).reshape(4, 2, 4) / 16
+    native = features.roll(1, dims=-1)
+    named.state["native_inp"] = list(enumerate(native))
+    task = TSGO(named, TSGOConfig(bits=2, group_size=2, offload_to_disk=False))
+
+    def capture(index):
+        device = torch.device("cuda", index % 2)
+        with torch.cuda.device(device), torch.cuda.stream(torch.cuda.Stream(device=device)):
+            task.add_batch(features[index].to(device), None, batch_index=index)
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(capture, range(len(features))))
+
+    hessian, drift = task._finalize_tsgo_moments(layer.weight.device)
+    x = features.flatten(0, 1).double()
+    f = native.flatten(0, 1).double()
+    torch.testing.assert_close(hessian.cpu().double(), (x.T @ x) * (2 / len(x)))
+    torch.testing.assert_close(drift.cpu().double(), ((x - f).T @ x) * (2 / len(x)))
+    assert task.nsamples == len(x)
+    assert torch.isfinite(task.quantize()[0]).all()

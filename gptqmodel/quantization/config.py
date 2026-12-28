@@ -5116,9 +5116,16 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
         return True
-    if getattr(config, "method", None) == METHOD.TSGO:
-        if getattr(config, "use_drift", True):
+    if config.method == METHOD.TSGO:
+        if config.stage2 and config.use_drift:
             return True
+        return any(
+            isinstance(values, dict)
+            and not pattern.startswith("-:")
+            and (config.stage2 if values.get("stage2") is None else values["stage2"])
+            and (config.use_drift if values.get("use_drift") is None else values["use_drift"])
+            for pattern, values in (config.dynamic or {}).items()
+        )
 
     dynamic = getattr(config, "dynamic", None)
     if not dynamic:
@@ -5126,8 +5133,6 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     for values in dynamic.values():
         if not isinstance(values, dict):
             continue
-        if getattr(config, "method", None) == METHOD.TSGO and values.get("use_drift") is True:
-            return True
         override = values.get("gptaq")
         if override is not None and _gptaq_alpha_from_override(override) > 0:
             return True
@@ -5186,8 +5191,7 @@ def native_correction_config_for_module(
     if foem is not None and foem.alpha > 0:
         return foem, device
     if getattr(config, "method", None) == METHOD.TSGO:
-        use_drift = resolved.get("use_drift", getattr(config, "use_drift", True))
-        if not use_drift:
+        if not resolved.get("stage2", config.stage2) or not resolved.get("use_drift", config.use_drift):
             return None, None
         device = resolved.get("drift_device", getattr(config, "drift_device", "cpu"))
         return config, device
@@ -7393,8 +7397,12 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                     raise ValueError(
                         f"{owner_name}: `{label}.drift_device` is not a valid device: {drift_device!r}."
                     ) from exc
-        effective_literal = layer_dict.get("literal", getattr(owner, "literal", False))
-        effective_sym = layer_dict.get("sym", getattr(owner, "sym", False))
+        effective_literal = layer_dict.get("literal")
+        if effective_literal is None:
+            effective_literal = getattr(owner, "literal", False)
+        effective_sym = layer_dict.get("sym")
+        if effective_sym is None:
+            effective_sym = getattr(owner, "sym", False)
         if effective_literal is True and effective_sym is True:
             raise ValueError(
                 f"{owner_name}: `{label}.literal=True` requires `sym=False`."
