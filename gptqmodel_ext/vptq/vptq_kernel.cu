@@ -130,7 +130,7 @@ __device__ __forceinline__ float reconstructed_weight(
 }
 
 template <typename scalar_t, typename weight_t, bool PreserveHalfRange>
-__global__ void vptq_dequantize_kernel(
+__global__ void cutlass_vptq_dequantize_kernel(
     scalar_t* output,
     const int32_t* indices,
     const weight_t* centroids,
@@ -179,7 +179,7 @@ __global__ void vptq_dequantize_kernel(
 }
 
 template <typename scalar_t, typename weight_t>
-__global__ void vptq_linear_kernel(
+__global__ void cutlass_vptq_linear_kernel(
     const scalar_t* x,
     scalar_t* output,
     const int32_t* indices,
@@ -259,7 +259,7 @@ __global__ void vptq_linear_kernel(
 // with each thread traversing input channels and accumulating all components.
 // This decodes each packed index once for the vector instead of once per output.
 template <typename scalar_t, typename weight_t>
-__global__ void vptq_linear_vec4_kernel(
+__global__ void cutlass_vptq_linear_vec4_kernel(
     const scalar_t* x,
     scalar_t* output,
     const int32_t* indices,
@@ -392,7 +392,7 @@ void launch_dequantize(
     int64_t res_bits, int64_t norm_dim) {
   const int64_t n = in_features * out_features;
   const int blocks = static_cast<int>((n + kThreads - 1) / kThreads);
-  vptq_dequantize_kernel<scalar_t, weight_t, PreserveHalfRange>
+  cutlass_vptq_dequantize_kernel<scalar_t, weight_t, PreserveHalfRange>
       <<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
@@ -428,7 +428,7 @@ void launch_linear(
   const bool vectorized = vector_len == 4 && !outlier_indices.has_value();
   if (vectorized) {
     const dim3 blocks((out_features + 3) / 4, batch);
-    vptq_linear_vec4_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_vptq_linear_vec4_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       x.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
@@ -442,7 +442,7 @@ void launch_linear(
   } else {
     const int64_t n = batch * out_features;
     const int blocks = static_cast<int>(n);
-    vptq_linear_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_vptq_linear_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       x.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       outlier_indices.has_value() ? outlier_indices->data_ptr<int32_t>() : nullptr,
@@ -469,7 +469,7 @@ __device__ void record_packed_bounds_error(int32_t* flag) {
   }
 }
 
-__global__ void check_index_vector_kernel(const int32_t* values, int64_t count, int64_t bound, bool permutation) {
+__global__ void cutlass_check_index_vector_kernel(const int32_t* values, int64_t count, int64_t bound, bool permutation) {
   const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (index < count) {
     const int32_t value = values[index];
@@ -487,13 +487,13 @@ static void check_index_vector_on_stream(const at::Tensor& values, int64_t bound
   const int64_t count = values.numel();
   if (count == 0) return;
   const int64_t blocks = (count + kThreads - 1) / kThreads;
-  check_index_vector_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+  cutlass_check_index_vector_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
                               at::cuda::getCurrentCUDAStream()>>>(
       values.data_ptr<int32_t>(), count, bound, permutation);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-__global__ void check_packed_indices_kernel(
+__global__ void cutlass_check_packed_indices_kernel(
     const int32_t* indices,
     int32_t* out_of_range,
     int main_channels,
@@ -598,7 +598,7 @@ static void check_packed_indices_bounds(
   const int64_t total = main_channels * expected_num_indices;
   auto flag = device_checks ? at::Tensor() : at::zeros({1}, indices.options().dtype(at::kInt));
   const int64_t blocks = (total + kThreads - 1) / kThreads;
-  check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+  cutlass_check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
                                 at::cuda::getCurrentCUDAStream()>>>(
       indices.data_ptr<int32_t>(),
       device_checks ? nullptr : flag.data_ptr<int32_t>(),

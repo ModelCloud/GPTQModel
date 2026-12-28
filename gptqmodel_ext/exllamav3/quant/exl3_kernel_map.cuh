@@ -106,9 +106,9 @@ inline int exl3_gemm_shape_smem(int shape, int bits, bool half_k)
 #else
 
 #define EXL3_GEMM_INST(S, _bits, _half, _c_fp32, cb) \
-    exl3_gemm_kernel<_bits, _half, _c_fp32, cb, EXL3_GEMM_SHAPE_##S>,
+    cutlass_exl3_gemm_kernel<_bits, _half, _c_fp32, cb, EXL3_GEMM_SHAPE_##S>,
 #define EXL3_LEGACY_GEMM_INST(S, _bits, _c_fp32, cb) \
-    gptq_exl3_legacy::exl3_gemm_kernel<_bits, false, _c_fp32, cb, EXL3_GEMM_SHAPE_##S>,
+    gptq_exl3_legacy::cutlass_exl3_gemm_kernel<_bits, false, _c_fp32, cb, EXL3_GEMM_SHAPE_##S>,
 
 #endif
 

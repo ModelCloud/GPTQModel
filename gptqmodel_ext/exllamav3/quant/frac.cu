@@ -42,7 +42,7 @@ __device__ __forceinline__ uint32_t frac_window(const uint32_t* words, int nw, i
 }
 
 __global__ __launch_bounds__(128)
-void pack_trellis_frac_kernel(uint16_t* __restrict__ g_packed, const uint16_t* __restrict__ g_unpacked,
+void cutlass_pack_trellis_frac_kernel(uint16_t* __restrict__ g_packed, const uint16_t* __restrict__ g_unpacked,
                               int num_tiles, int ka, uint32_t mask, int bpb)
 {
     const int tile = blockIdx.x * 128 + threadIdx.x;
@@ -64,7 +64,7 @@ void pack_trellis_frac_kernel(uint16_t* __restrict__ g_packed, const uint16_t* _
 }
 
 __global__ __launch_bounds__(32)
-void unpack_trellis_frac_kernel(uint16_t* __restrict__ g_unpacked, const uint16_t* __restrict__ g_packed,
+void cutlass_unpack_trellis_frac_kernel(uint16_t* __restrict__ g_unpacked, const uint16_t* __restrict__ g_packed,
                                 int ka, uint32_t mask, int bpb)
 {
     __shared__ uint32_t words[FRAC_MAX_WORDS];
@@ -102,7 +102,7 @@ void pack_trellis_frac(at::Tensor packed, at::Tensor unpacked, int KA, int64_t M
     TORCH_CHECK(num_tiles <= std::numeric_limits<int>::max(), "frac: too many trellis tiles");
     TORCH_CHECK(reinterpret_cast<uintptr_t>(packed.data_ptr()) % alignof(uint32_t) == 0,
                 "frac: packed buffer must be 4-byte aligned");
-    pack_trellis_frac_kernel<<<CEIL_DIVIDE(num_tiles, 128), 128, 0, stream>>>
+    cutlass_pack_trellis_frac_kernel<<<CEIL_DIVIDE(num_tiles, 128), 128, 0, stream>>>
         ((uint16_t*) packed.data_ptr(), (const uint16_t*) unpacked.data_ptr(), num_tiles, KA, (uint32_t) MASK, bpb);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -123,7 +123,7 @@ void unpack_trellis_frac(at::Tensor unpacked, at::Tensor packed, int KA, int64_t
     TORCH_CHECK(num_tiles <= std::numeric_limits<int>::max(), "frac: too many trellis tiles");
     TORCH_CHECK(reinterpret_cast<uintptr_t>(packed.data_ptr()) % alignof(uint32_t) == 0,
                 "frac: packed buffer must be 4-byte aligned");
-    unpack_trellis_frac_kernel<<<num_tiles, 32, 0, stream>>>
+    cutlass_unpack_trellis_frac_kernel<<<num_tiles, 32, 0, stream>>>
         ((uint16_t*) unpacked.data_ptr(), (const uint16_t*) packed.data_ptr(), KA, (uint32_t) MASK, bpb);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -165,8 +165,8 @@ void quantize_tiles_frac(
     TORCH_CHECK(capacity > 0 && count <= std::numeric_limits<int>::max(),
                 "quantize_tiles_frac: empty scratch or too many input tiles");
     constexpr auto kernels = std::array {
-        quantize_tiles_frac_kernel<1, 0xaaaau>, quantize_tiles_frac_kernel<2, 0xaaaau>,
-        quantize_tiles_frac_kernel<3, 0xaaaau>
+        cutlass_quantize_tiles_frac_kernel<1, 0xaaaau>, cutlass_quantize_tiles_frac_kernel<2, 0xaaaau>,
+        cutlass_quantize_tiles_frac_kernel<3, 0xaaaau>
     };
     auto kernel = kernels[KA - 1];
     constexpr int shmem = L * sizeof(half) + 32 * sizeof(int) + 128;

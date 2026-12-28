@@ -7,10 +7,10 @@
 void* exl3_gemv_int8_sq_sel_h3(int M, bool c_fp32, bool residual)
 {
     #define SELM_(M_) \
-        if (c_fp32)  return residual ? (void*) exl3_gemv_int8_sq_kernel<3, M_, true, true, true> \
-                                     : (void*) exl3_gemv_int8_sq_kernel<3, M_, true, false, true>; \
-        else         return residual ? (void*) exl3_gemv_int8_sq_kernel<3, M_, false, true, true> \
-                                     : (void*) exl3_gemv_int8_sq_kernel<3, M_, false, false, true>;
+        if (c_fp32)  return residual ? (void*) cutlass_exl3_gemv_int8_sq_kernel<3, M_, true, true, true> \
+                                     : (void*) cutlass_exl3_gemv_int8_sq_kernel<3, M_, true, false, true>; \
+        else         return residual ? (void*) cutlass_exl3_gemv_int8_sq_kernel<3, M_, false, true, true> \
+                                     : (void*) cutlass_exl3_gemv_int8_sq_kernel<3, M_, false, false, true>;
     switch (M)
     {
         case 1: { SELM_(1) }

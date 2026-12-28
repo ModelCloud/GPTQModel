@@ -39,7 +39,7 @@ __host__ __device__ int column_pitch(int length, int lanes) {
 }
 
 template <typename scalar_t, int Lanes, bool Inverse>
-__global__ void jacobi_svd_kernel(
+__global__ void cutlass_jacobi_svd_kernel(
     const scalar_t* input, scalar_t* u, scalar_t* singular, scalar_t* vh, int* info,
     double* global_work, bool shared_v, int rows, int cols, bool transposed, double atol, double rtol
 ) {
@@ -410,7 +410,7 @@ void run_jacobi(
     const size_t optin_bytes = properties->sharedMemPerBlockOptin - static_reserve;
     if (!use_shared && lanes == 16 && bytes <= optin_bytes) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
-            jacobi_svd_kernel<scalar_t, 16, Inverse>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+            cutlass_jacobi_svd_kernel<scalar_t, 16, Inverse>, cudaFuncAttributeMaxDynamicSharedMemorySize,
             optin_bytes));
         use_shared = true;
     }
@@ -433,11 +433,11 @@ void run_jacobi(
     auto* vh_data = Inverse ? nullptr : vh.data_ptr<scalar_t>();
     auto* status = info.data_ptr<int>();
     if (lanes == 16) {
-        jacobi_svd_kernel<scalar_t, 16, Inverse><<<count, threads, shared_bytes, stream>>>(
+        cutlass_jacobi_svd_kernel<scalar_t, 16, Inverse><<<count, threads, shared_bytes, stream>>>(
             input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
         );
     } else {
-        jacobi_svd_kernel<scalar_t, 8, Inverse><<<count, threads, shared_bytes, stream>>>(
+        cutlass_jacobi_svd_kernel<scalar_t, 8, Inverse><<<count, threads, shared_bytes, stream>>>(
             input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
         );
     }

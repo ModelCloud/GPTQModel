@@ -514,7 +514,7 @@ __device__ __forceinline__ void list_leaders(const DecodeArgs& a, Shared& S)
 }
 
 template <int K, int CB, bool EXACT, int STG>
-__global__ void __launch_bounds__(EXL3G_THREADS, 4) decode_kernel(const DecodeArgs a)
+__global__ void __launch_bounds__(EXL3G_THREADS, 4) cutlass_decode_kernel(const DecodeArgs a)
 {
     using G = Geo<STG>;
     __shared__ Shared S;

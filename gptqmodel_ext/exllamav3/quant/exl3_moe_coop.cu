@@ -22,7 +22,7 @@
 // Output rows of a launch without routed slots (top-k 0): the empty sum, plus the shared-expert term
 // when there is one. One warp per (row, 128-column chunk)
 __global__ __launch_bounds__(32)
-void exl3_moe_coop_empty_kernel(const MoeCoopParams p)
+void cutlass_exl3_moe_coop_empty_kernel(const MoeCoopParams p)
 {
     exl3_moe_coop_ns::write_empty_row_chunk(p, blockIdx.x, blockIdx.y, threadIdx.x);
 }
@@ -31,8 +31,8 @@ template <int K, bool half_k>
 static MoeCoopKernel q4nx_kernel_a(int Hi, bool wide)
 {
     using namespace exl3_moe_coop_ns;
-    auto kernel = wide ? exl3_moe_coop_a_kernel<K, EXL3_Q4NX_CODEBOOK, true, half_k>
-                       : exl3_moe_coop_a_kernel<K, EXL3_Q4NX_CODEBOOK, false, half_k>;
+    auto kernel = wide ? cutlass_exl3_moe_coop_a_kernel<K, EXL3_Q4NX_CODEBOOK, true, half_k>
+                       : cutlass_exl3_moe_coop_a_kernel<K, EXL3_Q4NX_CODEBOOK, false, half_k>;
     return {reinterpret_cast<void*>(kernel), smem_a_bytes<K, half_k>(Hi)};
 }
 
@@ -40,8 +40,8 @@ template <int K, bool half_k>
 static MoeCoopKernel q4nx_kernel_b(bool wide)
 {
     using namespace exl3_moe_coop_ns;
-    auto kernel = wide ? exl3_moe_coop_b_kernel<K, EXL3_Q4NX_CODEBOOK, true, half_k>
-                       : exl3_moe_coop_b_kernel<K, EXL3_Q4NX_CODEBOOK, false, half_k>;
+    auto kernel = wide ? cutlass_exl3_moe_coop_b_kernel<K, EXL3_Q4NX_CODEBOOK, true, half_k>
+                       : cutlass_exl3_moe_coop_b_kernel<K, EXL3_Q4NX_CODEBOOK, false, half_k>;
     return {reinterpret_cast<void*>(kernel), smem_b_bytes<K, half_k>()};
 }
 
@@ -149,7 +149,7 @@ void exl3_moe_coop_launch(const MoeCoopParams& p_in, float K_gu, float K_d, int 
     {
         if (p.bsz && p.H_out)
         {
-            exl3_moe_coop_empty_kernel<<<dim3(p.bsz, CEIL_DIVIDE(p.H_out, 128)), 32, 0, stream>>>(p);
+            cutlass_exl3_moe_coop_empty_kernel<<<dim3(p.bsz, CEIL_DIVIDE(p.H_out, 128)), 32, 0, stream>>>(p);
             C10_CUDA_KERNEL_LAUNCH_CHECK();
         }
         return;
@@ -177,7 +177,7 @@ void exl3_moe_coop_launch(const MoeCoopParams& p_in, float K_gu, float K_d, int 
     {
         const int rot_items = slots * (p.Hi / 128) * nproj;
         const int rot_grid = CEIL_DIVIDE(rot_items, MOE_COOP_THREADS / 32);
-        exl3_moe_coop_ns::exl3_moe_coop_rot_kernel<<<rot_grid, MOE_COOP_THREADS, 0, stream>>>(p);
+        exl3_moe_coop_ns::cutlass_exl3_moe_coop_rot_kernel<<<rot_grid, MOE_COOP_THREADS, 0, stream>>>(p);
     }
     C10_CUDA_CHECK(cudaLaunchKernel(ka.kernel, dim3(grid_a), dim3(MOE_COOP_THREADS), args, ka.smem, stream));
     C10_CUDA_CHECK(cudaLaunchKernel(kb.kernel, dim3(grid_b), dim3(MOE_COOP_THREADS), args, kb.smem, stream));

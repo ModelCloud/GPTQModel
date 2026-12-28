@@ -9,7 +9,7 @@
 
 template <int K>
 __global__ __launch_bounds__(128)
-void pack_trellis_kernel
+void cutlass_pack_trellis_kernel
 (
     uint16_t* __restrict__ g_packed,
     const uint16_t* __restrict__ g_unpacked
@@ -57,7 +57,7 @@ void pack_trellis_kernel
         ((uint32_t*) g_packed)[t] = SWAP16(((uint32_t*) s_packed)[t]);;
 }
 
-#define __(i) pack_trellis_kernel<i>
+#define __(i) cutlass_pack_trellis_kernel<i>
 constexpr auto pack_trellis_kernel_instances = std::array
 {
     __(1), __(2), __(3), __(4), __(5), __(6), __(7), __(8)
@@ -90,8 +90,8 @@ void pack_trellis
     // mis-parses an indexed expression such as `instances[K - 1]`, emitting broken
     // `hipLaunchKernelGGL(...)` code. A plain identifier is rewritten correctly and
     // the CUDA build is unchanged.
-    auto pack_trellis_kernel = pack_trellis_kernel_instances[K - 1];
-    pack_trellis_kernel<<<gridDim, blockDim, 0, stream>>>
+    auto cutlass_pack_trellis_kernel = pack_trellis_kernel_instances[K - 1];
+    cutlass_pack_trellis_kernel<<<gridDim, blockDim, 0, stream>>>
     (
         (uint16_t*) packed.data_ptr(),
         (const uint16_t*) unpacked.data_ptr()
@@ -101,7 +101,7 @@ void pack_trellis
 
 template <int K>
 __global__ __launch_bounds__(128)
-void unpack_trellis_kernel
+void cutlass_unpack_trellis_kernel
 (
     uint16_t* __restrict__ g_unpacked,
     const uint16_t* __restrict__ g_packed
@@ -144,7 +144,7 @@ void unpack_trellis_kernel
     ((uint32_t*)g_unpacked)[t] = word01;
 }
 
-#define __(i) unpack_trellis_kernel<i>
+#define __(i) cutlass_unpack_trellis_kernel<i>
 constexpr auto unpack_trellis_kernel_instances = std::array
 {
     __(1), __(2), __(3), __(4), __(5), __(6), __(7), __(8)
@@ -173,8 +173,8 @@ void unpack_trellis
     dim3 gridDim(cols, rows);
 
     // See pack_trellis: an indexed instantiation is mis-parsed by HIPify.
-    auto unpack_trellis_kernel = unpack_trellis_kernel_instances[K - 1];
-    unpack_trellis_kernel<<<gridDim, blockDim, 0, stream>>>
+    auto cutlass_unpack_trellis_kernel = unpack_trellis_kernel_instances[K - 1];
+    cutlass_unpack_trellis_kernel<<<gridDim, blockDim, 0, stream>>>
     (
         (uint16_t*) unpacked.data_ptr(),
         (const uint16_t*) packed.data_ptr()
@@ -183,7 +183,7 @@ void unpack_trellis
 }
 
 __global__ __launch_bounds__(32)
-void pack_signs_kernel
+void cutlass_pack_signs_kernel
 (
     uint16_t* __restrict__ g_packed,
     const uint16_t* __restrict__ g_unpacked,
@@ -225,7 +225,7 @@ void pack_signs
     dim3 blockDim(32);
     dim3 gridDim(CEIL_DIVIDE(cols, 32));
 
-    pack_signs_kernel<<<gridDim, blockDim, 0, stream>>>
+    cutlass_pack_signs_kernel<<<gridDim, blockDim, 0, stream>>>
     (
         (uint16_t*) packed.data_ptr(),
         (const uint16_t*) unpacked.data_ptr(),
@@ -242,7 +242,7 @@ void pack_signs
 // lives here, outside the CUDA-only Q4NX quantizer, so ROCm can pack and unpack
 // R4NX checkpoints too.
 __global__ __launch_bounds__(128)
-void pack_trellis_r4nx_kernel
+void cutlass_pack_trellis_r4nx_kernel
 (
     uint16_t* __restrict__ g_packed,
     const int16_t* __restrict__ g_states,
@@ -298,7 +298,7 @@ void pack_trellis_r4nx(at::Tensor packed, at::Tensor states, int kv)
 
     dim3 blockDim(128);
     dim3 gridDim(static_cast<unsigned>(CEIL_DIVIDE(tiles, 128)));
-    pack_trellis_r4nx_kernel<<<gridDim, blockDim, 0, stream>>>
+    cutlass_pack_trellis_r4nx_kernel<<<gridDim, blockDim, 0, stream>>>
     (
         (uint16_t*) packed.data_ptr(),
         (const int16_t*) states.data_ptr(),
@@ -309,7 +309,7 @@ void pack_trellis_r4nx(at::Tensor packed, at::Tensor states, int kv)
 }
 
 __global__ __launch_bounds__(128)
-void unpack_trellis_r4nx_kernel
+void cutlass_unpack_trellis_r4nx_kernel
 (
     int16_t* __restrict__ g_states,
     const uint16_t* __restrict__ g_packed,
@@ -361,7 +361,7 @@ void unpack_trellis_r4nx(at::Tensor states, at::Tensor packed, int kv)
 
     dim3 blockDim(128);
     dim3 gridDim(static_cast<unsigned>(CEIL_DIVIDE(tiles, 128)));
-    unpack_trellis_r4nx_kernel<<<gridDim, blockDim, 0, stream>>>
+    cutlass_unpack_trellis_r4nx_kernel<<<gridDim, blockDim, 0, stream>>>
     (
         (int16_t*) states.data_ptr(),
         (const uint16_t*) packed.data_ptr(),

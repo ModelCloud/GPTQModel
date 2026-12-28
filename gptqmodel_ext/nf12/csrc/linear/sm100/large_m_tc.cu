@@ -200,7 +200,7 @@ struct Plan {
 template <int BN>
 int split_resident(const DeviceInfo& dev, int kc) {
   using Prob = DenseProblem<BN, 1, true>;
-  constexpr auto kKernel = tcg::tc_gemm_kernel<Prob, WeightSource::kNF12, APath::kTmem>;
+  constexpr auto kKernel = tcg::cutlass_tc_gemm_kernel<Prob, WeightSource::kNF12, APath::kTmem>;
   static std::atomic<int> cache[kMaxDevices][kMaxClusterSplit + 1];  // 0 unknown, -1 unavailable
   const bool cacheable = dev.device >= 0 && dev.device < kMaxDevices;
   if (cacheable) {
@@ -466,7 +466,7 @@ cudaError_t launch(const LinearArgs& a, const Plan& pl) {
     if (err != cudaSuccess) return err;
   }
   p.kc = pl.kc;
-  return tcg::launch_kernel<tcg::tc_gemm_kernel<Prob, kSrc, kPath>, Cfg::kSmemBytes>(
+  return tcg::launch_kernel<tcg::cutlass_tc_gemm_kernel<Prob, kSrc, kPath>, Cfg::kSmemBytes>(
       *a.dev, pl.grid, kSplit ? pl.kc : kCtas, a.stream, xmap, wmap, p, /*pdl=*/kSplit);
 }
 
@@ -479,7 +479,7 @@ cudaError_t launch_src(const LinearArgs& a, const Plan& pl) {
 }  // namespace
 
 bool large_m_tc_supported(const DeviceInfo& dev) {
-  return tcg::kernel_image_supported<tcg::tc_gemm_kernel<DenseProblem<128, 1>, WeightSource::kNF12, APath::kSmem>>(
+  return tcg::kernel_image_supported<tcg::cutlass_tc_gemm_kernel<DenseProblem<128, 1>, WeightSource::kNF12, APath::kSmem>>(
       dev);
 }
 

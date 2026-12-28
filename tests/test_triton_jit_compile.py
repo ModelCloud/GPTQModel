@@ -193,3 +193,31 @@ def test_nvfp4_and_tt_block_float_kernels_use_the_package_jit_function():
             kernel = getattr(module, name, None)
             assert kernel is not None, f"{module.__name__}.{name} was not built"
             assert type(kernel) is jit_function, f"{module.__name__}.{name}"
+
+
+def test_kernel_prefix_is_idempotent_and_separates_the_binary_cache():
+    triton = pytest.importorskip("triton")
+
+    def cutlass_existing(x):
+        return x
+
+    owned = triton_jit.jit(cutlass_existing)
+    assert owned.repr(None) == "cutlass_existing"
+    assert owned.cache_key != triton.jit(cutlass_existing).cache_key
+
+
+def test_cuda_emits_prefixed_triton_entry():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or torch.version.hip:
+        pytest.skip("Requires CUDA")
+    tl = pytest.importorskip("triton.language")
+
+    @triton_jit.jit
+    def _copy_kernel(x, y):
+        tl.store(y, tl.load(x))
+
+    x = torch.ones(1, device="cuda")
+    y = torch.zeros_like(x)
+    compiled = _copy_kernel[(1,)](x, y)
+    assert ".entry cutlass_copy_kernel(" in compiled.asm["ptx"]
+    assert torch.equal(x, y)

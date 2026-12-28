@@ -24,7 +24,7 @@ struct alignas(8 * sizeof(T)) NfxEight {
 
 // Each block covers 64 output columns and one K partition.
 template <bool StreamWidePlanes>
-__global__ void tiled28_partial(const float* x, const uint16_t* high, const uint8_t* mid,
+__global__ void cutlass_tiled28_partial(const float* x, const uint16_t* high, const uint8_t* mid,
                                 const uint8_t* tail, const int16_t* ids, int64_t correction_rows,
                                 uint32_t exp_base, int k_tiles, int n_tiles, float* partials) {
 #if !defined(__HIP_PLATFORM_AMD__)
@@ -85,7 +85,7 @@ __global__ void tiled28_partial(const float* x, const uint16_t* high, const uint
   }
 }
 
-__global__ void tiled28_finish(const float* partials, const float* bias, int n_cols, float* out) {
+__global__ void cutlass_tiled28_finish(const float* partials, const float* bias, int n_cols, float* out) {
   const int n = blockIdx.x * 128 + threadIdx.x;
   float sum = partials[n];
 #pragma unroll
@@ -133,10 +133,10 @@ torch::Tensor nfx_tiled28_gemv(const torch::Tensor& x, const torch::Tensor& high
         reinterpret_cast<const int16_t*>(outliers.data_ptr<int32_t>()), (outliers.numel() - id_words) / 32,
         static_cast<uint32_t>(base), k_tiles, n_tiles, partials.data_ptr<float>());
   };
-  if (k_tiles == 64 && n_tiles == 64) launch_partial(tiled28_partial<false>);
-  else launch_partial(tiled28_partial<true>);
+  if (k_tiles == 64 && n_tiles == 64) launch_partial(cutlass_tiled28_partial<false>);
+  else launch_partial(cutlass_tiled28_partial<true>);
   check_tiled_gemv_launch();
-  tiled28_finish<<<n_cols / 128, 128, 0, stream>>>(
+  cutlass_tiled28_finish<<<n_cols / 128, 128, 0, stream>>>(
       partials.data_ptr<float>(), bias ? bias->data_ptr<float>() : nullptr, n_cols, out.data_ptr<float>());
   check_tiled_gemv_launch();
   return out;

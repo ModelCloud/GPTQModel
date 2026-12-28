@@ -3,7 +3,7 @@
 
 """Runtime row count for the NF12 FP32 prefill-gate Tensor Core kernel.
 
-``_linear_fp32_prefill_gate_tc`` used to declare the prefill row count ``m``
+``cutlass_linear_fp32_prefill_gate_tc`` used to declare the prefill row count ``m``
 as ``tl.constexpr``. A serving process therefore compiled (or loaded from the
 disk cache) one kernel per distinct prefill width, on the request path; Lite
 production accumulated about 1,800 variants. ``m`` only masks rows, so it is
@@ -69,7 +69,7 @@ def _legacy_prefill_gate_tc(
 
 
 def _launch(kernel, x, weight, bias, out):
-    """Launch exactly as ``_linear_fp32_prefill_gate`` does."""
+    """Launch exactly as ``cutlass_linear_fp32_prefill_gate`` does."""
     n, k = weight.shape
     m = x.numel() // k
     kernel[(triton.cdiv(m, 32), triton.cdiv(n, 64))](
@@ -100,7 +100,7 @@ def _interpreter_case(m, n, k, has_bias):
     bias = torch.randn(n, generator=generator) if has_bias else None
     # Rows past m must stay untouched in both kernels.
     fresh = torch.full((m + 32, n), float("nan"))
-    out_new = _launch(_fp32._linear_fp32_prefill_gate_tc, x, weight, bias, fresh.clone())
+    out_new = _launch(_fp32.cutlass_linear_fp32_prefill_gate_tc, x, weight, bias, fresh.clone())
     out_old = _launch(_legacy_prefill_gate_tc, x, weight, bias, fresh.clone())
     oracle = x.double() @ weight.double().T + (bias.double() if has_bias else 0)
     return {
@@ -119,7 +119,7 @@ def test_runtime_m_gate_matches_former_kernel_bitwise_interpreted():
         f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
         "import test_nf12_prefill_gate_runtime_m as t\n"
         "from triton.runtime.interpreter import InterpretedFunction\n"
-        "assert isinstance(t._fp32._linear_fp32_prefill_gate_tc, InterpretedFunction)\n"
+        "assert isinstance(t._fp32.cutlass_linear_fp32_prefill_gate_tc, InterpretedFunction)\n"
         "print(json.dumps([t._interpreter_case(*c) for c in t.INTERPRETER_CASES]))\n"
     )
     env = dict(os.environ, TRITON_INTERPRET="1", CUDA_VISIBLE_DEVICES="")
@@ -155,11 +155,17 @@ class _CpuTargetDriver:
 
 @pytest.fixture
 def cpu_sm80(tmp_path, monkeypatch):
+    from collections import defaultdict
+
     pytest.importorskip("triton.backends.nvidia")
     from triton.runtime.driver import driver
 
     monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
     previous = driver._active
+    # The emulated sm80 target and the physical GPU both use device index 0.
+    # Keep the emulated binaries out of the live launcher's in-memory cache.
+    for kernel in (_fp32.cutlass_linear_fp32_prefill_gate_tc,):
+        monkeypatch.setattr(kernel, "device_caches", defaultdict(kernel.device_caches.default_factory))
     driver.set_active(_CpuTargetDriver())
     try:
         yield
@@ -183,7 +189,7 @@ def _ptx_float_ops(compiled):
 
 
 def test_prefill_widths_share_one_compiled_variant(cpu_sm80):
-    kernel = _fp32._linear_fp32_prefill_gate_tc
+    kernel = _fp32.cutlass_linear_fp32_prefill_gate_tc
     params = {p.name: p for p in kernel.params}
     assert not params["m"].is_constexpr and params["m"].do_not_specialize
     assert params["n"].is_constexpr and params["k"].is_constexpr

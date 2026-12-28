@@ -10,7 +10,7 @@
 
 template <int K, int cb, bool half_k = false>
 __global__ __launch_bounds__(256)
-void reconstruct_kernel
+void cutlass_reconstruct_kernel
 (
     half* __restrict__ g_unpacked,
     const uint16_t* __restrict__ g_packed
@@ -92,13 +92,13 @@ void reconstruct_kernel
     *out_int4 = tile_int4[t + r * (kTileRowStride / 4 - 16)];
 }
 
-#define __(i, cb) reconstruct_kernel<i, cb>
+#define __(i, cb) cutlass_reconstruct_kernel<i, cb>
 constexpr auto reconstruct_kernel_instances = std::array
 {
     __(1, 0), __(2, 0), __(3, 0), __(4, 0), __(5, 0), __(6, 0), __(7, 0), __(8, 0),
     __(1, 1), __(2, 1), __(3, 1), __(4, 1), __(5, 1), __(6, 1), __(7, 1), __(8, 1),
     __(1, 2), __(2, 2), __(3, 2), __(4, 2), __(5, 2), __(6, 2), __(7, 2), __(8, 2),
-    reconstruct_kernel<1, 2, true>, reconstruct_kernel<2, 2, true>, reconstruct_kernel<3, 2, true>
+    cutlass_reconstruct_kernel<1, 2, true>, cutlass_reconstruct_kernel<2, 2, true>, cutlass_reconstruct_kernel<3, 2, true>
 };
 #undef __
 
@@ -110,7 +110,7 @@ static void reconstruct_impl
     at::Tensor unpacked,
     at::Tensor packed,
     int words_per_tile,
-    decltype(&reconstruct_kernel<1, 0>) kernel
+    decltype(&cutlass_reconstruct_kernel<1, 0>) kernel
 )
 {
     const at::cuda::OptionalCUDAGuard device_guard(unpacked.device());
@@ -165,11 +165,11 @@ void reconstruct_r4nx(at::Tensor unpacked, at::Tensor packed, double rate)
                 "R4NX reconstruction requires 2.5, 3.0, 3.5, or 4.0 bpw (got ", rate, ")");
     const int K = static_cast<int>(rate);
     const bool half_k = rate != static_cast<double>(K);
-    decltype(&reconstruct_kernel<1, 0>) kernel;
-    if (rate == 2.5) kernel = reconstruct_kernel<2, EXL3_R4NX_CODEBOOK, true>;
-    else if (rate == 3.0) kernel = reconstruct_kernel<3, EXL3_R4NX_CODEBOOK>;
-    else if (rate == 3.5) kernel = reconstruct_kernel<3, EXL3_R4NX_CODEBOOK, true>;
-    else kernel = reconstruct_kernel<4, EXL3_R4NX_CODEBOOK>;
+    decltype(&cutlass_reconstruct_kernel<1, 0>) kernel;
+    if (rate == 2.5) kernel = cutlass_reconstruct_kernel<2, EXL3_R4NX_CODEBOOK, true>;
+    else if (rate == 3.0) kernel = cutlass_reconstruct_kernel<3, EXL3_R4NX_CODEBOOK>;
+    else if (rate == 3.5) kernel = cutlass_reconstruct_kernel<3, EXL3_R4NX_CODEBOOK, true>;
+    else kernel = cutlass_reconstruct_kernel<4, EXL3_R4NX_CODEBOOK>;
     reconstruct_impl(unpacked, packed, 16 * K + 8 * half_k, kernel);
 }
 
@@ -178,9 +178,9 @@ void reconstruct_q4nx(at::Tensor unpacked, at::Tensor packed, int K, bool half_k
 {
     TORCH_CHECK(q4nx_supports_step_bits(4 * K + 2 * half_k),
                 "Q4NX reconstruction requires 2.5, 3.0, or 3.5 bpw");
-    const auto kernel = K == 2 ? reconstruct_kernel<2, EXL3_Q4NX_CODEBOOK, true>
-                              : half_k ? reconstruct_kernel<3, EXL3_Q4NX_CODEBOOK, true>
-                                       : reconstruct_kernel<3, EXL3_Q4NX_CODEBOOK>;
+    const auto kernel = K == 2 ? cutlass_reconstruct_kernel<2, EXL3_Q4NX_CODEBOOK, true>
+                              : half_k ? cutlass_reconstruct_kernel<3, EXL3_Q4NX_CODEBOOK, true>
+                                       : cutlass_reconstruct_kernel<3, EXL3_Q4NX_CODEBOOK>;
     reconstruct_impl(unpacked, packed, 16 * K + 8 * half_k, kernel);
 }
 #endif

@@ -142,7 +142,7 @@ __device__ __forceinline__ int cptc_index(const uint8_t* block, int position, co
   return (((state * a0) & 0xffff) >> g.shift) + (((state * a1) & 0xffff) >> g.shift);
 }
 
-__global__ void decode_kernel(float* output, const uint8_t* packed, const void* table,
+__global__ void cutlass_decode_kernel(float* output, const uint8_t* packed, const void* table,
                               const int32_t* coeffs, const float* scales, Geometry g, int k) {
   __shared__ float lookup[127];
   if (threadIdx.x < 2 * g.half_table - 1) {
@@ -187,7 +187,7 @@ __device__ __forceinline__ void store_double(T* destination, double value) {
 }
 
 template <typename Output, typename Input>
-__global__ void repair_kernel(Output* output, const Input* input, const uint8_t* packed,
+__global__ void cutlass_repair_kernel(Output* output, const Input* input, const uint8_t* packed,
                               const void* table, const int32_t* coeffs, const float* scales,
                               const float* bias, Geometry g, int rows, int k) {
   __shared__ float lookup[127];
@@ -402,7 +402,7 @@ __device__ void mma_tile(float* partial, const uint16_t* x, const uint8_t* packe
 #endif
 
 template <bool Bf16>
-__global__ void mma_kernel(float* partial, const uint16_t* input, const uint8_t* packed,
+__global__ void cutlass_mma_kernel(float* partial, const uint16_t* input, const uint8_t* packed,
                            const void* table, const int32_t* coeffs, const float* scales,
                            Geometry g, int rows, int k, int groups_per_split) {
   __shared__ uint16_t lookup[127];
@@ -448,7 +448,7 @@ constexpr int kCachedEncodeThreads = 512;
 
 template <int Bits, bool Cached, bool Parity = false, bool Exact = false>
 __global__ __launch_bounds__(Cached ? kCachedEncodeThreads : kThreads)
-void encode_kernel(const float* input, const void* decoded, int32_t* path,
+void cutlass_encode_kernel(const float* input, const void* decoded, int32_t* path,
                    uint8_t* back, float* global_cost, int prefixes, int length,
                    const uint8_t* metadata) {
   // A subgroup evaluates one prefix's incoming branches, then reduces to
@@ -672,7 +672,7 @@ at::Tensor cptc_decode(const at::Tensor& packed, const at::Tensor& table, const 
   const c10::cuda::CUDAGuard guard(packed.device());
   auto output = at::empty({g.n, k}, packed.options().dtype(at::kFloat));
   const auto ctas = std::min<int64_t>((output.numel() + kThreads - 1) / kThreads, 65535);
-  decode_kernel<<<ctas, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  cutlass_decode_kernel<<<ctas, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       output.data_ptr<float>(), packed.data_ptr<uint8_t>(), table.const_data_ptr(),
       coeffs.data_ptr<int32_t>(), scales ? scales->data_ptr<float>() : nullptr, g, k);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -694,7 +694,7 @@ at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at:
   auto output = at::empty({splits, rows, g.n}, packed.options().dtype(at::kFloat));
   const int n_tile = kOutTile * (kThreads / kWarp);
   const dim3 grid((g.n + n_tile - 1) / n_tile, (rows + kInputTile - 1) / kInputTile, splits);
-  const auto kernel = input.scalar_type() == at::kBFloat16 ? mma_kernel<true> : mma_kernel<false>;
+  const auto kernel = input.scalar_type() == at::kBFloat16 ? cutlass_mma_kernel<true> : cutlass_mma_kernel<false>;
   kernel<<<grid, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       output.data_ptr<float>(), reinterpret_cast<const uint16_t*>(input.const_data_ptr()),
       packed.data_ptr<uint8_t>(), table.const_data_ptr(), coeffs.data_ptr<int32_t>(),
@@ -711,7 +711,7 @@ static void launch_repair(const at::Tensor& output, const at::Tensor& input,
                           int rows, int k) {
   const int64_t count = int64_t(rows) * g.n;
   const int blocks = int(std::min<int64_t>(4096, (count + kThreads - 1) / kThreads));
-  repair_kernel<Output, Input><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  cutlass_repair_kernel<Output, Input><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       reinterpret_cast<Output*>(output.data_ptr()), reinterpret_cast<const Input*>(input.const_data_ptr()),
       packed.const_data_ptr<uint8_t>(), table.const_data_ptr(), coeffs.const_data_ptr<int32_t>(),
       scales ? scales->const_data_ptr<float>() : nullptr,
@@ -808,15 +808,15 @@ static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, in
     global = at::empty({blocks.size(0), 2 * cost_stride}, blocks.options());
     shared_bytes = 0;
   }
-  using Kernel = decltype(&encode_kernel<1, false>);
-  const Kernel kernels[] = {encode_kernel<1, false>, encode_kernel<2, false>, encode_kernel<3, false>,
-                            encode_kernel<4, false>, encode_kernel<5, false>, encode_kernel<6, false>};
-  const Kernel cached_kernels[] = {encode_kernel<1, true>, encode_kernel<2, true>, encode_kernel<3, true>,
-                                   encode_kernel<4, true>, encode_kernel<5, true>, encode_kernel<6, true>};
+  using Kernel = decltype(&cutlass_encode_kernel<1, false>);
+  const Kernel kernels[] = {cutlass_encode_kernel<1, false>, cutlass_encode_kernel<2, false>, cutlass_encode_kernel<3, false>,
+                            cutlass_encode_kernel<4, false>, cutlass_encode_kernel<5, false>, cutlass_encode_kernel<6, false>};
+  const Kernel cached_kernels[] = {cutlass_encode_kernel<1, true>, cutlass_encode_kernel<2, true>, cutlass_encode_kernel<3, true>,
+                                   cutlass_encode_kernel<4, true>, cutlass_encode_kernel<5, true>, cutlass_encode_kernel<6, true>};
   const Kernel kernel = exact
-      ? (bits == 3 ? encode_kernel<3, true, true, true> : encode_kernel<4, true, true, true>)
+      ? (bits == 3 ? cutlass_encode_kernel<3, true, true, true> : cutlass_encode_kernel<4, true, true, true>)
       : metadata.defined()
-          ? (bits == 3 ? encode_kernel<3, true, true> : encode_kernel<4, true, true>)
+          ? (bits == 3 ? cutlass_encode_kernel<3, true, true> : cutlass_encode_kernel<4, true, true>)
           : (cached ? cached_kernels : kernels)[bits - 1];
   const auto codebook = cached && !prepared ? cptc_prepare_encode_table(decoded, bits) : decoded;
   kernel<<<blocks.size(0), cached ? kCachedEncodeThreads : kThreads, shared_bytes, at::cuda::getCurrentCUDAStream()>>>(

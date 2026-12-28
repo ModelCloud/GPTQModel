@@ -193,7 +193,7 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
 // independent Q columns across blocks and use a per-matrix global workspace
 // when the factor cannot fit in shared memory.
 template <typename T, bool Shared, bool Fused, int Groups = kColumnsPerBlock, int Slots = 0>
-__global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
+__global__ void cutlass_factor_kernel(const T* input, T* workspace, T* coefficients,
                               T* q, T* r, int rows, int columns, int q_columns) {
   extern __shared__ double storage[];
   const int matrix_size = rows * columns;
@@ -257,7 +257,7 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
 }
 
 template <typename T, int RowsPerLane>
-__global__ void form_q_kernel(const T* workspace, const T* coefficients, T* q,
+__global__ void cutlass_form_q_kernel(const T* workspace, const T* coefficients, T* q,
                               int rows, int columns, int q_columns) {
   const int column = blockIdx.y * kColumnsPerBlock + threadIdx.x / kLanes;
   if (column >= q_columns) {
@@ -277,14 +277,14 @@ void launch_compact_factor(const T* input, T* packed, T* tau, T* r, int batch, i
   if (packed_bytes <= 64 * 1024) {
 #if !defined(__HIP_PLATFORM_AMD__)
     if (packed_bytes > 48 * 1024) {
-      C10_CUDA_CHECK(cudaFuncSetAttribute(factor_kernel<T, true, false, Groups>,
+      C10_CUDA_CHECK(cudaFuncSetAttribute(cutlass_factor_kernel<T, true, false, Groups>,
                                           cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024));
     }
 #endif
-    factor_kernel<T, true, false, Groups><<<batch, Groups * kLanes, packed_bytes, stream>>>(
+    cutlass_factor_kernel<T, true, false, Groups><<<batch, Groups * kLanes, packed_bytes, stream>>>(
         input, packed, tau, nullptr, r, rows, columns, q_columns);
   } else {
-    factor_kernel<T, false, false, Groups><<<batch, Groups * kLanes, 0, stream>>>(
+    cutlass_factor_kernel<T, false, false, Groups><<<batch, Groups * kLanes, 0, stream>>>(
         input, packed, tau, nullptr, r, rows, columns, q_columns);
   }
 }
@@ -294,16 +294,16 @@ void launch_form_q(const T* packed, const T* tau, T* output, int batch, int rows
                              int columns, int q_columns, cudaStream_t stream) {
   const dim3 grid(batch, (q_columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
   if (rows <= 64) {
-    form_q_kernel<T, 2><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 2><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   } else if (rows <= 128) {
-    form_q_kernel<T, 4><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 4><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   } else if (rows <= 256) {
-    form_q_kernel<T, 8><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 8><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   } else {
-    form_q_kernel<T, 16><<<grid, kThreads, 0, stream>>>(
+    cutlass_form_q_kernel<T, 16><<<grid, kThreads, 0, stream>>>(
         packed, tau, output, rows, columns, q_columns);
   }
 }
@@ -352,10 +352,10 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix, bool complete) {
     if (fused) {
       const size_t storage_bytes = packed_bytes + pivots * sizeof(scalar_t);
       if (rows <= 32) {
-        factor_kernel<scalar_t, true, true, kColumnsPerBlock, 1><<<batch, kThreads, storage_bytes, stream>>>(
+        cutlass_factor_kernel<scalar_t, true, true, kColumnsPerBlock, 1><<<batch, kThreads, storage_bytes, stream>>>(
             input, nullptr, nullptr, q_output, r_output, rows, columns, q_columns);
       } else {
-        factor_kernel<scalar_t, true, true, kColumnsPerBlock, 2><<<batch, kThreads, storage_bytes, stream>>>(
+        cutlass_factor_kernel<scalar_t, true, true, kColumnsPerBlock, 2><<<batch, kThreads, storage_bytes, stream>>>(
             input, nullptr, nullptr, q_output, r_output, rows, columns, q_columns);
       }
     } else {
@@ -383,7 +383,7 @@ constexpr size_t kPanelSharedBytes = 64 * 1024;
 constexpr size_t kPanelSharedBytes = 48 * 1024;
 #endif
 
-__global__ void panel_kernel(double* work, double* vectors, double* tau, double* gram,
+__global__ void cutlass_panel_kernel(double* work, double* vectors, double* tau, double* gram,
                              int n, int offset, int width) {
   extern __shared__ double storage[];
   const int rows = n - offset;
@@ -439,7 +439,7 @@ __global__ void panel_kernel(double* work, double* vectors, double* tau, double*
 
 // Build each small T redundantly per block, then apply it to a coalesced
 // strip of V. The panel no longer needs a global T or a separate GEMM.
-__global__ void wy_kernel(const double* gram, const double* tau, const double* vectors,
+__global__ void cutlass_wy_kernel(const double* gram, const double* tau, const double* vectors,
                           double* w, int width, int span) {
   extern __shared__ double triangular[];
   const int row = threadIdx.x;
@@ -472,7 +472,7 @@ __global__ void wy_kernel(const double* gram, const double* tau, const double* v
 
 // Project and update one row in the same block. All projection loads
 // finish before the first update can overwrite the row.
-__global__ void apply_wy_kernel(double* matrix, const double* vectors, const double* update,
+__global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, const double* update,
                                 int leading, int span, int width) {
   constexpr double kWyScaleThreshold = 0x1p960;
   constexpr double kWyDownScale = 0x1p-64;
@@ -543,7 +543,7 @@ __global__ void apply_wy_kernel(double* matrix, const double* vectors, const dou
 
 void apply_panel(at::Tensor& matrix, const at::Tensor& vectors, const at::Tensor& update,
                  at::cuda::CUDAStream stream) {
-  apply_wy_kernel<<<matrix.size(0), kThreads, 0, stream>>>(
+  cutlass_apply_wy_kernel<<<matrix.size(0), kThreads, 0, stream>>>(
       matrix.mutable_data_ptr<double>(), vectors.const_data_ptr<double>(), update.const_data_ptr<double>(),
       matrix.stride(0), matrix.size(1), vectors.size(0));
 }
@@ -568,14 +568,14 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     auto gram = at::empty({width, width}, matrix.options());
     const size_t panel_bytes = (n - offset) * width * sizeof(double);
     const size_t shared_bytes = panel_bytes <= kPanelSharedBytes ? panel_bytes : 0;
-    panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
+    cutlass_panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
         work.mutable_data_ptr<double>(), v.mutable_data_ptr<double>(), tau.mutable_data_ptr<double>(),
         gram.mutable_data_ptr<double>(), n, offset, width);
     // Build the WY factor H0 ... Hk = I - V T V^T with W = V T^T.
     auto w = at::empty_like(v);
     constexpr int threads = 128;
     const int span = n - offset;
-    wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
+    cutlass_wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
         gram.const_data_ptr<double>(), tau.const_data_ptr<double>(), v.const_data_ptr<double>(),
         w.mutable_data_ptr<double>(), width, span);
     if (n - offset > width) {

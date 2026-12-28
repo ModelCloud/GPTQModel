@@ -152,7 +152,7 @@ __device__ __forceinline__ void hadamard_mult_thread_chunk_40(float x[kNChunks][
 
 template<typename Ktraits>
 __global__ __launch_bounds__(Ktraits::kNThreads)
-void fast_hadamard_transform_kernel(HadamardParamsBase params) {
+void cutlass_fast_hadamard_transform_kernel(HadamardParamsBase params) {
     constexpr int kNThreads = Ktraits::kNThreads;
     constexpr int kNElts = Ktraits::kNElts;
     constexpr int kNExchangePerVec = Ktraits::kNExchangePerVec;
@@ -233,7 +233,7 @@ void fast_hadamard_transform_launch(HadamardParamsBase &params, cudaStream_t str
     using Ktraits = fast_hadamard_transform_kernel_traits<kNThreads, kLogN, input_t>;
     constexpr int kSmemSize = Ktraits::kSmemSize;
     dim3 grid(params.batch);
-    auto kernel = &fast_hadamard_transform_kernel<Ktraits>;
+    auto kernel = &cutlass_fast_hadamard_transform_kernel<Ktraits>;
     if (kSmemSize >= 48 * 1024) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
             (const void*) kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemSize));
@@ -278,7 +278,7 @@ void fast_hadamard_transform_12N_launch(HadamardParamsBase &params, cudaStream_t
     using Ktraits = fast_hadamard_transform_12N_kernel_traits<kNThreads, kLogN, input_t>;
     constexpr int kSmemSize = Ktraits::kSmemSize;
     dim3 grid(params.batch);
-    auto kernel = &fast_hadamard_transform_kernel<Ktraits>;
+    auto kernel = &cutlass_fast_hadamard_transform_kernel<Ktraits>;
     if (kSmemSize >= 48 * 1024) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
             (const void*) kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemSize));
@@ -315,7 +315,7 @@ void fast_hadamard_transform_20N_launch(HadamardParamsBase &params, cudaStream_t
     using Ktraits = fast_hadamard_transform_20N_kernel_traits<kNThreads, kLogN, input_t>;
     constexpr int kSmemSize = Ktraits::kSmemSize;
     dim3 grid(params.batch);
-    auto kernel = &fast_hadamard_transform_kernel<Ktraits>;
+    auto kernel = &cutlass_fast_hadamard_transform_kernel<Ktraits>;
     if (kSmemSize >= 48 * 1024) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
             (const void*) kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemSize));
@@ -352,7 +352,7 @@ void fast_hadamard_transform_28N_launch(HadamardParamsBase &params, cudaStream_t
     using Ktraits = fast_hadamard_transform_28N_kernel_traits<kNThreads, kLogN, input_t>;
     constexpr int kSmemSize = Ktraits::kSmemSize;
     dim3 grid(params.batch);
-    auto kernel = &fast_hadamard_transform_kernel<Ktraits>;
+    auto kernel = &cutlass_fast_hadamard_transform_kernel<Ktraits>;
     if (kSmemSize >= 48 * 1024) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
             (const void*) kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemSize));
@@ -389,7 +389,7 @@ void fast_hadamard_transform_40N_launch(HadamardParamsBase &params, cudaStream_t
     using Ktraits = fast_hadamard_transform_40N_kernel_traits<kNThreads, kLogN, input_t>;
     constexpr int kSmemSize = Ktraits::kSmemSize;
     dim3 grid(params.batch);
-    auto kernel = &fast_hadamard_transform_kernel<Ktraits>;
+    auto kernel = &cutlass_fast_hadamard_transform_kernel<Ktraits>;
     if (kSmemSize >= 48 * 1024) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
             (const void*) kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemSize));

@@ -22,7 +22,7 @@ constexpr int kRowBlockBytes = 96;
 constexpr int kRowMetaBytes = 32;
 constexpr int kPackThreads = 128;
 
-__global__ void count_collisions(const uint8_t* __restrict__ source,
+__global__ void cutlass_count_collisions(const uint8_t* __restrict__ source,
                                  int32_t* __restrict__ counts) {
   const int64_t tile = blockIdx.x;
   const int tid = threadIdx.x;
@@ -42,7 +42,7 @@ __global__ void count_collisions(const uint8_t* __restrict__ source,
   }
 }
 
-__global__ void pack(const uint8_t* __restrict__ source,
+__global__ void cutlass_pack(const uint8_t* __restrict__ source,
                      int64_t original_escapes, int64_t k_blocks,
                      uint32_t base, const int64_t* __restrict__ prefix,
                      uint8_t* __restrict__ dest,
@@ -110,7 +110,7 @@ __global__ void pack(const uint8_t* __restrict__ source,
   }
 }
 
-__global__ void split_escapes(const uint4* __restrict__ source,
+__global__ void cutlass_split_escapes(const uint4* __restrict__ source,
                               int64_t count,
                               uint64_t* __restrict__ dest) {
   const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;

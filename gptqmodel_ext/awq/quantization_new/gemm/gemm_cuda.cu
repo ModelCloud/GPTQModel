@@ -45,7 +45,7 @@
   int j_factors1 = num_out_channels / CTA_N / 1;                                                                                                        \
   dim3 num_blocks((num_out_feats + CTA_M - 1) / CTA_M * j_factors1 * SPLITK);                                                                           \
   dim3 threads_per_block(WARP_SIZE, NUM_WARPS);                                                                                                         \
-  auto kernel_func = gemm_w4a16_T1<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, SPLITK, OUT_T>;                                              \
+  auto kernel_func = cutlass_gemm_w4a16_T1<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, SPLITK, OUT_T>;                                              \
   cudaFuncSetAttribute(kernel_func, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemByteSize);                                                        \
   kernel_func<<<num_blocks, threads_per_block, kSmemByteSize, at::cuda::getCurrentCUDAStream()>>>(                                                                                        \
       in_feats, kernel, scales, zeros, partials, reinterpret_cast<OUT_T *>(out_feats), semaphores, num_in_feats, num_out_channels, num_in_channels);
@@ -309,7 +309,7 @@ __device__ __inline__ void share_to_reg_one_stage_B(half *src, half *src_scales,
 }
 
 template <int CTA_M, int CTA_N, int CTA_K, int WARP_M, int WARP_N, int WARP_K, int STAGES, int G, int SPLITK, typename output_t>
-__global__ void gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, float *__restrict__ C, output_t *__restrict__ output, int *__restrict__ semaphores, int M, int N, int K)
+__global__ void cutlass_gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, float *__restrict__ C, output_t *__restrict__ output, int *__restrict__ semaphores, int M, int N, int K)
 {
   constexpr int NUM_WARPS_MN = CTA_M / WARP_M * CTA_N / WARP_N;
   constexpr int NUM_WARPS = NUM_WARPS_MN * CTA_K / WARP_K;
@@ -765,7 +765,7 @@ __device__ __inline__ void share_to_reg_one_stage_B_T2(half *src, half *src_scal
 }
 
 template <int CTA_M, int CTA_N, int CTA_K, int WARP_M, int WARP_N, int WARP_K, int STAGES, int G, typename output_t>
-__global__ void gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, output_t *__restrict__ C, int M, int N, int K)
+__global__ void cutlass_gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, output_t *__restrict__ C, int M, int N, int K)
 {
   constexpr int NUM_WARPS = CTA_M / WARP_M * CTA_N / WARP_N;
   constexpr int CTA_SIZE = NUM_WARPS * WARP_SIZE;
@@ -1112,14 +1112,14 @@ torch::Tensor gemm_forward_cuda_prefill(
     dim3 threads_per_block(WARP_SIZE, NUM_WARPS);
     if (fp32_output)
     {
-      auto kernel_func = gemm_w4a16_T2<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, float>;
+      auto kernel_func = cutlass_gemm_w4a16_T2<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, float>;
       cudaFuncSetAttribute(kernel_func, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemByteSize);
       kernel_func<<<num_blocks, threads_per_block, kSmemByteSize, at::cuda::getCurrentCUDAStream()>>>(
           in_feats, kernel, scales, zeros, reinterpret_cast<float *>(out_feats), num_in_feats, num_out_channels, num_in_channels);
     }
     else
     {
-      auto kernel_func = gemm_w4a16_T2<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, half>;
+      auto kernel_func = cutlass_gemm_w4a16_T2<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, half>;
       cudaFuncSetAttribute(kernel_func, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemByteSize);
       kernel_func<<<num_blocks, threads_per_block, kSmemByteSize, at::cuda::getCurrentCUDAStream()>>>(
           in_feats, kernel, scales, zeros, reinterpret_cast<half *>(out_feats), num_in_feats, num_out_channels, num_in_channels);

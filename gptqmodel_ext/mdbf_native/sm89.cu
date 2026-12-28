@@ -115,7 +115,7 @@ __device__ __forceinline__ float signed_factor(
 }
 
 template <int ENV>
-__global__ void decode_fp32_scalar_kernel(
+__global__ void cutlass_decode_fp32_scalar_kernel(
     const uint8_t* __restrict__ signs,
     const __half* __restrict__ row_envelopes,
     const __half* __restrict__ rank_envelopes,
@@ -135,7 +135,7 @@ __global__ void decode_fp32_scalar_kernel(
 }
 
 template <int ENV>
-__global__ void decode_fp32_vec4_kernel(
+__global__ void cutlass_decode_fp32_vec4_kernel(
     const uint8_t* __restrict__ signs,
     const __half* __restrict__ row_envelopes,
     const __half* __restrict__ rank_envelopes,
@@ -182,7 +182,7 @@ __global__ void decode_fp32_vec4_kernel(
 }
 
 template <int ENV>
-__global__ void decode_pair_scalar_kernel(
+__global__ void cutlass_decode_pair_scalar_kernel(
     const uint8_t* __restrict__ signs,
     const __half* row_envelopes,
     const __half* rank_envelopes,
@@ -203,7 +203,7 @@ __global__ void decode_pair_scalar_kernel(
 }
 
 template <int ENV>
-__global__ void decode_pair_vec8_kernel(
+__global__ void cutlass_decode_pair_vec8_kernel(
     const uint8_t* __restrict__ signs,
     const __half* row_envelopes,
     const __half* rank_envelopes,
@@ -254,7 +254,7 @@ __global__ void decode_pair_vec8_kernel(
   reinterpret_cast<uint4*>(out_lo + base)[0] = low_packed;
 }
 
-__global__ void split_pair_kernel(
+__global__ void cutlass_split_pair_kernel(
     const float* __restrict__ src,
     __half* __restrict__ out_hi,
     __half* __restrict__ out_lo,
@@ -272,7 +272,7 @@ __global__ void split_pair_kernel(
 // ---------------------------------------------------------------------------
 
 template <typename T, int ENV, int MAX_M>
-__global__ __launch_bounds__(kTileJ) void xv_kernel(
+__global__ __launch_bounds__(kTileJ) void cutlass_xv_kernel(
     const T* __restrict__ x,
     const uint8_t* __restrict__ signs,
     const __half* row_envelopes,
@@ -337,7 +337,7 @@ __global__ __launch_bounds__(kTileJ) void xv_kernel(
   }
 }
 
-__global__ void reduce_partials_kernel(
+__global__ void cutlass_reduce_partials_kernel(
     const float* __restrict__ partial,
     float* __restrict__ out,
     int64_t m,
@@ -356,7 +356,7 @@ __global__ void reduce_partials_kernel(
 }
 
 template <int ENV, int MAX_M>
-__global__ __launch_bounds__(kZuThreads) void zu_kernel(
+__global__ __launch_bounds__(kZuThreads) void cutlass_zu_kernel(
     const float* __restrict__ z,
     const uint8_t* __restrict__ signs,
     const __half* row_envelopes,
@@ -449,7 +449,7 @@ __global__ __launch_bounds__(kZuThreads) void zu_kernel(
 }
 
 template <typename T>
-__global__ void epilogue_kernel(
+__global__ void cutlass_epilogue_kernel(
     const float* __restrict__ acc,
     const float* __restrict__ bias,
     T* __restrict__ out,
@@ -492,11 +492,11 @@ cudaError_t launch_decode_fp32_env(
         std::min<int64_t>(rows, kGridYMax));
     const unsigned gz = static_cast<unsigned>(
         (rows + kGridYMax - 1) / kGridYMax);
-    decode_fp32_vec4_kernel<ENV><<<dim3(gx, gy, gz), kDecodeBlock, 0, stream>>>(
+    cutlass_decode_fp32_vec4_kernel<ENV><<<dim3(gx, gy, gz), kDecodeBlock, 0, stream>>>(
         signs, row_envelopes, rank_envelopes, rows, rank, envelopes, out);
   } else {
     const dim3 grid = decode_grid(rows, rank);
-    decode_fp32_scalar_kernel<ENV><<<grid, kDecodeBlock, 0, stream>>>(
+    cutlass_decode_fp32_scalar_kernel<ENV><<<grid, kDecodeBlock, 0, stream>>>(
         signs, row_envelopes, rank_envelopes, rows, rank, envelopes, out);
   }
   return cudaGetLastError();
@@ -522,12 +522,12 @@ cudaError_t launch_decode_pair_env(
         std::min<int64_t>(rows, kGridYMax));
     const unsigned gz = static_cast<unsigned>(
         (rows + kGridYMax - 1) / kGridYMax);
-    decode_pair_vec8_kernel<ENV><<<dim3(gx, gy, gz), kDecodeVecBlock, 0, stream>>>(
+    cutlass_decode_pair_vec8_kernel<ENV><<<dim3(gx, gy, gz), kDecodeVecBlock, 0, stream>>>(
         signs, row_envelopes, rank_envelopes, rows, rank, envelopes,
         out_hi, out_lo);
   } else {
     const dim3 grid = decode_grid(rows, rank);
-    decode_pair_scalar_kernel<ENV><<<grid, kDecodeBlock, 0, stream>>>(
+    cutlass_decode_pair_scalar_kernel<ENV><<<grid, kDecodeBlock, 0, stream>>>(
         signs, row_envelopes, rank_envelopes, rows, rank, envelopes,
         out_hi, out_lo);
   }
@@ -543,7 +543,7 @@ cudaError_t launch_split_pair(
   if (total <= 0) return cudaSuccess;
   const unsigned blocks =
       static_cast<unsigned>((total + kDecodeBlock - 1) / kDecodeBlock);
-  split_pair_kernel<<<blocks, kDecodeBlock, 0, stream>>>(
+  cutlass_split_pair_kernel<<<blocks, kDecodeBlock, 0, stream>>>(
       src, out_hi, out_lo, total);
   return cudaGetLastError();
 }
@@ -564,7 +564,7 @@ cudaError_t launch_xv_bucket(
   const unsigned gx =
       static_cast<unsigned>((rank + kTileJ - 1) / kTileJ);
   const dim3 grid(gx, static_cast<unsigned>(split_k));
-  xv_kernel<T, ENV, MAX_M><<<grid, kTileJ, 0, stream>>>(
+  cutlass_xv_kernel<T, ENV, MAX_M><<<grid, kTileJ, 0, stream>>>(
       x, signs, row_envelopes, rank_envelopes, m, k, rank, envelopes,
       partial, split_k);
   return cudaGetLastError();
@@ -647,7 +647,7 @@ cudaError_t launch_zu_bucket(
     bool accumulate,
     cudaStream_t stream) {
   const unsigned blocks = static_cast<unsigned>(n);
-  zu_kernel<ENV, MAX_M><<<blocks, kZuThreads, 0, stream>>>(
+  cutlass_zu_kernel<ENV, MAX_M><<<blocks, kZuThreads, 0, stream>>>(
       z, signs, row_envelopes, rank_envelopes, m, n, rank, envelopes,
       out_acc, accumulate);
   return cudaGetLastError();
@@ -726,7 +726,7 @@ cudaError_t launch_epilogue_typed(
     cudaStream_t stream) {
   if (m <= 0 || n <= 0) return cudaSuccess;
   const dim3 grid = decode_grid(m, n);
-  epilogue_kernel<T><<<grid, kDecodeBlock, 0, stream>>>(
+  cutlass_epilogue_kernel<T><<<grid, kDecodeBlock, 0, stream>>>(
       acc, bias, reinterpret_cast<T*>(out), m, n);
   return cudaGetLastError();
 }
@@ -857,7 +857,7 @@ cudaError_t mdbf_sm89_reduce_partials(
   const int64_t total = m * rank;
   const unsigned blocks =
       static_cast<unsigned>((total + kDecodeBlock - 1) / kDecodeBlock);
-  reduce_partials_kernel<<<blocks, kDecodeBlock, 0, stream>>>(
+  cutlass_reduce_partials_kernel<<<blocks, kDecodeBlock, 0, stream>>>(
       partial, out, m, rank, split_k);
   return cudaGetLastError();
 }

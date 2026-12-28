@@ -216,7 +216,7 @@ __device__ __forceinline__ float to_f32<at::BFloat16>(at::BFloat16 v) {
 // Input rotation: one CTA per (token, chunk). chunk == rot_in when rotating.
 // ---------------------------------------------------------------------------
 template <typename T>
-__global__ void rotate_in_kernel(const T* __restrict__ x, const uint32_t* __restrict__ signs, float* __restrict__ xr,
+__global__ void cutlass_rotate_in_kernel(const T* __restrict__ x, const uint32_t* __restrict__ signs, float* __restrict__ xr,
                                  float* __restrict__ sum_parts, int K, int chunk, int rotate) {
   extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
@@ -261,7 +261,7 @@ __global__ void rotate_in_kernel(const T* __restrict__ x, const uint32_t* __rest
 // 2l and 2l+1: row l/2, columns 8*(l&1) .. +7 of every tile.
 // ---------------------------------------------------------------------------
 template <int M, int FAMILY, int WARPS>
-__global__ __launch_bounds__(WARPS* kWarp) void gemv_kernel(const float* __restrict__ xr,
+__global__ __launch_bounds__(WARPS* kWarp) void cutlass_gemv_kernel(const float* __restrict__ xr,
                                                             const uint32_t* __restrict__ streams,
                                                             float* __restrict__ partial, int N, int K, Code c,
                                                             float centre_int, int tiles_per_split) {
@@ -348,7 +348,7 @@ __global__ __launch_bounds__(WARPS* kWarp) void gemv_kernel(const float* __restr
 constexpr int kDequantTiles = 8;   // tiles of one tile row per block -> 256 B contiguous row writes
 
 template <int FAMILY, typename T>
-__global__ __launch_bounds__(kDequantTiles * kSteps) void dequant_kernel(
+__global__ __launch_bounds__(kDequantTiles * kSteps) void cutlass_dequant_kernel(
     const uint32_t* __restrict__ streams, const __half* __restrict__ s_row, T* __restrict__ out, int N, int K,
     Code c, float centre, float unit) {
   // Odd row stride spreads the eight concurrent tile streams across distinct
@@ -391,7 +391,7 @@ constexpr uint8_t kRepairNonfinite = 2;
 // Leave subnormal terms out of the narrow projection and record their indices
 // for the FP32 epilogue. Nonfinite operands require a full packed recovery.
 template <typename T>
-__global__ void narrow_rotated_kernel(const float* __restrict__ xr, T* __restrict__ narrowed,
+__global__ void cutlass_narrow_rotated_kernel(const float* __restrict__ xr, T* __restrict__ narrowed,
                                       uint8_t* __restrict__ repair_rows, uint32_t* __restrict__ subnormal_masks,
                                       int K, int mask_words, int summary_words) {
   const int m = blockIdx.x;
@@ -459,7 +459,7 @@ __device__ __forceinline__ uint32_t pair_exact(float lo, float hi) {
 }
 
 template <int FAMILY, int MT, bool F16>
-__global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* __restrict__ xb,
+__global__ __launch_bounds__(kMmaWarps* kWarp) void cutlass_mma_kernel(const uint16_t* __restrict__ xb,
                                                                const uint32_t* __restrict__ streams,
                                                                float* __restrict__ partial, int N, int K, int M,
                                                                Code c, float centre_int, int tiles_per_split) {
@@ -674,7 +674,7 @@ __device__ __noinline__ double recover_subnormal_terms(const RotationRepair& rep
 }
 
 template <typename T>
-__global__ void finish_kernel(const float* __restrict__ partial, int splits, int M, const float* __restrict__ sum_parts,
+__global__ void cutlass_finish_kernel(const float* __restrict__ partial, int splits, int M, const float* __restrict__ sum_parts,
                               int n_sum_parts, const __half* __restrict__ s_row, const uint32_t* __restrict__ signs,
                               const float* __restrict__ bias, T* __restrict__ out, int N, int chunk, int rotate,
                               int raw, float centre_frac, float unit, RotationRepair repair) {
@@ -756,7 +756,7 @@ std::tuple<at::Tensor, at::Tensor> fitq_rotate_in(const at::Tensor& x, const at:
   const int threads = chunk_threads(static_cast<int>(chunk));
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, x.scalar_type(), "fitq_rotate_in", [&] {
-    rotate_in_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
+    cutlass_rotate_in_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
         x.data_ptr<scalar_t>(), reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), xr.data_ptr<float>(),
         parts.data_ptr<float>(), static_cast<int>(K), static_cast<int>(chunk), rotate ? 1 : 0);
   });
@@ -789,7 +789,7 @@ at::Tensor fitq_gemv(const at::Tensor& xr, const at::Tensor& streams, int64_t N,
   const float ci = static_cast<float>(centre_int);
 
 #define FITQ_GEMV(MM, FF)                                                                                      \
-  gemv_kernel<MM, FF, WARPS><<<grid, WARPS * kWarp, smem, stream>>>(xr.data_ptr<float>(), s, partial.data_ptr<float>(), \
+  cutlass_gemv_kernel<MM, FF, WARPS><<<grid, WARPS * kWarp, smem, stream>>>(xr.data_ptr<float>(), s, partial.data_ptr<float>(), \
                                                                  static_cast<int>(N), static_cast<int>(K), c, ci,  \
                                                                  tiles_per_split)
 #define FITQ_GEMV_M(FF)            \
@@ -831,11 +831,11 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> fitq_narrow_rotated(const 
   auto stream = at::cuda::getCurrentCUDAStream();
   const int threads = 256;
   if (dtype == at::kHalf) {
-    narrow_rotated_kernel<at::Half><<<static_cast<unsigned>(M), threads, 0, stream>>>(
+    cutlass_narrow_rotated_kernel<at::Half><<<static_cast<unsigned>(M), threads, 0, stream>>>(
         xr.data_ptr<float>(), narrowed.data_ptr<at::Half>(), repair_rows.data_ptr<uint8_t>(), masks,
         static_cast<int>(K), static_cast<int>(mask_words), static_cast<int>(summary_words));
   } else {
-    narrow_rotated_kernel<at::BFloat16><<<static_cast<unsigned>(M), threads, 0, stream>>>(
+    cutlass_narrow_rotated_kernel<at::BFloat16><<<static_cast<unsigned>(M), threads, 0, stream>>>(
         xr.data_ptr<float>(), narrowed.data_ptr<at::BFloat16>(), repair_rows.data_ptr<uint8_t>(), masks,
         static_cast<int>(K), static_cast<int>(mask_words), static_cast<int>(summary_words));
   }
@@ -866,11 +866,11 @@ at::Tensor fitq_dequant_impl(const at::Tensor& streams, const at::Tensor& s_row,
   do {                                                                                                             \
     auto* o = out.data_ptr<T>();                                                                                   \
     if (family == 0) {                                                                                             \
-      dequant_kernel<0, T><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf); \
+      cutlass_dequant_kernel<0, T><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf); \
     } else if (family == 1) {                                                                                      \
-      dequant_kernel<1, T><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf); \
+      cutlass_dequant_kernel<1, T><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf); \
     } else {                                                                                                       \
-      dequant_kernel<2, T><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf); \
+      cutlass_dequant_kernel<2, T><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf); \
     }                                                                                                              \
   } while (0)
   if (out_dtype == at::kFloat) {
@@ -931,7 +931,7 @@ at::Tensor fitq_mma_impl(const at::Tensor& xr, const at::Tensor& streams, int64_
   const float ci = static_cast<float>(centre_int);
   const int n = static_cast<int>(N), k = static_cast<int>(K), m = static_cast<int>(M);
 #define FITQ_MMA_MT(FF, TT, F16) \
-  mma_kernel<FF, TT, F16><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, \
+  cutlass_mma_kernel<FF, TT, F16><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, \
                                                                   tiles_per_split)
 #define FITQ_MMA_MT_SWITCH(FF, F16)          \
   switch (mt) {                              \
@@ -997,7 +997,7 @@ static at::Tensor fitq_finish_impl(
   const int threads = chunk_threads(static_cast<int>(chunk));
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out_dtype, "fitq_finish", [&] {
-    finish_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
+    cutlass_finish_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
         partial.data_ptr<float>(), static_cast<int>(splits), static_cast<int>(M), sum_parts.data_ptr<float>(),
         static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
         reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),

@@ -165,7 +165,7 @@ static void validate_bf16_device(torch::Device device);
 namespace {
 
 template <typename output_t>
-__global__ void reduce_splitk_fp32_to_output_kernel(
+__global__ void cutlass_reduce_splitk_fp32_to_output_kernel(
     const float* __restrict__ partials,
     output_t* __restrict__ out,
     int split_k_iters,
@@ -213,7 +213,7 @@ torch::Tensor fused_reduce_splitk_fp32_to_output(torch::Tensor out_feats_tensor,
     out = reinterpret_cast<float*>(result.data_ptr<float>());
   }
 
-  reduce_splitk_fp32_to_output_kernel<output_t><<<blocks, threads, 0, stream>>>(
+  cutlass_reduce_splitk_fp32_to_output_kernel<output_t><<<blocks, threads, 0, stream>>>(
       partials, out, split_k_iters, total_elements);
   return result;
 }
@@ -246,7 +246,7 @@ torch::Tensor maybe_fused_reduce_splitk_fp32_to_output(
 } // namespace
 
 template <typename scalar_t, typename output_t>
-__global__ void __launch_bounds__(64) gemm_forward_4bit_cuda_m16n128k32(int G, int split_k_iters, scalar_t* __restrict__ A, int* __restrict__ B, scalar_t* __restrict__ scaling_factors, int* __restrict__ zeros, int M, int IC, int OC, output_t* __restrict__ C) 
+__global__ void __launch_bounds__(64) cutlass_gemm_forward_4bit_cuda_m16n128k32(int G, int split_k_iters, scalar_t* __restrict__ A, int* __restrict__ B, scalar_t* __restrict__ scaling_factors, int* __restrict__ zeros, int M, int IC, int OC, output_t* __restrict__ C)
 {
   float C_warp[32];
   __shared__ scalar_t A_shared[16 * (32 + 8)];
@@ -411,7 +411,7 @@ __global__ void __launch_bounds__(64) gemm_forward_4bit_cuda_m16n128k32(int G, i
 
 
 template <typename scalar_t, typename output_t>
-__global__ void __launch_bounds__(64) gemm_forward_4bit_cuda_m16n64k32(int G, int split_k_iters, scalar_t* __restrict__ A, int* __restrict__ B, scalar_t* __restrict__ scaling_factors, int* __restrict__ zeros, int M, int IC, int OC, output_t* __restrict__ C) 
+__global__ void __launch_bounds__(64) cutlass_gemm_forward_4bit_cuda_m16n64k32(int G, int split_k_iters, scalar_t* __restrict__ A, int* __restrict__ B, scalar_t* __restrict__ scaling_factors, int* __restrict__ zeros, int M, int IC, int OC, output_t* __restrict__ C)
 {
   float C_warp[32];
   __shared__ scalar_t A_shared[16 * (32 + 8)];
@@ -550,7 +550,7 @@ __global__ void __launch_bounds__(64) gemm_forward_4bit_cuda_m16n64k32(int G, in
 }
 
 template <int G, typename output_t>
-__global__ void __launch_bounds__(128) gemmv2_forward_4bit_cuda_m128n64k32(int split_k_iters, half* __restrict__ A, int* __restrict__ B, half* __restrict__ scaling_factors, int* zeros, int M, int IC, int OC, output_t* __restrict__ C) 
+__global__ void __launch_bounds__(128) cutlass_gemmv2_forward_4bit_cuda_m128n64k32(int split_k_iters, half* __restrict__ A, int* __restrict__ B, half* __restrict__ scaling_factors, int* zeros, int M, int IC, int OC, output_t* __restrict__ C)
 {
   static constexpr uint32_t ZERO = 0x0;
   float C_warp[64];
@@ -799,7 +799,7 @@ __global__ void __launch_bounds__(128) gemmv2_forward_4bit_cuda_m128n64k32(int s
 // kernel
 // Source - https://github.com/compressa-ai/AutoAWQ/blob/6673333456b8871522b11a7fb110de612edfdf95/awq_cuda/quantization/gemm_cuda_gen.cu#L32C1-L32C1
 template <typename scalar_t>
-__global__ void __launch_bounds__(64) dequantize_weights(int* __restrict__ B, // 4096x64    4096 rows    64 cols
+__global__ void __launch_bounds__(64) cutlass_dequantize_weights(int* __restrict__ B, // 4096x64    4096 rows    64 cols
                                                          scalar_t* __restrict__ scaling_factors,  // 32x512   32 rows    512 cols
                                                          int* __restrict__ zeros,  // 32x64    32 rows     64 cols
                                                          scalar_t* __restrict__ C, // 4096x512    4096 rows    512 cols
@@ -855,7 +855,7 @@ int j=0;
 }
 
 template<int N, typename output_t>
-__global__ void __launch_bounds__(64) group_gemm_forward_4bit_cuda_m16nXk32(
+__global__ void __launch_bounds__(64) cutlass_group_gemm_forward_4bit_cuda_m16nXk32(
   int G,
   int split_k_iters,
   half* __restrict__ A,
@@ -1145,7 +1145,7 @@ torch::Tensor grouped_gemm_forward(
         // threadIdx.x: 32
         // threadIdx.y: i_factors[2] * j_factors[2]
         dim3 threads_per_block(32, 2);
-        group_gemm_forward_4bit_cuda_m16nXk32<128, float><<<num_blocks, threads_per_block, 0, stream>>>(
+        cutlass_group_gemm_forward_4bit_cuda_m16nXk32<128, float><<<num_blocks, threads_per_block, 0, stream>>>(
             group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros,
             topk_weights, sorted_token_ids_ptr, expert_ids_ptr, num_tokens_post_padded,
             _topk_weights.numel(), top_k, num_experts, pad_num_in_feats,
@@ -1159,7 +1159,7 @@ torch::Tensor grouped_gemm_forward(
         // threadIdx.x: 32
         // threadIdx.y: i_factors[2] * j_factors[2]
         dim3 threads_per_block(32, 2);
-        group_gemm_forward_4bit_cuda_m16nXk32<64, float><<<num_blocks, threads_per_block, 0, stream>>>(
+        cutlass_group_gemm_forward_4bit_cuda_m16nXk32<64, float><<<num_blocks, threads_per_block, 0, stream>>>(
             group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros,
             topk_weights, sorted_token_ids_ptr, expert_ids_ptr, num_tokens_post_padded,
             _topk_weights.numel(), top_k, num_experts, pad_num_in_feats,
@@ -1240,13 +1240,13 @@ torch::Tensor dequantize_weights_cuda(
           validate_bf16_device(_scaling_factors.device());
           auto de_kernel = reinterpret_cast<nv_bfloat16*>(_de_kernel.data_ptr<at::BFloat16>());
           auto scaling_factors = reinterpret_cast<nv_bfloat16*>(_scaling_factors.data_ptr<at::BFloat16>());
-          dequantize_weights<nv_bfloat16><<<num_blocks, threads_per_block, 0, stream>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
+          cutlass_dequantize_weights<nv_bfloat16><<<num_blocks, threads_per_block, 0, stream>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
         }
         else
         {
           auto de_kernel = reinterpret_cast<half*>(_de_kernel.data_ptr<at::Half>());
           auto scaling_factors = reinterpret_cast<half*>(_scaling_factors.data_ptr<at::Half>());
-          dequantize_weights<half><<<num_blocks, threads_per_block, 0, stream>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
+          cutlass_dequantize_weights<half><<<num_blocks, threads_per_block, 0, stream>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
         }
 
 	    return _de_kernel;
@@ -1347,12 +1347,12 @@ torch::Tensor gemmv2_forward_cuda(
     const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     if (group_size == 128)
     {
-      gemmv2_forward_4bit_cuda_m128n64k32<128, float><<<num_blocks, threads_per_block, 0, stream>>>(
+      cutlass_gemmv2_forward_4bit_cuda_m128n64k32<128, float><<<num_blocks, threads_per_block, 0, stream>>>(
         split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
     }
     else if (group_size == 64)
     {
-      gemmv2_forward_4bit_cuda_m128n64k32<64, float><<<num_blocks, threads_per_block, 0, stream>>>(
+      cutlass_gemmv2_forward_4bit_cuda_m128n64k32<64, float><<<num_blocks, threads_per_block, 0, stream>>>(
         split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
     }
     else
@@ -1463,7 +1463,7 @@ torch::Tensor launch_gemm_forward_cuda(
         int j_factors1 = num_out_channels / 128 / 1;
         dim3 num_blocks((num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
         dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n128k32<scalar_t, scalar_t><<<num_blocks, threads_per_block, 0, stream>>>(
+        cutlass_gemm_forward_4bit_cuda_m16n128k32<scalar_t, scalar_t><<<num_blocks, threads_per_block, 0, stream>>>(
             group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
     }
     else if (num_out_channels % 64 == 0)
@@ -1471,7 +1471,7 @@ torch::Tensor launch_gemm_forward_cuda(
         int j_factors1 = num_out_channels / 64 / 1;
         dim3 num_blocks(1 * (num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
         dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n64k32<scalar_t, scalar_t><<<num_blocks, threads_per_block, 0, stream>>>(
+        cutlass_gemm_forward_4bit_cuda_m16n64k32<scalar_t, scalar_t><<<num_blocks, threads_per_block, 0, stream>>>(
             group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
     }
 
@@ -1515,7 +1515,7 @@ torch::Tensor launch_gemm_forward_cuda_fp32_reduce(
         int j_factors1 = num_out_channels / 128 / 1;
         dim3 num_blocks((num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
         dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n128k32<scalar_t, float><<<num_blocks, threads_per_block, 0, stream>>>(
+        cutlass_gemm_forward_4bit_cuda_m16n128k32<scalar_t, float><<<num_blocks, threads_per_block, 0, stream>>>(
             group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
     }
     else if (num_out_channels % 64 == 0)
@@ -1523,7 +1523,7 @@ torch::Tensor launch_gemm_forward_cuda_fp32_reduce(
         int j_factors1 = num_out_channels / 64 / 1;
         dim3 num_blocks(1 * (num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
         dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n64k32<scalar_t, float><<<num_blocks, threads_per_block, 0, stream>>>(
+        cutlass_gemm_forward_4bit_cuda_m16n64k32<scalar_t, float><<<num_blocks, threads_per_block, 0, stream>>>(
             group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
     }
 

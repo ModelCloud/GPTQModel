@@ -10,7 +10,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: tl.constexpr):
+def cutlass_weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: tl.constexpr):
     high = tl.load(High + offset).to(tl.uint32)
     mid = tl.load(Mid + offset).to(tl.uint32)
     pair = tl.load(Tail + offset // 2).to(tl.uint32)
@@ -31,7 +31,7 @@ def _weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: tl.const
 
 
 @triton.jit
-def _load_planes(High, Mid, Tail, Outliers, kk, nn, K: tl.constexpr, N: tl.constexpr,
+def cutlass_load_planes(High, Mid, Tail, Outliers, kk, nn, K: tl.constexpr, N: tl.constexpr,
                  BASE: tl.constexpr, TAG: tl.constexpr):
     if TAG == -2:
         tile = (kk // 64) * (N // 64) + nn // 64
@@ -50,11 +50,11 @@ def _load_planes(High, Mid, Tail, Outliers, kk, nn, K: tl.constexpr, N: tl.const
         bits |= (mid << 4) | ((pair >> (4 * (nn % 2))) & 15)
         return bits.to(tl.float32, bitcast=True)
     else:
-        return _weight(High, Mid, Tail, Outliers, kk * N + nn, BASE, TAG)
+        return cutlass_weight(High, Mid, Tail, Outliers, kk * N + nn, BASE, TAG)
 
 
 @triton.jit
-def _linear(
+def cutlass_linear(
     X, High, Mid, Tail, Outliers, Bias, Y, Flags,
     M: tl.constexpr, N: tl.constexpr, K: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, HAS_BIAS: tl.constexpr, WEIGHT_SCALE: tl.constexpr,
@@ -68,7 +68,7 @@ def _linear(
     unsafe = tl.full((BM, BK), False, tl.int1)
     for block in range(K // SPLIT // BK):
         kk = block * BK + k
-        w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG)
+        w = cutlass_load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG)
         x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.)
         # Unsigned bit comparisons also catch infinity and all NaN payloads.
         mag = x.to(tl.uint32, bitcast=True) & 0x7FFFFFFF
@@ -94,7 +94,7 @@ def _linear(
         acc = tl.full((BM, BN), 0, tl.float32)
         for kk in range(K):
             x = tl.load(X + m * K + kk, mask=m < M, other=0.)
-            w = _load_planes(High, Mid, Tail, Outliers, kk, n, K, N, BASE, TAG)
+            w = cutlass_load_planes(High, Mid, Tail, Outliers, kk, n, K, N, BASE, TAG)
             acc = tl.fma(x[:, None], w[None, :], acc)
     if HAS_BIAS:
         acc += tl.load(Bias + n)[None, :]
@@ -102,7 +102,7 @@ def _linear(
 
 
 @triton.jit
-def _finish_small_prefill(
+def cutlass_finish_small_prefill(
     X, High, Mid, Tail, Outliers, Partials, Flags, Bias, Y,
     M: tl.constexpr, N: tl.constexpr, K: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr,
     SPLIT: tl.constexpr, BN: tl.constexpr, HAS_BIAS: tl.constexpr,
@@ -115,7 +115,7 @@ def _finish_small_prefill(
         value = tl.full((BN,), 0, tl.float32)
         for k in range(K):
             x = tl.load(X + m * K + k)
-            w = _load_planes(High, Mid, Tail, Outliers, k, n, K, N, BASE, TAG)
+            w = cutlass_load_planes(High, Mid, Tail, Outliers, k, n, K, N, BASE, TAG)
             value = tl.fma(x, w, value)
     else:
         value = tl.sum(tl.load(Partials + (part[:, None] * M + m) * N + n[None, :]), 0)
@@ -125,7 +125,7 @@ def _finish_small_prefill(
 
 
 @triton.jit
-def _gemv_partial(
+def cutlass_gemv_partial(
     X, High, Mid, Tail, Outliers, Y, M: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
     BASE: tl.constexpr, TAG: tl.constexpr, SPLIT: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
 ):
@@ -136,14 +136,14 @@ def _gemv_partial(
     acc = tl.full((BN,), 0, tl.float32)
     for block in range(K // SPLIT // BK):
         kk = k + block * BK
-        w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG)
+        w = cutlass_load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG)
         x = tl.load(X + m * K + kk)
         acc += tl.sum(x[:, None] * w, axis=0)
     tl.store(Y + (part * M + m) * N + n, acc)
 
 
 def _gemv(x, planes, bias):
-    from ._nf28_splitk import _finish
+    from ._nf28_splitk import cutlass_finish
 
     m, k = x.shape
     n = planes.high.shape[1]
@@ -152,12 +152,12 @@ def _gemv(x, planes, bias):
     with torch.cuda.device(x.device):
         partials = x.new_empty(split, m, n)
         y = x.new_empty(m, n)
-        _gemv_partial[(n // 64, m, split)](
+        cutlass_gemv_partial[(n // 64, m, split)](
             x.contiguous(), planes.high, planes.mid, planes.tail, planes.outliers, partials,
             m, n, k, planes.exp_base, planes.tag, split, 64, 64,
             num_warps=4, enable_fp_fusion=False,
         )
-        _finish[(triton.cdiv(y.numel(), 256),)](
+        cutlass_finish[(triton.cdiv(y.numel(), 256),)](
             partials, bias.contiguous() if bias is not None else y, y,
             y.numel(), n, split, bias is not None, 256,
         )
@@ -208,13 +208,13 @@ def try_linear(x, planes, bias=None):
         flags = x.new_empty(split, m, dtype=torch.int32) if small else y
         x = x.contiguous()
         bias_arg = bias.contiguous() if bias is not None else y
-        _linear[(triton.cdiv(m, bm), n // bn, split)](
+        cutlass_linear[(triton.cdiv(m, bm), n // bn, split)](
             x, planes.high, planes.mid, planes.tail, planes.outliers, bias_arg, partials, flags,
             m, n, k, planes.exp_base, planes.tag, bm, bn, bk, bias is not None and not small,
             WEIGHT_SCALE=planes.weight_scale, SPLIT=split, num_warps=warps, num_stages=1, enable_fp_fusion=False,
         )
         if small:
-            _finish_small_prefill[(n // bn, m)](
+            cutlass_finish_small_prefill[(n // bn, m)](
                 x, planes.high, planes.mid, planes.tail, planes.outliers, partials, flags, bias_arg, y,
                 m, n, k, planes.exp_base, planes.tag, split, bn, bias is not None,
                 num_warps=4, enable_fp_fusion=False,
@@ -223,10 +223,10 @@ def try_linear(x, planes, bias=None):
 
 
 @triton.jit
-def _decode(High, Mid, Tail, Outliers, W, K: tl.constexpr, N: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr):
+def cutlass_decode(High, Mid, Tail, Outliers, W, K: tl.constexpr, N: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr):
     k = tl.program_id(0) * 32 + tl.arange(0, 32)
     n = tl.program_id(1) * 32 + tl.arange(0, 32)
-    w = _load_planes(High, Mid, Tail, Outliers, k[:, None], n[None, :], K, N, BASE, TAG)
+    w = cutlass_load_planes(High, Mid, Tail, Outliers, k[:, None], n[None, :], K, N, BASE, TAG)
     tl.store(W + n[:, None] * K + k[None, :], tl.trans(w))
 
 
@@ -235,7 +235,7 @@ def decode_planes(planes):
     k, n = planes.high.shape
     with torch.cuda.device(planes.high.device):
         result = torch.empty((n, k), device=planes.high.device, dtype=torch.float32)
-        _decode[(k // 32, n // 32)](
+        cutlass_decode[(k // 32, n // 32)](
             planes.high, planes.mid, planes.tail, planes.outliers, result, k, n, planes.exp_base, planes.tag,
         )
     return result

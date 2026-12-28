@@ -6,11 +6,11 @@ import torch
 import triton
 import triton.language as tl
 
-from ._nf28_triton import _load_planes
+from ._nf28_triton import cutlass_load_planes
 
 
 @triton.jit
-def _row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr, Limbs=None):
+def cutlass_row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr, Limbs=None):
     m = tl.program_id(0)
     offsets = tl.arange(0, BLOCK)
     unsafe = tl.full((BLOCK,), False, tl.int1)
@@ -30,7 +30,7 @@ def _row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr, Limbs=None):
 
 
 @triton.jit
-def _partial(
+def cutlass_partial(
     X, High, Mid, Tail, Outliers, Flags, Partials,
     M: tl.constexpr, N: tl.constexpr, K: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SPLIT: tl.constexpr, WEIGHT_SCALE: tl.constexpr = 4096,
@@ -50,7 +50,7 @@ def _partial(
         if part == 0:
             for k in range(K):
                 x = tl.load(X + m * K + k, mask=m < M, other=0.)
-                w = _load_planes(High, Mid, Tail, Outliers, k, n, K, N, BASE, TAG)
+                w = cutlass_load_planes(High, Mid, Tail, Outliers, k, n, K, N, BASE, TAG)
                 acc = tl.fma(x[:, None], w[None, :], acc)
     else:
         k = part * (K // SPLIT) + tl.arange(0, BK)
@@ -64,7 +64,7 @@ def _partial(
                 x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.) * 4096.
                 xh = x.to(tl.float16)
                 xl = ((x - xh.to(tl.float32)) * 2048.).to(tl.float16)
-            w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG) * WEIGHT_SCALE
+            w = cutlass_load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG) * WEIGHT_SCALE
             wh = w.to(tl.float16)
             wl = ((w - wh.to(tl.float32)) * 2048.).to(tl.float16)
             correction = tl.dot(xh, wl)
@@ -77,7 +77,7 @@ def _partial(
 
 
 @triton.jit
-def _finish(Partials, Bias, Y, MN: tl.constexpr, N: tl.constexpr, SPLIT: tl.constexpr,
+def cutlass_finish(Partials, Bias, Y, MN: tl.constexpr, N: tl.constexpr, SPLIT: tl.constexpr,
             HAS_BIAS: tl.constexpr, BLOCK: tl.constexpr):
     offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     part = tl.arange(0, SPLIT)
@@ -133,8 +133,8 @@ def linear(x, planes, bias):
         for start in range(0, m, batch):
             inputs = x[start:start + batch] if ada_wide else x
             destination = partials if partials is not None else y[start:start + batch]
-            _row_flags[(batch,)](inputs, flags, k, 1024, limbs)
-            _partial[grid](
+            cutlass_row_flags[(batch,)](inputs, flags, k, 1024, limbs)
+            cutlass_partial[grid](
                 inputs, planes.high, planes.mid, planes.tail, planes.outliers, flags, destination,
                 batch, n, k, planes.exp_base, planes.tag, bm, bn, bk, split,
                 WEIGHT_SCALE=planes.weight_scale, Limbs=limbs, DirectBias=bias if split == 1 else None,
@@ -142,7 +142,7 @@ def linear(x, planes, bias):
             )
         if partials is None:
             return y
-        _finish[(triton.cdiv(y.numel(), 256),)](
+        cutlass_finish[(triton.cdiv(y.numel(), 256),)](
             partials, bias if bias is not None else y, y,
             y.numel(), n, split, bias is not None, 256,
         )

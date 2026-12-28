@@ -7,7 +7,7 @@
 #include "hadamard_inner.cuh"
 
 __global__ __launch_bounds__(32)
-void had_hf_r_128_kernel
+void cutlass_had_hf_r_128_kernel
 (
     const half* __restrict__ input_ptr,
     half* __restrict__ output_ptr,
@@ -25,7 +25,7 @@ void had_hf_r_128_kernel
 }
 
 __global__ __launch_bounds__(32)
-void had_ff_r_128_kernel
+void cutlass_had_ff_r_128_kernel
 (
     const float* __restrict__ input_ptr,
     float* __restrict__ output_ptr,
@@ -40,7 +40,7 @@ void had_ff_r_128_kernel
 }
 
 __global__ __launch_bounds__(32)
-void had_hf_r_128_dual_kernel
+void cutlass_had_hf_r_128_dual_kernel
 (
     const half* __restrict__ input1_ptr,
     half* __restrict__ output1_ptr,
@@ -63,7 +63,7 @@ void had_hf_r_128_dual_kernel
 }
 
 __global__ __launch_bounds__(32)
-void had_ff_r_128_dual_kernel
+void cutlass_had_ff_r_128_dual_kernel
 (
     const float* __restrict__ input1_ptr,
     float* __restrict__ output1_ptr,
@@ -141,7 +141,7 @@ void had_r_128
     if (input.dtype() == at::kHalf)
     {
         TORCH_CHECK_DTYPE(output, kHalf);
-        had_hf_r_128_kernel<<<gridDim, blockDim, 0, stream>>>
+        cutlass_had_hf_r_128_kernel<<<gridDim, blockDim, 0, stream>>>
         (
             (const half*) input.data_ptr(),
             (half*) output.data_ptr(),
@@ -155,7 +155,7 @@ void had_r_128
     else if (input.dtype() == at::kFloat)
     {
         TORCH_CHECK_DTYPE(output, kFloat);
-        had_ff_r_128_kernel<<<gridDim, blockDim, 0, stream>>>
+        cutlass_had_ff_r_128_kernel<<<gridDim, blockDim, 0, stream>>>
         (
             (const float*) input.data_ptr(),
             (float*) output.data_ptr(),
@@ -228,7 +228,7 @@ void had_r_128_dual
     if (input1.dtype() == at::kHalf)
     {
         TORCH_CHECK_DTYPE(output1, kHalf);
-        had_hf_r_128_dual_kernel<<<gridDim, blockDim, 0, stream>>>
+        cutlass_had_hf_r_128_dual_kernel<<<gridDim, blockDim, 0, stream>>>
         (
             (const half*) input1.data_ptr(),
             (half*) output1.data_ptr(),
@@ -246,7 +246,7 @@ void had_r_128_dual
     else if (input1.dtype() == at::kFloat)
     {
         TORCH_CHECK_DTYPE(output1, kFloat);
-        had_ff_r_128_dual_kernel<<<gridDim, blockDim, 0, stream>>>
+        cutlass_had_ff_r_128_dual_kernel<<<gridDim, blockDim, 0, stream>>>
         (
             (const float*) input1.data_ptr(),
             (float*) output1.data_ptr(),

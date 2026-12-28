@@ -23,7 +23,7 @@ __device__ T multiply_add(T x, T y, T value) {
 }
 
 template <bool write_product, bool compact_status = false, typename T = float, bool batched = false>
-__global__ void invert_diagonal_tiles(
+__global__ void cutlass_invert_diagonal_tiles(
     const T* factor, T* output, int* info, int n, int row_stride, int col_stride,
     int64_t batch_stride = 0, int64_t output_batch_stride = 0) {
     __shared__ T lower[diagonal_tile][diagonal_tile + 1];
@@ -147,7 +147,7 @@ __device__ T broadcast_pivot(T value, int lane) {
 }
 
 template <typename T, int tile, bool warp_columns, bool batched = false>
-__global__ void invert_small_factor(
+__global__ void cutlass_invert_small_factor(
     const T* factor, T* output, int* info, int n, int row_stride, int col_stride,
     int64_t batch_stride = 0, int64_t output_batch_stride = 0) {
     constexpr int lanes = 32;
@@ -284,7 +284,7 @@ __global__ void invert_small_factor(
 // Merge two 32-wide diagonal inverse tiles in one launch. Each block
 // computes eight columns of -C^-1 B A^-1, staging the intermediate in shared memory.
 template <typename T, bool partial>
-__global__ void merge_diagonal_pair(
+__global__ void cutlass_merge_diagonal_pair(
     const T* factor, T* inverse, int n, int row_stride, int col_stride) {
     constexpr int tile = diagonal_tile;
     constexpr int columns = 8;
@@ -348,7 +348,7 @@ __device__ float4 load_gram_columns(const float* inverse, int n, int k, int col)
 
 template <typename T, Product kind, bool compact_status = false, int depth_tile = 16,
           int product_tile = 64, int thread_tile = 4, bool vectorized = false>
-__global__ void multiply_tiles(
+__global__ void cutlass_multiply_tiles(
     const T* factor,
     const T* inverse,
     const T* temporary,
@@ -633,7 +633,7 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
         at::zeros({}, options.dtype(at::kInt));
     auto inverse = at::empty({n, n}, options);
     auto* inverse_data = inverse.mutable_data_ptr<T>();
-    const auto invert = compact ? invert_diagonal_tiles<false, true, T> : invert_diagonal_tiles<false, false, T>;
+    const auto invert = compact ? cutlass_invert_diagonal_tiles<false, true, T> : cutlass_invert_diagonal_tiles<false, false, T>;
     invert<<<tile_count, 128, 0, stream>>>(
         source, inverse_data, info.data_ptr<int>(), n, row_stride, col_stride, 0, 0);
     int first_half = diagonal_tile;
@@ -641,7 +641,7 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
         first_half *= 2;
         const bool partial = n % first_half > diagonal_tile;
         const dim3 merge_grid(diagonal_tile / 8, n / first_half + partial);
-        const auto merge = partial ? merge_diagonal_pair<T, true> : merge_diagonal_pair<T, false>;
+        const auto merge = partial ? cutlass_merge_diagonal_pair<T, true> : cutlass_merge_diagonal_pair<T, false>;
         merge<<<merge_grid, 128, 0, stream>>>(source, inverse_data, n, row_stride, col_stride);
     }
 #ifdef USE_ROCM
@@ -657,32 +657,32 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
     // The wide path amortizes global reads when there is work for every SM.
     const int tile = narrow_tiles ? 32 : previous_tile;
     constexpr int product_threads = 256;
-    auto multiply_right = deeper_merge ? multiply_tiles<T, Product::right, false, 32> :
-        multiply_tiles<T, Product::right>;
-    auto multiply_left = deeper_merge ? multiply_tiles<T, Product::left, false, 32> :
-        multiply_tiles<T, Product::left>;
-    auto gram = compact ? multiply_tiles<T, Product::gram, true> : multiply_tiles<T, Product::gram>;
+    auto multiply_right = deeper_merge ? cutlass_multiply_tiles<T, Product::right, false, 32> :
+        cutlass_multiply_tiles<T, Product::right>;
+    auto multiply_left = deeper_merge ? cutlass_multiply_tiles<T, Product::left, false, 32> :
+        cutlass_multiply_tiles<T, Product::left>;
+    auto gram = compact ? cutlass_multiply_tiles<T, Product::gram, true> : cutlass_multiply_tiles<T, Product::gram>;
     if (narrow_tiles) {
-        multiply_right = multiply_tiles<T, Product::right, false, 16, 32, 2>;
-        multiply_left = multiply_tiles<T, Product::left, false, 16, 32, 2>;
-        gram = compact ? multiply_tiles<T, Product::gram, true, 16, 32, 2> :
-            multiply_tiles<T, Product::gram, false, 16, 32, 2>;
+        multiply_right = cutlass_multiply_tiles<T, Product::right, false, 16, 32, 2>;
+        multiply_left = cutlass_multiply_tiles<T, Product::left, false, 16, 32, 2>;
+        gram = compact ? cutlass_multiply_tiles<T, Product::gram, true, 16, 32, 2> :
+            cutlass_multiply_tiles<T, Product::gram, false, 16, 32, 2>;
     } else {
         if (deeper_gram) {
-            gram = multiply_tiles<T, Product::gram, false, 32>;
+            gram = cutlass_multiply_tiles<T, Product::gram, false, 32>;
         }
         if constexpr (std::is_same_v<T, float>) {
             if (n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0) {
-                gram = deeper_gram ? multiply_tiles<T, Product::gram, false, 32, 64, 4, true> :
-                    multiply_tiles<T, Product::gram, false, 16, 64, 4, true>;
+                gram = deeper_gram ? cutlass_multiply_tiles<T, Product::gram, false, 32, 64, 4, true> :
+                    cutlass_multiply_tiles<T, Product::gram, false, 16, 64, 4, true>;
             }
             // The left merge reads the row-major inverse along its reduction
             // axis, so adjacent lanes share a row once the matrix is wide
             // enough to amortize the wider loads. The packed right product is
             // contiguous, so both operands use four-element loads.
             if (n >= 2048 && n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0) {
-                multiply_left = deeper_merge ? multiply_tiles<T, Product::left, false, 32, 64, 4, true> :
-                    multiply_tiles<T, Product::left, false, 16, 64, 4, true>;
+                multiply_left = deeper_merge ? cutlass_multiply_tiles<T, Product::left, false, 32, 64, 4, true> :
+                    cutlass_multiply_tiles<T, Product::left, false, 16, 64, 4, true>;
             }
         }
     }
@@ -856,30 +856,30 @@ std::tuple<at::Tensor, int> cholesky_inverse(
             }
             if (diag) {
                 if (batched) {
-                    invert_diagonal_tiles<true, false, scalar_t, true><<<batch, nt, 0, stream>>>(
+                    cutlass_invert_diagonal_tiles<true, false, scalar_t, true><<<batch, nt, 0, stream>>>(
                         src, dst, status, n, row_stride, col_stride,
                         input_batch_stride, output_batch_stride);
                 } else {
-                    invert_diagonal_tiles<true, false, scalar_t><<<1, nt, 0, stream>>>(
+                    cutlass_invert_diagonal_tiles<true, false, scalar_t><<<1, nt, 0, stream>>>(
                         src, dst, status, n, row_stride, col_stride, 0, 0);
                 }
             } else if (n <= 32) {
                 if (batched) {
-                    invert_small_factor<scalar_t, 32, par, true><<<batch, nt, 0, stream>>>(
+                    cutlass_invert_small_factor<scalar_t, 32, par, true><<<batch, nt, 0, stream>>>(
                         src, dst, status, n, row_stride, col_stride,
                         input_batch_stride, output_batch_stride);
                 } else {
-                    invert_small_factor<scalar_t, 32, par><<<1, nt, 0, stream>>>(
+                    cutlass_invert_small_factor<scalar_t, 32, par><<<1, nt, 0, stream>>>(
                         src, dst, status, n, row_stride, col_stride, 0, 0);
                 }
             } else {
                 if (batched) {
-                    invert_small_factor<scalar_t, 64, par, true>
+                    cutlass_invert_small_factor<scalar_t, 64, par, true>
                         <<<batch, nt, 0, stream>>>(
                             src, dst, status, n, row_stride, col_stride,
                             input_batch_stride, output_batch_stride);
                 } else {
-                    invert_small_factor<scalar_t, 64, par>
+                    cutlass_invert_small_factor<scalar_t, 64, par>
                         <<<1, nt, 0, stream>>>(
                             src, dst, status, n, row_stride, col_stride, 0, 0);
                 }

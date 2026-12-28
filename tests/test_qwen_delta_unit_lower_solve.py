@@ -433,13 +433,13 @@ def test_chunk_gated_delta_rule_cuda_matches_torch(length, chunk_size):
 
 @needs_triton_cuda
 def test_triton_unit_lower_solve_int64_offsets():
-    """Verify _forward_kernel and _backward_kernel use 64-bit offsets past 2^31 elements (#9730)."""
+    """Verify cutlass_forward_kernel and cutlass_backward_kernel use 64-bit offsets past 2^31 elements (#9730)."""
 
     free_bytes, _ = torch.cuda.mem_get_info()
     if free_bytes < 13 * (1 << 30):
         pytest.skip("Requires at least 13 GiB of free GPU memory")
 
-    from gptqmodel_torch.unit_lower_solve_triton import _backward_kernel, _forward_kernel
+    from gptqmodel_torch.unit_lower_solve_triton import cutlass_backward_kernel, cutlass_forward_kernel
 
     torch.manual_seed(9730)
 
@@ -458,19 +458,19 @@ def test_triton_unit_lower_solve_int64_offsets():
         lower[-1].copy_(lower_small)
         buf[-1].copy_(rhs_small)
 
-        _forward_kernel[(n_sys, 1)](lower, buf, buf, width, C=chunk, BD=block, num_warps=2)
+        cutlass_forward_kernel[(n_sys, 1)](lower, buf, buf, width, C=chunk, BD=block, num_warps=2)
         torch.cuda.synchronize()
         torch.testing.assert_close(buf[-1], expected_fwd, rtol=1e-5, atol=1e-6)
 
         # Reuse lower and buf for backward (n * C * D > 2^31): GB and X alias buf so
-        # _backward_kernel computes dB = L^-T G and dL = -strict_lower(dB @ dB^T).
+        # cutlass_backward_kernel computes dB = L^-T G and dL = -strict_lower(dB @ dB^T).
         grad_in = torch.randn(chunk, width, device="cuda")
         expected_gb = torch.linalg.solve_triangular(lower_small.T, grad_in, upper=True, unitriangular=True)
         expected_gl = -torch.tril(expected_gb @ expected_gb.T, diagonal=-1)
         buf[-1].copy_(grad_in)
         grad_lower = torch.empty((1, n_sys, chunk, chunk), dtype=torch.float32, device="cuda")
 
-        _backward_kernel[(n_sys, 1)](lower, buf, buf, buf, grad_lower, width, n_sys, C=chunk, BD=block, num_warps=2)
+        cutlass_backward_kernel[(n_sys, 1)](lower, buf, buf, buf, grad_lower, width, n_sys, C=chunk, BD=block, num_warps=2)
         torch.cuda.synchronize()
         torch.testing.assert_close(buf[-1], expected_gb, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(grad_lower[0, -1], expected_gl, rtol=1e-5, atol=1e-6)
@@ -497,7 +497,7 @@ def test_triton_unit_lower_solve_int64_offsets():
         lower[-1].copy_(lower_gl_small)
         buf[-1].copy_(grad_gl_in)
 
-        _backward_kernel[(n_gl, parts)](
+        cutlass_backward_kernel[(n_gl, parts)](
             lower, buf, buf, buf, grad_lower, width_gl, n_gl, C=chunk_gl, BD=block_gl, num_warps=2
         )
         torch.cuda.synchronize()
