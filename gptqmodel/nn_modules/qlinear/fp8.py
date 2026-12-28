@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -1124,7 +1125,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         retains its decoded-weight range check for all scale methods.
 
         Everything this gate rejects keeps the existing dequantize-then-matmul
-        path bit-for-bit: a device whose measured native FP8 cast is not
+        fallback: a device whose measured native FP8 cast is not
         bit-exact (ROCm measures it once per process, #5429), the E8M0 format
         (its CUDA cast produces NaNs), a disabled native cast, a non-range-safe
         payload, zero inverse scales, padded block scales, and an autograd graph
@@ -1575,6 +1576,53 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return torch.cond(finite, lambda out, x, bias: out.clone(), retry, (output, x, bias))
         return output if bool(finite) else retry(output, x, bias)
 
+    def _needs_wide_fallback(self) -> bool:
+        if self.weight_scale_method not in {"row", "tensor"}:
+            return False
+        if self.fp8_format == "float8_e8m0fnu" or self.weight_scale_inv.numel() == 0:
+            return False
+        bound = self._decoded_weight_absmax_bound()
+        return bound is None or bound > float(torch.finfo(torch.float32).max)
+
+    def _forward_wide_matmul(
+        self,
+        x_flat: torch.Tensor,
+        weight: torch.Tensor,
+        scales: torch.Tensor,
+        bias: torch.Tensor | None,
+        *,
+        defer_scale: bool,
+    ) -> torch.Tensor:
+        device = x_flat.device
+        if device.type == "mps" or (
+            device.type == "xpu" and not torch.xpu.get_device_properties(device).has_fp64
+        ):
+            device = torch.device("cpu")
+        needs_cpu_cast = self._native_dequant_disabled or (
+            not IS_ROCM
+            and any(
+                dev.type == "cuda" and not device_supports_native_fp8(dev)
+                for dev in (weight.device, device)
+            )
+        )
+        cast_device = torch.device("cpu") if needs_cpu_cast else device
+        # Casting through FP32 preserves all FP8 code values.
+        codes = weight.to(device=cast_device).float().to(device=device, dtype=torch.float64)
+        scales = scales.to(device=device, dtype=torch.float64)
+        if self.weight_scale_method == "row":
+            scales = scales.reshape(-1)
+        apply_scale = torch.Tensor.mul_ if self.weight_scale_semantics == "multiplier" else torch.Tensor.div_
+        if not defer_scale:
+            # Keep per-weight IEEE semantics for a zero inverse scale. A cold
+            # trace or capture cannot read scale values to rule out this case.
+            apply_scale(codes, scales.unsqueeze(-1))
+        output = torch.matmul(x_flat.to(device=device, dtype=torch.float64), codes.t())
+        if defer_scale:
+            apply_scale(output, scales)
+        if bias is not None:
+            output = output + bias.to(device=device, dtype=torch.float64)
+        return output.to(device=x_flat.device, dtype=x_flat.dtype)
+
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -1598,6 +1646,23 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             # GEMM with an FP32 reduction below, which also keeps a wide bias
             # wide.
             with torch.autocast(device_type=x_flat.device.type, enabled=False):
+                if self._needs_wide_fallback():
+                    bound = self._decoded_weight_absmax_bound()
+                    defer_scale = bound is not None and math.isfinite(bound)
+                    operands = (x_flat, self.weight, self.weight_scale_inv, bias)
+                    if torch.is_grad_enabled() and any(
+                        tensor is not None and tensor.requires_grad for tensor in operands
+                    ):
+                        # Recreate the decoded weight in backward from the packed
+                        # operands instead of keeping an expanded copy alive.
+                        return checkpoint(
+                            self._forward_wide_matmul,
+                            *operands,
+                            defer_scale=defer_scale,
+                            use_reentrant=False,
+                            preserve_rng_state=False,
+                        )
+                    return self._forward_wide_matmul(*operands, defer_scale=defer_scale)
                 weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
                 output = torch.matmul(x_flat.float(), weight)
                 if bias is not None:
