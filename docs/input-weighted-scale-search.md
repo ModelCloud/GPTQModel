@@ -39,7 +39,7 @@ scales are chosen, not how they are stored.
 | Method | Automatic | Why |
 | --- | --- | --- |
 | GPTQ, GPTAQ, FOEM | Yes, up to 4 bits | Their Hessian diagonal is the input energy |
-| Qronos, ResComp, QEP, LPCD, MagR with the GPTQ solver | Yes, up to 4 bits | They run on the GPTQ or GPTAQ solver and take its scales; the gain is not measured for them yet |
+| Qronos, ResComp, QEP, LPCD, MagR with the GPTQ solver | Yes, up to 4 bits | They run on the GPTQ or GPTAQ solver and take its scales. Only LPCD has been checked, on tiny random models: about 10% lower KLD |
 | JointQ and GSQ | Through the GPTQ solution they start from | Their own refinement is unchanged |
 | G2PTQ | No | Its solver does not pass the energy yet |
 | QQQ, ADMM-Q, OSTQuant, QuantEase, VQRound | No; `mse > 0` still runs the unweighted search | Each pairs the search with its own transform or solver, not yet tested with weights |
