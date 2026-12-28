@@ -243,6 +243,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.granite_speech.configuration.GraniteSpeechConfig": [
         "granite_speech"
     ],
+    "gptqmodel.models.ports.granite_speech5.configuration.GraniteSpeech5CTCConfig": [
+        "granite_speech5_ctc"
+    ],
     "gptqmodel.models.ports.granite_speech_plus.configuration.GraniteSpeechPlusConfig": [
         "granite_speech_plus"
     ],

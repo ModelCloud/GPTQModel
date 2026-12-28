@@ -755,10 +755,14 @@ def convert_and_load_state_dict_in_model(
                 mapping.quantization_operation = hf_quantizer.get_quantize_ops()
 
             _dtype = dtype
-            if dtype_plan != {} and dtype_policy_alt.search(renamed_key):
-                matched_dtype_pattern = dtype_policy_alt.search(renamed_key)
-                if matched_dtype_pattern is not None:
-                    _dtype = dtype_plan[dtype_policy_by_group_name[matched_dtype_pattern.lastgroup]]
+            # The FP32 policy applies to floating slots. Integer buffers in the
+            # same module retain their declared dtype, including large counters.
+            matched_dtype_pattern = (
+                dtype_policy_alt.search(renamed_key)
+                if dtype_policy_alt is not None and empty_param.is_floating_point() else None
+            )
+            if matched_dtype_pattern is not None:
+                _dtype = dtype_plan[dtype_policy_by_group_name[matched_dtype_pattern.lastgroup]]
             elif empty_param is not None and empty_param.dtype != _dtype and not needs_quantization:
                 _dtype = empty_param.dtype
             if hf_quantizer and hf_quantizer.pre_quantized:
