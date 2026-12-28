@@ -9,7 +9,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import AWQConfig, BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.florence2 import Florence2QModel
 from gptqmodel.models.ports.florence2 import Florence2Config, Florence2ForConditionalGeneration
 from gptqmodel.models.ports.florence2.checkpoint import checkpoint_key
@@ -69,7 +69,7 @@ def test_native_logits_image_features_and_cached_generation_match_reference():
     native_image = native.get_image_features(pixels).pooler_output
     external_image = reference.get_image_features(pixels).pooler_output
     torch.testing.assert_close(native_image, external_image, atol=3e-6, rtol=3e-6)
-    batch = dict(input_ids=inputs, pixel_values=pixels, attention_mask=inputs.ne(1).long())
+    batch = {"input_ids": inputs, "pixel_values": pixels, "attention_mask": inputs.ne(1).long()}
     actual = native(**batch, decoder_input_ids=decoder, use_cache=False)
     expected = reference(**batch, decoder_input_ids=decoder, use_cache=False)
     torch.testing.assert_close(actual.logits, expected.logits, atol=3e-6, rtol=3e-6)
@@ -116,7 +116,7 @@ def test_nested_processor_resolves_selected_image_and_tokenizer(source, tmp_path
     content = json.loads(asset.read_text())
     content["size"]["width"] = 24
     asset.write_text(json.dumps(content))
-    options = dict(revision="fixture", auth="fixture-token", local_files_only=True)
+    options = {"revision": "fixture", "auth": "fixture-token", "local_files_only": True}
     direct = Florence2QModel.loader.load_processor(selected, **options)
     model = GPTQModel.load(root, subfolder=folder, device="cpu", **options)
     image = torch.arange(3 * 11 * 15).remainder(256).reshape(3, 11, 15).to(torch.uint8)

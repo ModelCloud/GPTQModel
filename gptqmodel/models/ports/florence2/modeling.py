@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention
 
 from ..internvl_chat.modeling_intern_vit import DropPath
 from ..model_entry import TypedModelBase
@@ -55,11 +56,10 @@ class Florence2VisionAttention(nn.Module):
         query, key, value = self.qkv(tokens).unflatten(-1, (3, self.groups, -1)).permute(2, 0, 3, 1, 4)
         if channel_attention:
             query, key, value = (tensor.transpose(-1, -2) for tensor in (query, key, value))
-        weights = ((query @ key.transpose(-1, -2)) * query.size(-1) ** -0.5).softmax(-1)
-        mixed = weights @ value
+        mixed, _ = encoder_eager_attention(self, query, key, value, scaling=query.size(-1) ** -0.5)
         if channel_attention:
-            mixed = mixed.transpose(-1, -2)
-        return self.out(mixed.transpose(1, 2).reshape_as(tokens))
+            mixed = mixed.permute(0, 3, 2, 1)
+        return self.out(mixed.reshape_as(tokens))
 
     def forward(self, grid):
         batch, height, width, channels = grid.shape
@@ -104,7 +104,7 @@ class Florence2VisionLayer(GradientCheckpointingLayer):
         image = image + self.mlp_conv(image)
         grid = image.movedim(1, -1)
         grid = grid + self.drop_path(self.mlp(self.pre_mlp_layernorm(grid)))
-        return grid.movedim(-1, 1)
+        return grid.movedim(-1, 1).contiguous()
 
 
 class Florence2VisionTower(nn.Module):

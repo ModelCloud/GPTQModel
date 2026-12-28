@@ -57,12 +57,16 @@ class Florence2VisionConfig(ModelingConfig):
 class Florence2Config(ModelingConfig):
     model_type = "florence2"
     sub_configs_defaults = {
-        "text_config": SubConfigSpec(BartConfig),
+        "text_config": SubConfigSpec(BartConfig, init_kwargs={
+            "d_model": 768, "vocab_size": 51328, "encoder_layers": 6, "decoder_layers": 6,
+            "encoder_attention_heads": 12, "decoder_attention_heads": 12,
+            "encoder_ffn_dim": 3072, "decoder_ffn_dim": 3072,
+        }),
         "vision_config": SubConfigSpec(Florence2VisionConfig),
     }
     text_config: BartConfig | dict | None = None
     vision_config: Florence2VisionConfig | dict | None = None
-    image_token_id: int | None = None
+    image_token_id: int = 51289
     is_encoder_decoder: bool = True
     tie_word_embeddings: bool = True
     use_cache: bool = True
