@@ -39,6 +39,25 @@ def tiny_config():
     )
 
 
+@torch.no_grad()
+def test_led_sdpa_prefill_and_cached_decode_attend_to_the_full_source():
+    model = LEDForConditionalGeneration(tiny_config()).eval()
+    source = torch.tensor([[3, 9, 7, 5, 2, 6, 4, 8]])
+    tokens = torch.tensor([[2, 5, 7, 6]])
+    memory = model.get_encoder()(source)
+    expected = model(encoder_outputs=memory, decoder_input_ids=tokens, use_cache=False).logits
+    model.get_decoder().config._attn_implementation = "sdpa"
+    actual = model(encoder_outputs=memory, decoder_input_ids=tokens, use_cache=False).logits
+    cache = None
+    steps = []
+    for token in tokens.split(1, dim=1):
+        step = model(encoder_outputs=memory, decoder_input_ids=token, use_cache=True, cache=cache)
+        steps.append(step.logits)
+        cache = step.cache
+    torch.testing.assert_close(torch.cat(steps, dim=1), expected)
+    torch.testing.assert_close(actual, expected)
+
+
 def released_name(name):
     replacements = {
         "position_embedding": "embed_positions", "token_embedding_layernorm": "layernorm_embedding",
