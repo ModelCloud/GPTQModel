@@ -29,7 +29,9 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
+from ...runtime.loss import aligned_cross_entropy, seq2seq_logits_and_loss
 from ..auto import NativeModelBase
 from .configuration_bart import BartConfig
 
@@ -302,6 +304,12 @@ class BartForConditionalGeneration(BartModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.model.set_input_embeddings(value)
+
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
@@ -315,15 +323,16 @@ class BartForConditionalGeneration(BartModelBase, GenerationMixin):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
-                use_cache=None, **kwargs):
+                use_cache=None, logits_to_keep=0, **kwargs):
         if labels is not None:
             use_cache = False
             if decoder_input_ids is None and decoder_inputs_embeds is None:
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         outputs = self.model(input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
                              cache, inputs_embeds, decoder_inputs_embeds, use_cache, **kwargs)
-        logits = self.lm_head(outputs.last_hidden_state) + self.final_logits_bias
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, outputs.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
+        )
         return Seq2SeqLMOutput(logits=logits, loss=loss, **_head_fields(outputs))
 
 
@@ -356,9 +365,9 @@ class BartForCausalLM(BartModelBase, GenerationMixin):
                 cache=None, inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model.decoder(input_ids, attention_mask, encoder_hidden_states, encoder_attention_mask, cache,
                                      inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        selected = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(outputs.last_hidden_state[:, selected])
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        # Causal BART accepts targets already aligned with the selected positions.
+        logits = self.lm_head(slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep))
+        loss = None if labels is None else aligned_cross_entropy(logits, labels)
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, **_head_fields(outputs))
 
 

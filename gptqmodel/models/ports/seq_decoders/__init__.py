@@ -24,6 +24,7 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import aligned_cross_entropy
 from ..xglm import XGLMDecoderLayer
 from .configuration import (
     BigBirdPegasusConfig,
@@ -177,7 +178,7 @@ class DecoderForCausalLM(BartModelBase, GenerationMixin):
                                     encoder_hidden_states=encoder_hidden_states, encoder_attention_mask=encoder_attention_mask,
                                     cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         logits = self.get_output_embeddings()(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        loss = None if labels is None else aligned_cross_entropy(logits, labels)
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, cache=result.cache,
                                                  hidden_states=result.hidden_states, attentions=result.attentions,
                                                  cross_attentions=result.cross_attentions)

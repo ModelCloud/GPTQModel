@@ -43,10 +43,15 @@ def seq2seq_logits_and_loss(lm_head, hidden_states, labels, logits_to_keep, *, b
     if labels is None:
         return logits, None
 
-    scores = logits.flatten(0, 1)
+    return logits, aligned_cross_entropy(logits, labels)
+
+
+def aligned_cross_entropy(logits, labels):
+    """Score one target per projected row, including packed position selections."""
+    scores = logits.reshape(-1, logits.shape[-1])
     if scores.dtype in (torch.float16, torch.bfloat16):
         scores = scores.float()
-    return logits, fixed_cross_entropy(scores, labels.flatten().to(logits.device))
+    return fixed_cross_entropy(scores, labels.flatten().to(logits.device))
 
 
 def ForCausalLMLoss(

@@ -40,6 +40,9 @@ def test_standalone_decoder_matches_weights_logits_and_cache(family, cross):
         torch.testing.assert_close(b.loss, a.loss)
         for left, right in zip(b.hidden_states, a.hidden_states, strict=True):
             torch.testing.assert_close(left, right)
+        selected = actual(ids, attention_mask=mask, labels=ids[mask], logits_to_keep=mask, use_cache=False, **extra)
+        torch.testing.assert_close(selected.logits, a.logits[mask])
+        torch.testing.assert_close(selected.loss, torch.nn.functional.cross_entropy(a.logits[mask], ids[mask]))
         mask = torch.cat([mask, mask[:, -1:]], dim=1)
         a = ref(ids[:, -1:], attention_mask=mask, cache=a.cache, use_cache=True, **extra)
         b = actual(ids[:, -1:], attention_mask=mask, cache=b.cache, use_cache=True, **extra)
