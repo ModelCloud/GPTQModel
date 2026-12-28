@@ -47,6 +47,7 @@ from .config import (
                      HessianConfig,
                      JointQConfig,
                      MacaqConfig,
+                     MagRConfig,
                      MoEQuantConfig,
                      MSEConfig,
                      NF12Config,
@@ -60,6 +61,7 @@ from .config import (
                      QuantEaseConfig,
                      QuantBits,
                      QuantizeConfig,
+                     ResCompConfig,
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
@@ -98,6 +100,7 @@ from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
+from .rescomp import ResComp
 from .twla import TWLA
 from .tsgo import TSGO
 from .gsq_training_config import GSQTrainingConfig

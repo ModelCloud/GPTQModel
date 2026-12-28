@@ -246,6 +246,24 @@
       }
     }
   },
+  "pp_formulanet": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
+  "florence2": {
+    "default": {
+      "layers": {
+        "model.language_model.decoder.layers": [
+          {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "kosmos-2.5": {
     "default": {
       "layers": {
@@ -322,6 +340,15 @@
       "layers": {
         "roberta.encoder.layer": [
         {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "canary": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
         ]
       }
     }
@@ -1530,6 +1557,16 @@
       }
     }
   },
+  "idefics": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/idefics/9b_instruct_config.json"},
+      "layers": {
+        "model.layers": [
+          {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "idefics2": {
     "default": {
       "layers": {
@@ -1613,6 +1650,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-31", "groups": [{"source": "pre_attention_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"source": "pre_feedforward_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "instructblip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }
@@ -1996,6 +2043,15 @@
       "layers": {
         "model.layers": [
         {"layers": "0-33", "groups": []}
+        ]
+      }
+    }
+  },
+  "lasr_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-16", "groups": []}
         ]
       }
     }
@@ -3966,6 +4022,24 @@
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "trocr_vision": {
+    "default": {
+      "layers": {
+        "decoder.model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "udop": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }

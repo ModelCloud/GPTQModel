@@ -281,6 +281,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
     _rescale_tied_head = True
     _encoder_class = T5Encoder
+    _decoder_class = T5Decoder
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
     _keys_to_ignore_on_load_unexpected = [
         r"^decoder\.(?:block\.0\.layer\.1\.EncDecAttention|layers\.0\.cross_attn)\.relative_attention_bias\.weight$",
@@ -291,7 +292,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
         config.encoder._attn_implementation = config._attn_implementation
         config.decoder._attn_implementation = config._attn_implementation
         self.encoder = self._encoder_class(config.encoder)
-        self.decoder = T5Decoder(config.decoder)
+        self.decoder = self._decoder_class(config.decoder)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

@@ -3,10 +3,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from THUDM ChatGLM sources.
-"""Package-owned ChatGLM checkpoint shells on the Transformers 5 cache/output APIs.
+"""ChatGLM models with native cache and output types.
 
 Decoder math and tensor names come from the reviewed upstream cores. Attention
-layers read and write a ``DynamicCache`` in Transformers' batch/head/sequence axes.
+layers read and write a ``DynamicCache`` with batch, head and sequence axes.
 """
 
 import torch
@@ -21,7 +21,6 @@ from ..runtime import (
     GenerationMixin,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -119,7 +118,6 @@ class ChatGLMModel(ChatGLMModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, position_ids=None, attention_mask=None,
         full_attention_mask=None, cache: Cache | None = None, inputs_embeds=None,
@@ -174,10 +172,10 @@ class ChatGLMModel(ChatGLMModelBase):
             rope = rope.transpose(0, 1).contiguous()
         hidden = self.encoder(
             inputs_embeds, full_attention_mask, rotary_pos_emb=rope,
-            past_key_values=cache, use_cache=use_cache, **kwargs,
+            cache=cache, use_cache=use_cache, **kwargs,
         )
         return BaseModelOutputWithPast(
-            last_hidden_state=hidden, past_key_values=cache if use_cache else None
+            last_hidden_state=hidden, cache=cache if use_cache else None
         )
 
 
@@ -203,7 +201,6 @@ class ChatGLMForConditionalGeneration(ChatGLMModelBase, GenerationMixin):
         self.transformer.output_layer = value
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, position_ids=None, attention_mask=None, cache: Cache | None = None,
         inputs_embeds=None, labels=None, use_cache=None, return_last_logit=False, logits_to_keep=0,
@@ -213,7 +210,7 @@ class ChatGLMForConditionalGeneration(ChatGLMModelBase, GenerationMixin):
             raise ValueError("ChatGLM does not return attention probabilities")
         outputs = self.transformer(
             input_ids=input_ids, position_ids=position_ids, attention_mask=attention_mask,
-            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
         )
         hidden = outputs.last_hidden_state
         if not self.transformer.batch_first:
@@ -232,6 +229,6 @@ class ChatGLMForConditionalGeneration(ChatGLMModelBase, GenerationMixin):
                 ignore_index=-100,
             ).to(hidden.dtype)
         return CausalLMOutputWithPast(
-            loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+            loss=loss, logits=logits, cache=outputs.cache,
             hidden_states=outputs.hidden_states,
         )

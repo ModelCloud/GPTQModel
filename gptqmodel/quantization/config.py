@@ -133,6 +133,9 @@ META_FIELD_DAMP_AUTO_INCREMENT = "damp_auto_increment"
 
 META_FIELD_STATIC_GROUPS = "static_groups"
 META_FIELD_TRUE_SEQUENTIAL = "true_sequential"
+# Checkpoint module prefixes stored as ``TorchQuantEmbeddings``. Their dense
+# export keeps the ``[vocab, hidden]`` axis order and trims packed padding.
+META_FIELD_EMBEDDING_MODULES = "embedding_modules"
 
 META_FIELD_MSE = "mse"
 META_FIELD_ACT_GROUP_AWARE = "act_group_aware"
@@ -148,10 +151,13 @@ META_FIELD_GPTAQ_ENABLED = "gptaq"
 
 META_FIELD_FOEM_ENABLED = "foem"
 
+META_FIELD_RESCOMP_ENABLED = "rescomp"
+
 # G2PTQ is a GPTQ-family solver, so it is recorded in `meta` rather than
 # as a separate METHOD.
 META_FIELD_G2PTQ_ENABLED = "g2ptq"
 META_FIELD_JOINTQ_ENABLED = "jointq"
+META_FIELD_MAGR_ENABLED = "magr"
 
 # GPTQModel <= 5.4.x stored the GPTAQ switch as a bare boolean in `meta.gptaq`
 # and kept its coefficient/device in these sibling keys. 5.x replaced the
@@ -3003,6 +3009,54 @@ class FOEMConfig:
 
 
 @dataclass
+class ResCompConfig:
+    r"""Configuration for the ResComp compensation-aware-error (CAE) solver.
+
+    ResComp extends the GPTAQ calibration objective with the residual from the
+    difference between the compensated and original weights.  For a working
+    weight ``W`` and original weight ``W0`` the two residual terms are:
+
+    - ``alpha`` weights the input-delta term used by GPTAQ,
+      ``W (X~ - X)``;
+    - ``beta`` weights the compensation-aware term ``(W0 - W) X~``.
+
+    Eq. (21) of the paper sets both coefficients to one.  The published
+    reference scripts use ``0.25`` for both terms; callers can select
+    those values explicitly with ``ResCompConfig(alpha=0.25, beta=0.25)``.
+    Setting ``beta=0`` reproduces GPTAQ at the same ``alpha``, and setting
+    both to zero reproduces plain GPTQ.
+
+    Args:
+        alpha: Weight of the GPTAQ input-delta correction.  Default is 1.0.
+        beta: Weight of the compensation-aware weight correction.  Default
+            is 1.0.
+        device: Device used to stage the paired native calibration inputs.
+            ``"auto"`` follows the native capture default.
+    """
+
+    alpha: float = field(default=1.0)
+    beta: float = field(default=1.0)
+    device: Union[str, torch.device] = field(default="auto")
+
+    def __post_init__(self):
+        self.alpha = _validate_finite_float(
+            "ResCompConfig", "alpha", self.alpha, minimum=0.0
+        )
+        self.beta = _validate_finite_float(
+            "ResCompConfig", "beta", self.beta, minimum=0.0
+        )
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError("ResCompConfig: `device` must be a non-empty string or torch.device.")
+        elif not isinstance(self.device, torch.device):
+            raise ValueError("ResCompConfig: `device` must be a string or torch.device.")
+
+    @property
+    def active(self) -> bool:
+        return self.alpha > 0.0 or self.beta > 0.0
+
+
+@dataclass
 class G2PTQConfig:
     r"""Configuration for the G2PTQ GPTQ-family solver.
 
@@ -3283,6 +3337,66 @@ class JointQConfig:
             raise ValueError("JointQConfig: `device` must be a string or torch.device.")
         if self.dtype not in ("float64", "float32"):
             raise ValueError("JointQConfig: `dtype` must be `float64` or `float32`.")
+
+
+@dataclass
+class MagRConfig:
+    r"""Configuration of the MagR weight-magnitude preprocessor.
+
+    MagR (arXiv:2406.00800v2) constrains weight magnitudes with the calibrated
+    Hessian before the quantizer selects codes.  It keeps the existing GPTQ or
+    RTN checkpoint layout and kernels, and is nested inside
+    :class:`GPTQConfig` like the other GPTQ solver options.
+
+    Args:
+        alpha: Coefficient of the group l-infinity regularizer in the paper's
+            original objective units (``H = X^T X``).  ``None`` selects the
+            paper's default: ``1e-3`` for one group per output row and
+            ``1e-4`` for narrower input groups.
+        iterations: Number of proximal-gradient iterations (paper: ``150``).
+        solver: Downstream weight solver: ``"gptq"`` or ``"rtn"``.
+        dtype: Solver precision, ``"float32"`` or ``"float64"``.
+        device: Solver device; ``"auto"`` follows the Hessian device.
+    """
+
+    alpha: Optional[float] = None
+    iterations: int = 150
+    solver: str = "gptq"
+    dtype: str = "float32"
+    device: Union[str, torch.device] = field(default="auto")
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.magr`` mapping written into checkpoints."""
+
+        device = self.device
+        return {
+            "alpha": self.alpha,
+            "iterations": self.iterations,
+            "solver": self.solver,
+            "dtype": self.dtype,
+            "device": device if isinstance(device, str) else str(device),
+        }
+
+    def __post_init__(self):
+        if self.alpha is not None:
+            self.alpha = _validate_finite_float(
+                "MagRConfig", "alpha", self.alpha, minimum=0.0
+            )
+        if (
+            isinstance(self.iterations, bool)
+            or not isinstance(self.iterations, int)
+            or self.iterations < 1
+        ):
+            raise ValueError("MagRConfig: `iterations` must be an integer >= 1.")
+        if self.solver not in ("gptq", "rtn"):
+            raise ValueError("MagRConfig: `solver` must be `gptq` or `rtn`.")
+        if self.dtype not in ("float32", "float64"):
+            raise ValueError("MagRConfig: `dtype` must be `float32` or `float64`.")
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError("MagRConfig: `device` must be a non-empty string or torch.device.")
+        elif not isinstance(self.device, torch.device):
+            raise ValueError("MagRConfig: `device` must be a string or torch.device.")
 
 
 @dataclass
@@ -5143,6 +5257,13 @@ def _gptaq_alpha_from_override(override: Any) -> float:
     return float(getattr(override, "alpha", GPTAQConfig().alpha))
 
 
+def _rescomp_active_from_override(override: Any) -> bool:
+    """Return whether a ResComp config or ``dynamic`` value has a live term."""
+
+    setting = override if isinstance(override, ResCompConfig) else _normalize_rescomp(override)
+    return setting is not None and setting.active
+
+
 def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     """Report whether the run needs the native activation capture pass.
 
@@ -5166,6 +5287,8 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
         return True
+    if _rescomp_active_from_override(getattr(config, "rescomp", None)):
+        return True
     if config.method == METHOD.TSGO:
         if config.stage2 and config.use_drift:
             return True
@@ -5180,33 +5303,38 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     dynamic = getattr(config, "dynamic", None)
     if not dynamic:
         return False
-    for values in dynamic.values():
+    for pattern, values in dynamic.items():
         if not isinstance(values, dict):
             continue
         override = values.get("gptaq")
         if override is not None and _gptaq_alpha_from_override(override) > 0:
             return True
         override = values.get("foem")
-        if override is None:
-            continue
-        alpha = (
-            override.get("alpha", 0.0)
-            if isinstance(override, dict)
-            else getattr(override, "alpha", 0.0)
-        )
-        if alpha is not None and float(alpha) > 0:
+        if override is not None:
+            alpha = (
+                override.get("alpha", 0.0)
+                if isinstance(override, dict)
+                else getattr(override, "alpha", 0.0)
+            )
+            if alpha is not None and float(alpha) > 0:
+                return True
+        if not pattern.startswith("-") and _rescomp_active_from_override(values.get("rescomp")):
             return True
     return False
 
 
 def native_correction_config_for_module(
     config: "BaseQuantizeConfig", module_name: str, *, residual_path=None
-) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, "TSGOConfig"]], Optional[Union[str, torch.device]]]:
+) -> Tuple[
+    Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, ResCompConfig, "TSGOConfig"]],
+    Optional[Union[str, torch.device]],
+]:
     """Return the native-input consumer and its staging device override.
 
-    Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ, then FOEM. Zero-alpha
-    corrections and excluded modules consume no native inputs. A rule that
-    does not name a device retains the capture pass's global staging policy.
+    Follow the task precedence of `GPTQProcessor.preprocess`: QEP/LPCD, GPTAQ,
+    G2PTQ, FOEM, ResComp, then TSGO. Zero-coefficient corrections and excluded
+    modules consume no native inputs. A rule that does not name a device
+    retains the capture pass's global staging policy.
     """
 
     resolved = config.resolve_module_config(module_name)
@@ -5240,6 +5368,9 @@ def native_correction_config_for_module(
     foem, device = setting("foem", _normalize_foem, FOEMConfig)
     if foem is not None and foem.alpha > 0:
         return foem, device
+    rescomp, device = setting("rescomp", _normalize_rescomp, ResCompConfig)
+    if rescomp is not None and rescomp.active:
+        return rescomp, device
     if getattr(config, "method", None) == METHOD.TSGO:
         if not resolved.get("stage2", config.stage2) or not resolved.get("use_drift", config.use_drift):
             return None, None
@@ -5576,7 +5707,9 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "foem": _normalize_foem,
         "g2ptq": _normalize_g2ptq,
         "jointq": _normalize_jointq,
+        "magr": _normalize_magr,
         "gptaq": _normalize_gptaq,
+        "rescomp": _normalize_rescomp,
         "gsq": normalize_gsq_config,
         "hessian": _normalize_hessian,
         "preprocessors": _normalize_preprocessors,
@@ -5588,7 +5721,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq"):
+            if canonical in ("gsq", "jointq", "magr"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -5713,6 +5846,23 @@ def _normalize_foem(
     return foem
 
 
+def _normalize_rescomp(
+    rescomp: Optional[Union[ResCompConfig, Dict[str, Any], bool]],
+) -> Optional[ResCompConfig]:
+    """Normalize ``rescomp`` from an object, dict, or on/off boolean."""
+
+    if rescomp is None:
+        return None
+    if isinstance(rescomp, bool):
+        return ResCompConfig() if rescomp else None
+    if isinstance(rescomp, dict):
+        return ResCompConfig(**rescomp)
+    if not isinstance(rescomp, ResCompConfig):
+        raise ValueError("QuantizeConfig: `rescomp` must be a ResCompConfig, dict, boolean, or None.")
+    rescomp.__post_init__()
+    return rescomp
+
+
 def _normalize_g2ptq(
     g2ptq: Optional[Union[G2PTQConfig, Dict[str, Any], bool]],
 ) -> Optional[G2PTQConfig]:
@@ -5747,6 +5897,26 @@ def _normalize_jointq(
     if not isinstance(jointq, JointQConfig):
         raise ValueError("QuantizeConfig: `jointq` must be a JointQConfig, dict, boolean, or None.")
     return jointq
+
+
+def _normalize_magr(
+    magr: Optional[Union[MagRConfig, Dict[str, Any], bool]],
+) -> Optional[MagRConfig]:
+    """Normalize the nested ``magr`` option.
+
+    ``True`` enables the paper defaults and ``False``/``None`` disable it, the
+    same on/off contract the sibling solver options use.
+    """
+
+    if magr is None:
+        return None
+    if isinstance(magr, bool):
+        return MagRConfig() if magr else None
+    if isinstance(magr, dict):
+        return MagRConfig(**magr)
+    if not isinstance(magr, MagRConfig):
+        raise ValueError("QuantizeConfig: `magr` must be a MagRConfig, dict, boolean, or None.")
+    return magr
 
 
 def _normalize_dense_vram_strategy(value: Union[str, VramStrategy]) -> VramStrategy:
@@ -6204,6 +6374,8 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "foem": _normalize_foem,
         "g2ptq": _normalize_g2ptq,
         "jointq": _normalize_jointq,
+        "magr": _normalize_magr,
+        "rescomp": _normalize_rescomp,
         "hessian": _normalize_hessian,
     }
     for key, value in layer_dict.items():
@@ -6661,8 +6833,10 @@ _SERIALIZED_META_FIELD_NAMES = (
     "qep",
     "lpcd",
     "foem",
+    "rescomp",
     "g2ptq",
     "jointq",
+    "magr",
     "moequant",
     "weight_only",
     "preprocessors",
@@ -7524,6 +7698,12 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("jointq") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.jointq` requires method `gptq` with calibration.")
+    if layer_dict.get("rescomp") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.rescomp` requires method `gptq` with calibration.")
+    if layer_dict.get("magr") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.magr` requires method `gptq` with calibration.")
 
     rules = [(f"{label}.{key}", remedy) for key, remedy in _unapplied_options(method, layer_dict.get)]
     # Raise order: the AWQ rule, `mse`, the ADMM-Q incompatibility list, then
@@ -8408,7 +8588,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     {
                         key: value
                         for key, value in layer_dict.items()
-                        if value is not None or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq")
+                        if value is not None or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -8919,10 +9099,14 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             )
         if isinstance(normalized.get("foem"), bool):
             normalized["foem"] = _normalize_foem(normalized["foem"])
+        if isinstance(normalized.get("rescomp"), bool):
+            normalized["rescomp"] = _normalize_rescomp(normalized["rescomp"])
         if isinstance(normalized.get("g2ptq"), bool):
             normalized["g2ptq"] = _normalize_g2ptq(normalized["g2ptq"])
         if isinstance(normalized.get("jointq"), bool):
             normalized["jointq"] = _normalize_jointq(normalized["jointq"])
+        if isinstance(normalized.get("magr"), bool):
+            normalized["magr"] = _normalize_magr(normalized["magr"])
 
         # `format` defaults to GPTQ above for legacy payloads. Weight-only
         # methods have their own defaults, and forcing FORMAT.GPTQ would make
@@ -9291,8 +9475,10 @@ class GPTQConfig(PreProcessorConfig):
     qep: Optional[QEPConfig] = field(default=None)
     lpcd: Optional[LPCDConfig] = field(default=None)
     foem: Optional[FOEMConfig] = field(default=None)
+    rescomp: Optional[ResCompConfig] = field(default=None)
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
+    magr: Optional[MagRConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
@@ -9338,8 +9524,10 @@ class GPTQConfig(PreProcessorConfig):
         if self.lpcd is not None and not isinstance(self.lpcd, LPCDConfig):
             raise ValueError("GPTQConfig: `lpcd` must be an LPCDConfig or dict.")
         self.foem = _normalize_foem(self.foem)
+        self.rescomp = _normalize_rescomp(self.rescomp)
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
+        self.magr = _normalize_magr(self.magr)
         self.moequant = _normalize_moequant(self.moequant)
         self.gsq = normalize_gsq_config(self.gsq)
         if isinstance(self.gsq_training, dict):
@@ -9348,11 +9536,19 @@ class GPTQConfig(PreProcessorConfig):
             raise TypeError("GPTQConfig: gsq_training must be GSQTrainingConfig, a dictionary or None")
         self.validate_gsq()
         self.validate_jointq()
+        self.validate_magr()
         self._validate_moequant()
+        self.validate_rescomp()
         self.validate_propagation()
 
         if act_group_aware_user_value is None:
-            self.act_group_aware = self.method == METHOD.GPTQ
+            self.act_group_aware = (
+                self.method == METHOD.GPTQ
+                and not (
+                    self.magr is not None
+                    and self.magr.solver == "rtn"
+                )
+            )
         elif not isinstance(act_group_aware_user_value, bool):
             self.act_group_aware = bool(act_group_aware_user_value)
 
@@ -9374,6 +9570,8 @@ class GPTQConfig(PreProcessorConfig):
             raise ValueError("QEP/LPCD require the unmodified GPTQ calibration stream.")
         if any(value is not None for value in (self.gptaq, self.foem, self.g2ptq)):
             raise ValueError("QEP/LPCD cannot be combined with GPTAQ, FOEM or G2PTQ.")
+        if self.rescomp is not None:
+            raise ValueError("QEP/LPCD cannot be combined with ResComp.")
         if (self.gsq and self.gsq.enabled) or (self.gsq_training and self.gsq_training.enabled):
             raise ValueError("QEP/LPCD cannot be combined with GSQ.")
         if self.lpcd is not None and self.jointq is not None:
@@ -9387,11 +9585,42 @@ class GPTQConfig(PreProcessorConfig):
                 "QuantizeConfig: `g2ptq` and `jointq` are independent GPTQ refinements "
                 "and cannot be combined."
             )
-        if self.g2ptq is not None and (self.gptaq is not None or self.foem is not None):
+        if self.g2ptq is not None and (
+            self.gptaq is not None or self.foem is not None or self.rescomp is not None
+        ):
             raise ValueError(
                 "QuantizeConfig: `g2ptq` computes its own first-order compensation and "
-                "cannot be combined with `gptaq` or `foem`."
+                "cannot be combined with `gptaq`, `foem` or `rescomp`."
             )
+
+    def validate_rescomp(self) -> None:
+        """Reject ResComp combinations the solver does not implement."""
+
+        if self.rescomp is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `rescomp` is only supported for method `gptq`; "
+                f"method `{self.method.value}` cannot use it."
+            )
+        if self.gptaq is not None or self.foem is not None:
+            raise ValueError(
+                "GPTQConfig: `rescomp` cannot be combined with `gptaq` or `foem`."
+            )
+        if self.magr is not None:
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with `magr`.")
+        if self.g2ptq is not None:
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with `g2ptq`.")
+        if self.jointq is not None:
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with `jointq`.")
+        if self.moequant is not None:
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with `moequant`.")
+        if self.qep is not None or self.lpcd is not None:
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with `qep` or `lpcd`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with GSQ.")
 
     def validate_jointq(self) -> None:
         """Reject configurations the JointQ refinement cannot honor.
@@ -9407,8 +9636,11 @@ class GPTQConfig(PreProcessorConfig):
             return
         if self.method != METHOD.GPTQ:
             raise ValueError("GPTQConfig: `jointq` requires method `gptq`.")
-        if self.gptaq is not None or self.foem is not None:
-            raise ValueError("GPTQConfig: `jointq` cannot be combined with `gptaq` or `foem`.")
+        if self.gptaq is not None or self.foem is not None or self.rescomp is not None:
+            raise ValueError(
+                "GPTQConfig: `jointq` cannot be combined with `gptaq` or `foem` "
+                "(or `rescomp`)."
+            )
         if self.g2ptq is not None:
             raise ValueError("GPTQConfig: `jointq` cannot be combined with `g2ptq`.")
         if self.gsq is not None and self.gsq.enabled:
@@ -9423,6 +9655,48 @@ class GPTQConfig(PreProcessorConfig):
             raise ValueError("GPTQConfig: `jointq` does not support `static_groups=True`.")
         if isinstance(self.bits, bool) or not isinstance(self.bits, int) or not 2 <= self.bits <= 8:
             raise ValueError("GPTQConfig: `jointq` supports integer bit widths from 2 to 8.")
+
+    def validate_magr(self) -> None:
+        """Reject configurations the MagR preprocessor cannot honor.
+
+        MagR keeps the GPTQ/RTN checkpoint layout and kernels, so it only needs
+        a plain calibrated GPTQ or RTN solve. Other solver refinements change
+        the weights or the objective around the preprocessing hook and are
+        rejected instead of silently composing an untested pipeline.
+        """
+
+        if self.magr is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `magr` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("rescomp", self.rescomp),
+            ("moequant", self.moequant),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `magr` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `magr` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `magr` is incompatible with mock quantization.")
+        if self.magr.solver == "rtn":
+            if self.desc_act:
+                raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `desc_act=True`.")
+            if self.static_groups:
+                raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `static_groups=True`.")
+            if self.act_group_aware:
+                raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `act_group_aware=True`.")
+
     def _validate_moequant(self) -> None:
         """Reject MoEQuant combinations whose calibration semantics conflict."""
 
@@ -9433,8 +9707,11 @@ class GPTQConfig(PreProcessorConfig):
                 f"{self.__class__.__name__}: `moequant` is only supported for GPTQ and AWQ; "
                 f"method `{self.method.value}` cannot use it."
             )
-        if self.gptaq is not None or self.foem is not None:
-            raise ValueError("GPTQConfig: `moequant` cannot be combined with `gptaq` or `foem`.")
+        if self.gptaq is not None or self.foem is not None or self.rescomp is not None:
+            raise ValueError(
+                "GPTQConfig: `moequant` cannot be combined with `gptaq` or `foem` "
+                "(or `rescomp`)."
+            )
         if self.g2ptq is not None:
             raise ValueError("GPTQConfig: `moequant` cannot be combined with `g2ptq`.")
         if (self.gsq is not None and self.gsq.enabled) or (
@@ -9470,6 +9747,7 @@ class GPTQConfig(PreProcessorConfig):
                 self.mock_quantization
                 or self.gptaq is not None
                 or self.foem is not None
+                or self.rescomp is not None
                 or self.g2ptq is not None
                 or self.jointq is not None
             ):
@@ -9482,6 +9760,7 @@ class GPTQConfig(PreProcessorConfig):
             if (
                 self.gptaq is not None
                 or self.foem is not None
+                or self.rescomp is not None
                 or self.g2ptq is not None
                 or self.jointq is not None
             ):
@@ -9559,6 +9838,15 @@ class GPTQConfig(PreProcessorConfig):
                 "beta": self.foem.beta,
                 "device": device if isinstance(device, str) else str(device),
             }
+        if self.rescomp is not None:
+            device = self.rescomp.device
+            meta_payload["rescomp"] = {
+                "alpha": self.rescomp.alpha,
+                "beta": self.rescomp.beta,
+                "device": device if isinstance(device, str) else str(device),
+            }
+        else:
+            meta_payload["rescomp"] = None
         if self.g2ptq is not None:
             meta_payload["g2ptq"] = {
                 "alpha_mse": self.g2ptq.alpha_mse,
@@ -9569,6 +9857,8 @@ class GPTQConfig(PreProcessorConfig):
             }
         if self.jointq is not None:
             meta_payload["jointq"] = self.jointq.meta_payload()
+        if self.magr is not None:
+            meta_payload["magr"] = self.magr.meta_payload()
         meta_payload["moequant"] = (
             self.moequant.to_dict() if self.moequant is not None else None
         )
@@ -9703,7 +9993,7 @@ class TWLAConfig(GPTQConfig):
             raise ValueError("TWLAConfig: TWLA does not support activation reordering (`desc_act=False`).")
         if self.activation is not None:
             raise ValueError("TWLAConfig: TWLA has its own activation quantizer; `activation` is not supported.")
-        for name in ("gptaq", "foem", "g2ptq", "jointq", "moequant"):
+        for name in ("gptaq", "foem", "rescomp", "g2ptq", "jointq", "magr", "moequant"):
             if getattr(self, name) is not None:
                 raise ValueError(f"TWLAConfig: `{name}` is not supported by TWLA.")
         if self.static_groups:
@@ -9901,6 +10191,8 @@ class ADMMQConfig(GPTQConfig):
             raise ValueError("ADMMQConfig: `gptaq` is incompatible with ADMM-Q.")
         if self.foem is not None:
             raise ValueError("ADMMQConfig: `foem` is incompatible with ADMM-Q.")
+        if self.rescomp is not None:
+            raise ValueError("ADMMQConfig: `rescomp` is incompatible with ADMM-Q.")
         if self.g2ptq is not None:
             raise ValueError("ADMMQConfig: `g2ptq` is incompatible with ADMM-Q. Use `GPTQConfig` to enable it.")
         if self.gsq is not None and self.gsq.enabled:
@@ -10313,8 +10605,10 @@ class OstQuantConfig(GPTQConfig):
         for name, value in (
             ("gptaq", self.gptaq),
             ("foem", self.foem),
+            ("rescomp", self.rescomp),
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
+            ("magr", self.magr),
             ("moequant", self.moequant),
         ):
             if value is not None:

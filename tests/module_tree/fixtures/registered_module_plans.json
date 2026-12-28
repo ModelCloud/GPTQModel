@@ -3,7 +3,10 @@
     "blip": "BlipQModel",
     "kosmos-2": "Kosmos2QModel",
     "kosmos-2.5": "Kosmos25QModel",
+    "florence2": "Florence2QModel",
+    "pp_formulanet": "PPFormulaNetQModel",
     "blip-2": "Blip2QModel",
+    "instructblip": "InstructBlipQModel",
     "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
     "blt": "BltQModel",
     "xlnet": "XLNetDecoderQModel",
@@ -50,11 +53,13 @@
     "xlm-roberta": "XLMRobertaDecoderQModel",
     "whisper": "WhisperDecoderQModel",
     "t5": "T5QModel",
+    "udop": "UdopQModel",
     "mt5": "MT5QModel",
     "umt5": "UMT5QModel",
     "longt5": "LongT5QModel",
     "m2m_100": "M2M100QModel",
     "trocr": "TrOCRQModel",
+    "trocr_vision": "TrOCRVisionQModel",
     "roformer": "RoFormerDecoderQModel",
     "roberta": "RobertaDecoderQModel",
     "plbart": "PLBartQModel",
@@ -110,6 +115,7 @@
     "bailing_moe": "BailingMoeQModel",
     "bloom": "BloomQModel",
     "brumby": "BrumbyQModel",
+    "canary": "CanaryQModel",
     "chatglm": "ChatGLMQModel",
     "codegen": "CodeGenQModel",
     "clover_moe": "CloverMoeQModel",
@@ -204,6 +210,7 @@
     "kimi_k25": "KimiK25QModel",
     "kimi_vl": "KimiVLQModel",
     "klear": "KlearQModel",
+    "lasr_ctc": "LasrCTCQModel",
     "laguna": "LagunaQModel",
     "lfm2": "LFM2QModel",
     "lfm2_moe": "LFM2MoeQModel",
@@ -340,6 +347,7 @@
     "seed_oss": "LlamaQModel",
     "sensenova_loop": "SenseNovaLoopQModel",
     "smollm3": "LlamaQModel",
+    "idefics": "IdeficsQModel",
     "idefics2": "Idefics2QModel",
     "idefics3": "Idefics3QModel",
     "smolvlm": "SmolVLMQModel",
@@ -412,6 +420,21 @@
         ["mlp.activation_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "Florence2QModel/gptq": {
+      "layers": ["model.language_model.decoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["final_layernorm:!"],
+        ["up"],
+        ["down"]
       ]
     },
     "Blip2QModel/gptq": {
@@ -1124,6 +1147,21 @@
         ["mlp.down"]
       ]
     },
+    "PPFormulaNetQModel/gptq": {
+      "layers": ["model.decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "DonutQModel/gptq": {
       "layers": ["decoder.layers"],
       "blocks": [
@@ -1494,7 +1532,63 @@
         ["mlp.value"]
       ]
     },
+    "InstructBlipQModel/gptq": {
+      "layers": [
+        "language_model.decoder.layers"
+      ],
+      "blocks": [
+        [
+          "input_layernorm:!"
+        ],
+        [
+          "self_attn.q",
+          "self_attn.k",
+          "self_attn.v",
+          "self_attn.relative_attention_bias:!"
+        ],
+        [
+          "self_attn.out"
+        ],
+        [
+          "cross_attn_layer_norm:!"
+        ],
+        [
+          "cross_attn.q"
+        ],
+        [
+          "cross_attn.k",
+          "cross_attn.v"
+        ],
+        [
+          "cross_attn.out"
+        ],
+        [
+          "pre_mlp_layernorm:!"
+        ],
+        [
+          "mlp.up"
+        ],
+        [
+          "mlp.down"
+        ]
+      ]
+    },
     "T5QModel/gptq": {
+      "layers": ["decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "UdopQModel/gptq": {
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
@@ -1592,6 +1686,21 @@
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
+        ["final_layernorm:!"],
+        ["up"],
+        ["down"]
+      ]
+    },
+    "TrOCRVisionQModel/gptq": {
+      "layers": ["decoder.model.decoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
         ["final_layernorm:!"],
         ["up"],
         ["down"]
@@ -1989,6 +2098,23 @@
         ["mlp.down"]
       ]
     },
+    "LasrCTCQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["mlp_before_layernorm:!"],
+        ["mlp_before.up"],
+        ["mlp_before.down"],
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["conv_layernorm:!"],
+        ["conv.up_conv:!", "conv.depth_conv:!", "conv.batchnorm:!", "conv.down_conv:!"],
+        ["mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
+      ]
+    },
     "LagunaQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -2316,6 +2442,23 @@
     "LlamaQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "IdeficsQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        [
+          "gated_cross_attn:!", "gated_cross_attn.input_layernorm:!", "gated_cross_attn.post_attention_layernorm:!",
+          "gated_cross_attn.cross_attn.q:!", "gated_cross_attn.cross_attn.k:!", "gated_cross_attn.cross_attn.v:!",
+          "gated_cross_attn.cross_attn.out:!", "gated_cross_attn.cross_attn.q_norm:!", "gated_cross_attn.cross_attn.k_norm:!",
+          "gated_cross_attn.mlp.gate:!", "gated_cross_attn.mlp.up:!", "gated_cross_attn.mlp.down:!"
+        ],
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
@@ -5002,6 +5145,20 @@
       ]
     },
     "SeamlessM4Tv2QModel/gptq": {
+      "layers": ["model.decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "CanaryQModel/gptq": {
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

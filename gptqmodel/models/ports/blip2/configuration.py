@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Geometry for BLIP-2 vision, learned query, and language towers."""
 
+from typing import ClassVar
+
 from ..blip.configuration import BlipVisionConfig
 from ..configuration import ModelingConfig
 from ..native.auto import NativeConfig
@@ -35,10 +37,11 @@ class Blip2QFormerConfig(ModelingConfig):
     initializer_range: float = 0.02
     cross_attention_frequency: int = 2
     use_qformer_text_input: bool = False
+    supports_text_input: ClassVar[bool] = False
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.use_qformer_text_input:
+        if self.use_qformer_text_input and not self.supports_text_input:
             raise ValueError("BLIP-2 requires a Q-Former that accepts learned queries")
         if self.cross_attention_frequency < 1:
             raise ValueError("BLIP-2 cross-attention frequency must be positive")
@@ -48,6 +51,9 @@ class Blip2QFormerConfig(ModelingConfig):
 
 class Blip2Config(ModelingConfig):
     model_type = "blip-2"
+    generation_architecture: ClassVar[str] = "Blip2ForConditionalGeneration"
+    language_model_types: ClassVar[tuple[str, ...]] = ("opt", "t5")
+    default_language_model_type: ClassVar[str] = "opt"
     attribute_map = {"image_token_id": "image_token_index"}
     sub_configs_defaults = {
         "vision_config": Blip2VisionConfig,
@@ -65,14 +71,16 @@ class Blip2Config(ModelingConfig):
     tie_word_embeddings: bool = True
 
     def __post_init__(self, **kwargs):
-        if isinstance(self.text_config, dict) and self.text_config.get("model_type", "opt") not in {"opt", "t5"}:
-            raise ValueError("GPT-QModel BLIP-2 generation requires OPT or T5")
+        supported = " or ".join(kind.upper() for kind in self.language_model_types)
+        if (isinstance(self.text_config, dict)
+                and self.text_config.get("model_type", self.default_language_model_type) not in self.language_model_types):
+            raise ValueError(f"GPT-QModel {self.model_type} generation requires {supported}")
         super().__post_init__(**kwargs)
-        if self.architectures and "Blip2ForConditionalGeneration" not in self.architectures:
-            raise ValueError("GPT-QModel supports BLIP-2 image-to-text generation checkpoints")
+        if self.architectures and self.generation_architecture not in self.architectures:
+            raise ValueError(f"GPT-QModel supports {self.model_type} image-to-text generation checkpoints")
         text = self.text_config
-        if text.model_type not in {"opt", "t5"}:
-            raise ValueError("GPT-QModel BLIP-2 generation requires OPT or T5")
+        if text.model_type not in self.language_model_types:
+            raise ValueError(f"GPT-QModel {self.model_type} generation requires {supported}")
         decoder_only = text.model_type == "opt"
         if self.use_decoder_only_language_model is not None and self.use_decoder_only_language_model != decoder_only:
             raise ValueError("BLIP-2 text configuration disagrees with its language model layout")

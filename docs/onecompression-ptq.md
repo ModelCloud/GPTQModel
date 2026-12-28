@@ -206,7 +206,7 @@ gradient refinement modes are outside this implementation.
 
 | Contract | MDBF v1 |
 | --- | --- |
-| Routing | `METHOD.MDBF`, `FORMAT.MDBF` (`mdbf_v1`). `BACKEND.MDBF_TORCH` is the portable reference; `BACKEND.MDBF_TRITON` runs on CUDA and ROCm. AUTO selects the Triton path on those devices when Triton is importable and keeps the Torch reference elsewhere. |
+| Routing | `METHOD.MDBF`, `FORMAT.MDBF` (`mdbf_v1`). `BACKEND.MDBF_TORCH` is the portable reference; `BACKEND.MDBF_TRITON` runs on CUDA and ROCm. `BACKEND.MDBF_NATIVE` runs handwritten CUDA/HIP kernels on RTX 4090 (SM89), RTX 5090 (SM120), and Radeon AI PRO R9700 (gfx1201). AUTO selects native on those validated devices when the JIT toolchain or prebuilt extension is available, then Triton on other CUDA/ROCm devices, and keeps the Torch reference elsewhere. |
 | Geometry | Fixed one-bit sign carriers, `group_size=-1`, arbitrary positive dimensions that fit at least one envelope-ranked path. One or two paths. No alignment requirement on dimensions. |
 | Payload | `mdbf_u_signs` and `mdbf_v_signs` store flattened row-major, low-bit-first sign masks. A set bit represents a negative sign. Each path and each sign stream ends at the next byte boundary. Four FP16 envelope buffers store shapes `[P, N, l]`, `[P, r, l]`, `[P, K, l]`, `[P, r, l]`. Optional bias uses FP32. |
 | Inference | For each path, decode local factors and compute `(X @ V) @ U.T`. Sum in FP32, add bias once, then round to the FP16, BF16, or FP32 input dtype. Empty batches return the corresponding empty output. |
@@ -230,10 +230,13 @@ weights, or 1.747 BPW at a 1.75 BPW budget. This count includes each sign
 stream's trailing byte and all four envelope buffers. In a CPU microbenchmark
 on a 1024 × 1024 FP32 projection, eager MDBF took 0.54 ms for one token and
 2.33 ms for 2,048 tokens. The same decoded weights in a dense linear took
-0.011 ms and 1.45 ms respectively. The CUDA and ROCm Triton path replaces
-eager factor reconstruction while retaining the same packed checkpoint and
-output dtype. Its dispatch contract, scratch bounds, and measured A/B results
-are in the [MDBF Triton kernel contract](mdbf-triton-kernel.md).
+0.011 ms and 1.45 ms respectively. Native CUDA/HIP kernels and the Triton
+fallback replace eager factor reconstruction while retaining the same packed
+checkpoint and output dtype. The native dispatch contract, architecture
+coverage, scratch bounds, and measured A/B results are in the
+[MDBF native kernel contract](mdbf-native-kernel.md); the
+[MDBF Triton kernel contract](mdbf-triton-kernel.md) covers the fallback and
+non-native CUDA/ROCm targets.
 
 [MDBF paper, section 4](https://arxiv.org/html/2512.24545v1) ·
 [OneCompression MDBF options](https://fujitsuresearch.github.io/OneCompression/algorithms/mdbf/)

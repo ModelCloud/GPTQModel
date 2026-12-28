@@ -920,8 +920,12 @@ class JointQ(GPTQ):
         config = self.qcfg.jointq
         if config is None:
             raise ValueError("JointQ requires `jointq` in the quantization config.")
-        if self.qcfg.gptaq is not None or self.qcfg.foem is not None:
-            raise ValueError("JointQ cannot be combined with GPTAQ or FOEM.")
+        if (
+            self.qcfg.gptaq is not None
+            or self.qcfg.foem is not None
+            or self.qcfg.rescomp is not None
+        ):
+            raise ValueError("JointQ cannot be combined with GPTAQ, FOEM or ResComp.")
         if isinstance(self.module, nn.Embedding):
             raise ValueError("JointQ supports linear projections only.")
         if self._tp_pad_cols:

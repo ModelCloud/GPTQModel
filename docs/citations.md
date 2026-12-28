@@ -31,6 +31,7 @@
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
+* **MagR** by Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin introduced the calibration-Hessian weight-magnitude preprocessing used by GPT-QModel's `gptqmodel/quantization/magr.py` before GPTQ or RTN grid fitting. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed repository. [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Reference implementation](https://github.com/AozhongZhang/MagR) · [MagR guide](magr.md)
 * **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
 * **LPCD** by Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai introduced relaxed submodule optimization followed by layer-wise quantization. [Paper](https://arxiv.org/abs/2512.01546) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/lpcd/)
 * **MDBF** by Yuma Ichikawa, Yoshihiko Fujisawa, Yudai Fujimoto, Akira Sakai, and Katsuki Fujisawa introduced multi-envelope double-binary factors. GPT-QModel independently implements these three methods from the published research. [Paper](https://arxiv.org/abs/2512.24545) · [GPT-QModel guide](onecompression-ptq.md)
@@ -41,6 +42,7 @@
 * **TurboQuant** by Amir Zandieh, Majid Daliri, Majid Hadian and Vahab Mirrokni introduced the rotated Lloyd-Max and one-bit QJL residual constructions used by GPT-QModel's `gptqmodel/utils/turboquant.py`. The implementation is clean-room from the paper; no code was copied from public implementations. [Paper](https://arxiv.org/abs/2504.19874) · [TurboQuant guide](turboquant.md)
 * **G²PTQ** by Ruikang Liu, Haoli Bai, Yuxuan Sun, Qian Zhang, Wenzheng Cai, Yanqi Hao, Feiyu Wang, Weidong Zhong, Zhuang Wang, Tong Yang, and Xiangsheng Zhou introduced the block-refresh first-order gradient compensation with a per-row trust region used by GPT-QModel's `gptqmodel/quantization/g2ptq.py`. The implementation is clean-room from the paper. [Paper](https://arxiv.org/abs/2609.31009) · [G²PTQ guide](g2ptq.md)
 * **TWLA** by Zhixiong Zhao, Zukang Xu, Zhixuan Chen, Xing Hu, Zhe Jiang, and Dawei Yang introduced E2M-ATQ, KOTMS, and ILA-AMP, implemented clean-room in `gptqmodel/quantization/twla.py`, `gptqmodel/nn_modules/qlinear/twla.py`, and `gptqmodel/looper/twla_processor.py`. No code was copied from the authors' reference repository. [Paper](https://arxiv.org/abs/2606.13054) · [Reference implementation](https://github.com/Kishon-zzx/TWLA) · [TWLA guide](twla.md)
+* **ResComp** by Shuaiting Li, Juncan Deng, Kedong Xu, Rongtao Deng, Hong Gu, Minghan Jiang, Haibin Shen, and Kejie Huang introduced the compensation-aware error objective used by GPT-QModel's `gptqmodel/quantization/rescomp.py`. The implementation is clean-room from the paper; no code was copied from the authors' reference repository. [Paper](https://arxiv.org/abs/2604.07955) · [Reference implementation](https://github.com/list0830/ResComp) · [ResComp guide](rescomp.md)
 
 ## Citations
 
@@ -286,6 +288,19 @@
   url={https://doi.org/10.1109/ICASSP55912.2026.11464464}
 }
 
+# MagR
+@inproceedings{zhang2024magr,
+  title={{MagR}: Weight Magnitude Reduction for Enhancing Post-Training Quantization},
+  author={Zhang, Aozhong and Wang, Naigang and Deng, Yanxia and Li, Xin and Yang, Zi and Yin, Penghang},
+  booktitle={Advances in Neural Information Processing Systems},
+  volume={37},
+  doi={10.52202/079017-2702},
+  eprint={2406.00800v2},
+  archivePrefix={arXiv},
+  url={https://proceedings.neurips.cc/paper_files/paper/2024/hash/9a987c98a7f36cc83f9065df3ca4f9e0-Abstract-Conference.html},
+  year={2024}
+}
+
 # MoEQuant
 @InProceedings{pmlr-v267-chen25aa,
   title     = {{M}o{EQ}uant: Enhancing Quantization for Mixture-of-Experts Large Language Models via Expert-Balanced Sampling and Affinity Guidance},
@@ -426,6 +441,15 @@
   howpublished = {\url{https://github.com/vllm-project/vllm/tree/main/csrc/quantization/machete}},
   note = {CUTLASS-based mixed-precision kernel implementation},
   year = {2024}
+}
+
+# ResComp
+@inproceedings{li2026rescomp,
+  title={Rethinking Residual Errors in Compensation-based LLM Quantization},
+  author={Li, Shuaiting and Deng, Juncan and Xu, Kedong and Deng, Rongtao and Gu, Hong and Jiang, Minghan and Shen, Haibin and Huang, Kejie},
+  booktitle={The Fourteenth International Conference on Learning Representations},
+  year={2026},
+  url={https://arxiv.org/abs/2604.07955}
 }
 
 ```

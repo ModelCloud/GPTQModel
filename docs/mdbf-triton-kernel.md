@@ -1,8 +1,10 @@
 # MDBF Triton kernel contract
 
 `MDBFTritonLinear` accelerates `mdbf_v1` inference on CUDA and ROCm without
-changing the checkpoint layout. The portable `MDBFLinear` implementation
-remains the reference and the CPU/MPS fallback.
+changing the checkpoint layout. It is the fallback on CUDA and ROCm devices
+without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
+(SM89), RTX 5090 (SM120), and Radeon AI PRO R9700 (gfx1201). The portable
+`MDBFLinear` implementation remains the reference and the CPU/MPS fallback.
 
 ## Contract
 
@@ -10,14 +12,14 @@ remains the reference and the CPU/MPS fallback.
 | --- | --- |
 | Operation | For each packed path, decode `U` and `V` from sign bits and FP16 row/rank envelopes, compute `(X @ V) @ U.T`, sum paths in FP32, add the FP32 bias once, and round to the activation dtype. |
 | Regimes | Decode batches `M = 1..16` and prefill batches `M = 512..2048`. The kernel supports arbitrary positive `N`, `K`, envelope rank, and one or two paths that fit the MDBF payload budget. Measured on `N = K = 4096`, `r = 3016`, target `1.5` BPW. |
-| Dispatch domain | `METHOD.MDBF`, `FORMAT.MDBF`, `BACKEND.MDBF_TRITON`, FP16/BF16/FP32 activation, CUDA or ROCm, Triton available. `BACKEND.AUTO` selects it on those devices. CPU, MPS, missing Triton, or explicit `BACKEND.MDBF_TORCH` uses `MDBFLinear`. No dimension divisibility or padding is required. |
+| Dispatch domain | `METHOD.MDBF`, `FORMAT.MDBF`, `BACKEND.MDBF_TRITON`, FP16/BF16/FP32 activation, CUDA or ROCm, Triton available. `BACKEND.AUTO` selects native first on SM89/SM120/gfx1201 and otherwise selects Triton. CPU, MPS, missing Triton, or explicit `BACKEND.MDBF_TORCH` uses `MDBFLinear`. No dimension divisibility or padding is required. |
 | Layouts | Unchanged `mdbf_v1` buffers: packed low-bit-first sign masks and FP16 envelope buffers, plus optional FP32 bias. No repack or persistent decoded copy. Output follows the input's leading shape and dtype. |
 | Numerics | FP32 activations, BF16 activations, and factors outside the FP16 range use a Triton FP32 decode and Torch FP32 matmuls. Decoded factors agree with `decode_factor` within `1e-6`. FP16 activations whose decoded envelopes are guaranteed to fit FP16 use high/low FP16 factors: `X @ (V_hi + V_lo)` with FP32 accumulation, then `(Z_hi + Z_lo) @ (U_hi + U_lo)^T` with the `low × low` term omitted. The omitted term is below `2^-22` relative. All outputs are checked against independent dense oracles at `rtol=2e-3`, `atol=2e-3`. |
 | Determinism | The decoder has no atomics or cross-program reductions. Matmul reduction order is fixed for a shape. Repeated forwards are bitwise identical in the contract test. |
 | Architecture coverage | Executed on NVIDIA `sm_89` (RTX 4090), NVIDIA `sm_120` (RTX 5090), and AMD `gfx1201` (Radeon AI PRO R9700). No other architecture is claimed as tested. |
 | Resources | The decoder uses a 1-D `BLOCK=1024` launch with four warps, no opt-in shared-memory carveout, and no persistent workspace. Per path, transient decode and intermediate storage is released before the next path. For an `N x K` projection with inner rank `r` and `M` tokens, the peak transient factor/intermediate allocation is `max(4Kr + 4Mr, 8Mr, 4Nr + 4Mr)` bytes, excluding the required `4MN`-byte FP32 output accumulator. On `4096 x 4096`, `r = 3016`, `M = 2048`, that peak is about 74 MiB. |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE = False` and `SUPPORTS_COMPILE_LEVEL = EAGER`. Launches enter `torch.cuda.device(x.device)` for multi-GPU correctness. If autograd is active and an activation or bias requires gradients, forward falls back to the differentiable reference path. |
-| Selectability | Force the reference with `backend=BACKEND.MDBF_TORCH`; force the accelerator with `backend=BACKEND.MDBF_TRITON`. The legacy `BACKEND.TRITON` alias resolves to `MDBF_TRITON` for MDBF checkpoints. |
+| Selectability | Force the reference with `backend=BACKEND.MDBF_TORCH`; force the native kernel with `backend=BACKEND.MDBF_NATIVE`; force the Triton fallback with `backend=BACKEND.MDBF_TRITON`. The legacy `BACKEND.TRITON` alias resolves to `MDBF_TRITON` for MDBF checkpoints. |
 
 ## Accuracy checks
 

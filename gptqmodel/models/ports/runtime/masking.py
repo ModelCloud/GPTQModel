@@ -1131,6 +1131,20 @@ def create_bidirectional_mask(
     return attention_mask
 
 
+def create_bidirectional_padding_mask(config, inputs_embeds, attention_mask, encoder_hidden_states=None):
+    """Construct a key-padding mask shared by every query in eager or SDPA.
+
+    Bidirectional padding has no query-dependent terms. Use one query row
+    when that layout can broadcast, and retain the full query geometry for
+    other backends that can use it to construct their masks.
+    """
+    if attention_backend_name(config._attn_implementation) in ("eager", "sdpa"):
+        if encoder_hidden_states is None:
+            encoder_hidden_states = inputs_embeds
+        inputs_embeds = inputs_embeds[:, :1]
+    return create_bidirectional_mask(config, inputs_embeds, attention_mask, encoder_hidden_states=encoder_hidden_states)
+
+
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_sliding_window_causal_mask(
     config: ConfigBase,

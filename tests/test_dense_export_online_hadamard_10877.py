@@ -203,7 +203,13 @@ def test_resume_rebuilds_rotated_export_written_before_folding(tmp_path):
     dense_dir.mkdir()
     stale_weight = module.dequantize_weight().T.contiguous()
     save_file({f"{prefix}.weight": stale_weight}, str(dense_dir / "model.safetensors"))
-    old_identity = _resume_identity(source, ["model.safetensors"], torch.float32)
+    old_identity = _resume_identity(
+        source,
+        ["model.safetensors"],
+        torch.float32,
+        decode_config=json.loads((source / "config.json").read_text(encoding="utf-8")),
+        format_name="gptq",
+    )
     _write_resume_manifest(dense_dir, old_identity, ["model.safetensors"])
 
     dequantize_model(
@@ -315,7 +321,13 @@ def test_disk_rotation_preserves_fp64_products(tmp_path, device):
     stale = torch.zeros((32, 64), dtype=torch.float64)
     stale[:, 0] = scales[0] * 7 * 8
     save_file({f"{prefix}.weight": stale}, str(dense_dir / "model.safetensors"))
-    identity = _resume_identity(source, ["model.safetensors"], torch.float64)
+    identity = _resume_identity(
+        source,
+        ["model.safetensors"],
+        torch.float64,
+        decode_config=json.loads((source / "config.json").read_text(encoding="utf-8")),
+        format_name="gptq",
+    )
     identity["source"]["online_hadamard_fold"] = "v1"
     _write_resume_manifest(dense_dir, identity, ["model.safetensors"])
     dequantize_model(src=source, dst=dense_dir, dtype=torch.float64, device=device, resume=True)
