@@ -27,8 +27,27 @@ class InstructBlipConfig(Blip2Config):
     generation_architecture = "InstructBlipForConditionalGeneration"
     language_model_types = ("t5",)
     default_language_model_type = "t5"
+    attribute_map = {**Blip2Config.attribute_map, "video_token_id": "video_token_index"}
+    video_token_index: int | None = None
     sub_configs_defaults = {
         "vision_config": InstructBlipVisionConfig,
         "qformer_config": InstructBlipQFormerConfig,
         "text_config": SubConfigSpec(NativeConfig, model_type="t5"),
     }
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.video_token_id is not None and (
+            not 0 <= self.video_token_id < self.text_config.vocab or self.video_token_id == self.image_token_id
+        ):
+            raise ValueError("InstructBLIP requires a distinct in-vocabulary video token")
+
+
+class InstructBlipVideoConfig(InstructBlipConfig):
+    model_type = "instructblipvideo"
+    generation_architecture = "InstructBlipVideoForConditionalGeneration"
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.video_token_id is None:
+            raise ValueError("InstructBLIPVideo requires a configured video token")

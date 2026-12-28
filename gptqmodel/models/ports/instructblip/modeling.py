@@ -14,8 +14,13 @@ from ..blip2.modeling import (
     Blip2QFormerModel,
     Blip2VisionModel,
 )
-from ..runtime import capture_outputs, merge_with_config_defaults
-from .configuration import InstructBlipConfig, InstructBlipQFormerConfig, InstructBlipVisionConfig
+from ..runtime import can_return_tuple, capture_outputs, merge_with_config_defaults
+from .configuration import (
+    InstructBlipConfig,
+    InstructBlipQFormerConfig,
+    InstructBlipVideoConfig,
+    InstructBlipVisionConfig,
+)
 
 
 class InstructBlipVisionModel(Blip2VisionModel):
@@ -76,6 +81,7 @@ class InstructBlipForConditionalGeneration(Blip2ForConditionalGeneration):
     config_class = InstructBlipConfig
     vision_class = InstructBlipVisionModel
     qformer_class = InstructBlipQFormerModel
+    input_modalities = ("image", "video", "text")
     _no_split_modules = ["BlipVisionLayer", "InstructBlipQFormerLayer", "T5Layer"]
 
     def _query_options(self, kwargs):
@@ -92,3 +98,39 @@ class InstructBlipForConditionalGeneration(Blip2ForConditionalGeneration):
         if query_options is None:
             query_options = {"input_ids": qformer_input_ids, "attention_mask": qformer_attention_mask}
         return super().get_image_features(pixel_values, interpolate_pos_encoding, query_options=query_options, **kwargs)
+
+    @can_return_tuple
+    def get_video_features(
+        self, pixel_values, qformer_input_ids=None, qformer_attention_mask=None, interpolate_pos_encoding=False,
+        **kwargs,
+    ):
+        if pixel_values.ndim != 5 or pixel_values.shape[1] == 0:
+            raise ValueError("InstructBLIP video pixels must have shape [batch, frames, channels, height, width]")
+        batch, frames = pixel_values.shape[:2]
+        if qformer_input_ids is not None:
+            if qformer_input_ids.shape[0] != batch:
+                raise ValueError("InstructBLIP requires one Q-Former prompt per video")
+            qformer_input_ids = qformer_input_ids.repeat_interleave(frames, dim=0)
+        if qformer_attention_mask is not None:
+            if qformer_attention_mask.shape[0] != batch:
+                raise ValueError("InstructBLIP requires one Q-Former mask per video")
+            qformer_attention_mask = qformer_attention_mask.repeat_interleave(frames, dim=0)
+        features = self.get_image_features(
+            pixel_values.flatten(0, 1), qformer_input_ids, qformer_attention_mask, interpolate_pos_encoding, **kwargs,
+        )
+        features.pooler_output = features.pooler_output.reshape(batch, frames * self.config.num_query_tokens, -1)
+        return features
+
+    def _visual_features(self, pixel_values, interpolate_pos_encoding, query_options, **kwargs):
+        if pixel_values.ndim != 5:
+            return super()._visual_features(pixel_values, interpolate_pos_encoding, query_options, **kwargs)
+        if self.config.video_token_id is None:
+            raise ValueError("InstructBLIP video generation requires a configured video token")
+        features = self.get_video_features(
+            pixel_values, query_options["input_ids"], query_options["attention_mask"], interpolate_pos_encoding, **kwargs,
+        )
+        return features, self.config.video_token_id
+
+
+class InstructBlipVideoForConditionalGeneration(InstructBlipForConditionalGeneration):
+    config_class = InstructBlipVideoConfig

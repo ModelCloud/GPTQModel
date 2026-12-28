@@ -19,3 +19,13 @@ class InstructBlipQModel(Blip2QModel):
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key_for_lazy_load)
     module_tree = ["language_model", *T5QModel.module_tree]
+
+
+class InstructBlipVideoQModel(InstructBlipQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.instructblip.configuration.InstructBlipVideoConfig",
+        model_class="gptqmodel.models.ports.instructblip.modeling.InstructBlipVideoForConditionalGeneration",
+        processor_class="gptqmodel.models.ports.instructblip.processing.InstructBlipVideoProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=checkpoint_key,
+    )

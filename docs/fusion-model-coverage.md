@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **397 registered model types**: **75 qualified** and **322 not
+accounts for all **398 registered model types**: **75 qualified** and **323 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -309,6 +309,7 @@ layout alone does not authorize it.
 | `inkling_text` | `InklingTextQModel` | Definition does not opt this model type into projection fusion. |
 | `instella` | `InstellaQModel` | Package-owned Instella implementation; full-width Q/K normalization and projection fusion have not been qualified. |
 | `instructblip` | `InstructBlipQModel` | InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified. |
+| `instructblipvideo` | `InstructBlipVideoQModel` | InstructBLIPVideo FLAN-T5 decoder fusion with frame-conditioned features remains unqualified. |
 | `intern_s2_preview` | `InternS2PreviewQModel` | Package-owned Intern-S2 Preview hybrid attention/MoE port; fusion executor has not been qualified. |
 | `internlm` | `InternLMQModel` | Package-owned InternLM 1 port; fusion executor has not been qualified. |
 | `internlm2` | `InternLM2QModel` | Package-owned InternLM2/2.5 packed KV-group-interleaved QKV; fusion executor has not been qualified. |

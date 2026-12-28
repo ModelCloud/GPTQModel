@@ -384,7 +384,7 @@ from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
-from .definitions.instructblip import InstructBlipQModel  # noqa: E402
+from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -514,6 +514,7 @@ MODEL_MAP = {
     "pp_formulanet": PPFormulaNetQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
+    "instructblipvideo": InstructBlipVideoQModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,

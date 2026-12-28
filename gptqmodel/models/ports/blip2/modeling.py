@@ -166,12 +166,11 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
             attentions=vision.attentions, vision_outputs=vision, qformer_outputs=query_result,
         )
 
-    def _image_conditioned_inputs(self, image_features, input_ids, inputs_embeds, attention_mask):
-        image_id = self.config.image_token_id
+    def _image_conditioned_inputs(self, image_features, input_ids, inputs_embeds, attention_mask, *, image_id):
         if input_ids is None and inputs_embeds is None:
             text = self.config.text_config
             bos = text.bos_token_id if text.bos_token_id is not None else text.eos_token_id
-            tokens = [bos] if image_id is None else [image_id] * self.config.num_query_tokens + [bos]
+            tokens = [bos] if image_id is None else [image_id] * image_features.shape[1] + [bos]
             input_ids = torch.tensor(tokens, device=image_features.device).expand(image_features.shape[0], -1)
         embedding = self.get_input_embeddings()
         if inputs_embeds is None:
@@ -206,6 +205,12 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     def _query_options(self, kwargs):
         return None
 
+    def _visual_features(self, pixel_values, interpolate_pos_encoding, query_options, **kwargs):
+        features = self.get_image_features(
+            pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, query_options=query_options, **kwargs,
+        )
+        return features, self.config.image_token_id
+
     def _position_ids(self, position_ids, mask):
         if position_ids is None:
             return None
@@ -225,11 +230,13 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         interpolate_pos_encoding=False, output_attentions=None, output_hidden_states=None, logits_to_keep=0,
         position_ids=None, **kwargs,
     ):
-        image = self.get_image_features(
-            pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, query_options=self._query_options(kwargs),
+        image, image_id = self._visual_features(
+            pixel_values, interpolate_pos_encoding, self._query_options(kwargs),
             output_attentions=output_attentions, output_hidden_states=output_hidden_states,
         )
-        _, embeddings, mask = self._image_conditioned_inputs(image.pooler_output, input_ids, inputs_embeds, attention_mask)
+        _, embeddings, mask = self._image_conditioned_inputs(
+            image.pooler_output, input_ids, inputs_embeds, attention_mask, image_id=image_id,
+        )
         if self.config.is_encoder_decoder:
             kwargs["labels"] = labels
         else:
@@ -253,10 +260,12 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         self, pixel_values, input_ids=None, attention_mask=None, inputs_embeds=None, interpolate_pos_encoding=False,
         position_ids=None, **kwargs,
     ):
-        image = self.get_image_features(
-            pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, query_options=self._query_options(kwargs),
+        image, image_id = self._visual_features(
+            pixel_values, interpolate_pos_encoding, self._query_options(kwargs),
         )
-        ids, embeddings, mask = self._image_conditioned_inputs(image.pooler_output, input_ids, inputs_embeds, attention_mask)
+        ids, embeddings, mask = self._image_conditioned_inputs(
+            image.pooler_output, input_ids, inputs_embeds, attention_mask, image_id=image_id,
+        )
         if kwargs.get("generation_config") is None:
             kwargs["generation_config"] = self.generation_config
         if self.config.is_encoder_decoder:
