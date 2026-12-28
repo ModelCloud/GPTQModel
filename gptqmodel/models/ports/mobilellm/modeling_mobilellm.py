@@ -41,7 +41,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -148,7 +147,7 @@ class MobileLLMAttention(LlamaAttention):
         hidden_states: torch.Tensor,
         position_ids: torch.LongTensor,
         attention_mask: torch.Tensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         cache_slot: int | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -167,9 +166,9 @@ class MobileLLMAttention(LlamaAttention):
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
-        if past_key_values is not None:
+        if cache is not None:
             slot = self.layer_idx if cache_slot is None else cache_slot
-            key_states, value_states = past_key_values.update(key_states, value_states, slot)
+            key_states, value_states = cache.update(key_states, value_states, slot)
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -206,7 +205,7 @@ class MobileLLMDecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         use_cache: bool | None = False,
         cache_slot: int | None = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -217,7 +216,7 @@ class MobileLLMDecoderLayer(GradientCheckpointingLayer):
             hidden_states=hidden_states,
             position_ids=position_ids,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             cache_slot=cache_slot,
             **kwargs,
         )
@@ -294,16 +293,16 @@ class MobileLLMModel(MobileLLMModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    def _validate_cache(self, past_key_values):
-        if past_key_values is None or is_dispatch_cache(past_key_values):
+    def _validate_cache(self, cache):
+        if cache is None or is_dispatch_cache(cache):
             return
-        if not isinstance(past_key_values, DynamicCache):
+        if not isinstance(cache, DynamicCache):
             raise ValueError(
-                f"MobileLLM supports only DynamicCache past_key_values, got {type(past_key_values).__name__}"
+                f"MobileLLM supports only DynamicCache, got {type(cache).__name__}"
             )
         uses = self.config.layers_hidden * _uses_per_layer(self.config)
-        layers = past_key_values.layers
-        grows_lazily = getattr(past_key_values, "layer_class_to_replicate", None) is not None
+        layers = cache.layers
+        grows_lazily = getattr(cache, "layer_class_to_replicate", None) is not None
         if layers and not grows_lazily and len(layers) != uses:
             raise ValueError(
                 f"MobileLLM needs one slot for each decoder use ({uses}), but the cache has {len(layers)} layers; "
@@ -312,7 +311,6 @@ class MobileLLMModel(MobileLLMModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -351,7 +349,7 @@ class MobileLLMModel(MobileLLMModelBase):
                 config=self.config,
                 inputs_embeds=inputs_embeds,
                 attention_mask=attention_mask,
-                past_key_values=cache,
+                cache=cache,
                 position_ids=position_ids,
             )
 
@@ -363,14 +361,14 @@ class MobileLLMModel(MobileLLMModelBase):
                         hidden_states,
                         attention_mask=causal_mask,
                         position_ids=position_ids,
-                        past_key_values=cache,
+                        cache=cache,
                         use_cache=use_cache,
                         cache_slot=index * repeats + repeat,
                         **kwargs,
                     )
             hidden_states = self.norm(hidden_states)
 
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=cache)
 
 
 class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
@@ -410,7 +408,6 @@ class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
         return self.lm_head(hidden_states).float()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -428,7 +425,7 @@ class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 inputs_embeds=inputs_embeds,
                 use_cache=use_cache,
                 **kwargs,
@@ -442,7 +439,7 @@ class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

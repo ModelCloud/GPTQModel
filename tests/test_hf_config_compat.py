@@ -117,7 +117,7 @@ def test_local_brumby_runs_without_legacy_default_rope_init(monkeypatch):
     with torch.inference_mode():
         expected = model(tokens, use_cache=False).logits
         prefix = model(tokens[:, :3], use_cache=True)
-        actual = model(tokens[:, 3:], past_key_values=prefix.past_key_values, use_cache=True).logits
+        actual = model(tokens[:, 3:], cache=prefix.cache, use_cache=True).logits
     assert expected.std() > 0.001
     torch.testing.assert_close(actual, expected[:, 3:], rtol=1e-4, atol=1e-5)
 

@@ -138,9 +138,10 @@ flowchart LR
 
 ## Reuse a native model cache
 
-Use `cache` for generation and model outputs. For Agnes, Baichuan, Clover MoE,
-InternLM, Intern-S2 Preview, LLaDA2, LLaVA-Qwen2, Nemotron-H, Nemotron-H
-Puzzle, Ouro, Ovis and ZDTaichu5, request a cache with `use_cache=True`.
+Use `cache` for generation and model outputs. Request a cache with
+`use_cache=True` on Agnes, Baichuan, Brumby, Clover MoE, InternLM,
+Intern-S2 Preview, LLaDA2, LLaVA-Qwen2, MobileLLM, Nanbeige, Nemotron-H,
+Nemotron-H Puzzle, Ouro, Ovis, Solar Open2 and ZDTaichu5.
 Pass `cache=output.cache` and only the new tokens on the next forward call.
 If you supply an attention mask, cover both the cached prefix and the new
 tokens. Count expanded image tokens when sizing a multimodal mask.
