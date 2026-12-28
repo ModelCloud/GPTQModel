@@ -36,6 +36,7 @@ _EIGH_JITTER = 1e-24
 _SUPPORTED_BITS = (4, 6, 8)
 _SUPPORTED_BUFFER_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _FORMAT_VERSION = 2
+_FINITE_CHUNK_ELEMENTS = 1 << 21
 _STATE_TENSORS = (
     "codes",
     "key_scale",
@@ -81,20 +82,20 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
         pad = (-codes.shape[-1]) % 2
         if pad:
             codes = F.pad(codes, (0, pad))
-        unsigned = (codes.to(torch.int16) & 0xF).reshape(*codes.shape[:-1], -1, 2)
+        unsigned = (codes.to(torch.uint8) & 0xF).reshape(*codes.shape[:-1], -1, 2)
         packed = unsigned[..., 0] | (unsigned[..., 1] << 4)
-        return packed.to(torch.uint8)
+        return packed
     if bits == 6:
         pad = (-codes.shape[-1]) % 4
         if pad:
             codes = F.pad(codes, (0, pad))
-        unsigned = (codes.to(torch.int16) & 0x3F).reshape(*codes.shape[:-1], -1, 4)
+        unsigned = (codes.to(torch.uint8) & 0x3F).reshape(*codes.shape[:-1], -1, 4)
         first, second, third, fourth = unsigned.unbind(dim=-1)
         byte0 = first | ((second & 0x3) << 6)
         byte1 = (second >> 2) | ((third & 0xF) << 4)
         byte2 = (third >> 4) | (fourth << 2)
         packed = torch.stack((byte0, byte1, byte2), dim=-1).reshape(*codes.shape[:-1], -1)
-        return packed.to(torch.uint8)
+        return packed
     raise ValueError(f"unsupported LeapQuant code width: {bits}")
 
 
@@ -104,12 +105,15 @@ def _unpack_codes(packed: torch.Tensor, bits: int, value_dim: int) -> torch.Tens
     if bits == 8:
         return packed
     if bits == 4:
-        unsigned = packed.to(torch.int16)
+        unsigned = packed.to(torch.uint8)
         values = torch.stack((unsigned & 0xF, (unsigned >> 4) & 0xF), dim=-1)
         values = values.reshape(*packed.shape[:-1], -1)[..., :value_dim]
-        return ((values ^ 0x8) - 0x8).to(torch.int8)
+        values = values.view(torch.int8)
+        values.bitwise_xor_(0x8)
+        values.sub_(0x8)
+        return values
     if bits == 6:
-        unsigned = packed.to(torch.int16).reshape(*packed.shape[:-1], -1, 3)
+        unsigned = packed.to(torch.uint8).reshape(*packed.shape[:-1], -1, 3)
         byte0, byte1, byte2 = unsigned.unbind(dim=-1)
         first = byte0 & 0x3F
         second = ((byte0 >> 6) & 0x3) | ((byte1 & 0xF) << 2)
@@ -117,7 +121,10 @@ def _unpack_codes(packed: torch.Tensor, bits: int, value_dim: int) -> torch.Tens
         fourth = (byte2 >> 2) & 0x3F
         values = torch.stack((first, second, third, fourth), dim=-1)
         values = values.reshape(*packed.shape[:-1], -1)[..., :value_dim]
-        return ((values ^ 0x20) - 0x20).to(torch.int8)
+        values = values.view(torch.int8)
+        values.bitwise_xor_(0x20)
+        values.sub_(0x20)
+        return values
     raise ValueError(f"unsupported LeapQuant code width: {bits}")
 
 
@@ -172,8 +179,38 @@ class LeapQuantConfig:
 
 
 def _check_finite(name: str, tensor: torch.Tensor) -> None:
-    if not torch.isfinite(tensor).all():
+    if not _all_finite(tensor):
         raise ValueError(f"LeapQuant {name} contains non-finite values")
+
+
+def _all_finite(tensor: torch.Tensor) -> torch.Tensor:
+    """Check every element without materializing a full-tensor bool scratch.
+
+    ``torch.isfinite`` on a large FP32 tensor allocates more than one byte per
+    element for its boolean output and reduction workspace. Checking bounded
+    slices keeps that transient proportional to the slice instead of the whole
+    recurrent state.
+    """
+
+    total = tensor.numel()
+    if total <= _FINITE_CHUNK_ELEMENTS:
+        return torch.isfinite(tensor).all()
+    if tensor.is_contiguous():
+        flat = tensor.view(-1)
+        combined = None
+        for start in range(0, total, _FINITE_CHUNK_ELEMENTS):
+            ok = torch.isfinite(flat[start:start + _FINITE_CHUNK_ELEMENTS]).all()
+            combined = ok if combined is None else combined & ok
+        return combined
+    dim = max(range(tensor.ndim), key=lambda index: tensor.shape[index])
+    slice_elements = max(1, total // tensor.shape[dim])
+    step = max(1, _FINITE_CHUNK_ELEMENTS // slice_elements)
+    combined = None
+    for start in range(0, tensor.shape[dim], step):
+        chunk = tensor.narrow(dim, start, min(step, tensor.shape[dim] - start))
+        ok = torch.isfinite(chunk).all()
+        combined = ok if combined is None else combined & ok
+    return combined
 
 
 def _fp32_context(device: torch.device):
@@ -549,18 +586,30 @@ class LeapQuantState:
             factors_key, factors_value = self._fit_compensator(state)
             factors_key = factors_key.to(torch.float16)
             factors_value = factors_value.to(torch.float16)
-            approx = factors_key.float() @ factors_value.float().transpose(-1, -2)
-        residual = state - approx
+            # Reuse the matmul output as the residual buffer.
+            residual = factors_key.float() @ factors_value.float().transpose(-1, -2)
+            torch.sub(state, residual, out=residual)
 
         if self.config.smooth:
-            key_scale = residual.abs().mean(dim=-1).sqrt()
+            if residual.device.type == "cuda":
+                # Fused L1 norm avoids the full-size ``abs`` temporary and
+                # matches the CUDA reduction order of ``abs().mean()``.
+                key_scale = torch.linalg.vector_norm(residual, ord=1, dim=-1)
+                key_scale = (key_scale / residual.shape[-2]).sqrt()
+            else:
+                key_scale = residual.abs().mean(dim=-1).sqrt()
             key_scale = torch.where(key_scale == 0, _EPS, key_scale)
         else:
             key_scale = torch.ones_like(residual[..., 0])
-        scaled = residual / key_scale[..., :, None]
-        value_scale = scaled.abs().amax(dim=-2)
+        scaled = residual
+        scaled.div_(key_scale[..., :, None])
+        value_scale = torch.linalg.vector_norm(scaled, ord=float("inf"), dim=-2)
         value_scale = torch.where(value_scale == 0, _EPS, value_scale)
-        codes = torch.round(scaled / value_scale[..., None, :] * qmax).clamp(-qmax, qmax)
+        scaled.div_(value_scale[..., None, :])
+        scaled.mul_(qmax)
+        torch.round_(scaled)
+        scaled.clamp_(-qmax, qmax)
+        codes = scaled
         self._require_finite(
             ("key scale", key_scale),
             ("value scale", value_scale),
@@ -568,7 +617,7 @@ class LeapQuantState:
             ("factors value", factors_value),
         )
 
-        self.codes.copy_(_pack_codes(codes.to(torch.int8), self.config.bits))
+        self.codes.copy_(_pack_codes(codes, self.config.bits))
         self.key_scale.copy_(key_scale)
         self.value_scale.copy_(value_scale)
         self.factors_key.copy_(factors_key)
@@ -585,14 +634,13 @@ class LeapQuantState:
         """Materialize the checkpoint state in FP32 (transient)."""
 
         with _fp32_context(self.codes.device):
-            approx = self.factors_key.float() @ self.factors_value.float().transpose(-1, -2)
-        residual = (
-            self._codes_i8().float()
-            / self.config.qmax
-            * self.value_scale[..., None, :]
-            * self.key_scale[..., :, None]
-        )
-        return approx + residual
+            state = self.factors_key.float() @ self.factors_value.float().transpose(-1, -2)
+        residual = self._codes_i8().float()
+        residual.div_(self.config.qmax)
+        residual.mul_(self.value_scale[..., None, :])
+        residual.mul_(self.key_scale[..., :, None])
+        state.add_(residual)
+        return state
 
     @torch.no_grad()
     def _replay_window(self) -> torch.Tensor:
@@ -600,10 +648,9 @@ class LeapQuantState:
 
         state = self.dequantize()
         for index in range(self.window_count):
-            decay = self._decay_row_scale(self.buffer_alpha[:, :, index])
-            state = (
-                state * decay
-                + self.buffer_keys[:, :, index].float()[..., :, None]
+            state.mul_(self._decay_row_scale(self.buffer_alpha[:, :, index]))
+            state.add_(
+                self.buffer_keys[:, :, index].float()[..., :, None]
                 * self.buffer_updates[:, :, index].float()[..., None, :]
             )
         return state
@@ -619,12 +666,12 @@ class LeapQuantState:
 
         combined = None
         for _, tensor in items:
-            ok = torch.isfinite(tensor).all()
+            ok = _all_finite(tensor)
             combined = ok if combined is None else combined & ok
         if combined is None or bool(combined):
             return
         for name, tensor in items:
-            if not bool(torch.isfinite(tensor).all()):
+            if not bool(_all_finite(tensor)):
                 raise ValueError(f"LeapQuant {name} contains non-finite values")
         raise ValueError("LeapQuant input contains non-finite values")
 
@@ -682,7 +729,7 @@ class LeapQuantState:
                 scratch=self._scratch,
             )
             if fused is not None:
-                output, _update, next_state, bad, staged_key, staged_update = fused
+                output, next_state, bad, staged_key, staged_update = fused
                 if bool(bad.any()):
                     raise ValueError("LeapQuant input contains non-finite values")
                 if next_state is not None:
@@ -695,10 +742,12 @@ class LeapQuantState:
                 self._step_backend = "triton"
                 return output
 
-        decayed = self._replay_window() * self._decay_row_scale(alpha)
+        decayed = self._replay_window()
+        decayed.mul_(self._decay_row_scale(alpha))
         prediction = (decayed * key[..., :, None]).sum(dim=-2)
         update = beta[..., None] * (value - prediction)
-        next_state = decayed + key[..., :, None] * update[..., None, :]
+        decayed.add_(key[..., :, None] * update[..., None, :])
+        next_state = decayed
         output = (next_state * query[..., :, None]).sum(dim=-2)
 
         buffered_key = key.to(self.config.buffer_dtype)
@@ -746,18 +795,19 @@ class LeapQuantState:
         # A later token can fail even with finite inputs, e.g. when an FP16 buffer overflows.
         pending = copy(self)
         pending.__dict__.update(self._clone_tensors())
-        outputs = []
+        result = torch.empty(
+            (self.num_sequences, query.shape[1], self.num_heads, self.value_dim),
+            dtype=torch.float32,
+            device=self.device,
+        )
         for index in range(query.shape[1]):
-            outputs.append(
-                pending.step(
-                    query[:, index],
-                    key[:, index],
-                    value[:, index],
-                    alpha[:, index],
-                    beta[:, index],
-                )
+            result[:, index] = pending.step(
+                query[:, index],
+                key[:, index],
+                value[:, index],
+                alpha[:, index],
+                beta[:, index],
             )
-        result = torch.stack(outputs, dim=1)
         self.__dict__.update(pending.__dict__)
         return result
 

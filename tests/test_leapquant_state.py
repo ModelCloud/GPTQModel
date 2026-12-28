@@ -8,6 +8,7 @@ import torch
 from gptqmodel.utils.leapquant import (
     LeapQuantConfig,
     LeapQuantState,
+    _check_finite,
     _pack_codes,
     _unpack_codes,
     mask_is_unpadded,
@@ -653,6 +654,50 @@ def test_fused_step_falls_back_for_unsupported_shape():
     gate = torch.ones(1, 1, device="cuda")
     state.step(query, key, value, gate, gate)
     assert state._step_backend == "torch"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_fused_step_releases_boundary_state_scratch():
+    if not _triton_ready("cuda"):
+        pytest.skip("Triton is unavailable")
+    batch, heads, key_dim, value_dim = 1, 2, 16, 16
+    state = LeapQuantState(
+        batch, heads, key_dim, value_dim,
+        LeapQuantConfig(bits=8, window=2, rank=1),
+        gate_dim=1,
+        device="cuda",
+    )
+    query = torch.ones((batch, heads, key_dim), device="cuda")
+    key = torch.ones((batch, heads, key_dim), device="cuda") * 0.5
+    value = torch.ones((batch, heads, value_dim), device="cuda") * 0.25
+    alpha = torch.ones((batch, heads, 1), device="cuda") * 0.75
+    beta = torch.ones((batch, heads), device="cuda") * 0.5
+
+    state.step(query, key, value, alpha, beta)
+    state.step(query, key, value, alpha, beta)
+    assert state._step_backend == "triton"
+    assert state.window_count == 0
+
+    state_bytes = batch * heads * key_dim * value_dim * 4
+    retained = sum(tensor.numel() * tensor.element_size() for tensor in state._scratch.values())
+    assert all(tensor.numel() != batch * heads * key_dim * value_dim for tensor in state._scratch.values())
+    assert retained < state_bytes
+
+
+def test_finite_check_spans_chunks_and_layouts():
+    good = torch.ones((1, 1, 1024, 2049), dtype=torch.float32)
+    _check_finite("state", good)
+
+    bad = good.clone()
+    bad[-1, -1, -1, -1] = float("nan")
+    with pytest.raises(ValueError, match="non-finite"):
+        _check_finite("state", bad)
+
+    transposed = torch.ones((1, 1, 2049, 1024), dtype=torch.float32).transpose(-1, -2)
+    assert not transposed.is_contiguous()
+    transposed[-1, -1, -1, -1] = float("inf")
+    with pytest.raises(ValueError, match="non-finite"):
+        _check_finite("state", transposed)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
