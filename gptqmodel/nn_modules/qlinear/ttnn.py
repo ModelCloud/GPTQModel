@@ -101,6 +101,27 @@ def _ceil_div(value: int, divisor: int) -> int:
     return (value + divisor - 1) // divisor
 
 
+def _same_device_buffer(left, right) -> bool:
+    """Whether two TTNN tensor handles refer to the same device buffer."""
+
+    return left.buffer_address() == right.buffer_address()
+
+
+def _replace_released(ttnn_mod, source, result):
+    """Return ``result`` and release ``source`` only if it owns another buffer.
+
+    ``ttnn.reshape`` may return a metadata-only view sharing the input's
+    device buffer, while transpose, permute, typecast and elementwise ops
+    allocate a new one. ``ttnn.deallocate`` releases the shared storage even
+    when another alias is alive, so a view's source must not be deallocated.
+    """
+
+    if _same_device_buffer(source, result):
+        return result
+    ttnn_mod.deallocate(source)
+    return result
+
+
 def _bias_fits_bf16(bias: torch.Tensor) -> bool:
     """Whether a checkpoint bias survives a BF16 round trip exactly (#5808).
 
@@ -624,7 +645,16 @@ class TTNNLinear(GPTQQuantLinear):
         """Expand packed uint32 words into integer codes ``[rows, in]``."""
 
         planes = self._nibble_planes(ttnn, words)
-        return ttnn.reshape(ttnn.permute(planes, (1, 2, 0)), (rows, self.in_features))
+        try:
+            permuted = ttnn.permute(planes, (1, 2, 0))
+        finally:
+            ttnn.deallocate(planes)
+        try:
+            reshaped = ttnn.reshape(permuted, (rows, self.in_features))
+        except BaseException:
+            ttnn.deallocate(permuted)
+            raise
+        return _replace_released(ttnn, permuted, reshaped)
 
     def _logical_zeros(self, ttnn, words, groups, shard_out):
         """Expand packed zero points to logical BF16 codes ``[groups, shard_out]``.
@@ -638,10 +668,20 @@ class TTNNLinear(GPTQQuantLinear):
 
         packed_width = _ceil_div(shard_out, TT_GPTQ_PACK_FACTOR) * TT_GPTQ_PACK_FACTOR
         planes = self._nibble_planes(ttnn, words)
-        stacked = ttnn.reshape(ttnn.permute(planes, (1, 2, 0)), (groups, packed_width))
-        if packed_width != shard_out:
-            stacked = stacked[:, :shard_out]
         try:
+            permuted = ttnn.permute(planes, (1, 2, 0))
+        finally:
+            ttnn.deallocate(planes)
+        try:
+            reshaped = ttnn.reshape(permuted, (groups, packed_width))
+        except BaseException:
+            ttnn.deallocate(permuted)
+            raise
+        stacked = _replace_released(ttnn, permuted, reshaped)
+        try:
+            if packed_width != shard_out:
+                sliced = stacked[:, :shard_out]
+                stacked = _replace_released(ttnn, stacked, sliced)
             return ttnn.typecast(stacked, ttnn.bfloat16)
         finally:
             ttnn.deallocate(stacked)
@@ -657,29 +697,38 @@ class TTNNLinear(GPTQQuantLinear):
         finally:
             ttnn.deallocate(raw_codes)
         zeros = group_scales = group_zeros = diff = product = None
+        raw_scales = raw_zeros = None
         try:
-            codes = ttnn.transpose(codes, 0, 1)
+            transposed = ttnn.transpose(codes, 0, 1)
+            codes = _replace_released(ttnn, codes, transposed)
             zeros = self._logical_zeros(
                 ttnn, layer.zero_words, int(self.scales.shape[0]), layer.shard_out_features
             )
             # Advance g_idx per input row so scale/zero stay aligned with codes.
-            group_scales = ttnn.embedding(
+            raw_scales = ttnn.embedding(
                 layer.g_idx, layer.scales, layout=ttnn.TILE_LAYOUT
             )
-            group_zeros = ttnn.embedding(
+            raw_zeros = ttnn.embedding(
                 layer.g_idx, zeros, layout=ttnn.TILE_LAYOUT
             )
-            group_scales = ttnn.reshape(
-                group_scales, (self.in_features, layer.shard_out_features)
+            reshaped = ttnn.reshape(
+                raw_scales, (self.in_features, layer.shard_out_features)
             )
-            group_zeros = ttnn.reshape(
-                group_zeros, (self.in_features, layer.shard_out_features)
+            group_scales = _replace_released(ttnn, raw_scales, reshaped)
+            raw_scales = None
+            reshaped = ttnn.reshape(
+                raw_zeros, (self.in_features, layer.shard_out_features)
             )
+            group_zeros = _replace_released(ttnn, raw_zeros, reshaped)
+            raw_zeros = None
             diff = ttnn.subtract(codes, group_zeros)
             product = ttnn.multiply(diff, group_scales)
             return ttnn.typecast(product, ttnn.bfloat16)
         finally:
-            for tensor in (product, diff, group_scales, group_zeros, zeros, codes):
+            for tensor in (
+                raw_scales, raw_zeros, product, diff, group_scales, group_zeros,
+                zeros, codes,
+            ):
                 if tensor is not None:
                     ttnn.deallocate(tensor)
 
@@ -701,8 +750,10 @@ class TTNNLinear(GPTQQuantLinear):
         finally:
             ttnn.deallocate(raw_codes)
         zeros = high = residual = group_scales = group_zeros = diff = None
+        raw_scales = raw_zeros = None
         try:
-            codes = ttnn.transpose(codes, 0, 1)
+            transposed = ttnn.transpose(codes, 0, 1)
+            codes = _replace_released(ttnn, codes, transposed)
             zeros = self._logical_zeros(
                 ttnn, layer.zero_words, int(self.scales.shape[0]), layer.shard_out_features
             )
@@ -715,24 +766,31 @@ class TTNNLinear(GPTQQuantLinear):
             try:
                 # ``dtype=float32`` makes the binary op read BF16 and write FP32, so
                 # the recombined scale is exact without a separate typecast tile.
-                group_scales = ttnn.add(high, residual, dtype=ttnn.float32)
+                raw_scales = ttnn.add(high, residual, dtype=ttnn.float32)
             finally:
                 ttnn.deallocate(high)
                 ttnn.deallocate(residual)
                 high = residual = None
-            group_zeros = ttnn.embedding(
+            raw_zeros = ttnn.embedding(
                 layer.g_idx, zeros, layout=ttnn.TILE_LAYOUT
             )
-            group_scales = ttnn.reshape(
-                group_scales, (self.in_features, layer.shard_out_features)
+            reshaped = ttnn.reshape(
+                raw_scales, (self.in_features, layer.shard_out_features)
             )
-            group_zeros = ttnn.reshape(
-                group_zeros, (self.in_features, layer.shard_out_features)
+            group_scales = _replace_released(ttnn, raw_scales, reshaped)
+            raw_scales = None
+            reshaped = ttnn.reshape(
+                raw_zeros, (self.in_features, layer.shard_out_features)
             )
+            group_zeros = _replace_released(ttnn, raw_zeros, reshaped)
+            raw_zeros = None
             diff = ttnn.subtract(codes, group_zeros, dtype=ttnn.float32)
             return ttnn.multiply(diff, group_scales, dtype=ttnn.float32)
         finally:
-            for tensor in (diff, group_scales, group_zeros, zeros, codes, high, residual):
+            for tensor in (
+                raw_scales, raw_zeros, diff, group_scales, group_zeros,
+                zeros, codes, high, residual,
+            ):
                 if tensor is not None:
                     ttnn.deallocate(tensor)
 

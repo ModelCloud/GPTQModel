@@ -215,24 +215,37 @@ flowchart TD
     A["_nibble_planes"] --> A1["shift and plane created"]
     A1 --> A2["deallocate shifted after bitwise_and"]
     A2 --> A3["deallocate planes after stack"]
-    A3 --> B["_dequantize / _dequantize_wide"]
-    B --> B1["cast raw codes; deallocate raw codes"]
-    B1 --> B2["build zeros, gathers, diff, product"]
-    B2 --> B3["finally: deallocate every intermediate"]
-    B3 --> C["return weight tile"]
-    C --> D["_compute_on_device: deallocate weight tile in finally"]
-    E["_GRID_WEIGHT_CACHE eviction"] --> E1["_release_grid_entry: deallocate weights or LUT"]
-    F["clear_grid_weight_cache while mesh live"] --> E1
-    G["close_mesh clears after device close"] --> G1["drop handles only; nothing to deallocate"]
+    A3 --> B["_extract_codes / _logical_zeros"]
+    B --> B0["permute allocates; deallocate stack"]
+    B0 --> B1["reshape allocates or returns a view<br/>deallocate only a distinct source buffer"]
+    B1 --> C["_dequantize / _dequantize_wide"]
+    C --> C1["cast raw codes; deallocate raw codes"]
+    C1 --> C2["transpose allocates; deallocate source codes"]
+    C2 --> C3["gather scales/zeros; reshape view or new buffer"]
+    C3 --> C4["finally: deallocate every owned intermediate"]
+    C4 --> D["return weight tile"]
+    D --> E["_compute_on_device: deallocate weight tile in finally"]
+    F["_GRID_WEIGHT_CACHE eviction"] --> F1["_release_grid_entry: deallocate weights or LUT"]
+    G["clear_grid_weight_cache while mesh live"] --> F1
+    H["close_mesh clears after device close"] --> H1["drop handles only; nothing to deallocate"]
 
     classDef good fill:#dcfce7,stroke:#15803d,color:#14532d;
-    class A2,A3,B1,B3,D,E1,G1 good;
+    class A2,A3,B0,B1,C1,C2,C4,E,F1,H1 good;
 ```
 
 The `try/finally` blocks release each intermediate even when a later TTNN op
-raises. The weight tile returned by `_dequantize` is the only tensor that
-crosses into `_compute_on_device`, and that method releases it after the GEMM
-or FP32 epilogue. `clear_grid_weight_cache()` checks for a live mesh first:
+raises. `ttnn.reshape` is special: under its documented view conditions it
+returns a new handle sharing the input's device buffer, and
+`ttnn.deallocate` releases that shared buffer even while another alias is
+alive. `_replace_released` compares `buffer_address()` and releases the source
+only when reshape allocated a distinct buffer; a view's source handle is
+dropped without freeing the shared storage. Transpose, permute, stack,
+typecast, embedding and elementwise ops allocate their own buffers and are
+released after the consuming op.
+
+The weight tile returned by `_dequantize` is the only tensor that crosses into
+`_compute_on_device`, and that method releases it after the GEMM or FP32
+epilogue. `clear_grid_weight_cache()` checks for a live mesh first:
 `close_mesh` calls it after the device has closed, so there is nothing left to
 deallocate on that path.
 
