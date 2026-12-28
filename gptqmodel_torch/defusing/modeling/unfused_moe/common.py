@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.defusing.modeling.runtime_defusion import iter_slot_routes
+from gptqmodel_torch.defusing.modeling.runtime_defusion import iter_sorted_routes
 from gptqmodel_torch.llama_layers import GatedMLP
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.nn import softmax_expert_topk
@@ -130,7 +130,7 @@ def run_routed_experts(
 ) -> torch.Tensor:
     """Run a standard top-k routed MoE expert loop over explicit expert modules."""
     final_hidden_states = torch.zeros_like(hidden_states)
-    for expert_idx, slot, row in iter_slot_routes(selected_experts, num_experts):
+    for expert_idx, slot, row in iter_sorted_routes(selected_experts.T, num_experts):
         update = experts[expert_idx](hidden_states[row]) * routing_weights[row, slot, None]
         final_hidden_states.index_add_(0, row, update.to(hidden_states.dtype))
     return final_hidden_states

@@ -314,18 +314,18 @@ def patch_parallel_experts(module: nn.Module) -> bool:
     return True
 
 
-def iter_slot_routes(indices: torch.Tensor, num_experts: int):
-    """Group only selected routes, retaining AWQ's slot then token order."""
+def iter_sorted_routes(indices: torch.Tensor, num_experts: int):
+    """Group selected routes by expert, preserving the supplied matrix row order."""
     if indices.numel() == 0:
         return
-    ids, offsets = indices.T.flatten().sort(stable=True)
+    ids, offsets = indices.flatten().sort(stable=True)
     active, counts = ids.unique_consecutive(return_counts=True)
     start = 0
     for expert, count in torch.stack((active, counts), dim=1).tolist():
         if not 0 <= expert < num_experts:
             raise IndexError(f"Expert {expert} outside bank of size {num_experts}")
         positions = offsets[start : start + count]
-        yield expert, positions // indices.size(0), positions % indices.size(0)
+        yield expert, positions // indices.size(1), positions % indices.size(1)
         start += count
 
 
@@ -337,7 +337,7 @@ def _gated_experts_forward(
 ) -> torch.Tensor:
     tokens = hidden_states.reshape(-1, self.hidden_size)
     output = torch.zeros_like(tokens)
-    for index, slot, row in iter_slot_routes(top_k_index, self.num_experts):
+    for index, slot, row in iter_sorted_routes(top_k_index.T, self.num_experts):
         expert = getattr(self, str(index))
         x = tokens[row]
         if hasattr(expert, "identity"):

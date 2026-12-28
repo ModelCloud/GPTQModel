@@ -61,3 +61,52 @@ def test_defused_expert_rows_follow_slot_then_token(device):
     output = run_routed_experts(experts, tokens, torch.full((3, 2), 0.5, device=device), ids, 2)
     torch.testing.assert_close(output, tokens)
     torch.testing.assert_close(seen[0], tokens[[1, 2, 0]])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("family", ["step5", "step5_vl"])
+def test_step5_defusion_preserves_expert_order(device, family):
+    from gptqmodel.models.ports.step5.modeling_step5 import Step5Experts
+    from gptqmodel_torch.defusing.modeling.moe_experts_interface import prepare_model_for_moe_quantization
+
+    model = nn.Module()
+    model.config = SimpleNamespace(
+        model_type=family, moe_num_experts=3, hidden_size=1, moe_intermediate_size=1, swiglu_limits=7.0
+    )
+    model.bank = Step5Experts(model.config, 0).to(device)
+    with torch.no_grad():
+        model.bank.gate.fill_(1)
+        model.bank.up.fill_(1)
+        model.bank.down[:, 0, 0] = torch.tensor([1e8, -1e8, 1.0], device=device)
+    x = torch.ones(1, 1, device=device)
+    ids = torch.tensor([[0, 2, 1]], device=device)
+    weights = torch.full((1, 3), 1 / 3, device=device)
+    expected = model.bank(x, ids, weights)
+    assert expected.item() > 0
+    assert prepare_model_for_moe_quantization(model) == ["bank"]
+    torch.testing.assert_close(model.bank(x, ids, weights), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("preserve", [True, False])
+def test_linear_loop_strided_batches_and_routing_precision(device, preserve):
+    from gptqmodel_torch.defusing.modeling.moe_experts_interface import linear_loop_experts_forward
+
+    bank = nn.Module()
+    bank.num_experts = 2
+    bank.act_fn = nn.Identity()
+    for index in range(2):
+        expert = nn.Module()
+        expert.up = nn.Identity()
+        expert.down = nn.Identity()
+        bank.add_module(str(index), expert)
+    x = torch.arange(1, 13, device=device, dtype=torch.float16).view(2, 3, 2).transpose(0, 1).requires_grad_()
+    ids = torch.tensor([0, 1], device=device).expand(3, 2, 2)
+    weights = torch.tensor([0.3334, 0.2223], device=device).expand_as(ids).requires_grad_()
+    actual = linear_loop_experts_forward(bank, x, ids, weights, preserve_routing_weights_dtype=preserve)
+    applied = weights if preserve else weights.half()
+    expected = (x.unsqueeze(-2) * applied.unsqueeze(-1)).sum(-2).half()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), (x, weights)), torch.autograd.grad(expected.sum(), (x, weights))
+    )
