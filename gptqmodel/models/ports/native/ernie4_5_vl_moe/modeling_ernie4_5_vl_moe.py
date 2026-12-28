@@ -317,18 +317,6 @@ class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLM
     composite_class = Ernie4_5_VLMoeModel
     output_class = MultimodalMoeCausalLMOutputWithPast
 
-    @staticmethod
-    def router_auxiliary_loss(router_logits, expert_count, top_k, attention_mask):
-        scores = torch.cat(router_logits).softmax(-1)
-        assignments = nn.functional.one_hot(scores.topk(top_k, dim=-1).indices, expert_count).sum(1).float()
-        if attention_mask is None:
-            frequency, importance = assignments.mean(0), scores.mean(0)
-        else:
-            mask = attention_mask.flatten().repeat(scores.size(0) // attention_mask.numel()).unsqueeze(-1)
-            frequency = (assignments * mask).sum(0) / mask.sum()
-            importance = (scores * mask).sum(0) / mask.sum()
-        return (frequency * importance).sum() * expert_count
-
 
 Ernie4_5_VL_MoeModel = Ernie4_5_VLMoeModel
 Ernie4_5_VL_MoeTextModel = Ernie4_5_VLMoeTextModel
