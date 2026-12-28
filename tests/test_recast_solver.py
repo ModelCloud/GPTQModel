@@ -380,6 +380,23 @@ def test_token_loss_matches_scalar_oracle(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("amplitude", [1e20, 2e38])
+def test_token_loss_handles_large_finite_activations(device, amplitude):
+    target = torch.tensor([[amplitude, -amplitude]], dtype=torch.float32, device=device)
+    produced = torch.tensor([[-amplitude, 0]], dtype=torch.float32, device=device, requires_grad=True)
+    reference = produced.detach().double().requires_grad_()
+    target_wide = target.double()
+    expected = ((reference - target_wide).square().sum(-1) / target_wide.square().sum(-1)).mean()
+
+    loss = recast.recast_token_loss(produced, target)
+
+    torch.testing.assert_close(loss, expected.float(), atol=0, rtol=1e-6)
+    grad = torch.autograd.grad(loss, produced)[0]
+    expected_grad = torch.autograd.grad(expected, reference)[0].float()
+    torch.testing.assert_close(grad, expected_grad, atol=0, rtol=1e-6)
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("mode", ("signed", "asymmetric", "ternary"))
 def test_rtn_finalize_uses_fp16_grid_and_codec(device, mode):
     bits = 2
@@ -468,7 +485,8 @@ def _oracle_gptq(weight, hessian, scales, zeros, bits, group_size, mode, damping
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_gptq_fixed_grid_matches_independent_schur_oracle(device):
+def test_gptq_fixed_grid_matches_independent_schur_oracle(device, monkeypatch):
+    monkeypatch.setattr(recast, "_GPTQ_BLOCK_SIZE", 3)
     weight = torch.tensor(
         [[0.2, 1.4, -0.3, 2.6], [-0.7, 0.8, 1.1, -1.9]],
         dtype=torch.float64,
