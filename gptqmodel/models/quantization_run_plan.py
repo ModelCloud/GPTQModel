@@ -161,6 +161,7 @@ class QuantizationRunPlan:
             )
 
         has_gptaq = getattr(config, "gptaq", None) is not None
+        has_qronos = getattr(config, "qronos", None) is not None
         has_foem = getattr(config, "foem", None) is not None
         has_g2ptq = getattr(config, "g2ptq", None) is not None
         has_jointq = getattr(config, "jointq", None) is not None
@@ -171,6 +172,8 @@ class QuantizationRunPlan:
                 raise NotImplementedError("Weight-only quantization does not support adapter/EoRA generation.")
             if has_gptaq:
                 raise NotImplementedError("Weight-only quantization does not support GPTAQ/native activation capture.")
+            if has_qronos:
+                raise NotImplementedError("Weight-only quantization does not support Qronos/native activation capture.")
             if has_foem:
                 raise NotImplementedError("Weight-only quantization does not support FOEM/native activation capture.")
             if has_g2ptq:
@@ -186,6 +189,8 @@ class QuantizationRunPlan:
                     raise NotImplementedError("EXL3 quantization does not support adapter/EoRA generation.")
                 if has_gptaq:
                     raise NotImplementedError("EXL3 quantization does not support GPTAQ/native activation capture.")
+                if has_qronos:
+                    raise NotImplementedError("EXL3 quantization does not support Qronos/native activation capture.")
                 if has_foem:
                     raise NotImplementedError("EXL3 quantization does not support FOEM/native activation capture.")
                 if has_g2ptq:

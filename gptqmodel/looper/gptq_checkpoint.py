@@ -347,10 +347,15 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         config.method not in set(METHOD)
         or not config.true_sequential
         or getattr(config, "gptaq", None) is not None
+        or getattr(config, "qronos", None) is not None
         or getattr(config, "foem", None) is not None
         or getattr(config, "jointq", None) is not None
         or any(
-            isinstance(rule, Mapping) and rule.get("jointq") not in (None, False)
+            isinstance(rule, Mapping)
+            and (
+                rule.get("jointq") not in (None, False)
+                or rule.get("qronos") not in (None, False)
+            )
             for pattern, rule in (config.dynamic or {}).items()
             if not pattern.startswith("-")
         )
@@ -361,7 +366,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ "
+            "checkpoint requires sequential quantization without GPTAQ/Qronos/FOEM/JointQ "
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type

@@ -149,6 +149,7 @@ META_FIELD_FOEM_ENABLED = "foem"
 META_FIELD_G2PTQ_ENABLED = "g2ptq"
 META_FIELD_JOINTQ_ENABLED = "jointq"
 META_FIELD_MAGR_ENABLED = "magr"
+META_FIELD_QRONOS_ENABLED = "qronos"
 
 # GPTQModel <= 5.4.x stored the GPTAQ switch as a bare boolean in `meta.gptaq`
 # and kept its coefficient/device in these sibling keys. 5.x replaced the
@@ -2852,6 +2853,58 @@ class GPTAQConfig:
             raise ValueError("GPTAQConfig: `device` must be a string or torch.device.")
 
 
+@dataclass
+class QronosConfig:
+    r"""Configuration for the Qronos rounding solver.
+
+    Qronos (arXiv:2505.11695) alternates an optimal first-code choice with a
+    damped least-squares update of the remaining weights.  It keeps the
+    ordinary GPTQ checkpoint layout and kernels; this object only selects the
+    solver and its damping policy.
+
+    Args:
+        damp_alpha: Spectral damping coefficient.  When set, the Hessian
+            damping is ``damp_alpha * sigma_1(H)`` (estimated by power
+            iteration).  ``None`` falls back to the GPTQConfig
+            ``damp_percent`` convention (a fraction of the mean diagonal).
+        power_iterations: Number of deterministic power-iteration steps used
+            to estimate ``sigma_1(H)`` when ``damp_alpha`` is set.
+        device: Device used to stage the paired native calibration inputs.
+            ``"auto"`` follows the native capture default.
+    """
+
+    damp_alpha: Optional[float] = field(default=1e-5)
+    power_iterations: int = field(default=30)
+    device: Union[str, torch.device] = field(default="auto")
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.qronos`` mapping written into checkpoints."""
+
+        device = self.device
+        return {
+            "damp_alpha": self.damp_alpha,
+            "power_iterations": self.power_iterations,
+            "device": device if isinstance(device, str) else str(device),
+        }
+
+    def __post_init__(self):
+        if self.damp_alpha is not None:
+            self.damp_alpha = _validate_finite_float(
+                "QronosConfig", "damp_alpha", self.damp_alpha, minimum=0.0
+            )
+        if (
+            isinstance(self.power_iterations, bool)
+            or not isinstance(self.power_iterations, int)
+            or self.power_iterations < 1
+        ):
+            raise ValueError("QronosConfig: `power_iterations` must be an integer >= 1.")
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError("QronosConfig: `device` must be a non-empty string or torch.device.")
+        elif not isinstance(self.device, torch.device):
+            raise ValueError("QronosConfig: `device` must be a string or torch.device.")
+
+
 def _validate_propagation_options(config) -> None:
     owner = type(config).__name__
     config.perccorr = _validate_finite_float(owner, "perccorr", config.perccorr, minimum=0.0)
@@ -5191,6 +5244,7 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     GPTAQ and FOEM consume captured module inputs only when their effective
     ``alpha`` is nonzero: at ``alpha == 0`` the correction term is zero, so the
     native pass and its ``dXXT`` product cannot change a packed code (#8286).
+    Qronos always consumes the paired native inputs when enabled.
     The global options decide most runs, but a ``dynamic`` rule can enable the
     correction for only some projections; the capture pass runs for the whole
     model, so one such rule is enough to require it (#5762).
@@ -5207,6 +5261,8 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
         return True
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
+        return True
+    if getattr(config, "qronos", None) is not None:
         return True
     if config.method == METHOD.TSGO:
         if config.stage2 and config.use_drift:
@@ -5229,26 +5285,29 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
         if override is not None and _gptaq_alpha_from_override(override) > 0:
             return True
         override = values.get("foem")
-        if override is None:
-            continue
-        alpha = (
-            override.get("alpha", 0.0)
-            if isinstance(override, dict)
-            else getattr(override, "alpha", 0.0)
-        )
-        if alpha is not None and float(alpha) > 0:
+        if override is not None:
+            alpha = (
+                override.get("alpha", 0.0)
+                if isinstance(override, dict)
+                else getattr(override, "alpha", 0.0)
+            )
+            if alpha is not None and float(alpha) > 0:
+                return True
+        override = values.get("qronos")
+        if override is not None and override is not False:
             return True
     return False
 
 
 def native_correction_config_for_module(
     config: "BaseQuantizeConfig", module_name: str, *, residual_path=None
-) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, "TSGOConfig"]], Optional[Union[str, torch.device]]]:
+) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, QronosConfig, "TSGOConfig"]], Optional[Union[str, torch.device]]]:
     """Return the native-input consumer and its staging device override.
 
-    Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ, then FOEM. Zero-alpha
-    corrections and excluded modules consume no native inputs. A rule that
-    does not name a device retains the capture pass's global staging policy.
+    Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ,
+    Qronos, then FOEM. Zero-alpha corrections and excluded modules consume no
+    native inputs. A rule that does not name a device retains the capture
+    pass's global staging policy.
     """
 
     resolved = config.resolve_module_config(module_name)
@@ -5258,9 +5317,10 @@ def native_correction_config_for_module(
     def setting(key, normalizer, cls):
         global_config = getattr(config, key, None)
         inherited_device = global_config.device if global_config is not None else None
-        override = resolved.get(key, None)
-        if override is None:
+        overrides = resolved.overrides
+        if key not in overrides:
             return global_config, inherited_device
+        override = overrides[key]
         value = normalizer(override)
         if isinstance(override, dict):
             device = override.get("device")
@@ -5279,6 +5339,9 @@ def native_correction_config_for_module(
     g2ptq = resolved.get("g2ptq", None)
     if (getattr(config, "g2ptq", None) if g2ptq is None else _normalize_g2ptq(g2ptq)) is not None:
         return None, None
+    qronos, device = setting("qronos", _normalize_qronos, QronosConfig)
+    if qronos is not None:
+        return qronos, qronos.device if device is None else device
     foem, device = setting("foem", _normalize_foem, FOEMConfig)
     if foem is not None and foem.alpha > 0:
         return foem, device
@@ -5620,6 +5683,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "gptaq": _normalize_gptaq,
+        "qronos": _normalize_qronos,
         "gsq": normalize_gsq_config,
         "hessian": _normalize_hessian,
         "preprocessors": _normalize_preprocessors,
@@ -5631,7 +5695,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq", "magr"):
+            if canonical in ("gsq", "jointq", "magr", "qronos"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -5810,6 +5874,26 @@ def _normalize_magr(
     if not isinstance(magr, MagRConfig):
         raise ValueError("QuantizeConfig: `magr` must be a MagRConfig, dict, boolean, or None.")
     return magr
+
+
+def _normalize_qronos(
+    qronos: Optional[Union[QronosConfig, Dict[str, Any], bool]],
+) -> Optional[QronosConfig]:
+    """Normalize the nested ``qronos`` solver option.
+
+    ``True`` enables the solver defaults and ``False``/``None`` disable it,
+    matching the sibling GPTQ solver options.
+    """
+
+    if qronos is None:
+        return None
+    if isinstance(qronos, bool):
+        return QronosConfig() if qronos else None
+    if isinstance(qronos, dict):
+        return QronosConfig(**qronos)
+    if not isinstance(qronos, QronosConfig):
+        raise ValueError("QuantizeConfig: `qronos` must be a QronosConfig, dict, boolean, or None.")
+    return qronos
 
 
 def _normalize_dense_vram_strategy(value: Union[str, VramStrategy]) -> VramStrategy:
@@ -6268,6 +6352,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "g2ptq": _normalize_g2ptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
+        "qronos": _normalize_qronos,
         "hessian": _normalize_hessian,
     }
     for key, value in layer_dict.items():
@@ -6728,6 +6813,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "g2ptq",
     "jointq",
     "magr",
+    "qronos",
     "moequant",
     "weight_only",
     "preprocessors",
@@ -7537,6 +7623,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("magr") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.magr` requires method `gptq` with calibration.")
+    if layer_dict.get("qronos") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.qronos` requires method `gptq` with calibration.")
 
     rules = [(f"{label}.{key}", remedy) for key, remedy in _unapplied_options(method, layer_dict.get)]
     # Raise order: the AWQ rule, `mse`, the ADMM-Q incompatibility list, then
@@ -8421,7 +8510,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     {
                         key: value
                         for key, value in layer_dict.items()
-                        if value is not None or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr")
+                        if value is not None
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "qronos")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -8938,6 +9028,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized["jointq"] = _normalize_jointq(normalized["jointq"])
         if isinstance(normalized.get("magr"), bool):
             normalized["magr"] = _normalize_magr(normalized["magr"])
+        if isinstance(normalized.get("qronos"), bool):
+            normalized["qronos"] = _normalize_qronos(normalized["qronos"])
 
         # `format` defaults to GPTQ above for legacy payloads. Weight-only
         # methods have their own defaults, and forcing FORMAT.GPTQ would make
@@ -9309,6 +9401,7 @@ class GPTQConfig(PreProcessorConfig):
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
     magr: Optional[MagRConfig] = field(default=None)
+    qronos: Optional[QronosConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
@@ -9357,6 +9450,7 @@ class GPTQConfig(PreProcessorConfig):
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
         self.magr = _normalize_magr(self.magr)
+        self.qronos = _normalize_qronos(self.qronos)
         self.moequant = _normalize_moequant(self.moequant)
         self.gsq = normalize_gsq_config(self.gsq)
         if isinstance(self.gsq_training, dict):
@@ -9366,6 +9460,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_gsq()
         self.validate_jointq()
         self.validate_magr()
+        self.validate_qronos()
         self._validate_moequant()
         self.validate_propagation()
 
@@ -9470,6 +9565,7 @@ class GPTQConfig(PreProcessorConfig):
             ("foem", self.foem),
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
+            ("qronos", self.qronos),
             ("moequant", self.moequant),
         ):
             if value is not None:
@@ -9487,6 +9583,41 @@ class GPTQConfig(PreProcessorConfig):
                 raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `static_groups=True`.")
             if self.act_group_aware:
                 raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `act_group_aware=True`.")
+
+    def validate_qronos(self) -> None:
+        """Reject configurations the Qronos solver cannot honor.
+
+        Qronos keeps the ordinary GPTQ checkpoint layout and kernels, but it
+        requires a paired native-input capture and cannot compose with another
+        GPTQ solver refinement or a weight-only lifecycle.
+        """
+
+        if self.qronos is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `qronos` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("magr", self.magr),
+            ("moequant", self.moequant),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `qronos` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `qronos` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `qronos` is incompatible with mock quantization.")
+        if self.activation is not None:
+            raise ValueError("GPTQConfig: `qronos` does not support the W4A activation stream.")
 
     def _validate_moequant(self) -> None:
         """Reject MoEQuant combinations whose calibration semantics conflict."""
@@ -9636,6 +9767,8 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["jointq"] = self.jointq.meta_payload()
         if self.magr is not None:
             meta_payload["magr"] = self.magr.meta_payload()
+        if self.qronos is not None:
+            meta_payload["qronos"] = self.qronos.meta_payload()
         meta_payload["moequant"] = (
             self.moequant.to_dict() if self.moequant is not None else None
         )
