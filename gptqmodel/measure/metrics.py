@@ -202,11 +202,48 @@ _KL_TILE_BYTES = 32 * 1024 * 1024
 
 
 def _kl_tile_rows(vocab: int, element_bytes: int) -> int:
-    """Rows per KL tile, bounded by the log-softmax and probability temporaries."""
+    # Allow for both normalized logits, the log-ratio arithmetic, and the
+    # temporary masks and casts. A full row is the minimum unit of work.
+    return max(1, _KL_TILE_BYTES // (12 * max(1, vocab) * element_bytes))
 
-    return max(1, _KL_TILE_BYTES // (4 * vocab * element_bytes))
+
+def _kl_tile(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    temperature: float,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    ref_log = F.log_softmax(reference_logits.to(dtype) / temperature, dim=-1)
+    cand_log = F.log_softmax(candidate_logits.to(dtype) / temperature, dim=-1)
+    delta = cand_log - ref_log
+    distance = delta.abs()
+    small = distance < (1e-2 if dtype == torch.float32 else 1e-3)
+
+    # The Bregman term is p * (expm1(delta) - delta). For positive delta,
+    # factor out q instead so exp only sees nonpositive arguments.
+    exp_difference = (-distance).expm1()
+    factor = torch.where(
+        delta > 0,
+        -exp_difference - distance * (-distance).exp(),
+        exp_difference + distance,
+    )
+    # Near zero, use the Taylor series relative to p to avoid subtraction.
+    taylor = delta.square() * (0.5 + delta * (1.0 / 6.0 + delta / 24.0))
+    log_mass = torch.where(small, ref_log, torch.maximum(ref_log, cand_log))
+    # Applying the factor in log space keeps a finite contribution when the
+    # reference probability itself rounds to zero or to a subnormal.
+    terms = (log_mass + torch.where(small, taylor, factor).log()).exp()
+
+    # A masked reference contributes q (including zero for two masked
+    # entries). A finite reference log probability still has positive mass.
+    terms = torch.where(ref_log == -torch.inf, cand_log.exp(), terms)
+    terms.masked_fill_(torch.isfinite(ref_log) & (cand_log == -torch.inf), math.inf)
+    terms.masked_fill_(ref_log.isnan() | cand_log.isnan(), math.nan)
+    return terms.sum(dim=-1)
 
 
+@torch.no_grad()
 def _kl_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
@@ -224,66 +261,26 @@ def _kl_per_position(
         raise ValueError(f"temperature must be positive, got {temperature}")
 
     batch, sequence, vocab = reference_logits.shape
-    flat_ref = reference_logits.reshape(-1, vocab)
-    flat_cand = candidate_logits.reshape(-1, vocab)
-    total_rows = flat_ref.shape[0]
-    compute_dtype = (
-        torch.float32 if reference_logits.device.type == "mps" else torch.float64
-    )
-    element_bytes = 4 if compute_dtype == torch.float32 else 8
-    small_threshold = 1e-2 if compute_dtype == torch.float32 else 1e-3
-    row_step = _kl_tile_rows(vocab, element_bytes)
-    out = torch.empty(total_rows, dtype=compute_dtype, device=reference_logits.device)
+    dtype = torch.float32 if reference_logits.device.type == "mps" else torch.float64
+    element_bytes = 4 if dtype == torch.float32 else 8
+    row_budget = _kl_tile_rows(vocab, element_bytes)
+    sequence_step = min(sequence, row_budget)
+    batch_step = max(1, row_budget // sequence_step)
+    out = torch.empty((batch, sequence), dtype=dtype, device=reference_logits.device)
 
-    for start in range(0, total_rows, row_step):
-        end = min(start + row_step, total_rows)
-        ref_log = F.log_softmax(
-            flat_ref[start:end].to(dtype=compute_dtype) / temperature, dim=-1
-        )
-        cand_log = F.log_softmax(
-            flat_cand[start:end].to(dtype=compute_dtype) / temperature, dim=-1
-        )
-        ref_prob = ref_log.exp()
-        cand_prob = cand_log.exp()
-
-        # A reference entry has strictly positive probability iff its log
-        # probability is finite. ``exp(ref_log) > 0`` underflows for finite
-        # tails and drops NaN entries instead of preserving invalid inputs.
-        ref_zero = ref_log == -torch.inf
-        ref_positive = torch.isfinite(ref_log)
-        cand_zero = cand_log == -torch.inf
-        invalid = torch.isnan(ref_log) | torch.isnan(cand_log)
-        valid_pos = ref_positive & ~cand_zero & ~invalid
-
-        # Non-negative Bregman form: sum(p * (log p - log q) + q - p). Each
-        # term is >= 0 so near-identical distributions avoid catastrophic
-        # cancellation; small |delta| uses a 4th-order Taylor expansion of
-        # expm1(delta) - delta (remainder < 1e-17 below 1e-3).
-        safe_delta = torch.where(
-            valid_pos, cand_log - ref_log, torch.zeros_like(ref_log)
-        )
-        small = safe_delta.abs() < small_threshold
-        taylor = ref_prob * (
-            safe_delta
-            * safe_delta
-            * (0.5 + safe_delta * (1.0 / 6.0 + safe_delta / 24.0))
-        )
-        exact = cand_prob - ref_prob - ref_prob * safe_delta
-        terms = torch.where(small, taylor, exact)
-
-        # Where p_i == 0 the Bregman term is +q_i (0 when q_i is also 0),
-        # keeping masked-reference comparisons exact while preserving +inf for
-        # positive reference mass against zero candidate mass and NaN inputs.
-        terms = torch.where(ref_zero, cand_prob, terms)
-        terms = torch.where(
-            ref_positive & cand_zero,
-            torch.full_like(terms, math.inf),
-            terms,
-        )
-        terms = torch.where(invalid, torch.full_like(terms, math.nan), terms)
-        out[start:end] = terms.sum(dim=-1)
-
-    return out.reshape(batch, sequence)
+    # Slice the original layout first so strided logits need at most tile-sized
+    # copies. Each call releases its vocabulary-sized work before the next tile.
+    for batch_start in range(0, batch, batch_step):
+        batch_slice = slice(batch_start, batch_start + batch_step)
+        for sequence_start in range(0, sequence, sequence_step):
+            sequence_slice = slice(sequence_start, sequence_start + sequence_step)
+            out[batch_slice, sequence_slice] = _kl_tile(
+                reference_logits[batch_slice, sequence_slice],
+                candidate_logits[batch_slice, sequence_slice],
+                temperature=temperature,
+                dtype=dtype,
+            )
+    return out
 
 
 def kl_divergence(
@@ -295,8 +292,8 @@ def kl_divergence(
     """Mean ``KL(reference ‖ candidate)`` over the leading positions.
 
     Both sides are already aligned (same token stream), so this is a pure
-    distribution comparison. ``log_softmax`` on both sides keeps it finite when
-    a candidate probability underflows.
+    distribution comparison. Tiled log-space arithmetic preserves small KL
+    values and distinguishes underflow from exact-zero candidate mass.
     """
 
     return float(_kl_per_position(reference_logits, candidate_logits, temperature=temperature).mean())
