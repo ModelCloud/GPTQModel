@@ -164,6 +164,41 @@ static void validate_bf16_device(torch::Device device);
 
 namespace {
 
+// Bound the transient split-K partial buffer. Rows are processed in whole
+// CTA row tiles so the number of launched row tiles does not grow with
+// chunking. See docs/awq-kernel-splitk.md ("Bounded split-K partial buffers").
+constexpr int64_t kAwqSplitScratchBytes = 64LL * 1024 * 1024;
+constexpr int kAwqGemmRowTile = 16;
+constexpr int kAwqGemv2RowTile = 128;
+
+int64_t awq_chunk_rows(
+    int64_t rows,
+    int64_t cols,
+    int64_t splits,
+    int64_t elem_bytes,
+    int64_t row_tile)
+{
+  const int64_t row_bytes = cols * splits * elem_bytes;
+  if (rows <= 0 || row_bytes <= 0)
+  {
+    return rows;
+  }
+  if (rows <= kAwqSplitScratchBytes / row_bytes)
+  {
+    return rows;
+  }
+  int64_t limit = std::max<int64_t>(1, kAwqSplitScratchBytes / row_bytes);
+  if (row_tile > 1)
+  {
+    limit = (limit / row_tile) * row_tile;
+    if (limit == 0)
+    {
+      limit = row_tile;
+    }
+  }
+  return std::min(rows, limit);
+}
+
 template <typename output_t>
 __global__ void reduce_splitk_fp32_to_output_kernel(
     const float* __restrict__ partials,
@@ -187,60 +222,79 @@ __global__ void reduce_splitk_fp32_to_output_kernel(
 }
 
 template <typename output_t>
-torch::Tensor fused_reduce_splitk_fp32_to_output(torch::Tensor out_feats_tensor, at::ScalarType output_dtype)
+void launch_reduce_splitk_fp32_to_output(
+    const float* partials,
+    output_t* out,
+    int split_k_iters,
+    int64_t total_elements)
 {
-  auto options = torch::TensorOptions().dtype(output_dtype).device(out_feats_tensor.device());
-  at::Tensor result = torch::empty({out_feats_tensor.size(1), out_feats_tensor.size(2)}, options);
-  const int64_t total_elements = result.numel();
-  const int split_k_iters = static_cast<int>(out_feats_tensor.size(0));
   const int threads = 256;
   const int64_t wanted_blocks = (total_elements + threads - 1) / threads;
   const int blocks = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(wanted_blocks, 4096)));
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-
-  auto partials = reinterpret_cast<const float*>(out_feats_tensor.data_ptr<float>());
-  output_t* out = nullptr;
-  if constexpr (std::is_same_v<output_t, half>)
-  {
-    out = reinterpret_cast<half*>(result.data_ptr<at::Half>());
-  }
-  else if constexpr (std::is_same_v<output_t, nv_bfloat16>)
-  {
-    out = reinterpret_cast<nv_bfloat16*>(result.data_ptr<at::BFloat16>());
-  }
-  else
-  {
-    out = reinterpret_cast<float*>(result.data_ptr<float>());
-  }
-
   reduce_splitk_fp32_to_output_kernel<output_t><<<blocks, threads, 0, stream>>>(
       partials, out, split_k_iters, total_elements);
-  return result;
 }
 
-torch::Tensor maybe_fused_reduce_splitk_fp32_to_output(
-    torch::Tensor out_feats_tensor,
-    at::ScalarType output_dtype,
+void reduce_splitk_fp32_into(
+    const torch::Tensor& partials,
+    torch::Tensor& out,
+    int split_k_iters)
+{
+  TORCH_CHECK(out.is_contiguous(), "AWQ split-K reduction output must be contiguous");
+  const int64_t total_elements = out.numel();
+  const float* partials_ptr = partials.data_ptr<float>();
+  switch (out.scalar_type())
+  {
+  case at::kHalf:
+    launch_reduce_splitk_fp32_to_output(
+        partials_ptr, reinterpret_cast<half*>(out.data_ptr<at::Half>()),
+        split_k_iters, total_elements);
+    break;
+  case at::kBFloat16:
+    launch_reduce_splitk_fp32_to_output(
+        partials_ptr, reinterpret_cast<nv_bfloat16*>(out.data_ptr<at::BFloat16>()),
+        split_k_iters, total_elements);
+    break;
+  case at::kFloat:
+    launch_reduce_splitk_fp32_to_output(
+        partials_ptr, reinterpret_cast<float*>(out.data_ptr<float>()),
+        split_k_iters, total_elements);
+    break;
+  default:
+    TORCH_CHECK(false, "AWQ split-K reduction does not support output dtype ", out.scalar_type());
+  }
+}
+
+void maybe_reduce_splitk_fp32_into(
+    const torch::Tensor& partials,
+    torch::Tensor& out,
     bool fused_splitk_reduce)
 {
   // The fused reduce is a kernel choice, not an environment switch: the caller
   // passes it from KernelConfig so the same shape always takes the same path.
   if (!fused_splitk_reduce)
   {
-    return out_feats_tensor.sum(0).to(output_dtype);
+    auto reduced = partials.sum(0);
+    out.copy_(reduced.scalar_type() == out.scalar_type() ? reduced : reduced.to(out.scalar_type()));
+    return;
   }
+  reduce_splitk_fp32_into(partials, out, static_cast<int>(partials.size(0)));
+}
 
-  switch (output_dtype)
+torch::Tensor maybe_reduce_splitk_fp32_to_output(
+    torch::Tensor out_feats_tensor,
+    at::ScalarType output_dtype,
+    bool fused_splitk_reduce)
+{
+  if (!fused_splitk_reduce)
   {
-  case at::kHalf:
-    return fused_reduce_splitk_fp32_to_output<half>(out_feats_tensor, output_dtype);
-  case at::kBFloat16:
-    return fused_reduce_splitk_fp32_to_output<nv_bfloat16>(out_feats_tensor, output_dtype);
-  case at::kFloat:
-    return fused_reduce_splitk_fp32_to_output<float>(out_feats_tensor, output_dtype);
-  default:
     return out_feats_tensor.sum(0).to(output_dtype);
   }
+  auto options = torch::TensorOptions().dtype(output_dtype).device(out_feats_tensor.device());
+  at::Tensor result = torch::empty({out_feats_tensor.size(1), out_feats_tensor.size(2)}, options);
+  reduce_splitk_fp32_into(out_feats_tensor, result, static_cast<int>(out_feats_tensor.size(0)));
+  return result;
 }
 
 } // namespace
@@ -1316,52 +1370,60 @@ torch::Tensor gemmv2_forward_cuda(
     // Follow the input tensor's device even when it is not the current device.
     const at::cuda::OptionalCUDAGuard device_guard(device_of(_in_feats));
 
+    auto in_feats = reinterpret_cast<half*>(_in_feats.data_ptr<at::Half>());
+    auto kernel = reinterpret_cast<int*>(_kernel.data_ptr<int>());
+    auto scaling_factors = reinterpret_cast<half*>(_scaling_factors.data_ptr<at::Half>());
+    auto zeros = reinterpret_cast<int*>(_zeros.data_ptr<int>());
+
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const at::ScalarType output_dtype = fp32_output ? at::kFloat : _in_feats.scalar_type();
     // Split-K partials stay in FP32: rounding each partial to FP16 before the
     // reduction overflows above 65504 and costs an extra rounding. The result
     // is rounded exactly once, after the split-K sum (and any caller bias).
     auto options = torch::TensorOptions().dtype(at::kFloat).device(_in_feats.device());
-    // for int4, need _kernel.size(1) * 8
-    at::Tensor _out_feats = torch::empty({split_k_iters, num_in_feats, _kernel.size(0)}, options);
-    int num_out_feats = _out_feats.size(-2);
-    num_out_channels = _out_feats.size(-1);
+    const int64_t chunk_rows = awq_chunk_rows(
+        num_in_feats, num_out_channels, split_k_iters,
+        static_cast<int64_t>(sizeof(float)), kAwqGemv2RowTile);
 
-    auto in_feats = reinterpret_cast<half*>(_in_feats.data_ptr<at::Half>());
-    auto kernel = reinterpret_cast<int*>(_kernel.data_ptr<int>());
-    auto out_feats = _out_feats.data_ptr<float>();
-    auto scaling_factors = reinterpret_cast<half*>(_scaling_factors.data_ptr<at::Half>());
-    auto zeros = reinterpret_cast<int*>(_zeros.data_ptr<int>());
+    auto launch_chunk = [&](int rows, half* a, float* c) {
+      int j_factors1 = num_out_channels / 64 / 1;
+      dim3 num_blocks((rows + 128 - 1) / 128 * j_factors1 * split_k_iters);
+      dim3 threads_per_block(32, 4);
+      if (group_size == 128)
+      {
+        gemmv2_forward_4bit_cuda_m128n64k32<128, float><<<num_blocks, threads_per_block, 0, stream>>>(
+          split_k_iters, a, kernel, scaling_factors, zeros, rows, num_in_channels, num_out_channels, c);
+      }
+      else if (group_size == 64)
+      {
+        gemmv2_forward_4bit_cuda_m128n64k32<64, float><<<num_blocks, threads_per_block, 0, stream>>>(
+          split_k_iters, a, kernel, scaling_factors, zeros, rows, num_in_channels, num_out_channels, c);
+      }
+      else
+      {
+        throw std::invalid_argument("Group size temporarily not supported.");
+      }
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    };
 
-    // blockIdx_x: i_factors[0] * j_factors[0]
-    // blockIdx_y: i_factors[1] * j_factors[1]
+    if (chunk_rows >= num_in_feats)
+    {
+      at::Tensor partials = torch::empty({split_k_iters, num_in_feats, num_out_channels}, options);
+      launch_chunk(num_in_feats, in_feats, partials.data_ptr<float>());
+      return maybe_reduce_splitk_fp32_to_output(partials, output_dtype, true);
+    }
 
-    if (num_out_channels % 64 != 0)
-        throw std::invalid_argument("OC is not multiple of cta_N = 64");
-    if (num_out_channels % 8 != 0)
-        throw std::invalid_argument("OC is not multiple of pack_num = 8");
-    int j_factors1 = num_out_channels / 64 / 1;
-    dim3 num_blocks((num_out_feats + 128 - 1) / 128 * j_factors1 * split_k_iters);
-    
-    // threadIdx.x: 32
-    // threadIdx.y: i_factors[2] * j_factors[2]
-    dim3 threads_per_block(32, 4);
-    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-    if (group_size == 128)
+    auto result_options = torch::TensorOptions().dtype(output_dtype).device(_in_feats.device());
+    at::Tensor result = torch::empty({num_in_feats, num_out_channels}, result_options);
+    for (int64_t start = 0; start < num_in_feats; start += chunk_rows)
     {
-      gemmv2_forward_4bit_cuda_m128n64k32<128, float><<<num_blocks, threads_per_block, 0, stream>>>(
-        split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
+      int rows = static_cast<int>(std::min<int64_t>(chunk_rows, num_in_feats - start));
+      at::Tensor partials = torch::empty({split_k_iters, rows, num_out_channels}, options);
+      launch_chunk(rows, in_feats + start * num_in_channels, partials.data_ptr<float>());
+      at::Tensor out_slice = result.narrow(0, start, rows);
+      reduce_splitk_fp32_into(partials, out_slice, split_k_iters);
     }
-    else if (group_size == 64)
-    {
-      gemmv2_forward_4bit_cuda_m128n64k32<64, float><<<num_blocks, threads_per_block, 0, stream>>>(
-        split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
-    }
-    else
-    {
-      throw std::invalid_argument("Group size temporarily not supported.");
-    }
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    const at::ScalarType output_dtype = fp32_output ? at::kFloat : _in_feats.scalar_type();
-    return maybe_fused_reduce_splitk_fp32_to_output(_out_feats, output_dtype, true);
+    return result;
 }
 
 // in_feats: M, IC [float16]
@@ -1428,6 +1490,38 @@ static void validate_bf16_device(torch::Device device)
     TORCH_CHECK(prop.major >= 8, "BFloat16 AWQ GEMM requires compute capability >= 8.0.");
 }
 
+template <typename scalar_t, typename output_t>
+static void launch_awq_gemm_chunk(
+    int num_in_feats,
+    int num_in_channels,
+    int num_out_channels,
+    int group_size,
+    int split_k_iters,
+    scalar_t* in_feats,
+    int* kernel,
+    scalar_t* scaling_factors,
+    int* zeros,
+    output_t* out_feats,
+    const cudaStream_t stream)
+{
+    if (num_out_channels % 128 == 0)
+    {
+        int j_factors1 = num_out_channels / 128 / 1;
+        dim3 num_blocks((num_in_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
+        dim3 threads_per_block(32, 2);
+        gemm_forward_4bit_cuda_m16n128k32<scalar_t, output_t><<<num_blocks, threads_per_block, 0, stream>>>(
+            group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
+    }
+    else if (num_out_channels % 64 == 0)
+    {
+        int j_factors1 = num_out_channels / 64 / 1;
+        dim3 num_blocks(1 * (num_in_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
+        dim3 threads_per_block(32, 2);
+        gemm_forward_4bit_cuda_m16n64k32<scalar_t, output_t><<<num_blocks, threads_per_block, 0, stream>>>(
+            group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
+    }
+}
+
 template <typename scalar_t>
 torch::Tensor launch_gemm_forward_cuda(
     torch::Tensor in_feats_tensor,
@@ -1439,10 +1533,7 @@ torch::Tensor launch_gemm_forward_cuda(
 {
     int num_in_feats = in_feats_tensor.size(0);
     int num_in_channels = in_feats_tensor.size(1);
-    auto options = torch::TensorOptions().dtype(in_feats_tensor.scalar_type()).device(in_feats_tensor.device());
-    at::Tensor out_feats_tensor = torch::empty({split_k_iters, num_in_feats, kernel_tensor.size(1) * 8}, options);
-    int num_out_feats = out_feats_tensor.size(-2);
-    int num_out_channels = out_feats_tensor.size(-1);
+    int num_out_channels = kernel_tensor.size(1) * 8;
     int group_size = num_in_channels / scaling_factors_tensor.size(0);
     const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
@@ -1452,31 +1543,43 @@ torch::Tensor launch_gemm_forward_cuda(
         validate_bf16_device(in_feats_tensor.device());
     }
 
+    auto options = torch::TensorOptions().dtype(in_feats_tensor.scalar_type()).device(in_feats_tensor.device());
     auto in_feats = tensor_ptr<scalar_t>(in_feats_tensor);
     auto kernel = reinterpret_cast<int*>(kernel_tensor.data_ptr<int>());
-    auto out_feats = tensor_ptr<scalar_t>(out_feats_tensor);
     auto scaling_factors = tensor_ptr<scalar_t>(scaling_factors_tensor);
     auto zeros = reinterpret_cast<int*>(zeros_tensor.data_ptr<int>());
 
-    if (num_out_channels % 128 == 0)
+    const int64_t chunk_rows = awq_chunk_rows(
+        num_in_feats, num_out_channels, split_k_iters,
+        static_cast<int64_t>(sizeof(scalar_t)), kAwqGemmRowTile);
+    if (chunk_rows >= num_in_feats)
     {
-        int j_factors1 = num_out_channels / 128 / 1;
-        dim3 num_blocks((num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
-        dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n128k32<scalar_t, scalar_t><<<num_blocks, threads_per_block, 0, stream>>>(
-            group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
-    }
-    else if (num_out_channels % 64 == 0)
-    {
-        int j_factors1 = num_out_channels / 64 / 1;
-        dim3 num_blocks(1 * (num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
-        dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n64k32<scalar_t, scalar_t><<<num_blocks, threads_per_block, 0, stream>>>(
-            group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
+        at::Tensor out_feats_tensor = torch::empty({split_k_iters, num_in_feats, num_out_channels}, options);
+        launch_awq_gemm_chunk<scalar_t, scalar_t>(
+            num_in_feats, num_in_channels, num_out_channels, group_size, split_k_iters,
+            in_feats, kernel, scaling_factors, zeros, tensor_ptr<scalar_t>(out_feats_tensor), stream);
+        auto result = out_feats_tensor.sum(0);
+        return result.scalar_type() == output_dtype ? result : result.to(output_dtype);
     }
 
-    auto result = out_feats_tensor.sum(0);
-    return result.scalar_type() == output_dtype ? result : result.to(output_dtype);
+    auto result_options = torch::TensorOptions().dtype(output_dtype).device(in_feats_tensor.device());
+    at::Tensor result = torch::empty({num_in_feats, num_out_channels}, result_options);
+    for (int64_t start = 0; start < num_in_feats; start += chunk_rows)
+    {
+        int rows = static_cast<int>(std::min<int64_t>(chunk_rows, num_in_feats - start));
+        at::Tensor partials = torch::empty({split_k_iters, rows, num_out_channels}, options);
+        launch_awq_gemm_chunk<scalar_t, scalar_t>(
+            rows, num_in_channels, num_out_channels, group_size, split_k_iters,
+            in_feats + start * num_in_channels, kernel, scaling_factors, zeros,
+            tensor_ptr<scalar_t>(partials), stream);
+        auto reduced = partials.sum(0);
+        if (reduced.scalar_type() != output_dtype)
+        {
+            reduced = reduced.to(output_dtype);
+        }
+        result.narrow(0, start, rows).copy_(reduced);
+    }
+    return result;
 }
 
 template <typename scalar_t>
@@ -1491,10 +1594,7 @@ torch::Tensor launch_gemm_forward_cuda_fp32_reduce(
 {
     int num_in_feats = in_feats_tensor.size(0);
     int num_in_channels = in_feats_tensor.size(1);
-    auto options = torch::TensorOptions().dtype(torch::kFloat32).device(in_feats_tensor.device());
-    at::Tensor out_feats_tensor = torch::empty({split_k_iters, num_in_feats, kernel_tensor.size(1) * 8}, options);
-    int num_out_feats = out_feats_tensor.size(-2);
-    int num_out_channels = out_feats_tensor.size(-1);
+    int num_out_channels = kernel_tensor.size(1) * 8;
     int group_size = num_in_channels / scaling_factors_tensor.size(0);
     const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
@@ -1506,28 +1606,37 @@ torch::Tensor launch_gemm_forward_cuda_fp32_reduce(
 
     auto in_feats = tensor_ptr<scalar_t>(in_feats_tensor);
     auto kernel = reinterpret_cast<int*>(kernel_tensor.data_ptr<int>());
-    auto out_feats = reinterpret_cast<float*>(out_feats_tensor.data_ptr<float>());
     auto scaling_factors = tensor_ptr<scalar_t>(scaling_factors_tensor);
     auto zeros = reinterpret_cast<int*>(zeros_tensor.data_ptr<int>());
 
-    if (num_out_channels % 128 == 0)
+    auto float_options = torch::TensorOptions().dtype(torch::kFloat32).device(in_feats_tensor.device());
+    const int64_t chunk_rows = awq_chunk_rows(
+        num_in_feats, num_out_channels, split_k_iters,
+        static_cast<int64_t>(sizeof(float)), kAwqGemmRowTile);
+    if (chunk_rows >= num_in_feats)
     {
-        int j_factors1 = num_out_channels / 128 / 1;
-        dim3 num_blocks((num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
-        dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n128k32<scalar_t, float><<<num_blocks, threads_per_block, 0, stream>>>(
-            group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
-    }
-    else if (num_out_channels % 64 == 0)
-    {
-        int j_factors1 = num_out_channels / 64 / 1;
-        dim3 num_blocks(1 * (num_out_feats + 16 - 1) / 16 * j_factors1 * split_k_iters);
-        dim3 threads_per_block(32, 2);
-        gemm_forward_4bit_cuda_m16n64k32<scalar_t, float><<<num_blocks, threads_per_block, 0, stream>>>(
-            group_size, split_k_iters, in_feats, kernel, scaling_factors, zeros, num_in_feats, num_in_channels, num_out_channels, out_feats);
+        at::Tensor partials = torch::empty({split_k_iters, num_in_feats, num_out_channels}, float_options);
+        launch_awq_gemm_chunk<scalar_t, float>(
+            num_in_feats, num_in_channels, num_out_channels, group_size, split_k_iters,
+            in_feats, kernel, scaling_factors, zeros, partials.data_ptr<float>(), stream);
+        return maybe_reduce_splitk_fp32_to_output(
+            partials, output_dtype, fused_splitk_reduce);
     }
 
-    return maybe_fused_reduce_splitk_fp32_to_output(out_feats_tensor, output_dtype, fused_splitk_reduce);
+    auto result_options = torch::TensorOptions().dtype(output_dtype).device(in_feats_tensor.device());
+    at::Tensor result = torch::empty({num_in_feats, num_out_channels}, result_options);
+    for (int64_t start = 0; start < num_in_feats; start += chunk_rows)
+    {
+        int rows = static_cast<int>(std::min<int64_t>(chunk_rows, num_in_feats - start));
+        at::Tensor partials = torch::empty({split_k_iters, rows, num_out_channels}, float_options);
+        launch_awq_gemm_chunk<scalar_t, float>(
+            rows, num_in_channels, num_out_channels, group_size, split_k_iters,
+            in_feats + start * num_in_channels, kernel, scaling_factors, zeros,
+            partials.data_ptr<float>(), stream);
+        at::Tensor out_slice = result.narrow(0, start, rows);
+        maybe_reduce_splitk_fp32_into(partials, out_slice, fused_splitk_reduce);
+    }
+    return result;
 }
 
 torch::Tensor gemm_forward_cuda(
