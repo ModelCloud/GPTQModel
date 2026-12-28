@@ -198,6 +198,15 @@ def mean_negative_log_likelihood(
     return float(total), int(count)
 
 
+_KL_TILE_BYTES = 32 * 1024 * 1024
+
+
+def _kl_tile_rows(vocab: int, element_bytes: int) -> int:
+    """Rows per KL tile, bounded by the log-softmax and probability temporaries."""
+
+    return max(1, _KL_TILE_BYTES // (4 * vocab * element_bytes))
+
+
 def _kl_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
@@ -214,28 +223,67 @@ def _kl_per_position(
     if temperature <= 0:
         raise ValueError(f"temperature must be positive, got {temperature}")
 
-    reference = F.log_softmax(reference_logits.float() / temperature, dim=-1)
-    candidate = F.log_softmax(candidate_logits.float() / temperature, dim=-1)
-
-    # A reference entry has strictly positive probability iff its log
-    # probability is finite. ``exp(reference) > 0`` is not a valid test: it
-    # underflows to zero for finite log probabilities (e.g. -110 in FP32) and
-    # is false for NaN, which silently dropped invalid distributions.
-    reference_positive = torch.isfinite(reference)
-    candidate_zero = candidate == -torch.inf
-    terms = reference.exp() * (reference - candidate)
-    # A positive reference mass against zero candidate mass diverges to +inf
-    # even when the reference mass underflowed to zero in FP32.
-    terms = torch.where(
-        reference_positive & candidate_zero,
-        torch.full_like(terms, math.inf),
-        terms,
+    batch, sequence, vocab = reference_logits.shape
+    flat_ref = reference_logits.reshape(-1, vocab)
+    flat_cand = candidate_logits.reshape(-1, vocab)
+    total_rows = flat_ref.shape[0]
+    compute_dtype = (
+        torch.float32 if reference_logits.device.type == "mps" else torch.float64
     )
-    # An exact-zero reference entry (log probability -inf) contributes zero
-    # even when the candidate is also -inf; leave NaN entries in place so an
-    # invalid distribution does not disappear.
-    terms = torch.where(reference == -torch.inf, torch.zeros_like(terms), terms)
-    return terms.sum(dim=-1)
+    element_bytes = 4 if compute_dtype == torch.float32 else 8
+    small_threshold = 1e-2 if compute_dtype == torch.float32 else 1e-3
+    row_step = _kl_tile_rows(vocab, element_bytes)
+    out = torch.empty(total_rows, dtype=compute_dtype, device=reference_logits.device)
+
+    for start in range(0, total_rows, row_step):
+        end = min(start + row_step, total_rows)
+        ref_log = F.log_softmax(
+            flat_ref[start:end].to(dtype=compute_dtype) / temperature, dim=-1
+        )
+        cand_log = F.log_softmax(
+            flat_cand[start:end].to(dtype=compute_dtype) / temperature, dim=-1
+        )
+        ref_prob = ref_log.exp()
+        cand_prob = cand_log.exp()
+
+        # A reference entry has strictly positive probability iff its log
+        # probability is finite. ``exp(ref_log) > 0`` underflows for finite
+        # tails and drops NaN entries instead of preserving invalid inputs.
+        ref_zero = ref_log == -torch.inf
+        ref_positive = torch.isfinite(ref_log)
+        cand_zero = cand_log == -torch.inf
+        invalid = torch.isnan(ref_log) | torch.isnan(cand_log)
+        valid_pos = ref_positive & ~cand_zero & ~invalid
+
+        # Non-negative Bregman form: sum(p * (log p - log q) + q - p). Each
+        # term is >= 0 so near-identical distributions avoid catastrophic
+        # cancellation; small |delta| uses a 4th-order Taylor expansion of
+        # expm1(delta) - delta (remainder < 1e-17 below 1e-3).
+        safe_delta = torch.where(
+            valid_pos, cand_log - ref_log, torch.zeros_like(ref_log)
+        )
+        small = safe_delta.abs() < small_threshold
+        taylor = ref_prob * (
+            safe_delta
+            * safe_delta
+            * (0.5 + safe_delta * (1.0 / 6.0 + safe_delta / 24.0))
+        )
+        exact = cand_prob - ref_prob - ref_prob * safe_delta
+        terms = torch.where(small, taylor, exact)
+
+        # Where p_i == 0 the Bregman term is +q_i (0 when q_i is also 0),
+        # keeping masked-reference comparisons exact while preserving +inf for
+        # positive reference mass against zero candidate mass and NaN inputs.
+        terms = torch.where(ref_zero, cand_prob, terms)
+        terms = torch.where(
+            ref_positive & cand_zero,
+            torch.full_like(terms, math.inf),
+            terms,
+        )
+        terms = torch.where(invalid, torch.full_like(terms, math.nan), terms)
+        out[start:end] = terms.sum(dim=-1)
+
+    return out.reshape(batch, sequence)
 
 
 def kl_divergence(

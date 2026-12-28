@@ -204,6 +204,58 @@ def test_kl_divergence_propagates_invalid_distributions():
     assert kl_divergence(masked, masked) == 0.0
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+def test_kl_divergence_near_identical_sweep_is_non_negative_and_accurate(device):
+    reference = torch.zeros(1, 1, 2, device=device)
+    for index in range(1, 201):
+        candidate = torch.tensor([[[index / 1_000_000, 0.0]]], device=device)
+        actual = kl_divergence(reference, candidate)
+        expected = math.log(math.cosh(index / 2_000_000))
+        assert actual >= 0.0, f"negative KL {actual} at index={index} on {device}"
+        assert actual == pytest.approx(expected, rel=1e-4, abs=1e-16)
+
+
+def test_kl_divergence_masked_reference_against_unmasked_candidate():
+    reference = torch.tensor([[[0.0, -float("inf")]]])
+    candidate = torch.tensor([[[0.0, 0.0]]])
+
+    assert kl_divergence(reference, candidate) == pytest.approx(math.log(2.0), rel=1e-12)
+
+
+def test_kl_divergence_keeps_infinite_divergence_when_fp64_reference_mass_underflows():
+    reference = torch.tensor([[[0.0, -1000.0]]])
+    candidate = torch.tensor([[[0.0, -float("inf")]]])
+
+    assert kl_divergence(reference, candidate) == math.inf
+
+
+def test_kl_divergence_tiles_match_full_computation(monkeypatch):
+    reference = _logits(batch=2, sequence=5, vocab=16, seed=21)
+    candidate = _logits(batch=2, sequence=5, vocab=16, seed=22)
+    expected_sum, expected_count = kl_divergence_sum(reference, candidate)
+
+    calls = []
+    real_log_softmax = torch.nn.functional.log_softmax
+
+    def spy(input, dim=-1, *args, **kwargs):
+        calls.append(tuple(input.shape))
+        return real_log_softmax(input, dim=dim, *args, **kwargs)
+
+    # 16-token vocab in FP64 with 4 temporaries takes 512 bytes/row; 1536 bytes
+    # caps each tile at 3 rows across 10 positions (4 tiles: 3, 3, 3, 1).
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 1536)
+    monkeypatch.setattr(torch.nn.functional, "log_softmax", spy)
+
+    total, count = kl_divergence_sum(reference, candidate)
+
+    assert count == expected_count == 10
+    assert total == pytest.approx(expected_sum, rel=1e-12, abs=1e-15)
+    assert [shape[0] for shape in calls] == [3, 3, 3, 3, 3, 3, 1, 1]
+
+
 def test_negative_log_likelihood_matches_cross_entropy():
     logits = _logits()
     ids = torch.randint(0, logits.shape[-1], (2, 5), generator=torch.Generator().manual_seed(1))
