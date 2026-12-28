@@ -81,7 +81,7 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
     assert not complete.exists()
     loaded = GPTQModel.load(
         source, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH,
-        auto_bin_to_safetensor=True, **selection,
+        convert_bin=True, **selection,
     )
     tokens = torch.tensor([[1, 19, 7, 8]])
     with torch.no_grad():
@@ -96,7 +96,7 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
     for enabled in (False, True):
         reopened = GPTQModel.load(
             source, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH,
-            auto_bin_to_safetensor=enabled, **selection,
+            convert_bin=enabled, **selection,
         )
         with torch.no_grad():
             torch.testing.assert_close(reopened.model(tokens).logits, expected, rtol=0, atol=0)
@@ -109,7 +109,7 @@ def test_legacy_bin_with_quantization_and_packed_reload(checkpoint, monkeypatch)
     monkeypatch.setattr(torch, "load", _forbid_unpickling)
     cfg = GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=True)
     kwargs = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
-    wrapped = GPTQModel.load(root, quant=cfg, auto_bin_to_safetensor=True, **kwargs)
+    wrapped = GPTQModel.load(root, quant=cfg, convert_bin=True, **kwargs)
     ids = [1, 8, 9, 10, 11, 12]
     batch = {"input_ids": [ids], "attention_mask": [[1] * len(ids)]}
     wrapped.quantize(CalibrationConfig(dataset=[batch], min_length=1), backend=BACKEND.TORCH)
@@ -119,7 +119,7 @@ def test_legacy_bin_with_quantization_and_packed_reload(checkpoint, monkeypatch)
     path = packed / "model.safetensors"
     torch.save(safetensors_load_file(path), packed / "pytorch_model.bin")
     path.unlink()
-    legacy = GPTQModel.load(packed, device="cpu", auto_bin_to_safetensor=True, **kwargs)
+    legacy = GPTQModel.load(packed, device="cpu", convert_bin=True, **kwargs)
     assert legacy.quantized and path.exists()
     with torch.no_grad():
         inputs = torch.tensor([ids])
@@ -148,7 +148,7 @@ def test_bad_bin_index_never_publishes_partial_weights(tmp_path, problem):
             '{"weight_map":{"first":"first.bin","first":"second.bin","second":"second.bin"}}'
         )
     with pytest.raises((UnsafeModelArtifactError, CheckpointPathError)):
-        validate_tensor_files(root, auto_bin_to_safetensor=True)
+        validate_tensor_files(root, convert_bin=True)
     assert not list(root.glob("*.safetensors*"))
     assert not list(root.glob("gptqmodel-converted-bin-*"))
 
@@ -168,7 +168,7 @@ def test_concurrent_conversion_publishes_once(tmp_path, monkeypatch):
 
     def validate():
         start.wait()
-        validate_tensor_files(tmp_path, auto_bin_to_safetensor=True)
+        validate_tensor_files(tmp_path, convert_bin=True)
 
     with ThreadPoolExecutor(2) as threads:
         jobs = [threads.submit(validate) for _ in range(2)]
@@ -180,5 +180,5 @@ def test_concurrent_conversion_publishes_once(tmp_path, monkeypatch):
 
 
 def test_legacy_conversion_flag_is_boolean():
-    with pytest.raises(TypeError, match="auto_bin_to_safetensor must be bool"):
-        GPTQModel.load("checkpoint", auto_bin_to_safetensor="false")
+    with pytest.raises(TypeError, match="convert_bin must be bool"):
+        GPTQModel.load("checkpoint", convert_bin="false")
