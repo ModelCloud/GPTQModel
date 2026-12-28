@@ -48,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rows", type=int, nargs="+", default=[1, 256, 2048])
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--iters", type=int, default=50)
+    parser.add_argument("--activation", type=float, default=1.0)
     parser.add_argument("--self-check", action="store_true")
     args = parser.parse_args(argv)
 
@@ -59,9 +60,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if not result.is_effect else 1
 
     kernel, base_x = _build(args.size)
+    base_x.fill_(args.activation)
     original = fp8_module.fp8_lean_epilogue_supported
+    if not original(base_x.device, args.size):
+        raise RuntimeError("The Triton lean path is unavailable for this layer.")
     use_new = {"value": False}
-    fp8_module.fp8_lean_epilogue_supported = lambda _device: use_new["value"]
+    fp8_module.fp8_lean_epilogue_supported = lambda device, width: use_new["value"] and original(device, width)
     try:
         with torch.inference_mode():
             for rows in args.rows:

@@ -31,7 +31,7 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
 )
-from ...utils.fp8_lean_triton import fp8_lean_epilogue, fp8_lean_epilogue_supported
+from ...utils.fp8_lean_triton import fp8_lean_epilogue, fp8_lean_epilogue_supported, fp8_lean_prescale
 from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
@@ -1394,9 +1394,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         the packed payload (and observes any mutation of it).
 
         For BF16 row/tensor scales, an ordinary single-GEMM path applies the
-        scale in a Triton epilogue that repairs only nonfinite elements in
-        FP64. The Torch prescale split stays the fallback for compilation,
-        CPU, and devices without the Triton epilogue.
+        scale in a Triton epilogue that widens nonfinite results and near bias
+        cancellation. The Torch prescale split stays the fallback for
+        compilation, unavailable Triton, and trainable bias.
         """
 
         device = x_flat.device
@@ -1440,24 +1440,33 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             bias_fp32 = bias.to(device=device, dtype=torch.float32)
 
         # Ordinary BF16 ranges take one M-row GEMM; the Triton epilogue applies
-        # the scale and bias and recomputes only nonfinite elements in FP64.
+        # the scale and bias and repairs exceptional elements in FP64.
         # During a torch.compile trace the opaque kernel is not traceable, so
-        # the Torch prescale path below keeps the full graph.
+        # the Torch prescale path below keeps the full graph. That path also
+        # preserves the gradient of a trainable bias.
         if (
             x_flat.dtype == torch.bfloat16
             and x_flat.numel() > 0
             and not _is_compiling()
-            and fp8_lean_epilogue_supported(device)
+            and fp8_lean_epilogue_supported(device, x_flat.shape[1])
             and (bias is None or bias.dim() <= 1)
+            and not (bias is not None and bias.requires_grad and torch.is_grad_enabled())
         ):
-            product = torch.mm(x_flat, codes.t(), out_dtype=torch.float32)
+            safe_exponent, min_activation = self._lean_prescale_limits()
+            activations, restore = fp8_lean_prescale(
+                x_flat, safe_exponent=safe_exponent, min_activation=min_activation
+            )
+            product = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+            del activations
             return fp8_lean_epilogue(
                 product,
                 x_flat,
                 codes,
                 scale,
                 bias_fp32,
+                restore,
                 inverse=inverse,
+                min_activation=min_activation,
             )
 
         activations, restore = self._prescale_lean_activations(x_flat)
@@ -1479,6 +1488,16 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             restored = restored + bias_fp32
         return torch.where(restore > 1, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
 
+    def _lean_prescale_limits(self) -> tuple[int, float]:
+        fp8 = torch.finfo(self.fp8_dtype)
+        fp32 = torch.finfo(torch.float32)
+        # Bound |x|max * |code|max * K, leaving headroom for the FP32 sum.
+        safe_exponent = math.floor(
+            math.log2(fp32.max * _LEAN_UNSCALED_HEADROOM / (fp8.max * max(self.in_features, 1)))
+        )
+        min_activation = fp32.tiny / (fp8.tiny * fp8.eps)
+        return safe_exponent, min_activation
+
     def _prescale_lean_activations(
         self, x_flat: torch.Tensor
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
@@ -1492,12 +1511,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if x_flat.dtype != torch.bfloat16 or x_flat.numel() == 0:
             return x_flat, None
 
-        fp8 = torch.finfo(self.fp8_dtype)
-        fp32 = torch.finfo(torch.float32)
-        # Bound |x|max * |code|max * K, leaving headroom for the FP32 sum.
-        safe_exponent = math.floor(
-            math.log2(fp32.max * _LEAN_UNSCALED_HEADROOM / (fp8.max * max(self.in_features, 1)))
-        )
+        safe_exponent, min_activation = self._lean_prescale_limits()
         magnitude = x_flat.detach().abs()
         row_max = magnitude.amax(dim=1, keepdim=True).float()
         exponent = (torch.ceil(torch.log2(row_max)) - safe_exponent).clamp_min(0)
@@ -1508,7 +1522,6 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # Keep products with the smallest nonzero FP8 code out of the FP32
         # subnormal range whenever a row needs shifting. The low-magnitude
         # part uses a positive shift so even the smallest BF16 input survives.
-        min_activation = fp32.tiny / (fp8.tiny * fp8.eps)
         small = (restore > 1) & (magnitude < restore * min_activation)
         large_part = x_flat.masked_fill(small, 0.0).mul_(restore.reciprocal().to(x_flat.dtype))
         small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
@@ -1653,7 +1666,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         return output
 
     def forward(self, x: torch.Tensor):
-        if x.numel() == 0 and x.shape[-1] == self.in_features:
+        if x.shape[-1] != self.in_features:
+            raise RuntimeError(f"TorchFP8Linear expected input width {self.in_features}, got {x.shape[-1]}.")
+        if x.numel() == 0 or self.out_features == 0:
             out = empty_linear_output(x, self.out_features)
             if torch.is_grad_enabled():
                 for operand in (self.weight, self.weight_scale_inv, self.bias):
@@ -1664,10 +1679,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     ).sum()
                     out = out + zero
             if self.adapter:
-                flat = x.reshape(-1, x.shape[-1])
+                flat = x.reshape(math.prod(x.shape[:-1]), x.shape[-1])
                 out = self.adapter.apply(
                     x=flat,
-                    out=out.reshape(-1, self.out_features),
+                    out=out.reshape(flat.shape[0], self.out_features),
                 ).reshape(out.shape)
             return out
 

@@ -85,28 +85,65 @@ _CUDA = pytest.mark.skipif(
 
 @_CUDA
 @pytest.mark.parametrize("rows", [1, 256])
-def test_fp8_bf16_ordinary_lean_path_does_not_double_gemm_rows(rows):
-    """Ordinary BF16 inputs must not concatenate a second GEMM operand."""
+@pytest.mark.parametrize("activation", [1.0, 2.0**123], ids=["ordinary", "prescaled"])
+def test_fp8_bf16_lean_path_does_not_double_gemm_rows(rows, activation):
+    """Both ordinary and high-magnitude inputs use one M-row GEMM."""
     if not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 arithmetic unavailable on this device")
     kernel = _make_kernel()
-    x = torch.ones((rows, 2048), dtype=torch.bfloat16, device="cuda")
+    x = torch.full((rows, 2048), activation, dtype=torch.bfloat16, device="cuda")
 
     with torch.inference_mode():
-        if not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the lean W8A16 epilogue is unavailable on this device")
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
         recorder = _WideGemmRows()
         with recorder:
             actual = kernel(x)
 
-    # Independent FP64 oracle for ones codes, inverse scale 128, ones input:
-    # sum_k 1 * (1 / 128) = 2048 / 128 = 16.
-    expected = torch.full((rows, 2048), 16.0, dtype=torch.bfloat16, device="cuda")
+    # The exact decoded dot is activation * 2048 / 128. The unscaled dot for
+    # the high-magnitude input exceeds the FP32 range.
+    expected = torch.full_like(actual, activation * 16)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    assert recorder.rows, "the lean path must execute a GEMM"
-    assert max(recorder.rows) == rows, (
-        f"ordinary BF16 input doubled the GEMM rows: {recorder.rows}"
-    )
+    assert recorder.rows == [rows]
+
+
+@_CUDA
+@pytest.mark.parametrize(("width", "gemm_rows"), [(32768, 1), (32769, 2)])
+def test_fp8_bf16_lean_prescale_width_boundary(width, gemm_rows):
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    kernel = _make_kernel(in_features=width, out_features=3, scale=2.0**16)
+    x = torch.full((1, width * 2), 2.0**123, dtype=torch.bfloat16, device="cuda")[:, ::2]
+    with torch.inference_mode():
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, 1) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+        recorder = _WideGemmRows()
+        with recorder:
+            actual = kernel(x)
+    torch.testing.assert_close(actual, torch.full_like(actual, width * 2.0**107), rtol=0, atol=0)
+    assert recorder.rows == [gemm_rows]
+
+
+@_CUDA
+def test_fp8_bf16_zero_output_width_skips_prescale_and_preserves_gradients(monkeypatch):
+    kernel = _make_kernel(in_features=128, out_features=0, bias=torch.empty(0))
+    kernel.bias.requires_grad_()
+    kernel.weight_scale_inv.requires_grad_()
+
+    def unexpected_prescale(*args, **kwargs):
+        pytest.fail("zero output width reached the Triton prescale")
+
+    monkeypatch.setattr(fp8_module, "fp8_lean_prescale", unexpected_prescale)
+    x = torch.ones((2, 128), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    with pytest.raises(RuntimeError) as error:
+        kernel(x[:, :-1])
+    assert "expected input width 128" in str(error.value)
+    output = kernel(x)
+    assert output.shape == (2, 0)
+    assert output.dtype == x.dtype
+    output.float().sum().backward()
+    for tensor in (x, kernel.bias, kernel.weight_scale_inv):
+        torch.testing.assert_close(tensor.grad, torch.zeros_like(tensor), rtol=0, atol=0)
 
 
 @_CUDA
@@ -168,6 +205,21 @@ def test_fp8_bf16_mixed_range_repairs_extreme_rows_against_fp64_oracle(
 
 
 @_CUDA
+def test_fp8_bf16_mixed_range_keeps_small_term_between_cancelling_large_terms():
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    kernel = _make_kernel(in_features=128, out_features=33, scale=1.0)
+    x = torch.zeros((9, 128), device="cuda", dtype=torch.bfloat16)
+    x[:, :3] = torch.tensor([2.0**127, 2.0**-125, -(2.0**127)], dtype=x.dtype, device=x.device)
+    with torch.inference_mode():
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+        actual = kernel(x)
+    # All codes and scales are one, so the exact sum is the middle term.
+    torch.testing.assert_close(actual, torch.full_like(actual, 2.0**-125), rtol=0, atol=0)
+
+
+@_CUDA
 def test_fp8_bf16_lean_path_is_fullgraph_compilable():
     """The compile-time Torch fallback must stay a single clean graph."""
     if not torch.cuda.is_bf16_supported():
@@ -189,11 +241,13 @@ def test_fp8_bf16_lean_path_is_cuda_graph_capturable():
     """The BF16 lean path must stay capture-safe for ordinary and extreme rows."""
     if not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 arithmetic unavailable on this device")
-    kernel = _make_kernel(in_features=256, out_features=64)
+    kernel = _make_kernel(
+        in_features=256, out_features=64, scale=32768.0, codes=torch.full((64, 256), 256.0)
+    )
     x = torch.ones((4, 256), dtype=torch.bfloat16, device="cuda")
     with torch.inference_mode():
-        if not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the lean W8A16 epilogue is unavailable on this device")
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
         # Warm the path before capture, as a caller would.
         eager = kernel(x)
         extreme = x.clone()
@@ -216,4 +270,76 @@ def test_fp8_bf16_lean_path_is_cuda_graph_capturable():
         static.copy_(extreme)
         graph.replay()
         torch.cuda.synchronize()
+        # The FP32 dot overflows at the final term, but decoding gives 1/128.
+        expected = (extreme.double().sum(dim=1, keepdim=True) / 128).to(x.dtype)
+        torch.testing.assert_close(captured, expected.expand_as(captured), rtol=0, atol=0)
         torch.testing.assert_close(captured, eager_extreme, rtol=0, atol=0)
+
+
+@_CUDA
+@pytest.mark.parametrize("operand", ["scale", "bias"])
+def test_fp8_bf16_lean_broadcasts_singleton_metadata(operand):
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    out_features = 33
+    kernel = _make_kernel(in_features=128, out_features=out_features, method="tensor")
+    # The other values share the allocation but are outside the logical view.
+    metadata = torch.arange(1, out_features + 1, device="cuda", dtype=torch.float32)
+    if operand == "scale":
+        kernel.weight_scale_inv = metadata[:1]
+        expected_value = 128.0
+    else:
+        kernel.bias = metadata[:1]
+        expected_value = 2.0
+    x = torch.ones((9, 128), dtype=torch.bfloat16, device="cuda")
+    with torch.inference_mode():
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+        actual = kernel(x)
+    torch.testing.assert_close(actual, torch.full_like(actual, expected_value), rtol=0, atol=0)
+
+
+@_CUDA
+def test_fp8_bf16_lean_preserves_bias_gradient_after_inference():
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    kernel = _make_kernel(in_features=128, out_features=33, bias=torch.zeros(33))
+    kernel.bias.requires_grad_()
+    x = torch.ones((9, 128), dtype=torch.bfloat16, device="cuda")
+    with torch.no_grad():
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+        eager = kernel(x)
+    actual = kernel(x)
+    torch.testing.assert_close(actual, eager, rtol=0, atol=0)
+    actual.float().sum().backward()
+    torch.testing.assert_close(
+        kernel.bias.grad, torch.full_like(kernel.bias, x.shape[0]), rtol=0, atol=0
+    )
+
+
+@_CUDA
+@pytest.mark.parametrize("semantics", ["inverse", "multiplier"])
+def test_fp8_bf16_lean_preserves_finite_bias_cancellation(semantics):
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 arithmetic unavailable on this device")
+    scale = 5.0 if semantics == "inverse" else 1.0 + 2.0**-23
+    activation = 1.5 * 2.0**126
+    scaled = activation / scale if semantics == "inverse" else activation * scale
+    # The rounded bias cancels the FP32 scaled product, leaving an FP64 residual.
+    bias = -torch.full((33,), scaled, dtype=torch.float32)
+    codes = torch.zeros((33, 128))
+    codes[:, 0] = 1
+    kernel = _make_kernel(
+        in_features=128, out_features=33, method="tensor", semantics=semantics,
+        scale=scale, codes=codes, bias=bias,
+    )
+    x = torch.zeros((9, 128), device="cuda", dtype=torch.bfloat16)
+    x[:, 0] = activation
+    expected = (scaled + bias.double()).to(device=x.device, dtype=x.dtype).expand(9, -1)
+    assert torch.count_nonzero(expected) == expected.numel()
+    with torch.inference_mode():
+        if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
+            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+        actual = kernel(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

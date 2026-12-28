@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Triton epilogue for the BF16 FP8 lean W8A16 path.
+"""Triton range guards for the BF16 FP8 lean W8A16 path.
 
 The lean row/tensor epilogue computes ``x @ codes.T`` in FP32 and applies the
 weight scale to the result. A BF16 activation row can make that unscaled
@@ -9,10 +9,10 @@ reduction overflow FP32 before the scale brings it back into range. Splitting
 every row into large and small operands prevents the overflow but doubles the
 GEMM row count for ordinary inputs.
 
-This kernel applies the epilogue to the single ordinary GEMM and recomputes
-only the nonfinite elements in FP64 from the exact BF16 codes and activations.
-The repair runs inside the same launch, so no host read decides a branch and
-the forward stays CUDA-graph capturable.
+The prescale kernel shifts high-magnitude rows before one GEMM. The epilogue
+restores their magnitude in FP64 before applying scale and bias. It sums small
+terms separately when a shift could discard them, recomputes nonfinite dots
+from the original operands, and widens scale arithmetic near bias cancellation.
 """
 
 from __future__ import annotations
@@ -34,6 +34,34 @@ if TRITON_AVAILABLE:
     import triton.language as tl
 
     @triton_jit
+    def _prescale_bf16_rows(
+        x_ptr,
+        scaled_ptr,
+        restore_ptr,
+        features,
+        stride_m,
+        stride_k,
+        SAFE_MAX: tl.constexpr,
+        RESTORE: tl.constexpr,
+        SMALL_LIMIT: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+    ):
+        row = tl.program_id(0)
+        k = tl.arange(0, BLOCK_K)
+        x = tl.load(x_ptr + row * stride_m + k * stride_k, k < features, other=0).to(tl.float32)
+        magnitude = tl.abs(x)
+        largest = tl.max(magnitude, 0)
+        prescale = (largest > SAFE_MAX) & (largest < float("inf"))
+        # A negative restore value marks rows whose small terms are withheld
+        # from the GEMM and reduced separately in the epilogue.
+        small = (magnitude > 0.0) & (magnitude < SMALL_LIMIT)
+        mixed = prescale & (tl.max(small.to(tl.int32), 0) != 0)
+        restore = tl.where(prescale, tl.where(mixed, -RESTORE, RESTORE), 1.0)
+        scaled = tl.where(prescale & small, 0.0, x) * tl.where(prescale, 1.0 / RESTORE, 1.0)
+        tl.store(scaled_ptr + row * features + k, scaled.to(tl.bfloat16), k < features)
+        tl.store(restore_ptr + row, restore)
+
+    @triton_jit
     def _fp8_lean_epilogue_kernel(
         out_ptr,
         product_ptr,
@@ -41,6 +69,7 @@ if TRITON_AVAILABLE:
         codes_ptr,
         scale_ptr,
         bias_ptr,
+        restore_ptr,
         rows,
         out_features,
         in_features,
@@ -56,6 +85,7 @@ if TRITON_AVAILABLE:
         bias_stride,
         HAS_BIAS: tl.constexpr,
         INVERSE: tl.constexpr,
+        MIN_ACTIVATION: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
@@ -89,22 +119,46 @@ if TRITON_AVAILABLE:
             ).to(tl.float32)
             value = value + bias[None, :]
 
+        restore = tl.load(restore_ptr + offs_m, mask=m_mask, other=1.0)
+        ordinary = restore[:, None] == 1.0
+        mixed = restore < 0.0
         # An ordered comparison is false for both infinities and NaNs.
-        nonfinite = mask & ~(tl.abs(value) < float("inf"))
-        if tl.max(tl.max(nonfinite.to(tl.int32), axis=1), axis=0) != 0:
-            wide = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
-            for k in range(in_features):
-                x = tl.load(
-                    x_ptr + offs_m * x_sr + k * x_sc,
-                    mask=m_mask,
-                    other=0.0,
-                ).to(tl.float64)
-                code = tl.load(
-                    codes_ptr + offs_n * codes_sr + k * codes_sc,
-                    mask=n_mask,
-                    other=0.0,
-                ).to(tl.float64)
-                wide += x[:, None] * code[None, :]
+        recompute = mask & (
+            ~(tl.abs(product) < float("inf"))
+            | (ordinary & ~(tl.abs(value) < float("inf")))
+        )
+        needs_dot = recompute | (mask & mixed[:, None])
+        repair = mask & (~ordinary | recompute)
+        if HAS_BIAS:
+            # Losing 12 bits to cancellation can expose the preceding FP32
+            # scale rounding. Widen the scale and bias arithmetic on those lanes.
+            cancellation = mask & (tl.abs(value) < tl.abs(bias[None, :]) * (2.0**-12))
+            repair |= cancellation
+        needs_repair = tl.max(tl.max(repair.to(tl.int32), axis=1), axis=0) != 0
+        if needs_repair:
+            wide = product.to(tl.float64) * tl.abs(restore[:, None]).to(tl.float64)
+            if tl.max(tl.max(needs_dot.to(tl.int32), axis=1), axis=0) != 0:
+                dot = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
+                small_limit = tl.abs(restore) * MIN_ACTIVATION
+                for k in range(in_features):
+                    x = tl.load(
+                        x_ptr + offs_m * x_sr + k * x_sc,
+                        mask=m_mask,
+                        other=0.0,
+                    ).to(tl.float32)
+                    code = tl.load(
+                        codes_ptr + offs_n * codes_sr + k * codes_sc,
+                        mask=n_mask,
+                        other=0.0,
+                    ).to(tl.float64)
+                    # Keep the tiny terms away from the large partial product
+                    # until its reduction completes, including cancellation.
+                    small = tl.abs(x) < small_limit
+                    operands = tl.where(
+                        recompute | (mixed[:, None] & small[:, None]), x[:, None], 0.0
+                    )
+                    dot += operands.to(tl.float64) * code[None, :]
+                wide = tl.where(recompute, dot, wide + dot)
             scale64 = scale.to(tl.float64)
             if INVERSE:
                 wide = wide / scale64[None, :]
@@ -113,7 +167,7 @@ if TRITON_AVAILABLE:
             if HAS_BIAS:
                 wide = wide + bias.to(tl.float64)[None, :]
             corrected = wide.to(out_ptr.dtype.element_ty)
-            result = tl.where(nonfinite, corrected, value.to(out_ptr.dtype.element_ty))
+            result = tl.where(repair, corrected, value.to(out_ptr.dtype.element_ty))
         else:
             result = value.to(out_ptr.dtype.element_ty)
         tl.store(
@@ -123,10 +177,10 @@ if TRITON_AVAILABLE:
         )
 
 
-def fp8_lean_epilogue_supported(device: torch.device) -> bool:
+def fp8_lean_epilogue_supported(device: torch.device, in_features: int) -> bool:
     """Whether the BF16 lean epilogue/repair kernel may launch on *device*."""
 
-    return TRITON_AVAILABLE and device.type == "cuda"
+    return TRITON_AVAILABLE and device.type == "cuda" and 0 < in_features <= 32768
 
 
 def _next_power_of_two(value: int) -> int:
@@ -137,26 +191,53 @@ _LEAN_LAUNCHERS: dict[tuple, tuple] = {}
 _LEAN_LAUNCHERS_MAX = 64
 
 
+def fp8_lean_prescale(
+    x: torch.Tensor, *, safe_exponent: int, min_activation: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Prepare one BF16 GEMM operand and a per-row power-of-two restore factor."""
+
+    rows, features = x.shape
+    scaled = torch.empty((rows, features), dtype=x.dtype, device=x.device)
+    restore = torch.empty(rows, dtype=torch.float32, device=x.device)
+    factor = 2.0 ** (128 - safe_exponent)
+    with _launch_device(x.device):
+        _prescale_bf16_rows[(rows,)](
+            x,
+            scaled,
+            restore,
+            features,
+            *x.stride(),
+            SAFE_MAX=2.0**safe_exponent,
+            RESTORE=factor,
+            SMALL_LIMIT=min_activation * factor,
+            BLOCK_K=_next_power_of_two(features),
+        )
+    return scaled, restore
+
+
 def fp8_lean_epilogue(
     product: torch.Tensor,
     x: torch.Tensor,
     codes: torch.Tensor,
     scale: torch.Tensor,
     bias: Optional[torch.Tensor],
+    restore: torch.Tensor,
     *,
     inverse: bool,
+    min_activation: float,
 ) -> torch.Tensor:
-    """Apply the lean scale/bias epilogue, repairing nonfinite products in FP64.
+    """Apply the lean scale/bias epilogue, repairing exceptional values in FP64.
 
-    ``product`` is the FP32 output of the ordinary ``x @ codes.T`` GEMM. Only
-    elements that overflowed to ``inf``/``nan`` are recomputed; finite results
-    keep the single-GEMM arithmetic. The caller must pass FP32 ``scale`` and
-    ``bias`` already on ``x.device``.
+    ``product`` is the FP32 GEMM result using the prescaled activation rows.
+    Restore the row magnitude in FP64 before scaling any shifted row or
+    adding its bias. Sum the withheld terms of mixed-range rows separately
+    and recompute nonfinite elements from the original operands. ``scale``
+    and ``bias`` must be FP32 on ``x.device``.
     """
 
-    if not fp8_lean_epilogue_supported(x.device):
-        raise RuntimeError("The FP8 lean Triton epilogue requires a CUDA or ROCm Triton runtime.")
     rows, in_features = x.shape
+    if not fp8_lean_epilogue_supported(x.device, in_features):
+        raise RuntimeError("Unsupported device or input width for the FP8 lean Triton epilogue.")
     out_features = codes.shape[0]
     if product.shape != (rows, out_features):
         raise ValueError("The FP8 lean product must match (rows, out_features).")
@@ -166,8 +247,17 @@ def fp8_lean_epilogue(
         raise ValueError("The FP8 lean product must be FP32 on the activation device.")
     if codes.device != x.device or scale.device != x.device:
         raise ValueError("The FP8 lean epilogue operands must share the activation device.")
+    if scale.dtype != torch.float32:
+        raise ValueError("The FP8 lean scale must be FP32.")
     if bias is not None and (bias.device != x.device or bias.dtype != torch.float32):
         raise ValueError("The FP8 lean bias must be FP32 on the activation device.")
+    if (
+        restore.shape != (rows,)
+        or restore.dtype != torch.float32
+        or restore.device != x.device
+        or not restore.is_contiguous()
+    ):
+        raise ValueError("The FP8 lean row restore factors must be contiguous FP32 on the activation device.")
     if codes.shape != (out_features, in_features):
         raise ValueError("The FP8 lean codes must match (out_features, in_features).")
     if scale.dim() > 1 or (
@@ -175,14 +265,15 @@ def fp8_lean_epilogue(
     ):
         raise ValueError("The FP8 lean scale must be scalar or per output feature.")
     if bias is not None and (
-        bias.dim() > 1 or (bias.dim() == 1 and bias.shape[0] != out_features)
+        bias.dim() > 1 or (bias.dim() == 1 and bias.shape[0] not in (1, out_features))
     ):
         raise ValueError("The FP8 lean bias must be scalar or per output feature.")
 
     has_bias = bias is not None
     bias_arg = bias if has_bias else scale
-    scale_stride = scale.stride(0) if scale.dim() > 0 else 0
-    bias_stride = bias.stride(0) if has_bias and bias.dim() > 0 else 0
+    # A one-element view broadcasts like a scalar even if its stride is nonzero.
+    scale_stride = scale.stride(0) if scale.dim() == 1 and scale.shape[0] != 1 else 0
+    bias_stride = bias.stride(0) if has_bias and bias.dim() == 1 and bias.shape[0] != 1 else 0
 
     out = torch.empty((rows, out_features), dtype=x.dtype, device=x.device)
     if rows == 0 or out_features == 0:
@@ -202,6 +293,7 @@ def fp8_lean_epilogue(
         codes,
         scale,
         bias_arg,
+        restore,
         rows,
         out_features,
         in_features,
@@ -217,6 +309,7 @@ def fp8_lean_epilogue(
         bias_stride,
         has_bias,
         inverse,
+        min_activation,
         block_m,
         block_n,
     )
@@ -238,6 +331,7 @@ def fp8_lean_epilogue(
         codes.data_ptr() & 15,
         scale.data_ptr() & 15,
         bias_arg.data_ptr() & 15 if has_bias else -1,
+        restore.data_ptr() & 15,
         rows,
         out_features,
         in_features,
@@ -253,6 +347,7 @@ def fp8_lean_epilogue(
         bias_stride,
         has_bias,
         inverse,
+        min_activation,
         block_m,
         block_n,
         num_warps,
@@ -278,9 +373,10 @@ def fp8_lean_epilogue(
 
     with _launch_device(x.device):
         kernel = _fp8_lean_epilogue_kernel[grid](
-            *args[:19],
+            *args[:20],
             HAS_BIAS=has_bias,
             INVERSE=inverse,
+            MIN_ACTIVATION=min_activation,
             BLOCK_M=block_m,
             BLOCK_N=block_n,
             num_warps=num_warps,
@@ -304,4 +400,5 @@ def fp8_lean_epilogue(
 __all__ = [
     "fp8_lean_epilogue",
     "fp8_lean_epilogue_supported",
+    "fp8_lean_prescale",
 ]
