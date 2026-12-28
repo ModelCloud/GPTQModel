@@ -62,7 +62,7 @@ from packaging.version import InvalidVersion, Version
 from gptqmodel_torch import defusing as defuser
 
 from ..adapter.adapter import Adapter, normalize_adapter
-from ..adapter.remote import configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
+from ..adapter.remote import RemoteAdapter, configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear, checkpoint_qzeros_layout
@@ -3788,12 +3788,9 @@ def ModelLoader(cls):
             placement=None,
             device: Optional[Union[str, int, torch.device, Sequence[Union[str, int, torch.device]]]] = None,
             backend: Backend = BACKEND.AUTO,
-            adapter: Optional[Adapter | Dict] = None,
+            adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             dtype: [str | torch.dtype] = "auto",
             trust_remote_code: bool = False,
-            allow_remote_adapter: bool = False,
-            adapter_revision: Optional[str] = None,
-            adapter_sha256: Optional[str] = None,
             fuse: bool = False,
             p2p: Optional[Union[P2PConfig, Dict]] = None,
             kernel: Optional[Union[KernelConfig, Dict]] = None,
@@ -4076,21 +4073,13 @@ def ModelLoader(cls):
         qcfg._resolved_kernel = kernel
 
         if adapter is None:
-            if allow_remote_adapter or adapter_revision is not None or adapter_sha256 is not None:
-                raise ValueError(
-                    "Loader: remote adapter options require an explicit `adapter=` argument; "
-                    "checkpoint metadata cannot authorize remote adapter downloads."
-                )
             if qcfg.adapter is not None and qcfg.adapter.path not in (None, ""):
                 qcfg.adapter.path = resolve_checkpoint_adapter_path(qcfg.adapter.path, checkpoint_dir)
+        elif isinstance(adapter, RemoteAdapter):
+            qcfg.adapter = adapter.resolve()
         else:
             qcfg.adapter = normalize_adapter(adapter)
-            configure_explicit_remote_adapter(
-                qcfg.adapter,
-                allow_remote=allow_remote_adapter,
-                revision=adapter_revision,
-                sha256=adapter_sha256,
-            )
+            configure_explicit_remote_adapter(qcfg.adapter, allow_remote=False)
 
         export_quant_method = qcfg.export_quant_method()
         format_code = resolve_quant_format(qcfg.format, qcfg.method)

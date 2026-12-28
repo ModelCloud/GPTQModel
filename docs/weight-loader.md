@@ -67,6 +67,15 @@ flowchart TD
     P --> V
 ```
 
+## Remote adapters
+
+For a quantized checkpoint, pass a local adapter directly as `adapter=`.
+To authorize a Hub adapter, wrap it in `RemoteAdapter` from `gptqmodel`.
+For example, use `adapter=RemoteAdapter(lora, revision=commit, sha256=digest)`.
+Use a verified 40-character hexadecimal Hub commit and the 64-character SHA-256
+digest of `adapter_model.safetensors`. Both are required. Checkpoint metadata
+cannot authorize downloads.
+
 ## Placement
 
 A `Placement` is a set of rules mapping a module path to a target:

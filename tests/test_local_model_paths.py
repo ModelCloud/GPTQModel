@@ -626,7 +626,10 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
     assert "gguf_file" not in captured["kwargs"]
 
 
-def test_quantized_load_forwards_dtype_kwarg(monkeypatch):
+def test_quantized_load_forwards_dtype_and_adapter(monkeypatch):
+    from gptqmodel import RemoteAdapter
+
+    selected = RemoteAdapter({"name": "lora", "path": "owner/adapter"}, revision="a" * 40, sha256="b" * 64)
     monkeypatch.setattr(auto, "_has_legacy_quant_sidecar", lambda *a, **kw: True)
     sentinel = SimpleNamespace(log_budget=lambda: None)
     captured = {}
@@ -639,17 +642,18 @@ def test_quantized_load_forwards_dtype_kwarg(monkeypatch):
             return sentinel
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False, **kw: trust_remote_code)
-    monkeypatch.setattr(auto, "normalize_adapter", lambda adapter: adapter)
     monkeypatch.setattr(auto, "normalize_backend", lambda backend: backend)
     monkeypatch.setattr(auto, "check_and_get_model_definition", lambda *args, **kwargs: FakeModelDefinition)
 
     result = GPTQModel.load(
         "/tmp/fake-model",
+        adapter=selected,
         dtype=torch.bfloat16,
     )
 
     assert result is sentinel
     assert captured["path"] == "/tmp/fake-model"
+    assert captured["kwargs"]["adapter"] is selected
     assert captured["kwargs"]["dtype"] is torch.bfloat16
     assert "torch_dtype" not in captured["kwargs"]
 

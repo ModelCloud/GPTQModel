@@ -7,6 +7,7 @@ import hashlib
 import ntpath
 import os
 import posixpath
+from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 from urllib.parse import unquote, urlparse
@@ -24,6 +25,25 @@ if TYPE_CHECKING:
 
 _REVISION_RE = pcre.compile(r"[0-9a-fA-F]{40}\Z")
 _SHA256_RE = pcre.compile(r"[0-9a-fA-F]{64}\Z")
+
+
+@dataclass(frozen=True)
+class RemoteAdapter:
+    """Authorize one explicit Hub adapter with an immutable revision and weights digest."""
+
+    adapter: "Adapter | dict"
+    _: KW_ONLY
+    revision: str
+    sha256: str
+
+    def resolve(self) -> "Adapter":
+        from .adapter import normalize_adapter
+
+        adapter = normalize_adapter(self.adapter)
+        if adapter is None:
+            raise ValueError("RemoteAdapter requires an explicit adapter.")
+        configure_explicit_remote_adapter(adapter, allow_remote=True, revision=self.revision, sha256=self.sha256)
+        return adapter
 
 
 def _as_path_str(path) -> Optional[str]:
@@ -184,8 +204,8 @@ def configure_explicit_remote_adapter(
 
     if not allow_remote:
         raise ValueError(
-            "Adapter: remote adapters are disabled by default. Pass allow_remote_adapter=True with "
-            "adapter_revision and adapter_sha256 to load an explicitly selected Hub adapter."
+            "Adapter: remote adapters are disabled by default. Pass adapter=RemoteAdapter("
+            "adapter, revision=..., sha256=...) to select a pinned Hub adapter."
         )
     if not isinstance(revision, str) or not _REVISION_RE.fullmatch(revision):
         raise ValueError(

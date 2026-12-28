@@ -423,6 +423,7 @@ def exllama_set_max_input_length(model, max_input_length: int):
 import torch
 
 from . import extension
+from .adapter.remote import RemoteAdapter
 from .backend import (  # noqa: F401
     AwqGemmConfig,
     AwqTorchConfig,

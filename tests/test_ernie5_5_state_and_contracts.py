@@ -893,7 +893,7 @@ def test_definition_rejections():
             str(FIXTURES / "1"),
             device="cpu",
             backend="torch",
-            allow_remote_adapter=True,
+            adapter={"name": "lora", "rank": 2, "path": "adapter"},
         )
     with pytest.raises(ValueError, match="default load profile"):
         Ernie5_5QModel._load_source(
