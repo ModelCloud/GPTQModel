@@ -3,6 +3,7 @@
 """Packed degree-2 Brumby checkpoint and request-state regressions."""
 
 import json
+from functools import partial
 from hashlib import sha256
 
 import pytest
@@ -10,8 +11,10 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
 from gptqmodel_torch.brumby import StandaloneBrumby
 from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tensors, quantize_checkpoint
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
 @pytest.mark.parametrize(("mode", "format"), [
@@ -139,16 +142,19 @@ def test_brumby_release_projection_inventory():
     assert len(shapes) == 483
     assert len(projections) == 280
     assert all(not name.endswith("g_proj.weight") for name in projections)
-    digest = sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest()
+    released = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
+    digest = sha256(json.dumps(sorted(released.items()), separators=(",", ":")).encode()).hexdigest()
     assert digest == "b97bf50cfad38b6fbd2cbdc4e94b3f9ae8d4327956e1a2352c7e0b1be331cb37"
 
 
 def test_brumby_large_vocab_budget_is_scoped(tmp_path, monkeypatch):
     from datashoal.safetensors import TensorLimits
 
-    from gptqmodel_torch import checkpoint, datashoal_limits
+    from gptqmodel_torch import checkpoint
 
-    monkeypatch.setattr(datashoal_limits, "model_weight_limits", lambda: TensorLimits(max_materialized_bytes=16))
+    # An explicit limit disables the generic per-tensor allowance, isolating Brumby's exception.
+    limits = TensorLimits(max_materialized_bytes=16)
+    monkeypatch.setattr(checkpoint, "CheckpointIndex", partial(checkpoint.CheckpointIndex, limits=limits))
     monkeypatch.setattr(checkpoint, "_BRUMBY_RELEASE_VOCAB_SHAPE", (4, 4))
     weights = torch.arange(16, dtype=torch.float32).reshape(4, 4)
     names = ("model.embed_tokens.weight", "lm_head.weight")
