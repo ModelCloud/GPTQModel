@@ -27,6 +27,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
+| [UDOP](#udop) | `udop` |
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
@@ -637,6 +638,39 @@ For quantization, pass processor-prepared rows with `decoder_input_ids`
 or `labels` containing target token IDs. Decode caption and OCR output as
 text. Object detection returns image coordinates using the original image
 dimensions.
+
+### UDOP
+
+UDOP reads page images with word-level bounding boxes and generates answers
+to document questions. Large uses a 224-pixel canvas and Large-512 uses a
+512-pixel canvas. Tokenicer aligns OCR words and boxes to input tokens and
+decodes generated tokens. GPTQ and AWQ quantize ten T5 decoder projections
+per layer while the document encoder runs in floating point.
+[UDOP Large](https://huggingface.co/microsoft/udop-large) · [UDOP Large-512](https://huggingface.co/microsoft/udop-large-512)
+
+```python
+from gptqmodel import GPTQModel
+from PIL import Image
+
+model = GPTQModel.load("microsoft/udop-large", device="cuda:0")
+image = Image.open("invoice.png").convert("RGB")
+batch = model.processor(
+    images=image,
+    text="Question answering. What is the total due?",
+    text_pair=words,
+    boxes=boxes,
+    apply_ocr=False,
+).to(model.model.device)
+ids = model.generate(**batch, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Provide one `[left, top, right, bottom]` box per OCR word, with each
+coordinate normalized to 0–1000 against the original page dimensions.
+With the optional `pytesseract` package and Tesseract executable installed,
+omit `text_pair`, `boxes` and `apply_ocr` to recognize words from the image.
+For calibration, pass processor-prepared rows with `decoder_input_ids` or
+`labels` containing target token IDs.
 
 ### Kosmos-2.5 OCR and Markdown
 

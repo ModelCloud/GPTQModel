@@ -5850,6 +5850,10 @@
       "definition": "SDARQModel",
       "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
     },
+    "udop": {
+      "definition": "UdopQModel",
+      "reason": "UDOP uses split T5 decoder attention projections with learned relative bias and document encoder memory."
+    },
     "t5": {
       "definition": "T5QModel",
       "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."

@@ -25,7 +25,7 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -156,7 +156,7 @@ class Speech2TextEncoder(Speech2TextStack):
         if keep is not None:
             position_symbols = position_symbols.masked_fill(~keep, self.config.pad_token_id)
         hidden = hidden + self.position_embedding(position_symbols, 0).to(hidden)
-        mask = create_bidirectional_mask(self.config, hidden, keep)
+        mask = create_bidirectional_padding_mask(self.config, hidden, keep)
         return Speech2TextEncoderOutput(last_hidden_state=self.run_layers(hidden, mask), attention_mask=keep)
 
 
@@ -189,7 +189,9 @@ class Speech2TextDecoder(Speech2TextStack):
         hidden = self.input_states(input_ids, inputs_embeds, attention_mask, seen)
         self_cache = None if cache is None else cache.self_attention_cache
         mask = create_causal_mask(self.config, hidden, attention_mask, self_cache)
-        memory_mask = create_bidirectional_mask(self.config, hidden, memory_attention_mask, encoder_hidden_states=memory)
+        memory_mask = create_bidirectional_padding_mask(
+            self.config, hidden, memory_attention_mask, encoder_hidden_states=memory
+        )
         hidden = self.run_layers(hidden, mask, memory=memory, memory_mask=memory_mask, cache=cache)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=hidden, cache=cache)
 

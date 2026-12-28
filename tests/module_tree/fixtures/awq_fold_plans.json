@@ -4007,6 +4007,15 @@
       }
     }
   },
+  "udop": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "umt5": {
     "default": {
       "layers": {

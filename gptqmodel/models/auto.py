@@ -318,6 +318,7 @@ from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
 from .definitions.longt5 import LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
+from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
@@ -568,6 +569,7 @@ MODEL_MAP = {
     "roformer": RoFormerDecoderQModel,
     "rwkv": RwkvQModel,
     "t5": T5QModel,
+    "udop": UdopQModel,
     "mt5": MT5QModel,
     "umt5": UMT5QModel,
     "longt5": LongT5QModel,
