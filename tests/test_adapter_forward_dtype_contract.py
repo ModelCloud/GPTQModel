@@ -404,6 +404,13 @@ def test_eager_generate_still_applies_an_fp32_adapter(fp32_adapter_gptq_checkpoi
         del model
 
 
+@pytest.fixture(params=["cpu", "cuda"])
+def range_test_device(request):
+    if request.param == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm is unavailable")
+    return torch.device(request.param)
+
+
 @pytest.mark.parametrize("align_mode", ["first_forward", "bind_dtype", "align_method"])
 @pytest.mark.parametrize("store", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize(
@@ -414,19 +421,20 @@ def test_eager_generate_still_applies_an_fp32_adapter(fp32_adapter_gptq_checkpoi
     ],
 )
 def test_fp16_alignment_preserves_wide_lora_b_when_cast_overflows_or_flushes(
-    tmp_path, align_mode, store, source_b, x_value, expected
+    tmp_path, range_test_device, align_mode, store, source_b, x_value, expected
 ):
     _write_adapter(tmp_path, rank=1, alpha=1, source_a=1.0, source_b=source_b, store=store)
     adapter = Lora(rank=1, path=str(tmp_path))
+    device = range_test_device
     if align_mode == "bind_dtype":
-        adapter.post_init(MODULE_KEY, CPU, dtype=torch.float16)
+        adapter.post_init(MODULE_KEY, device, dtype=torch.float16)
     else:
-        adapter.post_init(MODULE_KEY, CPU)
+        adapter.post_init(MODULE_KEY, device)
         if align_mode == "align_method":
             adapter.align_forward_dtype(torch.float16)
 
-    x = torch.tensor([[x_value]], dtype=torch.float16)
-    base = torch.zeros((1, 1), dtype=torch.float16)
+    x = torch.tensor([[x_value]], dtype=torch.float16, device=device)
+    base = torch.zeros_like(x)
     result = adapter.apply(x, base)
 
     assert result.dtype == torch.float16
@@ -441,10 +449,7 @@ def test_fp16_alignment_preserves_wide_lora_b_when_cast_overflows_or_flushes(
     assert repeat.item() == pytest.approx(expected, rel=1e-3)
     adapter.align_forward_dtype(torch.float16)
     with pytest.raises(RuntimeError, match="locked"):
-        adapter.apply(
-            torch.zeros((1, 1), dtype=torch.bfloat16),
-            torch.zeros((1, 1), dtype=torch.bfloat16),
-        )
+        adapter.apply(x.bfloat16(), base.bfloat16())
     with pytest.raises(RuntimeError, match="locked"):
         adapter.align_forward_dtype(torch.bfloat16)
 
@@ -530,3 +535,66 @@ def test_fp16_bind_dtype_narrows_float64_to_float32_not_float64(tmp_path):
     result = adapter.apply(x, torch.zeros((1, 1), dtype=torch.float16))
     assert result.dtype == torch.float16
     assert result.item() == 16384.0
+
+
+def test_preloaded_projections_are_bound_without_losing_range(range_test_device):
+    device = range_test_device
+    a = torch.ones((1, 1), device=device, dtype=torch.float32)
+    b = torch.full_like(a, 131072.0)
+    adapter = Lora(rank=1)
+    adapter.post_init(MODULE_KEY, device, lora_A=a, lora_B=b, dtype=torch.float16)
+
+    x = torch.full((1, 1), 0.125, device=device, dtype=torch.float16)
+    base = torch.zeros_like(x)
+    assert adapter.apply(x, base).item() == 16384.0
+    assert adapter.lora_A.dtype == torch.float16
+    assert adapter.lora_B is b
+    adapter.align_forward_dtype(torch.float16)
+    adapter.lora_B = b.half()
+    with pytest.raises(RuntimeError, match="locked"):
+        adapter.apply(x, base)
+
+
+@pytest.mark.parametrize("bind_dtype", [None, torch.float16])
+@pytest.mark.parametrize(
+    ("source_a", "source_b", "x_value", "expected"),
+    [
+        (2.0**-125, 2.0**130, 1.0, 32.0),
+        (2.0**125, 2.0**-150, 4096.0, 2.0**-13),
+    ],
+)
+def test_float64_storage_narrowing_preserves_range(
+    tmp_path, range_test_device, bind_dtype, source_a, source_b, x_value, expected
+):
+    _write_adapter(tmp_path, alpha=1, source_a=source_a, source_b=source_b, store=torch.float64)
+    adapter = Lora(rank=1, path=str(tmp_path))
+    device = range_test_device
+    adapter.post_init(MODULE_KEY, device, dtype=bind_dtype)
+
+    x = torch.full((1, 1), x_value, device=device, dtype=torch.float16)
+    result = adapter.apply(x, torch.zeros_like(x))
+
+    assert result.dtype == x.dtype
+    assert result.item() == expected
+    assert adapter.lora_B.dtype == torch.float64
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_wide_update_is_added_before_rounding(tmp_path, range_test_device, compiled):
+    _write_adapter(tmp_path, alpha=1, source_b=131072.0, store=torch.float32)
+    adapter = Lora(rank=1, path=str(tmp_path))
+    device = range_test_device
+    adapter.post_init(MODULE_KEY, device)
+    adapter.align_forward_dtype(torch.float16)
+
+    apply = torch.compile(adapter.apply, backend="eager", fullgraph=True) if compiled else adapter.apply
+    x = torch.full((1, 1), 0.5, device=device, dtype=torch.float16)
+    base = torch.full_like(x, -32768.0)
+    projections = adapter.lora_A, adapter.lora_B
+
+    for _ in range(2):
+        result = apply(x, base)
+        assert result.dtype == x.dtype
+        assert result.item() == 32768.0
+        assert adapter.lora_A is projections[0]
+        assert adapter.lora_B is projections[1]
