@@ -29,6 +29,7 @@ from ..looper.named_module import NamedModule
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..utils.quant_metrics import relative_error_from_energies
 from .cdquant_codec import (
     CDQUANT_BITS,
     CDQUANT_LAYOUT_VERSION,
@@ -1564,10 +1565,7 @@ class CDQuant:
             result.stats["layout_version"] = CDQUANT_LAYOUT_VERSION
             energy = (work_weight * (work_weight @ hessian)).sum()
             projection = result.stats["projection_final"]
-            if energy.item() > 0:
-                relative = projection / energy.item()
-            else:
-                relative = 0.0
+            relative = relative_error_from_energies(projection, energy.item())
             result.quantized_weight = result.quantized_weight.to(target_dtype)
             if not bool(torch.isfinite(result.quantized_weight).all()):
                 raise ValueError("CDQuant: decoded weight overflows the calibration replay dtype.")

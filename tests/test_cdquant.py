@@ -640,3 +640,19 @@ def test_gpu_solver_and_module_forward(device):
     )
     assert gpu_result.codes.device.type == "cuda"
     assert torch.isfinite(gpu_result.quantized_weight).all()
+
+
+@pytest.mark.parametrize("bits", [2, 3])
+@pytest.mark.parametrize("exact", [False, True])
+def test_cdquant_zero_reference_projection_loss(bits, exact):
+    linear = torch.nn.Linear(2, 1, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor([[1.0, 3.0]]) if not exact else torch.zeros_like(linear.weight))
+    inputs = torch.tensor([[3.0, -1.0]])
+    task = CDQuant(linear, CDQuantConfig(bits=bits, group_size=2, fallback=None))
+    task.add_batch(inputs)
+    result, _, loss = task.quantize()
+    assert linear(inputs).item() == 0.0
+    assert ((inputs @ result.quantized_weight.T).item() == 0.0) == exact
+    assert (result.stats["projection_final"] == 0.0) == exact
+    assert loss == (0.0 if exact else float("inf"))
