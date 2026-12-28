@@ -19,7 +19,7 @@ import torch.nn as nn
 from gptqmodel.nn_modules.qlinear import torch_aten_kernel as aten_module
 from gptqmodel.nn_modules.qlinear import torch_fused as fused_module
 from gptqmodel.nn_modules.qlinear._dequantize_model import dequantize_quantized_model
-from gptqmodel.nn_modules.qlinear.torch import TorchLinear, dequantize_model
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear, TorchQuantEmbeddings, dequantize_model
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
@@ -191,7 +191,7 @@ def test_dequantize_model_decode_failure_leaves_tree_unchanged():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize("failure", ["assignment", "config cleanup"])
+@pytest.mark.parametrize("failure", ["assignment", "config cleanup", "after deletion"])
 def test_dequantize_model_commit_failure_restores_original_slots(failure):
     class Owner(nn.Module):
         def __setattr__(self, name, value):
@@ -204,6 +204,8 @@ def test_dequantize_model_commit_failure_restores_original_slots(failure):
             if failure == "config cleanup" and name == "quantization_config":
                 raise RuntimeError("injected config cleanup failure")
             super().__delattr__(name)
+            if failure == "after deletion" and name == "quantization_config":
+                raise RuntimeError("injected after deletion failure")
 
     first = _make_layer(TorchLinear)
     second = _make_layer(TorchLinear)
@@ -211,13 +213,15 @@ def test_dequantize_model_commit_failure_restores_original_slots(failure):
     model.first = first
     model.alias = first
     model.second = second
-    model.config = Config(quantization_config={"quant_method": "gptq"})
+    original = {"quant_method": "gptq"}
+    model.config = Config(quantization_config=original)
 
     with pytest.raises(RuntimeError, match=f"injected {failure} failure"):
         dequantize_model(model, dtype=torch.float16)
 
     assert model.first is model.alias is first
     assert model.second is second
+    assert model.config.quantization_config is original
     assert model.config.quantization_config == {"quant_method": "gptq"}
 
 
@@ -240,3 +244,30 @@ def test_dequantize_model_preserves_aliases_and_replaces_root_on_device():
     assert replacement is not root
     assert type(replacement) is nn.Linear
     assert replacement.weight.device == torch.device("cuda:0")
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param("cpu", marks=pytest.mark.cpu),
+        pytest.param("cuda:0", marks=[
+            pytest.mark.cuda,
+            pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable"),
+        ]),
+    ],
+)
+@pytest.mark.parametrize("root", [True, False])
+def test_dequantize_model_preserves_embedding_lookup(root, device):
+    layer = _make_layer(TorchQuantEmbeddings).to(device)
+    layer.qweight[0].fill_(0x12345678)
+    ids = torch.tensor([[0, 1, 7, 511]], device=device)
+    expected = layer(ids)
+    model = layer if root else nn.ModuleList([layer, layer])
+
+    result = dequantize_model(model, dtype=expected.dtype)
+
+    if not root:
+        assert result[0] is result[1]
+        result = result[0]
+    assert type(result) is nn.Embedding
+    torch.testing.assert_close(result(ids), expected, rtol=0, atol=0)

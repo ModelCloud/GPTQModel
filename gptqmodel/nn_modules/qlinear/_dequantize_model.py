@@ -42,11 +42,12 @@ def dequantize_quantized_model(
     unsupported_backend_message: str,
     decode_weight: Callable[[nn.Module, torch.dtype], torch.Tensor],
 ) -> nn.Module:
-    """Replace one backend's quantized linears with dense Torch linears."""
+    """Replace one backend's quantized layers with dense Torch modules."""
 
     # Import lazily because this helper is imported while the qlinear package is
     # initializing its backend modules.
     from . import BaseQuantLinear, resolve_dequantize_dtype
+    from .torch import TorchQuantEmbeddings
 
     quantized_modules: dict[int, nn.Module] = {}
     owner_references: dict[int, list[tuple[nn.Module, str]]] = {}
@@ -75,6 +76,13 @@ def dequantize_quantized_model(
         # Preserve the quantized layer's device. The meta shell avoids
         # allocating dense parameters that are immediately replaced below.
         device = module.qweight.device
+        # Embeddings inherit TorchLinear but index rows of the decoded table.
+        if isinstance(module, TorchQuantEmbeddings):
+            decode_dtype = torch.promote_types(module._decode_dtype(), target_dtype)
+            table = decode_weight(module, decode_dtype).detach().to(device=device, dtype=target_dtype)
+            replacements[key] = nn.Embedding.from_pretrained(table, freeze=False)
+            continue
+
         new_module = nn.Linear(
             module.in_features,
             module.out_features,
@@ -91,6 +99,9 @@ def dequantize_quantized_model(
         )
         replacements[key] = new_module
 
+    missing = object()
+    config = getattr(model, "config", None)
+    original_config = getattr(config, "quantization_config", missing)
     attempted_slots = []
     try:
         for key, replacement in replacements.items():
@@ -98,14 +109,15 @@ def dequantize_quantized_model(
                 attempted_slots.append((parent, attribute, quantized_modules[key]))
                 setattr(parent, attribute, replacement)
 
-        config = getattr(model, "config", None)
-        if hasattr(config, "quantization_config"):
+        if original_config is not missing:
             del config.quantization_config
     except BaseException:
         # Restore registered slots directly so rollback cannot call the setter
         # or registration hook that raised during replacement.
         for parent, attribute, original in reversed(attempted_slots):
             parent._modules[attribute] = original
+        if original_config is not missing and getattr(config, "quantization_config", missing) is not original_config:
+            object.__setattr__(config, "quantization_config", original_config)
         raise
 
     return replacements.get(id(model), model)
