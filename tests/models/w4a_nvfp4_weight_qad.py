@@ -666,7 +666,7 @@ def train_weights(
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     torch.manual_seed(seed)
     random.seed(seed)
@@ -710,7 +710,7 @@ def train_weights(
             core.model.embed_tokens.weight,
         )
 
-    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
+    tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids_from_verified_records(tokenizer, verified_records, rows, sequence_length,
                                                       text_format=calibration_format)
     validation = _calibration_ids_from_verified_records(

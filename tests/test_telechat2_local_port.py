@@ -76,7 +76,7 @@ def test_real_source_tokenizer_ids_chat_masks_and_deleted_source_saves(tmp_path,
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("variant", ["modern", "115B", "telechat1"])
 def test_real_tokenizer_asset_failure_repair_and_subfolder(tmp_path, variant, trust):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     folder = tmp_path / "nested"
     _assets(folder)
     if variant == "115B":
@@ -90,9 +90,9 @@ def test_real_tokenizer_asset_failure_repair_and_subfolder(tmp_path, variant, tr
     original = source.read_bytes()
     source.write_bytes(b"corrupt")
     with pytest.raises((RuntimeError, ValueError)):
-        load_hf_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
+        load_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
     source.write_bytes(original)
-    tokenizer = load_hf_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
+    tokenizer = load_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
     oracle = json.loads(read_port_asset(FIXTURES / "tokenizer_oracle.json"))[variant]
     for case in oracle["cases"]:
         assert tokenizer.encode(case["text"], add_special_tokens=False) == case["ids"]

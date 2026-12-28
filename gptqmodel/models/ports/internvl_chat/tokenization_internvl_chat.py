@@ -73,7 +73,7 @@ class InternVLTokenizerFactory:
         elif architecture in {"LlamaForCausalLM", "Phi3ForCausalLM"}:
             if _asset(src, "tokenizer.json", hub_kwargs) is None:
                 _asset(src, "tokenizer.model", hub_kwargs, required=True)
-            # load_hf_tokenizer registers the vendored class with Tokenicer as
+            # load_tokenizer registers the vendored class with Tokenicer as
             # Transformers' LlamaTokenizer, so normalization is unchanged.
             from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
 

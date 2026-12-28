@@ -6,7 +6,7 @@ from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import decoders
 
 from gptqmodel.models.ports.native.qwen3_5.tokenization_qwen3_5 import Qwen3_5Tokenizer
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_bytelevel
 
 
@@ -27,7 +27,7 @@ def test_qwen35_normal_provider_keeps_metadata_and_owns_decode(tmp_path, monkeyp
     reference = Qwen3_5Tokenizer.load(path)
 
     def load(**kwargs):
-        return load_hf_tokenizer(path, model_config=load_model_config(path), **kwargs)
+        return load_tokenizer(path, model_config=load_model_config(path), **kwargs)
 
     actual = load(return_tokenicer=True)
     options = {"text_pair": "a ab", "return_offsets_mapping": True,

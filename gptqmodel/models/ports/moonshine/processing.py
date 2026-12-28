@@ -61,13 +61,13 @@ class MoonshineProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
 
         root = Path(src) / subfolder
         if tokenizer is None:
             if config is None:
                 config = cls.config_class.load(root, **kwargs)
-            tokenizer = load_hf_tokenizer(root, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(root, model_config=config, **kwargs)
         extractor = cls.feature_extractor_class.load(root, **kwargs)
         return cls(extractor, tokenizer)
 

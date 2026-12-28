@@ -12,7 +12,7 @@ from transformers import tokenization_utils_base
 
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_bytelevel
 
 
@@ -31,7 +31,7 @@ def _load_qwen(path, monkeypatch):
     path = _write_qwen_bpe(path, "qwen2", "Qwen2Tokenizer")
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: _NativeDecoder)
     return (
-        load_hf_tokenizer(path, model_config=load_model_config(path)),
+        load_tokenizer(path, model_config=load_model_config(path)),
         Qwen2Tokenizer.load(path),
     )
 

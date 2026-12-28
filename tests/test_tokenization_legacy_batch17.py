@@ -91,11 +91,11 @@ def test_legacy_batch17_class_resolution():
 def test_udop_matches_framework_and_round_trips(tmp_path):
     from transformers import UdopTokenizer as FrameworkUdopTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_udop import UdopTokenizer
 
     path = _write_checkpoint(tmp_path / "udop", "udop", "UdopTokenizer")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is UdopTokenizer
@@ -142,7 +142,7 @@ def test_udop_matches_framework_and_round_trips(tmp_path):
     (serialized / "config.json").write_text(
         json.dumps({"model_type": "udop"}), encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is UdopTokenizer
@@ -154,13 +154,13 @@ def test_udop_matches_framework_and_round_trips(tmp_path):
 def test_videoprism_matches_framework_and_round_trips(tmp_path):
     from transformers import VideoPrismTokenizer as FrameworkVideoPrismTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_videoprism import VideoPrismTokenizer
 
     path = _write_checkpoint(
         tmp_path / "videoprism", "videoprism", "VideoPrismTokenizer"
     )
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is VideoPrismTokenizer
@@ -181,7 +181,7 @@ def test_videoprism_matches_framework_and_round_trips(tmp_path):
     (serialized / "config.json").write_text(
         json.dumps({"model_type": "videoprism"}), encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is VideoPrismTokenizer

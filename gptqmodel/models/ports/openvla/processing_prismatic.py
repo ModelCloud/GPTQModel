@@ -87,7 +87,7 @@ class PrismaticProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, *, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from .configuration_prismatic import OpenVLAConfig
 
         kwargs.pop("trust_remote_code", None)
@@ -95,7 +95,7 @@ class PrismaticProcessor(ProcessorMixin):
         if config is None:
             config = OpenVLAConfig.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src, model_config=config, trust_remote_code=False, **kwargs,
             )
         image_processor = PrismaticImageProcessor.load(src, **kwargs)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every definition's tokenizer class is selected by the package.
 
-``load_hf_tokenizer`` resolves the class through ``NativeTokenizer`` for
+``load_tokenizer`` resolves the class through ``NativeTokenizer`` for
 definitions whose loader names none, so a checkpoint's ``tokenizer_class`` can
 select only a vendored or framework class. Token ids must stay what
 Transformers 5.23 ``AutoTokenizer`` produces (the oracle).
@@ -73,11 +73,11 @@ def _write(directory, model_type, tokenizer_config, *, byte_level=False):
 def _assert_matches_oracle(path):
     from transformers import AutoTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
     from gptqmodel_torch.tokenization import Tokenicer
 
     config = load_model_config(path)
-    tokenizer = load_hf_tokenizer(path, model_config=config)
+    tokenizer = load_tokenizer(path, model_config=config)
     assert not type(tokenizer).__module__.startswith("transformers.models."), type(tokenizer)
     # Same serialized-file preparation Tokenicer applies (legacy Metaspace data);
     # class selection is Transformers' own.
@@ -132,7 +132,7 @@ def _write_qwen_bpe(directory, model_type, tokenizer_class, *, prefix=False):
 def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkeypatch, model_type, class_name):
     from gptqmodel.models.ports import gpt_bytelevel
     from gptqmodel.models.ports.native.auto import NativeTokenizer
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, class_name)
     config = load_model_config(path)
@@ -149,7 +149,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
             return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
 
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
-    actual = load_hf_tokenizer(path, model_config=config, return_tokenicer=True, clean_up_tokenization_spaces=True)
+    actual = load_tokenizer(path, model_config=config, return_tokenicer=True, clean_up_tokenization_spaces=True)
     assert type(actual.tokenizer) is getattr(gpt_bytelevel, class_name)
     assert isinstance(actual.tokenizer, vendored)
     options = {"text_pair": "a ab", "return_offsets_mapping": True, "return_special_tokens_mask": True}
@@ -167,7 +167,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
     saved = tmp_path / "saved"
     actual.save(saved)
     assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == class_name
-    restored = load_hf_tokenizer(saved, model_config=config)
+    restored = load_tokenizer(saved, model_config=config)
     assert type(restored) is type(actual.tokenizer)
     assert restored.decode(long_ids) == reference.decode(long_ids)
     assert native_calls == [tuple(long_ids)] * 3
@@ -177,7 +177,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
     assert restored.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
     assert native_calls == [tuple(long_ids)] * 3
 
-    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_object=raw)
+    explicit = load_tokenizer(path, model_config=config, tokenizer_object=raw)
     assert type(explicit) is vendored
     assert explicit.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
     assert native_calls == [tuple(long_ids)] * 3
@@ -190,7 +190,7 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
 def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_path, monkeypatch, model_type, class_name):
     from gptqmodel.models.ports import gpt_bytelevel
     from gptqmodel.models.ports.runtime import TokenizersBackend
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = tmp_path / "ckpt"
     _write_qwen_bpe(path, model_type, class_name + "Fast")
@@ -203,7 +203,7 @@ def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_pat
         pytest.fail("the original class's native decoder should not attach to the serialized replacement")
 
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: unexpected_build)
-    actual = load_hf_tokenizer(path, model_config=load_model_config(path))
+    actual = load_tokenizer(path, model_config=load_model_config(path))
     assert type(actual) is TokenizersBackend
     assert actual.encode("a", add_special_tokens=False) == backend.encode("a", add_special_tokens=False).ids
     assert actual.decode([2] * 128) == backend.decode([2] * 128, skip_special_tokens=False)
@@ -212,7 +212,7 @@ def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_pat
 def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypatch):
     from gptqmodel.models.ports import gpt_bytelevel
     from gptqmodel.models.ports.native.whisper.tokenization_whisper import WhisperTokenizer
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     special = ["<|startoftranscript|>", "<|startofprev|>", "<|notimestamps|>"]
     path = _write(tmp_path / "ckpt", "whisper", {
@@ -251,7 +251,7 @@ def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypat
             return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
 
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
-    tokenizer = load_hf_tokenizer(path, model_config=config)
+    tokenizer = load_tokenizer(path, model_config=config)
     assert isinstance(tokenizer, WhisperTokenizer)
     text_ids = [0, 4, 3, 1]
     assert tokenizer.decode(text_ids) == reference.decode(text_ids)
@@ -272,7 +272,7 @@ def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypat
 
     saved = tmp_path / "saved"
     tokenizer.save(saved)
-    restored = load_hf_tokenizer(saved, model_config=config)
+    restored = load_tokenizer(saved, model_config=config)
     assert restored.decode(stamped, decode_with_timestamps=True) == reference.decode(stamped, decode_with_timestamps=True)
     previous_calls = len(native_calls)
     raw = restored.backend_tokenizer
@@ -286,7 +286,7 @@ def test_owned_codegen_decode_preserves_truncation_and_cleanup(tmp_path, monkeyp
     from transformers import AutoTokenizer
 
     from gptqmodel.models.ports import gpt_bytelevel
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = tmp_path / "ckpt"
     _write(path, model_type, {"tokenizer_class": "CodeGenTokenizer", "pad_token": "<|endoftext|>"})
@@ -316,7 +316,7 @@ def test_owned_codegen_decode_preserves_truncation_and_cleanup(tmp_path, monkeyp
 
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
     config = load_model_config(path)
-    actual = load_hf_tokenizer(path, model_config=config, **cleanup)
+    actual = load_tokenizer(path, model_config=config, **cleanup)
     ids = [1, 4, 5] * 48 + [3, 2, 1, 0]
     options = {
         "truncate_before_pattern": ["^#"],
@@ -336,14 +336,14 @@ def test_owned_codegen_decode_preserves_truncation_and_cleanup(tmp_path, monkeyp
     saved = tmp_path / "saved"
     actual.save(saved)
     assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == "CodeGenTokenizer"
-    restored = load_hf_tokenizer(saved, model_config=config)
+    restored = load_tokenizer(saved, model_config=config)
     assert restored.decode(ids, **options) == reference.decode(ids, **options)
     assert calls == [tuple(ids)] * 3
 
-    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_object=backend, **cleanup)
+    explicit = load_tokenizer(path, model_config=config, tokenizer_object=backend, **cleanup)
     assert explicit.decode(ids, **options) == reference.decode(ids, **options)
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: None)
-    fallback = load_hf_tokenizer(path, model_config=config, **cleanup)
+    fallback = load_tokenizer(path, model_config=config, **cleanup)
     assert fallback.decode(ids, **options) == reference.decode(ids, **options)
     assert calls == [tuple(ids)] * 3
 
@@ -394,7 +394,7 @@ def test_owned_bytelevel_keeps_native_cache_with_transformers_cleanup(monkeypatc
 def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, model_type):
     from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
     from gptqmodel.models.ports.qwen import tokenization_qwen2
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "Qwen2Tokenizer")
     probes = []
@@ -410,7 +410,7 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
             return None
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
-    actual = load_hf_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
+    actual = load_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
     reference = VendoredQwen2Tokenizer.load(path)
     expected_encoding = reference("ab a", return_offsets_mapping=True)
     assert actual("ab a", return_offsets_mapping=True).data == expected_encoding.data
@@ -430,14 +430,14 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
     assert actual.decode(ids) == raw.decode(ids, skip_special_tokens=False)
     assert probes == [tuple(long_ids), tuple(ids)]
 
-    explicit = load_hf_tokenizer(path, model_config=load_model_config(path), tokenizer_file=os.path.join(path, "tokenizer.json"))
+    explicit = load_tokenizer(path, model_config=load_model_config(path), tokenizer_file=os.path.join(path, "tokenizer.json"))
     assert type(explicit) is VendoredQwen2Tokenizer
     assert explicit.decode(ids) == reference.decode(ids)
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
     # Without either capability the vendored provider keeps the path.
     monkeypatch.setattr(tokenization_qwen2, "saved_graph_supported", lambda: False)
-    fallback = load_hf_tokenizer(path, model_config=load_model_config(path))
+    fallback = load_tokenizer(path, model_config=load_model_config(path))
     assert type(fallback) is VendoredQwen2Tokenizer
     assert fallback.decode(ids) == reference.decode(ids)
 
@@ -446,11 +446,11 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
 def test_unqualified_qwen_multimodal_alias_preserves_vendored_provider(tmp_path, monkeypatch, model_type):
     from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
     from gptqmodel.models.ports.qwen import tokenization_qwen2
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "Qwen2Tokenizer")
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: pytest.fail("unqualified provider"))
-    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    tokenizer = load_tokenizer(path, model_config=load_model_config(path))
     assert type(tokenizer) is VendoredQwen2Tokenizer
 
 
@@ -458,12 +458,12 @@ def test_unqualified_qwen_multimodal_alias_preserves_vendored_provider(tmp_path,
 def test_owned_qwen_multimodal_preserves_serialized_provider(tmp_path, monkeypatch, model_type):
     from gptqmodel.models.ports.qwen import tokenization_qwen2
     from gptqmodel.models.ports.runtime import TokenizersBackend
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
     from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as OwnedSerializedBackend
 
     path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "PreTrainedTokenizerFast", prefix=True)
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: pytest.fail("serialized provider"))
-    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    tokenizer = load_tokenizer(path, model_config=load_model_config(path))
     expected = TokenizersBackend.load(path)
     assert type(tokenizer) in (TokenizersBackend, OwnedSerializedBackend)
     assert tokenizer("ab a", return_offsets_mapping=True).data == expected("ab a", return_offsets_mapping=True).data
@@ -679,7 +679,7 @@ def test_owned_qwen_skip_probe_keeps_live_decoder_private_until_metadata_is_read
 def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path, monkeypatch):
     from gptqmodel.models.ports.qwen import tokenization_qwen2
     from gptqmodel.models.ports.runtime import TokenizersBackend
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = _write_qwen_bpe(tmp_path / "ckpt", "qwen2", "Qwen2TokenizerFast", prefix=True)
 
@@ -687,7 +687,7 @@ def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path
         pytest.fail("the selected serialized provider must own its decoding")
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: reject_native_binding)
-    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    tokenizer = load_tokenizer(path, model_config=load_model_config(path))
     assert type(tokenizer) is TokenizersBackend
     reference = TokenizersBackend.load(path)
     assert tokenizer("a", return_offsets_mapping=True).data == reference("a", return_offsets_mapping=True).data
@@ -697,7 +697,7 @@ def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path
 def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
     from gptqmodel.models.ports.native.auto import NativeTokenizer
     from gptqmodel.models.ports.runtime import TokenizersBackend
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
     from gptqmodel_torch.tokenization import owned_serialized
 
     path = _write_qwen_bpe(tmp_path / "ckpt", "llama", "TokenizersBackend")
@@ -713,7 +713,7 @@ def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
             return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
 
     monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: NativeDecoder)
-    wrapper = load_hf_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
+    wrapper = load_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
     assert type(wrapper.tokenizer) is owned_serialized.TokenizersBackend
     ids = [1, 5, 0] * 64
     for skip in (False, True):
@@ -730,24 +730,24 @@ def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
     assert saved["tokenizer_class"] == "TokenizersBackend"
     assert TokenizersBackend.load(tmp_path / "saved").decode(ids) == reference.decode(ids)
 
-    fresh = load_hf_tokenizer(path, model_config=load_model_config(path))
+    fresh = load_tokenizer(path, model_config=load_model_config(path))
     backend = fresh.backend_tokenizer
     backend.decoder = decoders.WordPiece()
     assert fresh.decode(ids) == backend.decode(ids, skip_special_tokens=False)
     assert len(calls) == 2
 
-    explicit = load_hf_tokenizer(path, model_config=load_model_config(path), tokenizer_file=os.path.join(path, "tokenizer.json"))
+    explicit = load_tokenizer(path, model_config=load_model_config(path), tokenizer_file=os.path.join(path, "tokenizer.json"))
     assert type(explicit) is TokenizersBackend
-    assert load_hf_tokenizer(reference, model_config=load_model_config(path)) is reference
+    assert load_tokenizer(reference, model_config=load_model_config(path)) is reference
     other = _write(tmp_path / "other", "llama", {"tokenizer_class": "TokenizersBackend", "pad_token": "<pad>"}, byte_level=True)
-    assert type(load_hf_tokenizer(other, model_config=load_model_config(other))) is TokenizersBackend
+    assert type(load_tokenizer(other, model_config=load_model_config(other))) is TokenizersBackend
     from_factory = NativeTokenizer.load(path)
     assert type(from_factory) is owned_serialized.TokenizersBackend
     assert from_factory.decode(ids) == reference.decode(ids)
     assert calls[-1] == tuple(ids) and len(calls) == 3
 
     monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: None)
-    assert type(load_hf_tokenizer(path, model_config=load_model_config(path))) is TokenizersBackend
+    assert type(load_tokenizer(path, model_config=load_model_config(path))) is TokenizersBackend
 
 
 def test_owned_qwen_skip_uses_rust_token_history():
@@ -767,23 +767,23 @@ def test_owned_qwen_skip_uses_rust_token_history():
 
 def test_checkpoint_cannot_select_a_transformers_model_family_tokenizer(tmp_path):
     """A checkpoint-declared class the package does not own falls back to the backend."""
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = _write(tmp_path / "ckpt", "llama", {"tokenizer_class": "UnportedTokenizer", "pad_token": "<pad>"})
-    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    tokenizer = load_tokenizer(path, model_config=load_model_config(path))
     assert type(tokenizer).__name__ == "TokenizersBackend"
     assert tokenizer("a b")["input_ids"] == [4, 5]
 
 
 def test_checkpoint_python_tokenizer_is_refused_without_the_remote_path(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.hf import load_model_config, load_tokenizer
 
     path = _write(tmp_path / "ckpt", "llama", {
         "tokenizer_class": "EvilTok", "auto_map": {"AutoTokenizer": [None, "tok_evil.EvilTok"]},
     })
     (tmp_path / "ckpt" / "tok_evil.py").write_text("raise SystemExit('checkpoint python ran')\n")
     with pytest.raises(ValueError, match="checkpoint Python"):
-        load_hf_tokenizer(path, model_config=load_model_config(path), trust_remote_code=True)
+        load_tokenizer(path, model_config=load_model_config(path), trust_remote_code=True)
 
 
 def test_legacy_decoder_uses_tokenicer_without_checkpoint_code(tmp_path):

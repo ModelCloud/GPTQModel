@@ -125,7 +125,7 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
         return tokenizer
 
     monkeypatch.setattr(mod.NemotronOmniConfig, "load", classmethod(lambda cls, *a, **k: config))
-    monkeypatch.setattr(hf, "load_hf_tokenizer", load)
+    monkeypatch.setattr(hf, "load_tokenizer", load)
     monkeypatch.setattr(
         image_mod.NemotronH_Omni_Reasoning_V3ImageProcessor,
         "load",

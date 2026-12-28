@@ -109,7 +109,7 @@ def _mvp_checkpoint(path):
 def test_mvp_is_package_roberta_alias(tmp_path):
     from transformers import MvpTokenizer as FrameworkMvpTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_roberta import (
         RobertaTokenizer,
     )
@@ -118,7 +118,7 @@ def test_mvp_is_package_roberta_alias(tmp_path):
     assert package_tokenizer_class_from_name("MvpTokenizer") is RobertaTokenizer
 
     path = _mvp_checkpoint(tmp_path / "mvp")
-    package_tokenizer = load_hf_tokenizer(
+    package_tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package_tokenizer) is RobertaTokenizer
@@ -183,7 +183,7 @@ def test_gpt_sw3_matches_framework(tmp_path):
 
 
 def test_gpt_sw3_loads_through_legacy_provider(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_gpt_sw3 import GPTSw3Tokenizer
 
     _sentencepiece(tmp_path / "spiece.model")
@@ -194,7 +194,7 @@ def test_gpt_sw3_loads_through_legacy_provider(tmp_path):
         json.dumps({"tokenizer_class": "GPTSw3Tokenizer"}), encoding="utf-8"
     )
 
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(tmp_path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is GPTSw3Tokenizer

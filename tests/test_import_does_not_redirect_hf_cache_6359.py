@@ -65,11 +65,11 @@ import gptqmodel  # noqa: F401 - the import under test
 
 after = snapshot()
 from gptqmodel_torch.tokenization.legacy_llama import LlamaTokenizer
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization.equivalence import transformers_class_name
 
 tokenizer = LlamaTokenizer(vocab={"<unk>": 0, "<s>": 1, "</s>": 2, "x": 3}, merges=[], add_prefix_space=False)
-loaded = load_hf_tokenizer(tokenizer)
+loaded = load_tokenizer(tokenizer)
 assert transformers_class_name(type(loaded)) == "LlamaTokenizer"
 assert loaded("x", add_special_tokens=False).input_ids == [3]
 after_tokenizer = snapshot()

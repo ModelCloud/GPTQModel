@@ -14,7 +14,7 @@ from gptqmodel.models.ports.dream.configuration_dream import DreamConfig
 from gptqmodel.models.ports.dream.generation_utils import DreamGenerationConfig
 from gptqmodel.models.ports.dream.modeling_dream import DreamModel
 from gptqmodel.models.ports.runtime import DynamicCache
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from gptqmodel_torch.dream_sampling import sample_tokens
 
@@ -76,7 +76,7 @@ def test_package_owned_dream_tokenizer_ignores_checkpoint_python(tmp_path, monke
     config = _write_remote_tokenizer_checkpoint(tmp_path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
 
     assert tokenizer("a b", add_special_tokens=False).input_ids == [4, 7]
     assert not any(name == "tokenization_dream" for name in sys.modules)

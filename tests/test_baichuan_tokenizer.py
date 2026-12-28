@@ -16,7 +16,7 @@ from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.baichuan import BaiChuanQModel
 from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfig
 from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -63,7 +63,7 @@ def test_public_load_real_tokenizer(real_assets, tmp_path):
 
 def test_real_source_oracle_ids_and_special_tokens(real_assets):
     assets, case = real_assets
-    tokenizer = load_hf_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
+    tokenizer = load_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
     for sample in case['samples']:
         assert tokenizer.encode(sample['text']) == sample['ids']
         assert tokenizer.decode(sample['ids']) == sample['decoded']
@@ -157,7 +157,7 @@ def test_real_pair_bos_eos_masks_and_overrides(real_assets, tmp_path):
     assert BaiChuanTokenizer is BaichuanTokenizer
     assets, case = real_assets
     for pair in case['pairs']:
-        tokenizer = load_hf_tokenizer(
+        tokenizer = load_tokenizer(
             assets, model_config=BaichuanConfig.load(assets),
             add_bos_token=pair['add_bos_token'], add_eos_token=pair['add_eos_token'],
             model_max_length=81, padding_side='left', sp_model_kwargs={'enable_sampling': False},
@@ -169,7 +169,7 @@ def test_real_pair_bos_eos_masks_and_overrides(real_assets, tmp_path):
         assert tokenizer.sp_model_kwargs == {'enable_sampling': False}
         saved = tmp_path / f"{pair['add_bos_token']}-{pair['add_eos_token']}"
         tokenizer.save(saved)
-        restored = load_hf_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
+        restored = load_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
         assert dict(restored('你好', text_pair='Hello', return_special_tokens_mask=True, return_token_type_ids=True)) == pair['encoded']
         assert restored.model_max_length == 81 and restored.padding_side == 'left'
 
@@ -178,7 +178,7 @@ def test_real_live_flags_and_missing_source_vocabulary_save(real_assets, tmp_pat
     assets, case = real_assets
     source = tmp_path / 'source'
     shutil.copytree(assets, source)
-    tokenizer = load_hf_tokenizer(source, model_config=BaichuanConfig.load(source), local_files_only=True)
+    tokenizer = load_tokenizer(source, model_config=BaichuanConfig.load(source), local_files_only=True)
     # Persist the live state after initialization, not stale init kwargs.
     tokenizer.add_bos_token = True
     tokenizer.add_eos_token = True
@@ -186,7 +186,7 @@ def test_real_live_flags_and_missing_source_vocabulary_save(real_assets, tmp_pat
     saved = tmp_path / 'saved'
     tokenizer.save(saved)
     assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == case['assets']['tokenizer.model']
-    restored = load_hf_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
+    restored = load_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
     assert restored.encode(case['samples'][0]['text']) == [1] + case['samples'][0]['ids'] + [2]
     prefixed = tmp_path / 'prefixed'
     tokenizer.save(prefixed, filename_prefix='audit')
@@ -197,7 +197,7 @@ def test_real_live_flags_and_missing_source_vocabulary_save(real_assets, tmp_pat
 @pytest.mark.parametrize('padding_side', ['left', 'right'])
 def test_real_batch_padding_and_attention_masks(real_assets, padding_side):
     assets, case = real_assets
-    tokenizer = load_hf_tokenizer(assets, model_config=BaichuanConfig.load(assets),
+    tokenizer = load_tokenizer(assets, model_config=BaichuanConfig.load(assets),
                                   padding_side=padding_side, local_files_only=True)
     samples = case['samples'][:2]
     batch = tokenizer([sample['text'] for sample in samples], padding=True, return_tensors='pt')
@@ -210,7 +210,7 @@ def test_real_batch_padding_and_attention_masks(real_assets, padding_side):
 
 def test_source_chat_assembly_and_explicit_template(real_assets):
     assets, case = real_assets
-    tokenizer = load_hf_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
+    tokenizer = load_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
     assert tokenizer.chat_template is None
     if 'chat' not in case:
         assert 'user_token_id' not in json.loads((assets / 'generation_config.json').read_text())

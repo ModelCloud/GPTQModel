@@ -100,8 +100,8 @@ from ..utils.hf import (
     get_hf_config_dtype,
     get_hf_gguf_load_kwargs,
     has_native_model_port_support,
-    load_hf_tokenizer,
     load_model_config,
+    load_tokenizer,
     normalize_gguf_src,
     normalize_torch_dtype_kwarg,
     resolve_checkpoint_subfolder,
@@ -3010,11 +3010,11 @@ def _load_tokenizer(
     if not _requires_tokenizer(cls):
         return None
     if tokenizer_override is not None:
-        return load_hf_tokenizer(
+        return load_tokenizer(
             tokenizer_override, model_config=config, trust_remote_code=trust_remote_code, return_tokenicer=True
         )
     # The local port reuses the normalized Tokenicer wrapper.
-    return load_hf_tokenizer(
+    return load_tokenizer(
         model_local_path, model_config=config, trust_remote_code=trust_remote_code, return_tokenicer=True,
         **_get_tokenizer_load_kwargs(selection_kwargs), **extra,
     )

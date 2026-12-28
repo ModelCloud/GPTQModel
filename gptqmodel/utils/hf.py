@@ -55,7 +55,7 @@ __all__ = [
     "ensure_qwen_drive_registered",
     "resolve_trust_remote_code",
     "set_hf_config_dtype",
-    "load_hf_tokenizer",
+    "load_tokenizer",
     "load_explicit_tokenizer",
     "tokenizer_is_usable",
     "load_model_config",
@@ -1221,7 +1221,7 @@ def load_explicit_tokenizer(
     return tokenicer
 
 
-def load_hf_tokenizer(
+def load_tokenizer(
         src,
         *,
         model_config: Any = None,

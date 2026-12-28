@@ -7,7 +7,7 @@ from tokenizers import AddedToken, Tokenizer, decoders, models
 
 from gptqmodel.models.ports.omniasr import OmniASRConfig, tokenization_omniasr
 from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizer
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 
 
 def _checkpoint(path, decoder=None, *, duplicate_special=False):
@@ -68,7 +68,7 @@ def test_omniasr_fuse_dispatch_and_backend_escape(tmp_path, monkeypatch):
     baseline = RustTokenizer.load(tmp_path)
     calls = []
     _track_native_table(monkeypatch, calls)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(tokenizer) is tokenization_omniasr.TokenizersBackend
 
     text = "a🐾<extra>é<0xC3><ordinary>b"
@@ -103,7 +103,7 @@ def test_omniasr_fuse_skips_duplicate_special_spellings(tmp_path, monkeypatch):
     baseline = RustTokenizer.load(tmp_path)
     calls = []
     _track_native_table(monkeypatch, calls)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     duplicate_ids = [token_id for token_id in range(len(baseline)) if baseline.convert_ids_to_tokens(token_id) == "b"]
     assert len(duplicate_ids) == 2
@@ -120,23 +120,23 @@ def test_omniasr_uses_existing_provider_for_explicit_or_unavailable_native_decod
     calls = []
     _track_native_table(monkeypatch, calls)
     ids = baseline.encode("ab", add_special_tokens=False) * 128
-    explicit = load_hf_tokenizer(
+    explicit = load_tokenizer(
         tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
     )
     assert type(explicit) is RustTokenizer
     assert explicit.decode(ids) == baseline.decode(ids)
 
-    incompatible = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    incompatible = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert incompatible.decode(ids) == baseline.decode(ids)
     assert calls == []
 
     monkeypatch.setattr(tokenization_omniasr, "owned_fuse_decode", lambda _backend: None)
-    saved = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    saved = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(saved) is tokenization_omniasr.TokenizersBackend
     assert saved.decode(ids) == baseline.decode(ids)
 
     monkeypatch.setattr(tokenization_omniasr, "saved_graph_supported", lambda: False)
-    fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    fallback = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
 

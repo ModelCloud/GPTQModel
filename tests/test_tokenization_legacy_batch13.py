@@ -119,11 +119,11 @@ def _assert_lasr_parity(package, framework):
 def test_lasr_tokenizer_matches_framework(tmp_path):
     from transformers import LasrTokenizer as FrameworkLasrTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_lasr import LasrTokenizer
 
     path = _write_lasr(tmp_path / "lasr")
-    package = load_hf_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
+    package = load_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
     assert type(package) is LasrTokenizer
 
     framework = FrameworkLasrTokenizer.from_pretrained(str(path))
@@ -216,11 +216,11 @@ def _assert_layoutxlm_parity(package, framework):
 def test_layoutxlm_tokenizer_matches_framework(tmp_path):
     from transformers import LayoutXLMTokenizer as FrameworkLayoutXLMTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_layoutxlm import LayoutXLMTokenizer
 
     path = _write_layoutxlm(tmp_path / "layoutxlm")
-    package = load_hf_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
+    package = load_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
     assert type(package) is LayoutXLMTokenizer
 
     framework = FrameworkLayoutXLMTokenizer.from_pretrained(str(path))
@@ -235,12 +235,12 @@ def test_layoutxlm_tokenizer_matches_framework(tmp_path):
 def test_lxmert_tokenizer_matches_framework(tmp_path):
     from transformers import LxmertTokenizer as FrameworkLxmertTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_bert import BertTokenizer
     from gptqmodel_torch.tokenization.legacy_lxmert import LxmertTokenizer
 
     path = _write_lxmert(tmp_path / "lxmert")
-    package = load_hf_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
+    package = load_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
     assert type(package) is LxmertTokenizer
     assert issubclass(LxmertTokenizer, BertTokenizer)
 
@@ -262,7 +262,7 @@ def test_lxmert_tokenizer_matches_framework(tmp_path):
     ),
 )
 def test_legacy_provider_loads_from_model_type(tmp_path, model_type, class_name):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     if model_type == "lasr_ctc":
         path = _write_lasr(tmp_path / model_type)
@@ -271,7 +271,7 @@ def test_legacy_provider_loads_from_model_type(tmp_path, model_type, class_name)
     else:
         path = _write_lxmert(tmp_path / model_type, model_type=model_type)
     (path / "tokenizer_config.json").unlink()
-    tokenizer = load_hf_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
+    tokenizer = load_tokenizer(str(path), local_files_only=True, return_tokenicer=True).tokenizer
     assert type(tokenizer).__name__ == class_name
 
 

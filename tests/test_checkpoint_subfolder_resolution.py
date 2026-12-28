@@ -292,7 +292,7 @@ def test_loader_forwards_subfolder_and_revision_to_the_tokenizer(tmp_path, monke
         seen.update(path=path, kwargs=kwargs)
         raise _Stop
 
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", fake_tokenizer)
+    monkeypatch.setattr(loader_module, "load_tokenizer", fake_tokenizer)
 
     with pytest.raises(_Stop):
         BaseQModel._load_quantized(str(tmp_path), subfolder="nested", revision="abc123", device="cpu")
@@ -926,7 +926,7 @@ def test_quantized_weight_reader_receives_the_selected_directory(tmp_path, monke
         raise _Stop
 
     monkeypatch.setattr(loader_module, "get_checkpoints", fake_get_checkpoints)
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *_a, **_k: object())
+    monkeypatch.setattr(loader_module, "load_tokenizer", lambda *_a, **_k: object())
 
     with pytest.raises(_Stop):
         BaseQModel._load_quantized(

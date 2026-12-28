@@ -28,7 +28,7 @@ from gptqmodel.models.ports.native.kimi_k25.modeling_kimi_k25 import Kimi_K25For
 from gptqmodel.models.ports.native.kimi_k25.processing_kimi_k25 import Kimi_K25Processor
 from gptqmodel.models.ports.native.kimi_k25.video_processing_kimi_k25 import Kimi_K25VideoProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -279,7 +279,7 @@ def test_shared_tokenizer_survives_failed_processor_and_two_live_consumers(tmp_p
     )
     save_real_tokenizer(tmp_path)
     config = load_model_config(tmp_path)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer = load_tokenizer(tmp_path, model_config=config)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     assert tokenizer.all_special_ids == reference.all_special_ids
     initialize = NativeProcessor.__init__
@@ -414,10 +414,10 @@ def test_owned_tokenizer_malformed_asset_fails_without_remote_fallback_and_retri
     save_real_tokenizer(tmp_path)
     (tmp_path / "tiktoken.model").write_text("invalid vocabulary\n")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
+        load_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
     assert not marker.exists()
     save_real_tokenizer(tmp_path)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
+    tokenizer = load_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
     assert type(tokenizer) is TikTokenTokenizer
     assert tokenizer.encode("Hello, 世界!") == [19180, 11, 220, 2243, 0]
     assert not marker.exists()

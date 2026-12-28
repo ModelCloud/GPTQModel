@@ -290,7 +290,7 @@ class LocateAnythingProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
         from ....utils.hub import cached_file
 
         kwargs.pop("trust_remote_code", None)
@@ -302,7 +302,7 @@ class LocateAnythingProcessor(ProcessorMixin):
                 from .configuration_locateanything import LocateAnythingConfig
 
                 config = LocateAnythingConfig.load(src)
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src,
                 model_config=config,
                 trust_remote_code=False,

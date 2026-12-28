@@ -68,10 +68,10 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
         ) if key in kwargs}
         config = config or ZDTaichu5_0_Config.load(src, **cls._component_options(selected))
         if tokenizer is None:
-            from ....utils.hf import load_hf_tokenizer
+            from ....utils.hf import load_tokenizer
             from ...definitions.zdtaichu5 import ZDTaichu5QModel
             native = ZDTaichu5QModel.loader.load_tokenizer(src, **cls._component_options(selected))
-            tokenizer = load_hf_tokenizer(native, config=config, trust_remote_code=False)
+            tokenizer = load_tokenizer(native, config=config, trust_remote_code=False)
         image = ZDTaichu5_0_ImageProcessor.load(
             src, image_size=config.force_image_size, patch_size=config.vision_config.patch_size,
             downsample_ratio=config.downsample_ratio, **cls._component_options(selected),

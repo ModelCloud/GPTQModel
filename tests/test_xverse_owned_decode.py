@@ -8,7 +8,7 @@ from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 
 from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizersBackend
 from gptqmodel.models.ports.xverse import XverseConfig, tokenization_xverse
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization.owned_byte_fallback import _UNSET, _byte_fallback_descriptor
 
 
@@ -61,7 +61,7 @@ def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeyp
         )
 
     monkeypatch.setattr(tokenization_xverse, "owned_byte_fallback_decode", with_builders)
-    actual = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    actual = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert _byte_fallback_descriptor(actual._tokenizer) is not None
     assert actual._owned_decode.get_warm(False) is _UNSET
     pairs = [" a", "a"]
@@ -82,22 +82,22 @@ def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeyp
     decoder.decoder = decoders.Fuse()
     assert actual.decode(row) == decoder.decode(row, skip_special_tokens=False)
 
-    explicit = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True, use_fast=False)
+    explicit = load_tokenizer(tmp_path, model_config=config, local_files_only=True, use_fast=False)
     assert type(explicit) is RustTokenizersBackend
     explicit_file = tmp_path / "explicit.json"
     backend.save(str(explicit_file))
-    explicit = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(explicit_file))
+    explicit = load_tokenizer(tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(explicit_file))
     assert type(explicit) is RustTokenizersBackend
     with monkeypatch.context() as patch:
         patch.setattr(tokenization_xverse, "_MAX_XVERSE_NATIVE_VOCAB_SIZE", 4)
-        over_limit = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+        over_limit = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
         assert type(over_limit) is RustTokenizersBackend
     monkeypatch.setattr(tokenization_xverse, "owned_byte_fallback_decode", lambda _backend, **_kwargs: None)
-    saved_graph = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    saved_graph = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(saved_graph) is tokenization_xverse.TokenizersBackend
     assert saved_graph.decode(row) == reference.decode(row)
 
     monkeypatch.setattr(tokenization_xverse, "saved_graph_supported", lambda: False)
-    fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    fallback = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizersBackend
     assert fallback.decode(row) == reference.decode(row)

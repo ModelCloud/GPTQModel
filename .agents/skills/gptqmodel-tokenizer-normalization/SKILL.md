@@ -27,7 +27,7 @@ correction.
 
 ## Implement and verify
 
-1. Route standalone checkpoint assets through `gptqmodel_torch.load_tokenizer` and integrated tokenizers through `load_hf_tokenizer`.
+1. Route standalone checkpoint assets through `gptqmodel_torch.load_tokenizer` and integrated tokenizers through `load_tokenizer`.
 2. Exercise the corrected default, an explicit caller override and the fallback path. Verify the public load result against an independent oracle. Use SentencePiece and tiktoken packages only for test comparisons.
 3. Re-run the dense baseline, then quantized save/reload/inference and the affected evaluation tasks. Compare exact rendered prompts and input IDs before comparing scores and record the tested revisions.
 

@@ -79,7 +79,7 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
 
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
 
     from .w4a_calibration_data import file_digest
     from .w4a_gb10_memory import require_w4a_test_headroom
@@ -88,7 +88,7 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
     require_w4a_test_headroom(require_scope=True)
     if output.exists():
         raise FileExistsError(output)
-    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
+    tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     ids = _calibration_ids(tokenizer, calibration, 1, sequence_length, partition="selection")[0]
     manifest_hash = file_digest(calibration / "manifest.json")
     names = ["model.embed_tokens", "model.layers.0.input_layernorm",

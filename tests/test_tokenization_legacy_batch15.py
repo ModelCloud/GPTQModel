@@ -300,11 +300,11 @@ def test_perceiver_matches_framework(tmp_path):
 
 
 def test_perceiver_loads_through_package_loaders(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization import _framework
 
     path = _write_perceiver_checkpoint(tmp_path / "perceiver")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__module__ == (
@@ -408,14 +408,14 @@ def test_rag_matches_framework(tmp_path):
 
 
 def test_rag_loads_through_package_loaders(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.hf import load_tokenizer
     from gptqmodel_torch.tokenization import _framework
     from gptqmodel_torch.tokenization.util import _namespace_config_from_dict
 
     path = _write_rag_checkpoint(tmp_path / "rag")
     framework = __import__("transformers").RagTokenizer.from_pretrained(str(path))
 
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__module__ == "tokenicer.compat.tokenization.legacy_rag"
@@ -449,7 +449,7 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, BlockTransformers())
 
 from gptqmodel.models.ports.native.auto import _tokenizer_by_name
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 from gptqmodel_torch.tokenization import _tokenizer_classes
 from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 
@@ -466,19 +466,19 @@ for name, module in expected.items():
     assert _tokenizer_by_name(name) is resolved
 
 perceiver, seamless, rag = sys.argv[1:4]
-perceiver_tokenizer = load_hf_tokenizer(
+perceiver_tokenizer = load_tokenizer(
     perceiver, local_files_only=True, return_tokenicer=True
 ).tokenizer
 assert type(perceiver_tokenizer).__name__ == "PerceiverTokenizer"
 assert perceiver_tokenizer("Hi")["input_ids"] == [4, 78, 111, 5]
 
-seamless_tokenizer = load_hf_tokenizer(
+seamless_tokenizer = load_tokenizer(
     seamless, local_files_only=True, return_tokenicer=True
 ).tokenizer
 assert type(seamless_tokenizer).__name__ == "SeamlessM4TTokenizer"
 assert seamless_tokenizer("hello world")["input_ids"] == [5, 13, 14, 2, 13, 2, 4]
 
-rag_tokenizer = load_hf_tokenizer(
+rag_tokenizer = load_tokenizer(
     rag, local_files_only=True, return_tokenicer=True
 ).tokenizer
 assert type(rag_tokenizer).__name__ == "RagTokenizer"

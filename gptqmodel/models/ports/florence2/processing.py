@@ -64,12 +64,12 @@ class Florence2Processor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
 
         if config is None:
             config = Florence2Config.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         vision = config.vision_config
         return cls(
             Florence2ImageProcessor.load(src, **kwargs), tokenizer, image_token_id=config.image_token_id,

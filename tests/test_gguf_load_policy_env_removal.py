@@ -285,7 +285,7 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_a, **_k: model_dir)
     monkeypatch.setattr(loader, "auto_select_device", lambda *_a, **_k: torch.device("cpu"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_a, **_k: torch.bfloat16)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_a, **_k: object())
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_a, **_k: object())
     monkeypatch.setattr(loader, "print_module_tree", lambda *_a, **_k: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_a, **_k: _Config())
     monkeypatch.setattr(

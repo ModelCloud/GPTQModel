@@ -9,7 +9,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
 from gptqmodel.models.ports.phi4.tokenization_phi4 import Phi4MMTokenizer
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.hf import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_serialized
 
 
@@ -30,14 +30,14 @@ def test_phi4_owned_decode_uses_same_serialized_tokenizer(tmp_path, monkeypatch)
 
     monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: Decoder)
     config = load_model_config(path)
-    normal = load_hf_tokenizer(path, model_config=config)
+    normal = load_tokenizer(path, model_config=config)
     processor = Phi4MMProcessor.load(path)
     ids = [1, 5, reference.eos_token_id] * 64
     for tokenizer in (normal, processor.tokenizer):
         assert tokenizer.decode(ids) == reference.decode(ids)
     assert calls == [tuple(ids), tuple(ids)]
 
-    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_file=str(Path(path) / "tokenizer.json"))
+    explicit = load_tokenizer(path, model_config=config, tokenizer_file=str(Path(path) / "tokenizer.json"))
     assert type(explicit) is TokenizersBackend
     assert explicit.decode(ids) == reference.decode(ids)
     explicit_processor = Phi4MMProcessor.load(path, tokenizer=reference)

@@ -18,7 +18,7 @@ import json
 
 import numpy as np
 
-from ....utils.hf import load_hf_tokenizer
+from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
 from ..runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, auto_docstring, logging
 from .configuration_agnes import AgnesConfig
@@ -76,7 +76,7 @@ class AgnesProcessor(ProcessorMixin):
         if tokenizer is None:
             if model_config is None:
                 model_config = AgnesConfig.load(src, **cls._component_options(transport))
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 str(src), model_config=model_config, config=model_config,
                 trust_remote_code=False, **kwargs,
             )

@@ -34,7 +34,7 @@ flowchart TD
     E --> G["get_checkpoints(checkpoint_dir)"]
     E --> H["QuantizeConfig.load(root, subfolder)"]
     E --> I["resolve_checkpoint_adapter_path(manifest, checkpoint_dir)"]
-    E --> T["load_hf_tokenizer(root, subfolder, revision)"]
+    E --> T["load_tokenizer(root, subfolder, revision)"]
     H --> J["adapter provenance = (abspath(checkpoint_dir), manifest)"]
     J --> K["Lora.post_init resolves the manifest inside checkpoint_dir"]
     G --> L["weight shards from checkpoint_dir"]
@@ -104,7 +104,7 @@ flowchart TD
 | `subfolder` on `GPTQModel.load` | Validated and forwarded to model-type detection, the loader, and the tokenizer |
 | `revision` with a nested checkpoint | Detection, weights, and tokenizer all target that revision |
 
-`load_hf_tokenizer` gives the selected subfolder and revision to the in-tree
+`load_tokenizer` gives the selected subfolder and revision to the in-tree
 tokenizer implementation. Its Transformers compatibility path forwards the
 selected artifact options to the tokenizer constructor.
 

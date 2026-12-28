@@ -68,13 +68,13 @@ class UdopProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.hf import load_tokenizer
 
         apply_ocr = kwargs.pop("apply_ocr", None)
         if config is None:
             config = UdopConfig.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, **kwargs)
         image_processor = UdopImageProcessor.load(src, **kwargs)
         if apply_ocr is not None:
             image_processor.apply_ocr = apply_ocr

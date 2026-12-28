@@ -19,7 +19,7 @@ import unittest
 from logbar import LogBar
 
 from gptqmodel import GPTQModel
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.hf import load_tokenizer
 
 
 logger = LogBar.shared()
@@ -57,7 +57,7 @@ class InferenceSpeed(unittest.TestCase):
         if optimize:
             model.optimize(fullgraph=fullgraph)
 
-        tokenizer = load_hf_tokenizer(model_path)
+        tokenizer = load_tokenizer(model_path)
         tokenizer.pad_token_id = tokenizer.eos_token_id
         inp = tokenizer(self.PROMPTS, padding=True, truncation=True, return_tensors="pt", padding_side='left').to(
             model.device)

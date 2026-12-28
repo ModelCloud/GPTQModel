@@ -593,11 +593,11 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         from gptqmodel.models.ports.native.auto import NativeTokenizer
         from gptqmodel.utils.hf import (
             load_explicit_tokenizer,
-            load_hf_tokenizer,
+            load_tokenizer,
             load_model_config,
             resolve_trust_remote_code,
         )
-        from gptqmodel_torch.tokenization._framework import load_config, load_tokenizer
+        from gptqmodel_torch.tokenization._framework import load_config, load_tokenizer as framework_load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
         assert tokenizer_class_from_name("Qwen2Tokenizer") is not None
@@ -607,8 +607,8 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
 
         for load in (
             lambda: NativeTokenizer.load(qwen_path),
+            lambda: framework_load_tokenizer(qwen_path),
             lambda: load_tokenizer(qwen_path),
-            lambda: load_hf_tokenizer(qwen_path),
         ):
             tokenizer = load()
             assert tokenizer("a b")["input_ids"] == [4, 5], (type(tokenizer), tokenizer("a b"))
@@ -618,16 +618,16 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         assert load_config(qwen_path).model_type == "qwen2"
         assert resolve_trust_remote_code(qwen_path, trust_remote_code=True) is False
 
-        tokenizer = load_hf_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
+        tokenizer = load_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
         assert tokenizer("a b")["input_ids"] == [4, 5]
         wrapped = load_explicit_tokenizer(tokenizer, model_config=config)
         assert wrapped("a b")["input_ids"] == [4, 5]
 
-        tokenizer = load_hf_tokenizer(tokenizer_only_path)
+        tokenizer = load_tokenizer(tokenizer_only_path)
         assert tokenizer("a b")["input_ids"]
 
         try:
-            load_tokenizer(unported_path)
+            framework_load_tokenizer(unported_path)
         except ValueError as exc:
             message = str(exc)
             assert "not package-owned" in message, message
@@ -641,7 +641,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
             ({"mistral_format": "tekken"}, "mistral_format"),
         ):
             try:
-                load_tokenizer(qwen_path, **kwargs)
+                framework_load_tokenizer(qwen_path, **kwargs)
             except ValueError as exc:
                 assert option in str(exc), str(exc)
             else:
