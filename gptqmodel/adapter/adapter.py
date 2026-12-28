@@ -31,6 +31,21 @@ HF_ADAPTER_WEIGHT_KEY_PREFIX = "base_model.model."
 LORA_FOLD_COMPUTE_DTYPE = torch.float16
 
 
+def _cast_projection_preserving_range(
+    tensor: torch.Tensor, target_dtype: torch.dtype
+) -> torch.Tensor:
+    """Cast ``tensor`` to ``target_dtype`` unless a value overflows or flushes."""
+
+    if tensor.dtype == target_dtype or tensor.is_meta:
+        return tensor
+    casted = tensor.to(dtype=target_dtype)
+    if bool((torch.isfinite(tensor) & ~torch.isfinite(casted)).any()):
+        return tensor
+    if bool(((casted == 0) & (tensor != 0)).any()):
+        return tensor
+    return casted
+
+
 def _autocast_disabled(device_type: str):
     """Return a context that keeps adapter math in the activation dtype.
 
@@ -376,6 +391,10 @@ class Lora(Adapter):
         self._lora_scale_folded = True
         #: Activation dtype fixed at bind time (`None` until the first forward).
         self._forward_dtype: Optional[torch.dtype] = None
+        # Locked projection dtypes; may stay wider than ``_forward_dtype`` when
+        # narrowing would overflow or flush a finite nonzero entry.
+        self._lora_a_dtype: Optional[torch.dtype] = None
+        self._lora_b_dtype: Optional[torch.dtype] = None
         self._lora_config: Optional[LoraConfig] = None
 
     @classmethod
@@ -420,12 +439,21 @@ class Lora(Adapter):
             autocast = _autocast_disabled(x.device.type)
 
         with autocast:
-            update = (x @ lora_a) @ lora_b
-            if not self._lora_scale_folded:
-                # Folding overflowed (or flushed a value) in the adapter dtype, so
-                # the raw B stays stored and the effective scale is applied to the
-                # product, which is the PEFT order (#5426).
-                update = update * self.lora_scale
+            if lora_a.dtype != x.dtype or lora_b.dtype != x.dtype:
+                compute_dtype = torch.promote_types(
+                    torch.promote_types(x.dtype, lora_a.dtype), lora_b.dtype
+                )
+                update = (x.to(compute_dtype) @ lora_a.to(compute_dtype)) @ lora_b.to(compute_dtype)
+                if not self._lora_scale_folded:
+                    update = update * self.lora_scale
+                update = update.to(dtype=x.dtype)
+            else:
+                update = (x @ lora_a) @ lora_b
+                if not self._lora_scale_folded:
+                    # Folding overflowed (or flushed a value) in the adapter dtype, so
+                    # the raw B stays stored and the effective scale is applied to the
+                    # product, which is the PEFT order (#5426).
+                    update = update * self.lora_scale
 
         # Align the flattened adapter update with the base output. TorchLinear
         # flattens the activation but restores the output rank before LoRA, so
@@ -441,6 +469,17 @@ class Lora(Adapter):
             raise RuntimeError("LoRA update would expand the base output shape")
         result = out + update
         return result.view(original_shape) if original_shape is not None else result
+
+    def _locked_projection_dtypes(self) -> Tuple[Optional[torch.dtype], Optional[torch.dtype]]:
+        return (
+            self._lora_a_dtype if self._lora_a_dtype is not None else self._forward_dtype,
+            self._lora_b_dtype if self._lora_b_dtype is not None else self._forward_dtype,
+        )
+
+    def _set_forward_dtype_lock(self, dtype: torch.dtype) -> None:
+        self._forward_dtype = dtype
+        self._lora_a_dtype = self.lora_A.dtype
+        self._lora_b_dtype = self.lora_B.dtype
 
     def _align_forward_dtype(self, x: torch.Tensor) -> None:
         """Move the adapter with its module; align the dtype at most once.
@@ -459,22 +498,27 @@ class Lora(Adapter):
         # projections is a post-forward dtype change too, and comparing against
         # `lora_A.dtype` would let it through.
         if self._forward_dtype is not None:
-            if x.dtype == self._forward_dtype and self.lora_A.dtype == self._forward_dtype:
+            expected_a, expected_b = self._locked_projection_dtypes()
+            if (
+                x.dtype == self._forward_dtype
+                and self.lora_A.dtype == expected_a
+                and self.lora_B.dtype == expected_b
+            ):
                 return
             raise RuntimeError(
                 f"Adapter: LoRA projections are locked to `{self._forward_dtype}` after the "
                 f"first forward, but the activation is `{x.dtype}` and the projections are "
-                f"`{self.lora_A.dtype}`. Cast the model and its adapter before the first "
-                "forward instead of switching dtype later "
+                f"`[{self.lora_A.dtype}, {self.lora_B.dtype}]`. Cast the model and its adapter "
+                "before the first forward instead of switching dtype later "
                 "(contracts/kernel/forward-dtype.md, K1/K2)."
             )
 
-        if x.dtype == self.lora_A.dtype:
+        if x.dtype == self.lora_A.dtype and x.dtype == self.lora_B.dtype:
             # `dynamo_is_compiling()` is per-thread: another thread's compile
             # session must not stop this eager forward from recording the lock
             # (#5427, the same helper ForwardDtypeLockMixin uses).
             if not dynamo_is_compiling():
-                self._forward_dtype = x.dtype
+                self._set_forward_dtype_lock(x.dtype)
             return
 
         if dynamo_is_compiling():
@@ -483,9 +527,9 @@ class Lora(Adapter):
                 "the adapter to the activation dtype before compiling."
             )
 
-        self.lora_A = self.lora_A.to(dtype=x.dtype)
-        self.lora_B = self.lora_B.to(dtype=x.dtype)
-        self._forward_dtype = x.dtype
+        self.lora_A = _cast_projection_preserving_range(self.lora_A, x.dtype)
+        self.lora_B = _cast_projection_preserving_range(self.lora_B, x.dtype)
+        self._set_forward_dtype_lock(x.dtype)
 
     def align_forward_dtype(self, dtype: Optional[torch.dtype]) -> None:
         """Align and lock the projections before the first forward.
@@ -504,10 +548,11 @@ class Lora(Adapter):
             return
 
         if self._forward_dtype is not None:
+            expected_a, expected_b = self._locked_projection_dtypes()
             if (
                 dtype == self._forward_dtype
-                and self.lora_A.dtype == dtype
-                and self.lora_B.dtype == dtype
+                and self.lora_A.dtype == expected_a
+                and self.lora_B.dtype == expected_b
             ):
                 return
             raise RuntimeError(
@@ -518,9 +563,9 @@ class Lora(Adapter):
                 "later (contracts/kernel/forward-dtype.md, K1/K2)."
             )
 
-        self.lora_A = self.lora_A.to(dtype=dtype)
-        self.lora_B = self.lora_B.to(dtype=dtype)
-        self._forward_dtype = dtype
+        self.lora_A = _cast_projection_preserving_range(self.lora_A, dtype)
+        self.lora_B = _cast_projection_preserving_range(self.lora_B, dtype)
+        self._set_forward_dtype_lock(dtype)
 
     def _resolve_source(self) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Resolve the adapter source path and its explicit remote pin."""
@@ -777,14 +822,24 @@ class Lora(Adapter):
         # eager forward still decides the lock (a float64 adapter loaded for a
         # BF16 model must not lock itself to FP32).
         if dtype is not None:
-            lora_A = lora_A.to(dtype=dtype)
-            lora_B = lora_B.to(dtype=dtype)
+            if dtype != torch.float64:
+                if lora_A.dtype == torch.float64:
+                    lora_A = _cast_projection_preserving_range(lora_A, torch.float32)
+                if lora_B.dtype == torch.float64:
+                    lora_B = _cast_projection_preserving_range(lora_B, torch.float32)
+            lora_A = _cast_projection_preserving_range(lora_A, dtype)
+            lora_B = _cast_projection_preserving_range(lora_B, dtype)
         elif lora_A.dtype == torch.float64 or lora_B.dtype == torch.float64:
             lora_A = lora_A.to(dtype=torch.float32)
             lora_B = lora_B.to(dtype=torch.float32)
-        self._forward_dtype = dtype
         self.lora_A = lora_A.to(device=device)
         self.lora_B = lora_B.to(device=device)
+        if dtype is not None:
+            self._set_forward_dtype_lock(dtype)
+        else:
+            self._forward_dtype = None
+            self._lora_a_dtype = None
+            self._lora_b_dtype = None
         if self.rank <= 0:
             raise ValueError(f"Adapter: LoRA rank must be positive, actual = `{self.rank}`.")
         if alpha <= 0:

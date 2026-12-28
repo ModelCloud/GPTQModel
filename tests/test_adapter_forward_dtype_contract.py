@@ -402,3 +402,131 @@ def test_eager_generate_still_applies_an_fp32_adapter(fp32_adapter_gptq_checkpoi
         assert out.shape[-1] > ids["input_ids"].shape[-1]
     finally:
         del model
+
+
+@pytest.mark.parametrize("align_mode", ["first_forward", "bind_dtype", "align_method"])
+@pytest.mark.parametrize("store", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize(
+    ("source_b", "x_value", "expected"),
+    [
+        (131072.0, 0.125, 16384.0),
+        (2.0**-26, 4096.0, 6.103515625e-5),
+    ],
+)
+def test_fp16_alignment_preserves_wide_lora_b_when_cast_overflows_or_flushes(
+    tmp_path, align_mode, store, source_b, x_value, expected
+):
+    _write_adapter(tmp_path, rank=1, alpha=1, source_a=1.0, source_b=source_b, store=store)
+    adapter = Lora(rank=1, path=str(tmp_path))
+    if align_mode == "bind_dtype":
+        adapter.post_init(MODULE_KEY, CPU, dtype=torch.float16)
+    else:
+        adapter.post_init(MODULE_KEY, CPU)
+        if align_mode == "align_method":
+            adapter.align_forward_dtype(torch.float16)
+
+    x = torch.tensor([[x_value]], dtype=torch.float16)
+    base = torch.zeros((1, 1), dtype=torch.float16)
+    result = adapter.apply(x, base)
+
+    assert result.dtype == torch.float16
+    assert torch.isfinite(result).all()
+    assert result.item() == pytest.approx(expected, rel=1e-3)
+    assert adapter._forward_dtype == torch.float16
+    assert adapter.lora_A.dtype == torch.float16
+    assert adapter.lora_B.dtype == store
+
+    # Repeated same-dtype forward and align call succeed; dtype changes stay locked.
+    repeat = adapter.apply(x, base)
+    assert repeat.item() == pytest.approx(expected, rel=1e-3)
+    adapter.align_forward_dtype(torch.float16)
+    with pytest.raises(RuntimeError, match="locked"):
+        adapter.apply(
+            torch.zeros((1, 1), dtype=torch.bfloat16),
+            torch.zeros((1, 1), dtype=torch.bfloat16),
+        )
+    with pytest.raises(RuntimeError, match="locked"):
+        adapter.align_forward_dtype(torch.bfloat16)
+
+    adapter.lora_B = adapter.lora_B.half()
+    with pytest.raises(RuntimeError, match="locked"):
+        adapter.apply(x, base)
+
+
+@pytest.mark.parametrize("store", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize(
+    ("source_a", "x_value", "expected"),
+    [
+        (131072.0, 0.125, 16384.0),
+        (2.0**-26, 4096.0, 6.103515625e-5),
+    ],
+)
+def test_fp16_alignment_preserves_wide_lora_a_when_cast_overflows_or_flushes(
+    tmp_path, store, source_a, x_value, expected
+):
+    _write_adapter(tmp_path, rank=1, alpha=1, source_a=source_a, source_b=1.0, store=store)
+    adapter = Lora(rank=1, path=str(tmp_path))
+    adapter.post_init(MODULE_KEY, CPU)
+
+    x = torch.tensor([[x_value]], dtype=torch.float16)
+    result = adapter.apply(x, torch.zeros((1, 1), dtype=torch.float16))
+
+    assert result.dtype == torch.float16
+    assert result.item() == pytest.approx(expected, rel=1e-3)
+    assert adapter.lora_A.dtype == store
+    assert adapter.lora_B.dtype == torch.float16
+    assert adapter._forward_dtype == torch.float16
+
+
+def test_fp16_alignment_keeps_in_range_narrowing_and_preexisting_nonfinite(tmp_path):
+    in_range = tmp_path / "in_range"
+    _write_adapter(in_range, rank=1, alpha=1, source_a=1.0, source_b=2.0, store=torch.float32)
+    adapter = Lora(rank=1, path=str(in_range))
+    adapter.post_init(MODULE_KEY, CPU)
+    result = adapter.apply(
+        torch.tensor([[0.5]], dtype=torch.float16),
+        torch.zeros((1, 1), dtype=torch.float16),
+    )
+    assert result.item() == 1.0
+    assert adapter.lora_A.dtype == torch.float16
+    assert adapter.lora_B.dtype == torch.float16
+
+    nonfinite = tmp_path / "nonfinite"
+    _write_adapter(nonfinite, rank=1, alpha=1, source_a=1.0, source_b=float("inf"), store=torch.float32)
+    bad = Lora(rank=1, path=str(nonfinite))
+    bad.post_init(MODULE_KEY, CPU)
+    bad.apply(
+        torch.tensor([[0.5]], dtype=torch.float16),
+        torch.zeros((1, 1), dtype=torch.float16),
+    )
+    assert bad.lora_B.dtype == torch.float16
+    assert torch.isinf(bad.lora_B).all()
+
+
+def test_wide_projection_preserves_unfolded_scale_in_fp32(tmp_path):
+    _write_adapter(tmp_path, rank=1, alpha=4, source_a=1.0, source_b=131072.0, store=torch.float32)
+    adapter = Lora(rank=1, path=str(tmp_path))
+    adapter.post_init(MODULE_KEY, CPU, dtype=torch.float16)
+
+    assert adapter._lora_scale_folded is False
+    assert adapter.lora_B.dtype == torch.float32
+
+    x = torch.tensor([[0.0625]], dtype=torch.float16)
+    result = adapter.apply(x, torch.zeros((1, 1), dtype=torch.float16))
+    assert result.dtype == torch.float16
+    assert result.item() == 32768.0
+
+
+def test_fp16_bind_dtype_narrows_float64_to_float32_not_float64(tmp_path):
+    _write_adapter(tmp_path, rank=1, alpha=1, source_a=1.0, source_b=131072.0, store=torch.float64)
+    adapter = Lora(rank=1, path=str(tmp_path))
+    adapter.post_init(MODULE_KEY, CPU, dtype=torch.float16)
+
+    assert adapter.lora_A.dtype == torch.float16
+    assert adapter.lora_B.dtype == torch.float32
+    assert adapter._forward_dtype == torch.float16
+
+    x = torch.tensor([[0.125]], dtype=torch.float16)
+    result = adapter.apply(x, torch.zeros((1, 1), dtype=torch.float16))
+    assert result.dtype == torch.float16
+    assert result.item() == 16384.0
