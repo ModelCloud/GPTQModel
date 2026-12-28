@@ -1,12 +1,13 @@
 SPDX-FileCopyrightText: 2026 ModelCloud.ai
 SPDX-License-Identifier: Apache-2.0
 
-Independent implementation of the BLIP-2 image-conditioned OPT model based
+Independent implementation of the BLIP-2 image-conditioned language models based
 on Li et al., BLIP-2: Bootstrapping Language-Image Pre-training with Frozen
 Image Encoders and Large Language Models (ICML 2023).
 
 Architecture: https://proceedings.mlr.press/v202/li23q.html
 OPT release: Salesforce/blip2-opt-2.7b at 59a1ef6c1e5117b3f65523d1c6066825bcf315e3
 COCO release: Salesforce/blip2-opt-2.7b-coco at cda95b9319b722f79c9451a3d8ff92eea02048dc
-Reference APIs: Transformers 5.26.0, transformers.models.blip_2 and transformers.models.opt.
+FLAN-T5 XL release: Salesforce/blip2-flan-t5-xl at 0eb0d3b46c14c1f8c7680bca2693baafdb90bb28
+Reference APIs: Transformers 5.26.0, transformers.models.blip_2, transformers.models.opt, and transformers.models.t5.
 The original BLIP-2 embedding-prefix format is documented by the v4.46.3 checkpoint consumer.

@@ -209,7 +209,7 @@ layout alone does not authorize it.
 | `blenderbot` | `BlenderbotQModel` | Definition does not opt this model type into projection fusion. |
 | `blenderbot-small` | `BlenderbotSmallQModel` | Definition does not opt this model type into projection fusion. |
 | `blip` | `BlipQModel` | BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified. |
-| `blip-2` | `Blip2QModel` | BLIP-2 OPT decoder fusion with image-conditioned input remains unqualified. |
+| `blip-2` | `Blip2QModel` | BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified. |
 | `bloom` | `BloomQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `blt` | `BltQModel` | Definition does not opt this model type into projection fusion. |
 | `brumby` | `BrumbyQModel` | Package-owned power-retention implementation; fusion executor and retention replay remain unqualified. |

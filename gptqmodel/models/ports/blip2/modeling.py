@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Condition native OPT on BLIP-2 learned image queries."""
+"""Condition native language towers on BLIP-2 learned image queries."""
 
 from dataclasses import dataclass
 
@@ -26,6 +26,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
+from ..t5.modeling import T5ForConditionalGeneration
 from .configuration import Blip2Config, Blip2QFormerConfig, Blip2VisionConfig
 
 
@@ -116,14 +117,15 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     input_modalities = ("image", "text")
     _supports_sdpa = True
     _keep_in_fp32_modules_strict = ["qformer"]
-    _no_split_modules = ["BlipVisionLayer", "Blip2QFormerLayer", "OPTDecoderLayer"]
+    _no_split_modules = ["BlipVisionLayer", "Blip2QFormerLayer", "OPTDecoderLayer", "T5Layer"]
 
     def __init__(self, config):
         super().__init__(config)
         self.vision_model = Blip2VisionModel(config.vision_config)
         self.qformer = Blip2QFormerModel(config.qformer_config, config.num_query_tokens)
         self.language_projection = nn.Linear(config.qformer_config.hidden_size, config.text_config.hidden_size)
-        self.language_model = OPTForCausalLM(config.text_config)
+        language_model = OPTForCausalLM if config.use_decoder_only_language_model else T5ForConditionalGeneration
+        self.language_model = language_model(config.text_config)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -137,6 +139,11 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     def set_output_embeddings(self, value):
         self.language_model.set_output_embeddings(value)
+
+    def get_encoder(self, modality=None):
+        if modality is None and self.config.is_encoder_decoder:
+            return self.language_model.get_encoder()
+        return super().get_encoder(modality=modality)
 
     @can_return_tuple
     def get_image_features(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
@@ -152,7 +159,8 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     def _image_conditioned_inputs(self, image_features, input_ids, inputs_embeds, attention_mask):
         image_id = self.config.image_token_id
         if input_ids is None and inputs_embeds is None:
-            bos = self.config.text_config.bos_token_id
+            text = self.config.text_config
+            bos = text.bos_token_id if text.bos_token_id is not None else text.eos_token_id
             tokens = [bos] if image_id is None else [image_id] * self.config.num_query_tokens + [bos]
             input_ids = torch.tensor(tokens, device=image_features.device).expand(image_features.shape[0], -1)
         embedding = self.get_input_embeddings()
@@ -209,14 +217,17 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
             output_hidden_states=output_hidden_states,
         )
         _, embeddings, mask = self._image_conditioned_inputs(image.pooler_output, input_ids, inputs_embeds, attention_mask)
+        if self.config.is_encoder_decoder:
+            kwargs["labels"] = labels
+        else:
+            kwargs["position_ids"] = self._position_ids(position_ids, mask)
         text = self.language_model(
             inputs_embeds=embeddings, attention_mask=mask, output_attentions=output_attentions,
-            output_hidden_states=output_hidden_states, logits_to_keep=logits_to_keep,
-            position_ids=self._position_ids(position_ids, mask), **kwargs,
+            output_hidden_states=output_hidden_states, logits_to_keep=logits_to_keep, **kwargs,
         )
         logits = text.logits
-        loss = None
-        if labels is not None:
+        loss = text.loss
+        if labels is not None and self.config.use_decoder_only_language_model:
             logits = logits[:, -labels.shape[1]:].contiguous()
             loss = self.language_model.loss_function(logits, labels.to(logits.device), self.config.text_config.vocab)
         return Blip2CaptionOutput(
@@ -231,10 +242,12 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     ):
         image = self.get_image_features(pixel_values, interpolate_pos_encoding)
         ids, embeddings, mask = self._image_conditioned_inputs(image.pooler_output, input_ids, inputs_embeds, attention_mask)
-        if position_ids is not None:
-            kwargs["position_ids"] = self._position_ids(position_ids, mask)
         if kwargs.get("generation_config") is None:
             kwargs["generation_config"] = self.generation_config
+        if self.config.is_encoder_decoder:
+            return self.language_model.generate(inputs_embeds=embeddings, attention_mask=mask, **kwargs)
+        if position_ids is not None:
+            kwargs["position_ids"] = self._position_ids(position_ids, mask)
         if self.config.image_token_id is None:
             # The original release returns a BOS marker followed by the continuation.
             config = kwargs["generation_config"]

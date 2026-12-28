@@ -46,6 +46,7 @@ class T5Config(ModelingConfig):
     layer_norm_epsilon: float = 1e-6
     initializer_factor: float = 1.0
     feed_forward_proj: str = "relu"
+    dense_act_fn: str | None = None
     is_encoder_decoder: bool = True
     tie_word_embeddings: bool = True
     use_cache: bool = True
@@ -63,6 +64,8 @@ class T5Config(ModelingConfig):
         activation = self.feed_forward_proj.removeprefix("gated-")
         if self.feed_forward_proj == "gated-gelu":
             activation = "gelu_new"
+        if self.dense_act_fn is not None:
+            activation = self.dense_act_fn
         if self.decoder_layers is None:
             self.decoder_layers = self.layers_hidden
         self.num_key_value_heads = self.attention_heads

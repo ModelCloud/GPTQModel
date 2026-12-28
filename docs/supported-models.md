@@ -26,7 +26,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
-| [BLIP-2 OPT](#blip-2-opt) | `blip-2` |
+| BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -770,6 +770,41 @@ flowchart LR
     D --> F
     F -->|"Explicit placeholder replacement"| G["OPTForCausalLM"]
     F -->|"Legacy embedding prefix"| G
+```
+
+### BLIP-2 FLAN-T5 XL
+
+Load `Salesforce/blip2-flan-t5-xl` with `GPTQModel.load` for image captioning
+and image question answering. Pass the image and optional question through
+`model.processor`, then generate and decode the answer with that processor.
+[FLAN-T5 XL checkpoint](https://huggingface.co/Salesforce/blip2-flan-t5-xl)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip2-flan-t5-xl", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    batch = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
+tokens = model.generate(**batch.to("cuda:0"), max_new_tokens=24)
+answer = model.processor.batch_decode(tokens, skip_special_tokens=True)[0]
+```
+
+For calibration, add `decoder_input_ids` or target `labels` to each
+processor-prepared image and prompt row. With labels, the native T5 model
+shifts targets to prepare decoder inputs. GPTQ and plain AWQ quantize the
+T5 decoder's self-attention, cross-attention, and gated feed-forward
+projections. The vision tower, Q-Former, T5 encoder, and independent output
+head remain dense.
+
+```mermaid
+flowchart LR
+    V["BLIP-2 projected image queries"] --> P["_image_conditioned_inputs"]
+    T["Tokenicer T5 prompt"] --> P
+    P --> E["T5Encoder"]
+    E --> D["T5Decoder"]
+    Y["Decoder input IDs or shifted labels"] --> D
+    D --> H["Independent T5 language modeling head"]
 ```
 
 ### PaliGemma and PaliGemma 2

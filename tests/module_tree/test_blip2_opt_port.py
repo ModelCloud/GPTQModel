@@ -79,8 +79,8 @@ def test_quantization_plan_owns_every_decoder_layer_weight():
 
 def test_rejects_other_language_and_qformer_layouts():
     options = settings()
-    options["text_config"]["model_type"] = "t5"
-    with pytest.raises(ValueError, match="OPT text decoder"):
+    options["text_config"]["model_type"] = "mt5"
+    with pytest.raises(ValueError, match="requires OPT or T5"):
         Blip2Config(**options)
     options = settings()
     options["qformer_config"]["use_qformer_text_input"] = True

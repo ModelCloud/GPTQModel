@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Geometry for BLIP-2 vision, learned query, and OPT decoder towers."""
+"""Geometry for BLIP-2 vision, learned query, and language towers."""
 
 from ..blip.configuration import BlipVisionConfig
 from ..configuration import ModelingConfig
-from ..native.opt.configuration_opt import OPTConfig
+from ..native.auto import NativeConfig
+from ..runtime import SubConfigSpec
 
 
 class Blip2VisionConfig(BlipVisionConfig):
@@ -38,7 +39,7 @@ class Blip2QFormerConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.use_qformer_text_input:
-            raise ValueError("BLIP-2 OPT requires a Q-Former that accepts learned queries")
+            raise ValueError("BLIP-2 requires a Q-Former that accepts learned queries")
         if self.cross_attention_frequency < 1:
             raise ValueError("BLIP-2 cross-attention frequency must be positive")
         if self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
@@ -51,29 +52,35 @@ class Blip2Config(ModelingConfig):
     sub_configs_defaults = {
         "vision_config": Blip2VisionConfig,
         "qformer_config": Blip2QFormerConfig,
-        "text_config": OPTConfig,
+        "text_config": SubConfigSpec(NativeConfig, model_type="opt"),
     }
 
     vision_config: Blip2VisionConfig | dict | None = None
     qformer_config: Blip2QFormerConfig | dict | None = None
-    text_config: OPTConfig | dict | None = None
+    text_config: ModelingConfig | dict | None = None
     num_query_tokens: int = 32
     image_token_index: int | None = None
     initializer_range: float = 0.02
-    use_decoder_only_language_model: bool = True
+    use_decoder_only_language_model: bool | None = None
     tie_word_embeddings: bool = True
 
     def __post_init__(self, **kwargs):
-        if isinstance(self.text_config, dict) and self.text_config.get("model_type", "opt") != "opt":
-            raise ValueError("GPT-QModel BLIP-2 generation requires an OPT text decoder")
+        if isinstance(self.text_config, dict) and self.text_config.get("model_type", "opt") not in {"opt", "t5"}:
+            raise ValueError("GPT-QModel BLIP-2 generation requires OPT or T5")
         super().__post_init__(**kwargs)
         if self.architectures and "Blip2ForConditionalGeneration" not in self.architectures:
-            raise ValueError("GPT-QModel supports BLIP-2 OPT image generation checkpoints")
+            raise ValueError("GPT-QModel supports BLIP-2 image-to-text generation checkpoints")
         text = self.text_config
-        if text.model_type != "opt" or not self.use_decoder_only_language_model:
-            raise ValueError("GPT-QModel BLIP-2 generation requires an OPT text decoder")
-        if not text.do_layer_norm_before or text.word_embed_proj_dim != text.hidden_size:
+        if text.model_type not in {"opt", "t5"}:
+            raise ValueError("GPT-QModel BLIP-2 generation requires OPT or T5")
+        decoder_only = text.model_type == "opt"
+        if self.use_decoder_only_language_model is not None and self.use_decoder_only_language_model != decoder_only:
+            raise ValueError("BLIP-2 text configuration disagrees with its language model layout")
+        if decoder_only and (not text.do_layer_norm_before or text.word_embed_proj_dim != text.hidden_size):
             raise ValueError("BLIP-2 OPT requires a pre-norm decoder with matching token and residual widths")
         if self.num_query_tokens <= 0 or (self.image_token_id is not None and not 0 <= self.image_token_id < text.vocab):
             raise ValueError("BLIP-2 requires positive image query count and an in-vocabulary image token")
+        self.use_decoder_only_language_model = decoder_only
+        self.is_encoder_decoder = not decoder_only
+        self.tie_word_embeddings = self.tie_word_embeddings and text.tie_word_embeddings
         self.qformer_config.encoder_hidden_size = self.vision_config.hidden_size

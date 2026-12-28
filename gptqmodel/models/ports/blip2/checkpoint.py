@@ -5,6 +5,15 @@
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..blip.checkpoint import checkpoint_key as blip_checkpoint_key
+from ..t5.checkpoint import (
+    LAZY_CHECKPOINT_ALIASES as T5_LAZY_CHECKPOINT_ALIASES,
+)
+from ..t5.checkpoint import (
+    checkpoint_key as t5_checkpoint_key,
+)
+from ..t5.checkpoint import (
+    checkpoint_key_for_lazy_load as t5_checkpoint_key_for_lazy_load,
+)
 
 
 _QUERY_NAMES = {
@@ -12,6 +21,12 @@ _QUERY_NAMES = {
     "key": "k",
     "value": "v",
 }
+_LANGUAGE_PREFIX = "language_model."
+
+LAZY_CHECKPOINT_ALIASES = tuple(
+    (r"^language_model\." + pattern.removeprefix("^"), _LANGUAGE_PREFIX + target)
+    for pattern, target in T5_LAZY_CHECKPOINT_ALIASES
+)
 
 
 def checkpoint_key(name):
@@ -34,4 +49,12 @@ def checkpoint_key(name):
         return canonicalize_checkpoint_key(
             name.replace(".fc1.", ".up.").replace(".fc2.", ".down.")
         )
+    if name.startswith(("language_model.encoder.", "language_model.decoder.", "language_model.shared.")):
+        return _LANGUAGE_PREFIX + t5_checkpoint_key(name.removeprefix(_LANGUAGE_PREFIX))
     return name
+
+
+def checkpoint_key_for_lazy_load(name):
+    if name.startswith(("language_model.encoder.", "language_model.decoder.", "language_model.shared.")):
+        return _LANGUAGE_PREFIX + t5_checkpoint_key_for_lazy_load(name.removeprefix(_LANGUAGE_PREFIX))
+    return checkpoint_key(name)

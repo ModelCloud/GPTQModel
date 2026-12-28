@@ -262,6 +262,14 @@
         {"layers": "0-11", "groups": []}
         ]
       }
+    },
+    "flan-t5-xl": {
+      "spec": {"fixture": "fixtures/ports/blip2/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
     }
   },
   "bloom": {
