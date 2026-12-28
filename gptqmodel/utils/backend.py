@@ -102,6 +102,8 @@ class BACKEND(str, Enum):
     FITQ_CUDA = "fitq_cuda"
     # CDQuant affine group-grid decoder
     CDQUANT_TORCH = "cdquant_torch"
+    # ReCast uniform group-grid decoder
+    RECAST_TORCH = "recast_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -215,6 +217,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "cdquant": {
         BACKEND.TORCH: BACKEND.CDQUANT_TORCH,
+    },
+    "recast": {
+        BACKEND.TORCH: BACKEND.RECAST_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {

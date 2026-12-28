@@ -500,6 +500,7 @@ from .quantization import (
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    ReCastConfig,
     ResCompConfig,
     RTNConfig,
     SignRoundConfig,
