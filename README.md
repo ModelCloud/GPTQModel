@@ -51,6 +51,7 @@
 - **InstructBLIPVideo** adds frame-conditioned question answering and captioning for the FLAN-T5 XL release with GPTQ and AWQ decoder quantization. [InstructBLIPVideo](docs/supported-models.md#instructblipvideo)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **FastVLM 0.5B** adds native image-to-text generation from the typed FastViT and Qwen2 safetensors release, with GPTQ and AWQ decoder quantization. [FastVLM](docs/supported-models.md#fastvlm-05b)
 - **PP-Chart2Table** adds native chart-to-table extraction for Chinese and English charts, with GPTQ and AWQ decoder quantization. [PP-Chart2Table](docs/supported-models.md#pp-chart2table)
 - **PP-FormulaNet L and Plus L** add native image-to-LaTeX recognition with GPTQ and AWQ decoder quantization. [PP-FormulaNet](docs/supported-models.md#pp-formulanet)
 - **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
@@ -412,6 +413,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
+| [FastVLM 0.5B typed checkpoint](docs/supported-models.md#fastvlm-05b) | `fast_vlm` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
 | Gemma 4 speculative assistants | `gemma4_assistant`, `gemma4_unified_assistant` |

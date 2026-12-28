@@ -246,6 +246,15 @@
       }
     }
   },
+  "fast_vlm": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "pp_chart2table": {
     "default": {
       "layers": {

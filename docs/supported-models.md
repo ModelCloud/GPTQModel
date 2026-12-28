@@ -63,6 +63,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
+| [FastVLM 0.5B typed checkpoint](#fastvlm-05b) | `fast_vlm` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
 | Gemma 4 speculative assistants | `gemma4_assistant`, `gemma4_unified_assistant` |
@@ -731,6 +732,38 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### FastVLM 0.5B
+
+Load the [published FastVLM 0.5B conversion](https://huggingface.co/KamilaMila/FastVLM-0.5B)
+with the `fast_vlm` checkpoint type. The existing `gptqmodel[media]` extra provides
+the `timm` FastViT backbone. The original Apple checkpoint uses the
+`llava_qwen2` type. [Apple release and weight license](https://huggingface.co/apple/FastVLM-0.5B)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("KamilaMila/FastVLM-0.5B", device="cuda:0")
+with Image.open("scene.jpg") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Describe this image."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=32, do_sample=False)
+answer = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+Tokenicer renders the checkpoint template and tokenizes the prompt. The released
+processor emits 256 image placeholders for each 1024×1024 image. Set
+`model.processor.tokenizer.padding_side = "left"` and pass
+`processor_kwargs={"padding": True}` for batched generation. GPTQ and plain AWQ
+pack the 168 Qwen2 decoder projections. Calibration accepts processor rows with
+`input_ids`, `attention_mask` and `pixel_values`. The vision tower, projector,
+and tied embedding and output weight stay dense.
 
 ### PP-Chart2Table
 
