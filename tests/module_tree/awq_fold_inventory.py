@@ -219,6 +219,18 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "exaone": {"gqa": {"overrides": {"num_key_value_heads": 16}}},
     "minimax": {"mha": {"overrides": {"num_key_value_heads": 32}}},
     "hymba": {"released": _released("hymba/upstream_config.json")},
+    "jet_nemotron": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "num_hidden_layers": 3,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "max_position_embeddings": 64,
+        "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 2,
+        "layer_types": ["jet", "attn", "swa"],
+        "efficient_attention_config": {
+            "jet": {"mode": "chunk", "conv_size": 4, "dconv_generator_reduction": 4,
+                    "dconv_implementation": "triton", "norm_eps": "1e-5",
+                    "num_heads": 4, "head_dim": 8, "expand_v": 2.0},
+            "swa": {"window_size": 4},
+        },
+    }}},
     "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
     "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
     "nemotron_h_puzzle": {"released": _released("nemotron_h_puzzle/checkpoint_config.json")},

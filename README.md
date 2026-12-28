@@ -420,6 +420,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
+| Jet-Nemotron 2B | `jet_nemotron` |
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |

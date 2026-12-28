@@ -201,6 +201,7 @@ from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
 from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
 from .definitions.inkling2 import Inkling2QModel  # noqa: E402
 from .definitions.jev import JevQModel  # noqa: E402
+from .definitions.jet_nemotron import JetNemotronQModel  # noqa: E402
 from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
@@ -843,6 +844,7 @@ MODEL_MAP = {
     "unlimited_ocr": UnlimitedOCRQModel,
     "unlimited-ocr": UnlimitedOCRQModel,
     "voxtral": VoxtralGPTQ,
+    "jet_nemotron": JetNemotronQModel,
 }
 
 MODEL_MAP["qwen3_5"] = Qwen3_5QModel

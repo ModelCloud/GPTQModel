@@ -176,6 +176,7 @@ from .granite_docling import GraniteDoclingQModel
 from .hy_v4_vl import HYV4VLQModel
 from .inkling2 import Inkling2QModel
 from .jev import JevQModel
+from .jet_nemotron import JetNemotronQModel
 from .kolibri1_1 import Kolibri1_1QModel
 from .language_variants import (
     InternLM3QModel,

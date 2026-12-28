@@ -5662,6 +5662,10 @@
       "definition": "JetMoeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "jet_nemotron": {
+      "definition": "JetNemotronQModel",
+      "reason": "Mixed recurrent Jet mixer and full/sliding attention branches; projection fusion executor remains unqualified."
+    },
     "jev": {
       "definition": "JevQModel",
       "reason": "Definition does not opt this model type into projection fusion."

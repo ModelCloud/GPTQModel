@@ -291,6 +291,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
     ],
+    "gptqmodel.models.ports.jet_nemotron.JetNemotronConfig": [
+        "jet_nemotron"
+    ],
     "gptqmodel.models.ports.jetmoe.JetMoeConfig": [
         "jetmoe"
     ],
