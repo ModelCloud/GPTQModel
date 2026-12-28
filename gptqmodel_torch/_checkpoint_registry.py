@@ -82,6 +82,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.biogpt.BioGptConfig": [
         "biogpt"
     ],
+    "gptqmodel.models.ports.blip.configuration.BlipConfig": [
+        "blip"
+    ],
     "gptqmodel.models.ports.blt.BltConfig": [
         "blt"
     ],

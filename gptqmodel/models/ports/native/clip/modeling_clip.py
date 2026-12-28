@@ -167,9 +167,11 @@ class CLIPMLP(nn.Module):
 
 
 class CLIPEncoderLayer(GradientCheckpointingLayer):
+    attention_class = CLIPAttention
+
     def __init__(self, config):
         super().__init__()
-        self.self_attn = CLIPAttention(config)
+        self.self_attn = self.attention_class(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -181,10 +183,12 @@ class CLIPEncoderLayer(GradientCheckpointingLayer):
 
 
 class CLIPEncoder(nn.Module):
+    layer_class = CLIPEncoderLayer
+
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList(CLIPEncoderLayer(config) for _ in range(config.layers_hidden))
+        self.layers = nn.ModuleList(self.layer_class(config) for _ in range(config.layers_hidden))
 
     def forward(self, inputs_embeds, attention_mask=None, **kwargs):
         hidden = inputs_embeds

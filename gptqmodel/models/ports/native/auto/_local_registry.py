@@ -26,6 +26,9 @@ def _entries(names):
 # submodel names. Checkpoint model_type strings do not always match package names.
 _FAMILIES = {
     "beam": "beam.Beam",
+    "blip": "blip.configuration.Blip",
+    "blip_text_model": "blip.configuration.BlipText",
+    "blip_vision_model": "blip.configuration.BlipVision",
     "dory": "dory.Dory",
     "ergo": "ergo.Ergo",
     "granite_docling": "granite_docling.GraniteDocling",
@@ -282,6 +285,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "blip": "blip.modeling.BlipForConditionalGeneration",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
@@ -319,6 +323,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "blip": "blip.processing.BlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
@@ -374,6 +379,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "blip": "blip.processing.BlipImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
     "aria": "aria.processing.AriaImageProcessor",
     "git": "native.clip.image_processing_clip.CLIPImageProcessor",
