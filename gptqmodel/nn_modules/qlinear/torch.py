@@ -261,6 +261,14 @@ def _right_shift_unpack(values: torch.Tensor, shifts: torch.Tensor, dtype: torch
     return torch.floor_divide(values_i64, divisors).to(dtype)
 
 
+def _decode_248_work_dtype(scale_dtype: torch.dtype, decode_dtype: torch.dtype) -> torch.dtype:
+    # A different half dtype can round the scale before multiplication.
+    # Widen the arithmetic and round the decoded weight once.
+    if decode_dtype != scale_dtype and decode_dtype in _HALF_DTYPES:
+        return torch.float32
+    return decode_dtype
+
+
 def _decode_248_weight(
     qweight: torch.Tensor,
     zeros: torch.Tensor,
@@ -298,20 +306,9 @@ def _decode_248_weight(
     """
 
     wide = decode_dtype != scales.dtype
+    work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
     if wide:
-        # Round the product once. Casting the scale to a half-precision
-        # activation dtype (BF16 decoding FP16 scales) rounds the scale before
-        # the multiply; a fused/compiled decode keeps that multiply in FP32 and
-        # rounds only the result. Compute wide decodes in at least FP32 so the
-        # eager and compiled implementations agree bitwise (#5740).
-        work_dtype = (
-            decode_dtype
-            if decode_dtype in (torch.float32, torch.float64)
-            else torch.float32
-        )
         zeros = zeros.to(work_dtype)
-    else:
-        work_dtype = decode_dtype
 
     weight = torch.bitwise_and(
         _right_shift_unpack(
@@ -1027,9 +1024,8 @@ class TorchLinear(PackableQuantLinear):
             if self._decoded_weight_fits(x.dtype):
                 weights = weights.to(x.dtype)
         else:
-            # Decode into the forward's activation dtype when every weight fits it:
-            # the fallback narrows the weight to that dtype anyway, and decoding in
-            # a different half dtype first rounds it twice (#5740).
+            # Stage weights in the activation dtype when they fit. The 2/4/8-bit
+            # decoder widens mixed half arithmetic before staging (#5740).
             weights = self.dequantize_weight(
                 num_itr=num_itr, dtype=self._forward_decode_dtype(x.dtype)
             )
@@ -1368,6 +1364,11 @@ class TorchLinear(PackableQuantLinear):
         total_tiles = math.ceil(self.out_features / tile)
         device = x.device
         input_scale = self._input_channel_scale()
+        work_dtype = (
+            torch.float32
+            if input_scale is not None
+            else _decode_248_work_dtype(self.scales.dtype, self._forward_decode_dtype(x.dtype))
+        )
 
         out = torch.empty((x.shape[0], self.out_features), dtype=x.dtype, device=device)
         buffers = self._stream_get_workspace(device=device, dtype=x.dtype, tile=tile)
@@ -1417,6 +1418,7 @@ class TorchLinear(PackableQuantLinear):
                     end=end,
                     dtype=x.dtype,
                     input_scale=input_scale,
+                    work_dtype=work_dtype,
                 )
 
         schedule(0, 0)
@@ -1467,7 +1469,9 @@ class TorchLinear(PackableQuantLinear):
         end: int,
         dtype: torch.dtype,
         input_scale: torch.Tensor | None = None,
+        work_dtype: torch.dtype | None = None,
     ) -> int:
+        """Decode one output tile; contract: docs/torch-streaming-decode-dtype.md."""
         width = end - start
         qweight_tile = self.qweight.narrow(1, start, width)
         weight = _right_shift_unpack(
@@ -1482,20 +1486,21 @@ class TorchLinear(PackableQuantLinear):
         zeros_tile = zeros.narrow(1, start, width)
         scales_tile = self.scales.narrow(1, start, width)
 
-        # Keep the multiply in a dtype that holds every decoded weight; the
-        # stored half-precision scale would otherwise overflow here (#5606).
-        decode_dtype = torch.float32 if input_scale is not None else self._decode_dtype()
-        if decode_dtype != self.scales.dtype:
-            scales_tile = scales_tile.to(decode_dtype)
-            zeros_tile = zeros_tile.to(decode_dtype)
+        if work_dtype is None:
+            work_dtype = (
+                torch.float32
+                if input_scale is not None
+                else _decode_248_work_dtype(self.scales.dtype, self._forward_decode_dtype(dtype))
+            )
+        if work_dtype != self.scales.dtype:
+            scales_tile = scales_tile.to(work_dtype)
+            zeros_tile = zeros_tile.to(work_dtype)
         dequant = scales_tile[g_idx] * (weight - zeros_tile[g_idx])
         if input_scale is not None:
-            # Fold the per-input-channel scale into the tile before the single
-            # cast to the activation dtype. The multiplier can be far outside
-            # that dtype's range, so the product stays wide until this copy.
+            # Fold the column factor into the wide product before staging it.
             column_scale = input_scale.to(device=dequant.device, dtype=dequant.dtype)
             dequant.mul_(column_scale.unsqueeze(1))
-        buffer.narrow(1, 0, width).copy_(dequant.to(dtype))
+        buffer.narrow(1, 0, width).copy_(dequant)
         return width
 
     def _decode_qzeros(self):
