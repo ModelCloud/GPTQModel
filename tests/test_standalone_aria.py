@@ -69,7 +69,7 @@ def _source(path, layout):
         save_file(subset, path / filename)
         mapping.update(dict.fromkeys(subset, filename))
     (path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": mapping}))
-    image_processor().save_pretrained(path)
+    image_processor().save(path)
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +86,7 @@ def aria_checkpoints(tmp_path_factory):
 
 @pytest.mark.parametrize(
     "device",
-    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
 )
 @torch.inference_mode()
 def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, device):
