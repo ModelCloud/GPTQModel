@@ -319,6 +319,127 @@ def test_ignore_index_drops_positions():
     assert total > 0
 
 
+_NLL_DEVICES = (
+    "cpu",
+    pytest.param(
+        "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+    ),
+)
+
+
+@pytest.mark.parametrize("device", _NLL_DEVICES)
+@pytest.mark.parametrize("bad_id", [-1, 2], ids=["negative_sentinel", "out_of_range"])
+def test_nll_rejects_out_of_range_unmasked_targets(device, bad_id, monkeypatch):
+    # Force one transition per tile and put the bad target in the second tile.
+    monkeypatch.setattr(metrics_module, "_NLL_FP32_TILE_BYTES", 16)
+    logits = torch.zeros(1, 3, 2, device=device)
+    ids = torch.tensor([[0, 1, bad_id]], device=device)
+
+    with pytest.raises(ValueError) as raised:
+        mean_negative_log_likelihood(logits, ids)
+
+    assert str(raised.value) == "target token ids must be in [0, 2) for unmasked positions"
+
+
+@pytest.mark.parametrize("device", _NLL_DEVICES)
+def test_nll_uint64_ignores_only_the_exact_id(device):
+    logits = torch.zeros(1, 3, 2, device=device)
+    max_id = torch.iinfo(torch.uint64).max
+    ids = torch.tensor([[0, max_id, 1]], dtype=torch.uint64, device=device)
+
+    with pytest.raises(ValueError) as raised:
+        mean_negative_log_likelihood(logits, ids, ignore_index=-1)
+
+    assert "for unmasked positions" in str(raised.value)
+    total, count = mean_negative_log_likelihood(logits, ids, ignore_index=max_id)
+    assert count == 1
+    assert total == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+def test_nll_rejects_an_empty_vocabulary():
+    with pytest.raises(ValueError, match="non-empty vocabulary"):
+        mean_negative_log_likelihood(torch.empty(1, 2, 0), torch.zeros(1, 2, dtype=torch.long))
+
+
+def test_nll_scalar_reads_do_not_grow_with_tile_count(monkeypatch):
+    logits = _logits(batch=1, sequence=9, vocab=2)
+    ids = torch.zeros((1, 9), dtype=torch.long)
+    scalar_reads = []
+    for tile_budget in (128, 16):
+        monkeypatch.setattr(metrics_module, "_NLL_FP32_TILE_BYTES", tile_budget)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            _, count = mean_negative_log_likelihood(logits, ids)
+        assert count == 8
+        scalar_reads.append(sum(event.count for event in profile.key_averages() if event.key == "aten::item"))
+
+    assert scalar_reads[0] == scalar_reads[1]
+
+
+def test_nll_explicit_ignore_index_minus_one_excludes_loss_and_count():
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.tensor([[0, -1, 1]])
+
+    total, count = mean_negative_log_likelihood(logits, ids, ignore_index=-1)
+
+    assert count == 1
+    assert total == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+def test_nll_allows_masked_negative_targets():
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.tensor([[0, -1, 1]])
+
+    total_attn, count_attn = mean_negative_log_likelihood(
+        logits, ids, attention_mask=torch.tensor([[1, 0, 1]])
+    )
+    assert (total_attn, count_attn) == (0.0, 0)
+
+    total_score, count_score = mean_negative_log_likelihood(
+        logits, ids, score_mask=torch.tensor([[True, False, True]])
+    )
+    assert count_score == 1
+    assert total_score == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+@pytest.mark.parametrize("device", _NLL_DEVICES)
+@pytest.mark.parametrize("dtype", [
+    torch.int8, torch.int16, torch.int32, torch.int64,
+    torch.uint8, torch.uint16, torch.uint32, torch.uint64,
+])
+def test_nll_accepts_integral_input_id_dtypes(device, dtype):
+    logits = _logits(batch=2, sequence=5, vocab=16, seed=19).to(device)
+    ids_long = torch.randint(
+        1, 16, (2, 5), generator=torch.Generator().manual_seed(20)
+    ).to(device)
+    ids_other = ids_long.to(dtype=dtype)
+    mask = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]], device=device)
+
+    keep = (mask[:, :-1] & mask[:, 1:]).bool()
+    expected = F.cross_entropy(logits[:, :-1][keep], ids_long[:, 1:][keep], reduction="sum")
+    total, count = mean_negative_log_likelihood(logits, ids_other, attention_mask=mask)
+    assert count == 6
+    assert total == pytest.approx(float(expected), rel=1e-6)
+
+    ignore_index = torch.iinfo(dtype).min
+    ids_long[0, 2] = ignore_index
+    keep[0, 1] = False
+    expected = F.cross_entropy(logits[:, :-1][keep], ids_long[:, 1:][keep], reduction="sum")
+    total, count = mean_negative_log_likelihood(
+        logits, ids_long.to(dtype=dtype), ignore_index=ignore_index, attention_mask=mask
+    )
+    assert count == 5
+    assert total == pytest.approx(float(expected), rel=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.complex64, torch.bool])
+def test_nll_rejects_non_integer_input_id_dtypes(dtype):
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.zeros(1, 3, dtype=dtype)
+
+    with pytest.raises(ValueError, match="integer dtype"):
+        mean_negative_log_likelihood(logits, ids)
+
+
 def test_attention_mask_removes_padded_targets():
     logits = _logits(sequence=4, vocab=8, seed=7)
     ids = torch.randint(0, 8, (2, 4), generator=torch.Generator().manual_seed(8))
