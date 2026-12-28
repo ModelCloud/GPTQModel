@@ -610,6 +610,32 @@ def test_fp32_prefill_crossover_matches_dense_torch_without_retained_weight(shap
     assert set(vars(packed)) == {"packed", "escapes", "exp_base", "shape"}
 
 
+def test_fp32_prefill_crossover_avoids_transient_bf16_weight_copy():
+    device = _cuda()
+    n, k, m = 4096, 4096, 16
+    generator = torch.Generator(device=device).manual_seed(703)
+    weight = (torch.randn((n, k), generator=generator, device=device) * 0.02).bfloat16()
+    packed = nf12.encode(weight)
+    del weight
+    x = torch.randn((m, k), generator=generator, device=device) * 0.05
+
+    nf12.linear_fp32(x, packed)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    actual = nf12.linear_fp32(x, packed)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated()
+
+    dense_bytes = n * k * actual.element_size()
+    output_bytes = actual.numel() * actual.element_size()
+    # The FP32 GEMM needs one dense FP32 operand. A transient dense BF16
+    # decode would double the peak; the 16 MiB slack covers cuBLAS workspace
+    # and allocator variance without admitting that second dense weight.
+    assert peak - baseline <= dense_bytes + output_bytes + 16 * 2**20
+
+
 @pytest.mark.parametrize("m", (256, 384, 512, 3072))
 def test_fp32_main_gate_prefill_tensor_core_matches_torch_and_keeps_weight_packed(m):
     device = _cuda()
