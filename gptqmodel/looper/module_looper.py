@@ -1887,7 +1887,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             and float(getattr(qcfg, "alpha", 0.0) or 0.0) > 0.0
         )
         if not native_pairing and all(
-            getattr(qcfg, name, None) is None for name in ("gptaq", "foem", "qep", "lpcd")
+            getattr(qcfg, name, None) is None
+            for name in ("gptaq", "foem", "rescomp", "qep", "lpcd")
         ):
             return None
         # A distinct adapter/rotation dataset must run its own capture; only the

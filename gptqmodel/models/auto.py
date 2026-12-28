@@ -170,6 +170,7 @@ from .definitions.hymba import HymbaQModel  # noqa: E402
 from .definitions.instella import InstellaQModel  # noqa: E402
 from .definitions.inkling import InklingMMQModel  # noqa: E402
 from .definitions.inkling2_loop import Inkling2LoopQModel  # noqa: E402
+from .definitions.idefics import IdeficsQModel  # noqa: E402
 from .definitions.idefics2 import Idefics2QModel  # noqa: E402
 from .definitions.idefics3 import Idefics3QModel  # noqa: E402
 from .definitions.internlm import InternLMQModel  # noqa: E402
@@ -664,6 +665,7 @@ MODEL_MAP = {
     "falcon": FalconQModel,
     "falcon_mamba": FalconMambaQModel,
     "baichuan": BaiChuanQModel,
+    "idefics": IdeficsQModel,
     "idefics2": Idefics2QModel,
     "idefics3": Idefics3QModel,
     "internlm": InternLMQModel,

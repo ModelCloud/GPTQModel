@@ -15,7 +15,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.quantization.config import GPTQConfig, MagRConfig
+from gptqmodel.quantization.config import GPTQConfig, MagRConfig, ResCompConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.magr import magr_preprocess, prox_l_infinity
 
@@ -335,6 +335,7 @@ def test_gptq_processor_rejects_magr_with_unsupported_solver_combinations():
     for kwargs, fragment in [
         ({"gptaq": GPTAQConfig()}, "gptaq"),
         ({"foem": FOEMConfig()}, "foem"),
+        ({"rescomp": ResCompConfig()}, "rescomp"),
         ({"mock_quantization": True}, "mock"),
     ]:
         with pytest.raises(ValueError, match=fragment):
