@@ -222,6 +222,106 @@ def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropou
 _ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
 
 
+def _tile_mask(mask, start, stop, queries):
+    if mask is None:
+        return None
+    if mask.ndim < 2:
+        raise ValueError("attention_mask must have at least two dimensions")
+    mask_queries = mask.shape[-2]
+    if mask_queries == queries:
+        return mask[..., start:stop, :]
+    if mask_queries == 1:
+        return mask
+    raise ValueError(f"attention_mask query length {mask_queries} does not match {queries}")
+
+
+def tiled_eager_gqa(
+    query, key, value, attention_mask, scaling, groups, dropout, training, *,
+    output_attentions=False, causal=False,
+):
+    """Eager GQA with query-row tiling that preserves reference softmax math."""
+    batch, heads, queries, dim = query.shape
+    kv_heads, keys = key.shape[1:3]
+    if groups < 1 or heads % groups or kv_heads != heads // groups:
+        raise ValueError(
+            f"invalid grouped-query shapes: heads={heads}, key_heads={kv_heads}, groups={groups}"
+        )
+    if value.shape[1] != kv_heads:
+        raise ValueError("key and value must have the same number of heads")
+    if queries == 0:
+        context = query.new_empty((batch, heads, 0, value.size(-1)))
+        weights = query.new_empty((batch, heads, 0, keys)) if output_attentions else None
+        return context.transpose(1, 2).contiguous(), weights
+
+    rows = max(1, _ATTENTION_SCORE_ELEMENTS // max(1, batch * heads * keys))
+    if dropout > 0.0 and training:
+        # Preserve the reference's single dropout draw over the full tensor.
+        rows = max(rows, queries)
+
+    grouped_query = query.reshape(batch, kv_heads, groups, queries, dim)
+    grouped_key = key.unsqueeze(2)
+    grouped_value = value.unsqueeze(2)
+    weights = (
+        query.new_empty((batch, heads, queries, keys))
+        if output_attentions
+        else None
+    )
+    contexts = []
+    for start in range(0, queries, rows):
+        stop = min(start + rows, queries)
+        scores = torch.matmul(
+            grouped_query[..., start:stop, :],
+            grouped_key.transpose(-1, -2),
+        ) * scaling
+        scores = scores.reshape(batch, heads, stop - start, keys)
+        tile_mask = _tile_mask(attention_mask, start, stop, queries)
+        if tile_mask is None and causal and queries > 1:
+            key_positions = torch.arange(keys, device=query.device)
+            query_positions = torch.arange(
+                start + keys - queries, stop + keys - queries, device=query.device
+            )
+            tile_mask = key_positions <= query_positions[:, None]
+        if tile_mask is not None:
+            if tile_mask.dtype == torch.bool:
+                minimum = torch.finfo(scores.dtype).min
+                zero = torch.zeros((), dtype=scores.dtype, device=scores.device)
+                mask = torch.where(
+                    tile_mask,
+                    zero,
+                    torch.full((), minimum, dtype=scores.dtype, device=scores.device),
+                )
+                scores = scores + mask
+            else:
+                scores = scores + tile_mask
+        tile_weights = torch.nn.functional.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
+        if dropout > 0.0:
+            tile_weights = torch.nn.functional.dropout(tile_weights, p=dropout, training=training)
+        if weights is not None:
+            weights[:, :, start:stop, :] = tile_weights
+        context = torch.matmul(
+            tile_weights.reshape(batch, kv_heads, groups, stop - start, keys),
+            grouped_value,
+        ).reshape(batch, heads, stop - start, value.size(-1))
+        contexts.append(context)
+    context = contexts[0] if len(contexts) == 1 else torch.cat(contexts, dim=2)
+    return context.transpose(1, 2).contiguous(), weights
+
+
+def tiled_eager_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    return tiled_eager_gqa(
+        query,
+        key,
+        value,
+        attention_mask,
+        scaling,
+        module.num_key_value_groups,
+        dropout,
+        module.training,
+        output_attentions=kwargs.get("output_attentions", False),
+        causal=bool(kwargs.get("is_causal", False)),
+    )
+
+
 def bounded_math_attention(q, k, v, mask, scale, *, sinks=None):
     batch, heads, queries, _ = q.shape
     kv_heads, keys = k.shape[1:3]
