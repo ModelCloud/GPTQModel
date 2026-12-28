@@ -105,6 +105,20 @@ def test_tiny_llama_vqround_roundtrip(tmp_path, desc_act):
     expected = {name: _packed_state(module) for name, module in selected}
 
     model.save(str(saved))
+    packed_keys = {f"{name}.{key}" for name, tensors in expected.items() for key in tensors}
+    stored_bytes = 0
+    for shard in saved.glob("*.safetensors"):
+        with shard.open("rb") as handle:
+            header_size = int.from_bytes(handle.read(8), "little")
+            header = json.loads(handle.read(header_size))
+        for key in packed_keys.intersection(header):
+            start, end = header[key]["data_offsets"]
+            stored_bytes += end - start
+            packed_keys.remove(key)
+    assert not packed_keys
+    # Two layers with four 64×64 and three 64×128 quantized projections each.
+    assert 8 * stored_bytes / (2 * (4 * 64**2 + 3 * 64 * 128)) == pytest.approx(4.5875)
+
     with open(saved / "config.json") as handle:
         saved_config = json.load(handle)["quantization_config"]
     assert saved_config["quant_method"] == "gptq"

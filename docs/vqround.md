@@ -46,6 +46,37 @@ Wq       = scale * (code - zero)
 The packer recovers codes from `Wq` as usual, so the returned reconstruction
 is exact on the fitted grid and finite in the replay dtype.
 
+## Calibration and export flow
+
+| Stage | GPTQ | VQRound |
+| --- | --- | --- |
+| Capture | `GPTQProcessor` collects the layer Hessian | Uses the same capture |
+| Choose codes | `GPTQ` rounds one column at a time with error feedback | `VQRound` fits group grids, initializes residuals, then clusters and hardens the latent rounding vectors |
+| Pack and load | GPTQ replay and packing handoff | Uses the same handoff and GPTQ reader |
+
+```mermaid
+flowchart TD
+    Capture["GPTQProcessor captures the Hessian"] --> Fit["VQRound fits affine group grids"]
+    Fit --> Init{"Hessian initialization requested?"}
+    Init -->|Yes| Factor["Factorize with the configured damping"]
+    Init -->|No| Fraction["Plain floor and fraction"]
+    Factor -->|Succeeded| Feedback["Hessian-aware residual sweep"]
+    Factor -.->|Failed| Fraction
+    Feedback --> Cluster["Cluster latent rounding vectors and harden"]
+    Fraction --> Cluster
+    Cluster --> Score["Score against the observed Hessian"]
+    Cluster -.->|Non-finite residual| Fallback["GPTQ RTN fallback"]
+    Score -.->|Non-finite reconstruction or score| Fallback
+    Score -->|Finite| Pack["GPTQ replay and packing handoff"]
+    Fallback -->|Finite| Pack
+    Fallback -.->|Non-finite weights| Error["Report a quantization error"]
+```
+
+A failed accelerator allocation during the solve retries on CPU. The score
+uses the observed Gram matrix, including zero diagonal entries for
+unobserved columns. With `initialization="rtn"`, the solver skips the
+Hessian factorization.
+
 ## Solver details
 
 | Setting | Default | Meaning |

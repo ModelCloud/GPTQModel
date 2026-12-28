@@ -96,7 +96,12 @@ def inverse_rectified_sigmoid(
     """Invert the rectified sigmoid for residuals in ``[0, 1]``."""
 
     _validate_sigmoid_bounds(gamma, zeta)
-    return torch.log((value - gamma) / (zeta - value))
+    # Form each logarithmic sum without narrowing the bounds before the
+    # subtraction at the endpoints or overflowing the ratio between them.
+    value = value.to(dtype=_work_dtype(value))
+    lower = value.new_tensor(math.log(-gamma))
+    upper = value.new_tensor(math.log(zeta - 1.0))
+    return torch.logaddexp(value.log(), lower) - torch.logaddexp(torch.log1p(-value), upper)
 
 
 def _row_tensor(
@@ -178,28 +183,6 @@ def _grid_bounds(
     return (zeros if low is None else low), (maxq if high is None else high)
 
 
-def _neutralize_dead_mask(
-    hessian: torch.Tensor,
-    weight: torch.Tensor,
-    dead: torch.Tensor,
-) -> None:
-    """Zero dead weight columns and keep their Hessian diagonal finite.
-
-    The mask is computed once from the original Hessian and reused by an
-    accelerator-OOM CPU retry. The retry rebuilds ``weight`` from the module,
-    while the shared Hessian diagonal may already carry the neutralized value,
-    so re-detecting dead columns by ``diagonal == 0`` would miss them.
-    """
-
-    diag = hessian.diagonal()
-    live = ~dead
-    live_count = live.sum()
-    live_mean = (diag * live).sum() / live_count.clamp_min(1)
-    placeholder = torch.where(live_count > 0, live_mean, torch.ones_like(live_mean))
-    diag.masked_fill_(dead, placeholder)
-    weight.masked_fill_(dead.unsqueeze(0), 0.0)
-
-
 # ---------------------------------------------------------------------------
 # Deterministic vector quantization (k-means)
 # ---------------------------------------------------------------------------
@@ -239,7 +222,7 @@ def _validate_kmeans_inputs(
     if codebook_size > length:
         raise ValueError(
             f"VQRound: codebook_size ({codebook_size}) exceeds the number of "
-            f"vectors ({length}); reduce `codebook_size` or increase `vector_dim`."
+            f"vectors ({length}); reduce `codebook_size` or decrease `vector_dim`."
         )
     if not bool(torch.isfinite(vectors).all()):
         raise ValueError("VQRound: vectors must contain only finite values.")
@@ -268,14 +251,12 @@ def nearest_centroid_labels(
             "VQRound: vectors width "
             f"{dim} does not match centers width {center_dim}."
         )
-    if count <= 0 or length <= 0:
+    if count <= 0 or length <= 0 or dim <= 0:
         raise ValueError("VQRound: vectors and centers must be nonempty.")
     dtype = _work_dtype(vectors, centers)
     device = vectors.device
     work_vectors = vectors.to(dtype=dtype, device=device)
     work_centers = centers.to(dtype=dtype, device=device)
-    center_sq = (work_centers * work_centers).sum(dim=1)
-    positions = torch.arange(count, dtype=torch.long, device=device)
     chunk = _chunk_size(
         length,
         count,
@@ -285,22 +266,14 @@ def nearest_centroid_labels(
     for start in range(0, length, chunk):
         end = min(length, start + chunk)
         block = work_vectors[start:end]
-        block_sq = (block * block).sum(dim=1, keepdim=True)
-        distances = block_sq + center_sq.unsqueeze(0) - 2.0 * (block @ work_centers.t())
-        distances.clamp_min_(0.0)
-        minimum, chosen = torch.min(distances, dim=1)
-        tied = (distances == minimum.unsqueeze(1)).sum(dim=1) > 1
-        if bool(tied.any()):
-            rows = tied.nonzero(as_tuple=False).squeeze(1)
-            sub = distances.index_select(0, rows)
-            sub_min = minimum.index_select(0, rows).unsqueeze(1)
-            equal = sub == sub_min
-            smallest = torch.where(
-                equal, positions.unsqueeze(0), count
-            ).min(dim=1).values
-            chosen = chosen.clone()
-            chosen[rows] = smallest
-        labels[start:end] = chosen
+        # Subtract the vectors before squaring. The norm/dot-product
+        # expansion can round a nonzero distance down to zero near a center.
+        distances = (block[:, :1] - work_centers[:, 0]).square_()
+        for component in range(1, dim):
+            difference = block[:, component : component + 1] - work_centers[:, component]
+            distances.addcmul_(difference, difference)
+        # argmin returns the first index for equal distances.
+        labels[start:end] = distances.argmin(dim=1)
     return labels
 
 
@@ -396,7 +369,7 @@ def vector_quantize_rounding(
     if residual.numel() == 0:
         raise ValueError("VQRound: residual must be nonempty.")
     if not bool(torch.isfinite(residual).all()):
-        raise ValueError("VQRound: residual must contain only finite values.")
+        raise FloatingPointError("VQRound: residual must contain only finite values.")
     if isinstance(vector_dim, bool) or not isinstance(vector_dim, int) or vector_dim < 1:
         raise ValueError(
             f"VQRound: vector_dim must be a positive integer, got {vector_dim!r}."
@@ -670,7 +643,6 @@ class VQRound(GPTQ):
                 f"got `{type(qcfg).__name__}`. Use `QuantizeConfig(method='vqround', ...)`."
             )
         super().__init__(module, qcfg=qcfg, region_timer=region_timer)
-        self.vqround_diagnostics = None
 
     def _group_ranges(self, columns: int) -> List[Tuple[int, int]]:
         group_size = self.qcfg.group_size
@@ -733,7 +705,6 @@ class VQRound(GPTQ):
 
         module_copy = self.module_copy
         self.module_copy = None
-        damping = float(self.qcfg.damp_percent)
         valid_columns = self._original_columns if self._tp_pad_cols else self.columns
         original_diagonal = self.H.diagonal()[:valid_columns].clone()
         dead_columns = original_diagonal == 0
@@ -766,21 +737,36 @@ class VQRound(GPTQ):
                 )
                 weight = weight[:, permutation]
                 hessian = hessian[permutation[:, None], permutation]
+                diagonal = diagonal[permutation]
                 dead = dead[permutation]
 
             with native_correction_precision(hessian.device):
-                _neutralize_dead_mask(hessian, weight, dead)
+                weight.masked_fill_(dead.unsqueeze(0), 0.0)
                 grids = self._fit_grids(weight)
-                factor, _used_damp = self.hessian_inverse(hessian)
-                if factor is not None:
-                    factor = factor.to(dtype=torch.float32)
-                else:
-                    log.warn(
-                        "VQRound: module `%s` Hessian factorization failed; "
-                        "using plain residual initialization.",
-                        self.name,
-                    )
-                solution = vqround_solve(
+                factor = None
+                damping = 0.0
+                if self.qcfg.initialization == "gptq":
+                    live_count = (~dead).sum()
+                    live_mean = diagonal.sum() / live_count.clamp_min(1)
+                    placeholder = torch.where(live_count > 0, live_mean, torch.ones_like(live_mean))
+                    factor_diagonal = hessian.diagonal()
+                    factor_diagonal.masked_fill_(dead, placeholder)
+                    try:
+                        factor, used_damping = self.hessian_inverse(hessian)
+                    finally:
+                        # Factorization can floor the diagonal during recovery.
+                        # Restore the observed Gram for scoring and any retry.
+                        factor_diagonal.copy_(diagonal)
+                    if factor is not None:
+                        factor = factor.to(dtype=torch.float32)
+                        damping = used_damping
+                    else:
+                        log.warn(
+                            "VQRound: module `%s` Hessian factorization failed; "
+                            "using plain residual initialization.",
+                            self.name,
+                        )
+                quantized = vqround_solve(
                     weight,
                     grids=grids,
                     factor=factor,
@@ -791,43 +777,34 @@ class VQRound(GPTQ):
                     initialization=self.qcfg.initialization,
                     gamma=self.qcfg.rounding_gamma,
                     zeta=self.qcfg.rounding_zeta,
-                )
-                quantized = solution.quantized
+                ).quantized
+                del factor
                 delta = weight - quantized
                 loss = 0.5 * (delta * (delta @ hessian)).sum()
-            return (
-                quantized,
-                grids,
-                permutation,
-                factor is not None,
-                float(loss.item()),
-            )
+            avg_loss = float(loss.item())
+            if not math.isfinite(avg_loss) or not bool(torch.isfinite(quantized).all()):
+                return None
+            return quantized, grids, permutation, damping, avg_loss
 
         def prepare_cpu(device):
             self.H = safe_move_to(self.H, device)
 
         try:
-            (
-                quantized,
-                grids,
-                permutation,
-                _factor_ok,
-                avg_loss,
-            ), _ = self._run_with_accelerator_oom_cpu_fallback(
-                solve,
-                source_device=self.H.device,
-                stage="VQRound solve",
-                prepare_cpu=prepare_cpu,
-            )
-            if not math.isfinite(avg_loss) or not bool(
-                torch.isfinite(quantized).all()
-            ):
+            try:
+                result, _ = self._run_with_accelerator_oom_cpu_fallback(
+                    solve,
+                    source_device=self.H.device,
+                    stage="VQRound solve",
+                    prepare_cpu=prepare_cpu,
+                )
+            except FloatingPointError:
+                result = None
+            if result is None:
                 log.warn(
                     "VQRound: module `%s` -> non-finite reconstruction; "
                     "using GPTQ RTN fallback.",
                     self.name,
                 )
-                del quantized, grids
                 self.H = None
                 result = self._fallback_quantize(FallbackStrategy.RTN, blocksize)
                 if not bool(torch.isfinite(result[0]).all()):
@@ -837,6 +814,8 @@ class VQRound(GPTQ):
                     )
                 return result
 
+            quantized, grids, permutation, damping, avg_loss = result
+            del result
             if permutation is not None:
                 inverse = torch.argsort(permutation, stable=True)
                 quantized = quantized[:, inverse]

@@ -378,6 +378,27 @@ def test_nearest_centroid_labels_breaks_ties_by_lowest_index(device):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_nearest_centroid_labels_preserve_exact_matches_and_real_ties(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    low = 1.0
+    high = 1.0 + 2**-17
+    vectors = torch.tensor([[high], [(low + high) / 2]], device=device)
+    for endpoints, expected in (([low, high], [1, 0]), ([high, low], [0, 0])):
+        centers = torch.tensor(endpoints, device=device).unsqueeze(1)
+        assert nearest_centroid_labels(vectors, centers).tolist() == expected
+
+
+def test_vqround_inverse_sigmoid_preserves_finite_endpoint_near_one():
+    residual = torch.tensor([0.0, 0.5, 1.0])
+    zeta = 1.0 + 2**-40
+    encoded = inverse_rectified_sigmoid(residual, gamma=-0.1, zeta=zeta)
+    expected = _ref_inverse_rectified_sigmoid(residual, gamma=-0.1, zeta=zeta)
+    torch.testing.assert_close(encoded.double(), expected, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_kmeans_centroids_tie_and_device_parity(device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires an accelerator")
@@ -716,6 +737,51 @@ def test_vqround_desc_act_restores_g_idx_and_columns(device, tied):
         torch.testing.assert_close(
             col_weight, col_scale * (codes - col_zero), rtol=1e-5, atol=1e-5
         )
+
+
+@pytest.mark.parametrize("desc_act", [False, True])
+def test_vqround_loss_matches_projection_on_observed_columns(desc_act):
+    weight = torch.tensor([[-1.0, 0.8, 2.0, 0.3], [0.4, -0.5, 0.8, -1.2]])
+    x = torch.tensor([[1.0, 0.0, 2.0, 1.0], [3.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 2.0]])
+    config = VQRoundConfig(
+        bits=3, desc_act=desc_act, vector_dim=1, codebook_size=1, kmeans_iters=2,
+        rounding_gamma=-2.0, offload_to_disk=False,
+    )
+    _, result = _run_vqround(weight, x, config)
+    quantized, _, _, _, _, loss, _, samples = result
+
+    # This rounding policy produces nonzero values on the unobserved column.
+    # Neither those values nor the factorization placeholder affect X @ W.T.
+    assert (quantized[:, 1] != 0).all()
+    error = x.double() @ (weight.double() - quantized.double()).T
+    assert loss == pytest.approx(error.square().sum().item() / samples, rel=1e-6)
+
+
+def test_vqround_nonfinite_residual_uses_rtn_fallback(monkeypatch):
+    weight = torch.tensor([[-1.0, 0.7, 2.0, 0.3], [0.4, -0.5, 0.8, -1.2]])
+    x = torch.eye(4)
+    config = VQRoundConfig(
+        bits=3, vector_dim=2, codebook_size=2, kmeans_iters=2, offload_to_disk=False,
+    )
+    _, healthy = _run_vqround(weight, x, config)
+    assert math.isfinite(healthy[5])
+
+    solver = VQRound(_make_layer(weight), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+
+    def invalid_factor(hessian):
+        factor = torch.eye(hessian.shape[0], device=hessian.device)
+        factor[1, 1] = 0.0
+        return factor, config.damp_percent
+
+    monkeypatch.setattr(solver, "hessian_inverse", invalid_factor)
+    result = solver.quantize(blocksize=2)
+    assert result[5].startswith("fallback(rtn)")
+    for tensor in result[:3]:
+        assert torch.isfinite(tensor).all()
+    assert solver.H is None
+    assert torch.equal(solver.take_replay_pack().replay, result[0])
 
 
 def test_vqround_solver_matches_unpadded_tensor_parallel_columns():
