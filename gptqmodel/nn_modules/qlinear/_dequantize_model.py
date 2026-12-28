@@ -1,11 +1,34 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Optional
 
 import torch
 import torch.nn as nn
+
+
+def _iter_module_owners(
+    model: nn.Module,
+) -> Iterator[tuple[nn.Module, Optional[nn.Module], Optional[str]]]:
+    """Yield every module occurrence with its parent and attribute name.
+
+    ``named_modules`` de-duplicates shared module instances, which hides the
+    other owners of an aliased layer. Walk ``_modules`` directly instead, while
+    tracking only the current ancestry so a cycle cannot recurse forever.
+    """
+
+    stack = [(model, None, None, frozenset())]
+    while stack:
+        module, parent, attribute, ancestors = stack.pop()
+        yield module, parent, attribute
+
+        next_ancestors = ancestors | {id(module)}
+        children = list(module._modules.items())
+        for name, child in reversed(children):
+            if child is None or id(child) in next_ancestors:
+                continue
+            stack.append((child, module, name, next_ancestors))
 
 
 def dequantize_quantized_model(
@@ -22,14 +45,35 @@ def dequantize_quantized_model(
     # initializing its backend modules.
     from . import BaseQuantLinear, resolve_dequantize_dtype
 
-    target_dtype = None
-    for name, module in list(model.named_modules()):
+    quantized_modules: dict[int, nn.Module] = {}
+    owner_references: dict[int, list[tuple[nn.Module, str]]] = {}
+    root_id: Optional[int] = None
+
+    for module, parent, attribute in _iter_module_owners(model):
         if isinstance(module, BaseQuantLinear) and not isinstance(module, quantized_type):
             raise ValueError(unsupported_backend_message)
 
         if not isinstance(module, quantized_type):
             continue
 
+        key = id(module)
+        if key not in quantized_modules:
+            quantized_modules[key] = module
+            owner_references[key] = []
+
+        if parent is None:
+            root_id = key
+            continue
+
+        references = owner_references[key]
+        if not any(
+            owner is parent and name == attribute for owner, name in references
+        ):
+            references.append((parent, attribute))
+
+    target_dtype = None
+    replacements: dict[int, nn.Module] = {}
+    for key, module in quantized_modules.items():
         if target_dtype is None:
             target_dtype = resolve_dequantize_dtype(model, module, dtype)
 
@@ -50,17 +94,18 @@ def dequantize_quantized_model(
             if module.bias is not None
             else None
         )
+        replacements[key] = new_module
 
-        if "." in name:
-            parent_name, module_name = name.rsplit(".", 1)
-            parent = model.get_submodule(parent_name)
-        else:
-            parent = model
-            module_name = name
+    if root_id is not None:
+        result = replacements[root_id]
+    else:
+        result = model
 
-        setattr(parent, module_name, new_module)
+    for key, replacement in replacements.items():
+        for parent, attribute in owner_references[key]:
+            setattr(parent, attribute, replacement)
 
     config = getattr(model, "config", None)
     if hasattr(config, "quantization_config"):
         del config.quantization_config
-    return model
+    return result
