@@ -2343,6 +2343,10 @@
         "qkv"
       ]
     },
+    "lasr_ctc": {
+      "definition": "LasrCTCQModel",
+      "reason": "LASR CTC uses split rotary attention in a bidirectional acoustic encoder."
+    },
     "lfm2": {
       "definition": "LFM2QModel",
       "profiles": {

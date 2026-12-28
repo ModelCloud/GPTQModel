@@ -2010,6 +2010,15 @@
       }
     }
   },
+  "lasr_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-16", "groups": []}
+        ]
+      }
+    }
+  },
   "lfm2": {
     "default": {
       "layers": {
