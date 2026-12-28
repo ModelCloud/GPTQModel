@@ -168,6 +168,17 @@ def stable_expert_indices(scores, top_k):
     return scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
 
 
+def laguna_route(projection, correction_bias, top_k, softcap, normalize):
+    """Apply the selection bias only to ranking, keeping the unbiased sigmoid weights."""
+    logits = softcap_logits(projection.float(), softcap or None)
+    scores = logits.sigmoid()
+    indices = stable_expert_indices(scores + correction_bias, top_k)
+    weights = scores.gather(-1, indices)
+    if normalize:
+        weights = weights / weights.sum(-1, keepdim=True)
+    return logits, weights.to(projection.dtype), indices
+
+
 def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     """Route tokens in FP32 with the architecture's expert tie ordering."""
     scores = logits.softmax(dim=-1, dtype=torch.float32)

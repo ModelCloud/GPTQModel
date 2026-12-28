@@ -55,3 +55,49 @@ def test_router_loss_cached_mask_and_gradients():
                 actual = loss(layers, 8, 3, valid)
                 torch.testing.assert_close(actual, expected)
                 torch.testing.assert_close(torch.autograd.grad(actual, layers), gradients)
+
+
+def _laguna_model():
+    from gptqmodel.models.ports.native.laguna.configuration_laguna import LagunaConfig
+    from gptqmodel.models.ports.native.laguna.modeling_laguna import LagunaForCausalLM
+
+    config = LagunaConfig(
+        vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2, num_attention_heads=2,
+        num_key_value_heads=1, head_dim=8, num_experts=4, num_experts_per_tok=2, moe_intermediate_size=8,
+        shared_expert_intermediate_size=8, mlp_layer_types=["sparse", "sparse"], moe_routed_scaling_factor=2.5,
+        moe_router_logit_softcapping=1.3, output_router_logits=True, pad_token_id=0,
+    )
+    return LagunaForCausalLM(config).eval()
+
+
+@torch.inference_mode()
+def test_laguna_bf16_router_projection_and_post_reduction_scale():
+    for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+        torch.manual_seed(1447)
+        mlp = _laguna_model().model.layers[0].mlp.to(device, torch.bfloat16)
+        rows = torch.randn(32, 16, device=device, dtype=torch.bfloat16)
+        mlp.router.e_score_correction_bias[0] = 0.25
+        logits = (F.linear(rows, mlp.router.weight).float() / 1.3).tanh() * 1.3
+        scores = logits.sigmoid()
+        selected = (scores + mlp.router.e_score_correction_bias).argsort(descending=True, stable=True)[:, :2]
+        weights = scores.gather(1, selected)
+        weights = weights / weights.sum(-1, keepdim=True)
+        routed = mlp.experts(rows, selected, weights.bfloat16()) * 2.5
+        early = mlp.experts(rows, selected, (weights * 2.5).bfloat16())
+        assert not torch.equal(routed, early)
+        torch.testing.assert_close(mlp.router(rows), (logits, weights.bfloat16(), selected), atol=0, rtol=0)
+        torch.testing.assert_close(mlp(rows), routed + mlp.shared_experts(rows), atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_laguna_cached_router_loss_excludes_padding():
+    model = _laguna_model()
+    ids = torch.tensor([[0, 2, 3, 0, 5], [1, 2, 3, 4, 5]])
+    mask = ids.ne(0).long()
+    prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
+    result = model(ids[:, 3:], attention_mask=mask, cache=prefix.cache, use_cache=True)
+    valid = mask[:, 3:].flatten().bool().repeat(len(result.router_logits))
+    scores = torch.cat(result.router_logits)[valid].softmax(-1)
+    routes = F.one_hot(scores.topk(2).indices, 4).float()
+    torch.testing.assert_close(result.aux_loss, (routes.mean(0) * scores.mean(0)).sum() * 4)
+    assert model(ids, attention_mask=torch.zeros_like(mask), use_cache=False).aux_loss.item() == 0
