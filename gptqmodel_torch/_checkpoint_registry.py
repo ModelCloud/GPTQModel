@@ -736,6 +736,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
+    "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
+        "pp_ocrv5_mobile_rec"
+    ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],

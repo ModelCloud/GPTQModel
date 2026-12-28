@@ -58,6 +58,7 @@
 - **FastVLM 0.5B** adds native image-to-text generation from the typed FastViT and Qwen2 safetensors release, with GPTQ and AWQ decoder quantization. [FastVLM](docs/supported-models.md#fastvlm-05b)
 - **PP-Chart2Table** adds native chart-to-table extraction for Chinese and English charts, with GPTQ and AWQ decoder quantization. [PP-Chart2Table](docs/supported-models.md#pp-chart2table)
 - **PP-FormulaNet L and Plus L** add native image-to-LaTeX recognition with GPTQ and AWQ decoder quantization. [PP-FormulaNet](docs/supported-models.md#pp-formulanet)
+- **PP-OCRv5 mobile recognition** adds native text line OCR with Tokenicer CTC decoding and GPTQ and AWQ quantization of its SVTR projections. [PP-OCRv5 mobile recognition](docs/supported-models.md#pp-ocrv5-mobile-recognition)
 - **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
 - **Nougat** adds native scientific document OCR for the Small and Base releases with GPTQ and AWQ decoder quantization. [Nougat](docs/supported-models.md#nougat)
@@ -569,6 +570,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | TeleChat2 | `telechat` |
 | [PP-Chart2Table](docs/supported-models.md#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
+| [PP-OCRv5 mobile recognition](docs/supported-models.md#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |

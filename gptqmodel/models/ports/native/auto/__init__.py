@@ -209,7 +209,8 @@ _CLASS_INDEX = {}
 for _table in (
     _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
     _local.MULTIMODAL_LM, _local.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _local.PROCESSOR,
-    _local.TOKEN_CLASSIFICATION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION, _local.SPEECH_SEQ2SEQ,
+    _local.TOKEN_CLASSIFICATION, _local.TEXT_RECOGNITION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION,
+    _local.SPEECH_SEQ2SEQ,
     _local.TOKENIZER, _local.IMAGE_PROCESSOR, _local.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
 ):
     for _module, _name in _table.values():
@@ -466,6 +467,24 @@ class NativeForMultimodalLM(_NativeModel):
 
 class NativeForAudioTokenization(_NativeModel):
     _table, _kind = _local.AUDIO_TOKENIZATION, "audio codec"
+
+
+class NativeForTextRecognition(_NativeModel):
+    _table, _kind = _local.TEXT_RECOGNITION, "text recognition model"
+
+    @classmethod
+    def load(cls, src, *, config=None, dtype=None, auth: str | None = None, **kwargs):
+        from ....auto import MODEL_MAP
+
+        validate_checkpoint_auth(auth)
+        if config is None:
+            selection = {key: value for key, value in kwargs.items() if key in _SELECTION_KEYS}
+            config = NativeConfig.load(src, auth=auth, **selection)
+        cls._model_class(config)
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+        loader = MODEL_MAP[_canonical_model_type(config.model_type)].loader
+        return loader.load(src, config=config, auth=auth, **kwargs)
 
 
 class NativeForCTC(_NativeModel):
@@ -956,6 +975,7 @@ __all__ = [
     "NativeConfig",
     "NativeForAudioTokenization",
     "NativeForCTC",
+    "NativeForTextRecognition",
     "NativeForCausalLM",
     "NativeForDecision",
     "NativeForSpeechSeq2Seq",
