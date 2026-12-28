@@ -164,7 +164,7 @@ reuse the packed cache.
 | Numerics | Exact INT4 repacking and INT32 accumulation. The FP32 epilogue uses overflow-safe scale reassociation, adds bias once, and casts once to the activation dtype. Tests compare with an independent integer oracle at `rtol=atol=2e-3` and require bitwise eager and compiled parity on the covered inputs. |
 | Determinism | The repacker writes each output word once. GEMM uses a fixed K-block reduction order with no atomics. |
 | Arch coverage | The fused path was exercised on CUDA and ROCm. The Blackwell profile shares the CUDA tile configuration. |
-| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. |
+| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the rows the batch indexes: 16 rows for single-token decode, up to `max_par * 64` rows for large prefill. |
 | Runtime contract | `SUPPORTS_COMPILE_LEVEL` allows Inductor's `reduce-overhead` mode. `SUPPORTS_GRAPH_CAPTURE = False` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
 | Selectability | `BACKEND.QQQ_TORCH` selects the portable module. Its family and input gate chooses the fused or Torch path. |
 

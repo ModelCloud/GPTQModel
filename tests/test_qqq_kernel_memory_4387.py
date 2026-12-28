@@ -116,6 +116,29 @@ def test_qqq_reduce_scratch_is_allocated_per_call():
     assert narrow.shape == (rows, 64)
 
 
+@pytest.mark.parametrize(
+    ("batch_rows", "max_par", "expected_rows"),
+    [
+        (1, 16, 16),
+        (16, 16, 16),
+        (17, 16, 32),
+        (64, 16, 64),
+        (65, 16, 64),
+        (127, 16, 64),
+        (128, 16, 128),
+        (1024, 16, 1024),
+        (256, 2, 128),
+    ],
+)
+def test_qqq_reduce_scratch_rows_follow_the_batch(
+    batch_rows, max_par, expected_rows
+):
+    scratch = qqq_module._allocate_reduce_scratch(
+        torch.device("cpu"), 64, max_par, rows=batch_rows
+    )
+    assert scratch.shape == (expected_rows, 64)
+
+
 def test_qqq_module_has_no_process_wide_reduce_scratch_cache():
     """No module-level cache may survive the last QQQLinear."""
 
@@ -176,9 +199,9 @@ def test_qqq_native_forward_passes_a_fresh_scratch_as_c(monkeypatch):
     wide(torch.randn(2, 128, dtype=torch.float16))
     narrow(torch.randn(2, 128, dtype=torch.float16))
 
-    # Each call gets the contiguous (max_par * 64, out_features) C the kernel
-    # indexes, and no call reuses another call's writable buffer (#4621).
-    assert [tuple(scratch.shape) for scratch in calls] == [(1024, 256), (1024, 128)]
+    # Each two-row call gets only the 16-row C the kernel indexes, and no call
+    # reuses another call's writable buffer (#4621).
+    assert [tuple(scratch.shape) for scratch in calls] == [(16, 256), (16, 128)]
     assert calls[0].untyped_storage().data_ptr() != calls[1].untyped_storage().data_ptr()
 
 

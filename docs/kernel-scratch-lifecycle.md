@@ -75,7 +75,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph NEW["New: one allocation per kernel call"]
-        L1["QQQLinear.forward"] -->|"_reduce_scratch(device)"| A1["_allocate_reduce_scratch<br/>torch.empty(1024, N) int32"]
+        L1["QQQLinear.forward"] -->|"_reduce_scratch(device, rows=M)"| A1["_allocate_reduce_scratch<br/>torch.empty(reduce_rows, N) int32"]
         A1 --> K1["qqq_gemm C"]
         K1 -->|"forward returns"| FREE["block returned to the<br/>caching allocator"]
         S1["stream s1"] --> A1
@@ -85,20 +85,25 @@ flowchart LR
 ```
 
 `QQQLinear._reduce_scratch()` calls `_allocate_reduce_scratch`, which returns a
-fresh contiguous `(max_par * 64, out_features)` INT32 tensor.  Each call owns
-its buffer, so cross-stream aliasing is impossible without a key or a lock, and
-the buffer is freed when the forward drops it.  The caching allocator only
-hands a freed block to work on the same stream, so same-stream reuse stays
-ordered and cheap.  `QQQTorchLinear` never allocates it: the portable kernel
-does not take a `C` argument.  The compiled and eager paths now share one
-implementation, since a per-call allocation cannot be captured as a graph
-constant.
+fresh contiguous `(reduce_rows, out_features)` INT32 tensor sized to the rows
+the kernel indexes for that batch.  The native kernel processes at most four
+16-row blocks per CTA slice, so a batch up to 64 rows needs
+`16 * ceil(M / 16)` rows of `C`; a larger batch launches
+`min(max_par, M // 64)` parallel 64-row problems and needs
+`64 * min(max_par, M // 64)` rows.  `qqq_gemm.cu` validates the same bound.
+Each call owns its buffer, so cross-stream aliasing is impossible without a key
+or a lock, and the buffer is freed when the forward drops it.  The caching
+allocator only hands a freed block to work on the same stream, so same-stream
+reuse stays ordered and cheap.  `QQQTorchLinear` never allocates it: the
+portable kernel does not take a `C` argument.  The compiled and eager paths now
+share one implementation, since a per-call allocation cannot be captured as a
+graph constant.
 
 | Before | After |
 | --- | --- |
 | Cache key: `(device, stream handle)` | No cache; one allocation per call |
 | Entries kept for the life of the process | Freed when the forward returns |
-| One max-width buffer per stream, 56 MiB on 8B | `1024 x N x 4` bytes, live for one call |
+| One max-width buffer per stream, 56 MiB on 8B | At most `1024 x N x 4` bytes, live for one call; `16 x N x 4` for a one-row decode |
 | Stream exclusivity via the cache key | Exclusivity by construction |
 | Two paths: cache (eager) and `torch.zeros` (compiled) | One path: `torch.empty` for both |
 
