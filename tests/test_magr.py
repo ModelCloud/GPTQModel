@@ -592,3 +592,11 @@ def test_magrs_gptq_activation_ordering_and_static_groups(desc_act, static_group
     assert result[0].shape == (4, 8)
     assert torch.isfinite(result[0]).all()
     assert result[1].shape == (4, 2)
+
+
+def test_magr_radius_beyond_fp32_range_preserves_nonzero_solution():
+    # Identity Hessian gives a single projection. Removing 4e38 of L1
+    # mass from two equal magnitudes leaves 1e38 on each coordinate.
+    weight = torch.tensor([[3e38, -3e38]])
+    actual = magr_preprocess(weight, torch.eye(2), alpha=4e38, iterations=1)
+    torch.testing.assert_close(actual, torch.tensor([[1e38, -1e38]]))

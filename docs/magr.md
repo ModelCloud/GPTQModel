@@ -105,17 +105,23 @@ GPT-QModel's grouped grid handling.
 
 ```mermaid
 flowchart TD
-    A["Capture calibration Hessian H"] --> B{"magr configured?"}
-    B -- No --> F["Plain GPTQ or RTN grid fit"]
-    B -- Yes --> C{"samples > 0 and H non-zero?"}
-    C -- No --> F
-    C -- Yes --> D["MagR proximal preprocessing on weight copy"]
-    D --> E{"magr.solver"}
-    E -- "gptq" --> F
-    E -- "rtn" --> R["RTN grid fit on preprocessed weight"]
+    A["Capture calibration Hessian H"] --> B{"MagR configured?"}
+    B -- No --> F["Existing quantization path"]
+    B -- Yes --> C{"Any samples?"}
+    C -- No --> R["RTN grid fit"]
+    C -- Yes --> D{"Nonzero H and positive alpha?"}
+    D -- Yes --> P["Preprocess a weight copy"]
+    D -- No --> S["Keep source weight"]
+    P --> L{"Low coverage fallback requested?"}
+    S --> L
+    L -- Yes --> T["Configured fallback grid"]
+    L -- No --> E{"Zero H or RTN solver?"}
+    E -- Yes --> R
+    E -- No --> G["GPTQ column sweep"]
     F --> H["Existing GPTQ packing and replay"]
     G --> H
     R --> H
+    T --> H
 ```
 
 The `gptq` solver runs the normal GPTQ column sweep and error compensation on

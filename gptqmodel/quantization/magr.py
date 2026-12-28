@@ -70,6 +70,17 @@ def prox_l_infinity(values: torch.Tensor, radius: float) -> torch.Tensor:
 
     width = values.shape[-1]
     sorted_abs = torch.sort(values.abs(), dim=-1, descending=True, stable=True).values
+    # A finite radius can exceed the dtype limit while still being smaller
+    # than the row's L1 mass. Scale both sides by the same power of two
+    # and restore only the threshold so small input values stay intact.
+    limit = torch.finfo(values.dtype).max
+    scale = 1
+    if radius > limit:
+        if radius >= width * limit:
+            return torch.zeros_like(values)
+        scale = 1 << (width - 1).bit_length()
+        sorted_abs.div_(scale)
+        radius /= scale
     positions = torch.arange(1, width + 1, dtype=sorted_abs.dtype, device=sorted_abs.device)
     # The mass above each candidate clip is g_j = sum_i<=j (a_i - a_j).
     # Accumulate differences between adjacent candidates to avoid overflowing
@@ -83,6 +94,8 @@ def prox_l_infinity(values: torch.Tensor, radius: float) -> torch.Tensor:
     margin = margins.gather(-1, index).squeeze(-1)
     boundary = sorted_abs.gather(-1, index).squeeze(-1)
     theta = (boundary - (radius - margin) / rho).clamp_min_(0.0).unsqueeze(-1)
+    if scale != 1:
+        theta.mul_(scale)
     return values.clamp(min=-theta, max=theta)
 
 
