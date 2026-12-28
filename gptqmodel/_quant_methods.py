@@ -86,6 +86,7 @@ REFUSED_HF_QUANT_METHODS = {
     "llvq": "LLVQ",
     "fitq": "FITQ",
     "cdquant": "CDQuant",
+    "kronq": "KronQ",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
@@ -113,6 +114,7 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "llvq": "`GPTQModel.load`",
     "fitq": "`GPTQModel.load`",
     "cdquant": "`GPTQModel.load`",
+    "kronq": "`GPTQModel.load`",
     SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
     GGUF_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
 }
@@ -135,6 +137,7 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     "llvq": "[LLVQ](llvq.md)",
     "fitq": "[FITQ](fitq.md)",
     "cdquant": "[CDQuant](cdquant.md)",
+    "kronq": "[KronQ](kronq.md)",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 

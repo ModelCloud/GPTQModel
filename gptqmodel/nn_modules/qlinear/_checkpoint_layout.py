@@ -363,6 +363,35 @@ def cdquant_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def kronq_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the KronQ BiIP affine module."""
+
+    from ...quantization.kronq_codec import group_count, packed_bytes
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    groups = group_count(in_features, group_size)
+    rules = {
+        "kronq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "kronq_scale": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "kronq_zero": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "kronq_input_mul": TensorRule.fixed((in_features,), (torch.float16,)),
+        "kronq_output_mul": TensorRule.fixed((out_features,), (torch.float16,)),
+    }
+    if group_size > 0:
+        rules["kronq_gid"] = TensorRule.fixed((in_features,), (torch.int32,))
+    if module_config.get("bias"):
+        # KronQ adds the canonical bias once in the FP32 epilogue.
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -482,6 +511,7 @@ __all__ = [
     "TensorRule",
     "awq_gemm_tensor_rules",
     "cdquant_tensor_rules",
+    "kronq_tensor_rules",
     "cptc_tensor_rules",
     "fitq_tensor_rules",
     "gptq_tensor_rules",

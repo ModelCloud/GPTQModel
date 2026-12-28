@@ -262,6 +262,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
     ProcessorStep.CDQUANT,
+    ProcessorStep.KRONQ,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -1275,6 +1276,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
+    METHOD.KRONQ: BACKEND.KRONQ_TORCH,
     METHOD.FTQ: BACKEND.FTQ,
     METHOD.MDBF: BACKEND.MDBF_TORCH,
     METHOD.NF12: BACKEND.NF12,
@@ -4854,6 +4856,25 @@ class BaseQModel(nn.Module):
             adapter_dataset=None,
             batch_size=run_plan.batch_size,
         )
+        kronq_gradients = None
+        if (
+            self.quantize_config.method == METHOD.KRONQ
+            and str(getattr(self.quantize_config, "rotation", "hadamard")) == "hadamard"
+        ):
+            from ..quantization.kronq_grad import collect_model_kronq_gradients
+
+            exclude_token_ids = []
+            for policy in calibration.attention_sink:
+                if not policy.exclude:
+                    continue
+                token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+                if token_id is not None and token_id not in exclude_token_ids:
+                    exclude_token_ids.append(token_id)
+            kronq_gradients = collect_model_kronq_gradients(
+                self,
+                prepared_dataset,
+                exclude_token_ids=tuple(exclude_token_ids) or None,
+            )
         args = {
             "tokenizer": self.tokenizer,
             "qcfg": self.quantize_config,
@@ -4914,6 +4935,8 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, backend=run_plan.loop_backend))
                 elif step is ProcessorStep.MACAQ:
                     processors.append(factory(**args, backend=run_plan.pack_backend))
+                elif step is ProcessorStep.KRONQ:
+                    processors.append(factory(**args, kronq_gradients=kronq_gradients))
                 elif step in (ProcessorStep.AWQ, ProcessorStep.PARO, ProcessorStep.G2PTQ):
                     processors.append(factory(
                         **args, gptq_model=self, model=self.model,
@@ -10145,6 +10168,7 @@ class BaseQModel(nn.Module):
             METHOD.LLVQ,
             METHOD.FITQ,
             METHOD.CDQUANT,
+            METHOD.KRONQ,
             METHOD.FTQ,
             METHOD.MDBF,
             METHOD.MACAQ,
@@ -10154,7 +10178,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

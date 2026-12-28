@@ -1,0 +1,230 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""KronQ Fisher-sampled output-gradient Gram precomputation."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from gptqmodel.quantization.kronq_grad import (
+    KronQGradientError,
+    collect_kronq_gradients,
+    collect_model_kronq_gradients,
+)
+
+
+class ToyLM(nn.Module):
+    def __init__(self, vocab=6, hidden=4, out=3):
+        super().__init__()
+        self.emb = nn.Embedding(vocab, hidden)
+        self.proj = nn.Linear(hidden, out, bias=False)
+        self.head = nn.Linear(out, vocab, bias=True)
+        # Make label 5 overwhelmingly likely for deterministic Fisher samples.
+        with torch.no_grad():
+            self.head.weight.zero_()
+            self.head.bias.fill_(-20.0)
+            self.head.bias[5] = 20.0
+
+    def get_input_embeddings(self):
+        return self.emb
+
+    def forward(self, input_ids, use_cache=False, **kwargs):
+        del use_cache, kwargs
+        h = self.emb(input_ids)
+        h = self.proj(h)
+        return SimpleNamespace(logits=self.head(h))
+
+
+def _batch(tokens, mask=None):
+    ids = torch.tensor([tokens], dtype=torch.long)
+    if mask is None:
+        mask = torch.ones_like(ids)
+    else:
+        mask = torch.tensor([mask], dtype=torch.long)
+    return {"input_ids": ids, "attention_mask": mask}
+
+
+def _oracle_grads(model, token_rows):
+    """Independent gradient Gram for each projection via autograd.grad."""
+    labels = torch.full((1, len(token_rows) - 1), 5, dtype=torch.long)
+    ids = torch.tensor([token_rows], dtype=torch.long)
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    emb_out = model.emb(ids).detach().requires_grad_(True)
+    h = model.proj(emb_out)
+    logits = model.head(h)
+    shift_logits = logits[:, :-1, :].float()
+    loss = F.cross_entropy(
+        shift_logits.reshape(-1, shift_logits.shape[-1]),
+        labels.reshape(-1),
+        reduction="mean",
+    )
+    grad_h, = torch.autograd.grad(loss, h, retain_graph=True)
+    grad_logits, = torch.autograd.grad(loss, logits, retain_graph=True)
+    seq_len = len(token_rows)
+    scale = (2.0 / seq_len) ** 0.5
+    gh = grad_h[0] * scale
+    gl = grad_logits[0] * scale
+    return gh.T @ gh, gl.T @ gl
+
+
+def test_collect_kronq_gradients_matches_independent_autograd():
+    torch.manual_seed(4)
+    model = ToyLM()
+    projections = {"proj": model.proj, "head": model.head}
+    seq = [1, 2, 3, 4, 2]
+    batches = [_batch(seq)]
+    grads = collect_kronq_gradients(
+        model, projections, batches, device="cpu", seed=7, fisher_samples=1
+    )
+    gh, gl = _oracle_grads(model, seq)
+    assert set(grads) == {"proj", "head"}
+    for name, expected in (("proj", gh), ("head", gl)):
+        assert grads[name].dtype == torch.float32
+        assert grads[name].device.type == "cpu"
+        assert grads[name].shape == expected.shape
+        torch.testing.assert_close(
+            grads[name], expected.float(), rtol=1e-5, atol=1e-6
+        )
+        torch.testing.assert_close(grads[name], grads[name].T, rtol=0, atol=1e-7)
+        assert bool((grads[name].diagonal() >= 0).all())
+
+
+def test_gradient_gram_is_deterministic_and_seed_sensitive():
+    torch.manual_seed(8)
+    model = ToyLM()
+    # Make logits non-degenerate so the sampled label depends on the seed.
+    with torch.no_grad():
+        model.head.weight.normal_(0.0, 0.5)
+        model.head.bias.zero_()
+    projections = {"proj": model.proj}
+    batches = [_batch([1, 2, 3, 4, 2, 1])]
+    a = collect_kronq_gradients(
+        model, projections, batches, device="cpu", seed=11, fisher_samples=1
+    )
+    b = collect_kronq_gradients(
+        model, projections, batches, device="cpu", seed=11, fisher_samples=1
+    )
+    assert torch.equal(a["proj"], b["proj"])
+    # Different seeds draw different sampled labels on this non-degenerate model.
+    seeds = [
+        collect_kronq_gradients(
+            model, projections, batches, device="cpu", seed=s, fisher_samples=1
+        )["proj"]
+        for s in range(6)
+    ]
+    assert any(not torch.equal(seeds[0], other) for other in seeds[1:])
+
+
+def test_padding_is_stripped_and_excluded_tokens_are_skipped():
+    torch.manual_seed(12)
+    model = ToyLM()
+    projections = {"proj": model.proj, "head": model.head}
+    padded = [
+        {
+            "input_ids": torch.tensor([[1, 2, 3, 4, 0], [2, 3, 4, 1, 2]]),
+            "attention_mask": torch.tensor([[1, 1, 1, 1, 0], [1, 1, 1, 1, 1]]),
+        }
+    ]
+    padded_grads = collect_kronq_gradients(
+        model, projections, padded, device="cpu", seed=5, fisher_samples=1
+    )
+    separate = [_batch([1, 2, 3, 4]), _batch([2, 3, 4, 1, 2])]
+    separate_grads = collect_kronq_gradients(
+        model, projections, separate, device="cpu", seed=5, fisher_samples=1
+    )
+    for name in projections:
+        torch.testing.assert_close(
+            padded_grads[name], separate_grads[name], rtol=1e-6, atol=1e-7
+        )
+
+    # Excluding token 3 drops its gradient row and renormalizes by kept rows.
+    excluded = collect_kronq_gradients(
+        model, projections, [_batch([1, 2, 3, 4])], device="cpu",
+        seed=5, fisher_samples=1, exclude_token_ids=(3,),
+    )
+    # Independent oracle: keep rows 0,1,3 (row 2 has token id 3).
+    ids = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    emb_out = model.emb(ids).detach().requires_grad_(True)
+    h = model.proj(emb_out)
+    logits = model.head(h)
+    labels = torch.full((1, 3), 5, dtype=torch.long)
+    shift_logits = logits[:, :-1, :].float()
+    loss = F.cross_entropy(
+        shift_logits.reshape(-1, shift_logits.shape[-1]),
+        labels.reshape(-1),
+        reduction="mean",
+    )
+    grad_h, = torch.autograd.grad(loss, h, retain_graph=True)
+    kept = torch.tensor([True, True, False, True])
+    rows = grad_h[0][kept]
+    scale = (2.0 / kept.sum().item()) ** 0.5
+    rows = rows * scale
+    expected = rows.T @ rows
+    torch.testing.assert_close(
+        excluded["proj"], expected.float(), rtol=1e-5, atol=1e-6
+    )
+
+
+def test_fisher_samples_average_multiple_backwards():
+    torch.manual_seed(21)
+    model = ToyLM()
+    with torch.no_grad():
+        model.head.weight.normal_(0.0, 1.0)
+        model.head.bias.zero_()
+    projections = {"proj": model.proj}
+    batches = [_batch([1, 2, 3, 4, 2])]
+    one = collect_kronq_gradients(model, projections, batches, device="cpu", seed=3, fisher_samples=1)
+    many = collect_kronq_gradients(
+        model, projections, batches, device="cpu", seed=3, fisher_samples=4
+    )
+    assert not torch.equal(one["proj"], many["proj"])
+    assert torch.isfinite(many["proj"]).all()
+
+
+def test_state_restored_and_errors_reported():
+    model = ToyLM()
+    model.train()
+    for p in model.parameters():
+        p.requires_grad_(True)
+    projections = {"proj": model.proj}
+    collect_kronq_gradients(model, projections, [_batch([1, 2, 3])], device="cpu", seed=1)
+    assert model.training
+    assert all(p.requires_grad for p in model.parameters())
+
+    with pytest.raises(KronQGradientError):
+        collect_kronq_gradients(model, projections, [], device="cpu", seed=1)
+    with pytest.raises(KronQGradientError):
+        collect_kronq_gradients(model, projections, [_batch([1])], device="cpu", seed=1)
+    # A requested projection that never receives a gradient is an error.
+    extra = nn.Linear(3, 2)
+    with pytest.raises(KronQGradientError, match="gradient|observed"):
+        collect_kronq_gradients(
+            model, {"p": extra}, [_batch([1, 2, 3])], device="cpu"
+        )
+
+    bad = {
+        "input_ids": torch.tensor([[1, 2, 3]]),
+        "attention_mask": torch.tensor([[1, 0, 0]]),
+    }
+    with pytest.raises(KronQGradientError):
+        collect_kronq_gradients(
+            model, {"p": model.proj}, [bad], device="cpu"
+        )
+
+
+def test_model_collection_rejects_cpu_offload_hooks(monkeypatch):
+    import gptqmodel.utils.model as model_utils
+
+    monkeypatch.setattr(model_utils, "has_cpu_offload_hooks", lambda model: True)
+    qmodel = SimpleNamespace(model=nn.Linear(4, 4), quantize_config=SimpleNamespace())
+    with pytest.raises(KronQGradientError, match="offload"):
+        collect_model_kronq_gradients(qmodel, [])

@@ -32,6 +32,7 @@ class ProcessorStep(str, Enum):
     LLVQ = "llvq"
     FITQ = "fitq"
     CDQUANT = "cdquant"
+    KRONQ = "kronq"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
     AWQ = "awq"
@@ -59,6 +60,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.LLVQ: ProcessorStep.LLVQ,
     METHOD.FITQ: ProcessorStep.FITQ,
     METHOD.CDQUANT: ProcessorStep.CDQUANT,
+    METHOD.KRONQ: ProcessorStep.KRONQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -78,6 +80,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.LLVQ: "primary",
     ProcessorStep.FITQ: "primary",
     ProcessorStep.CDQUANT: "primary",
+    ProcessorStep.KRONQ: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
@@ -98,6 +101,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.LLVQ: ("llvq_processor", "LLVQProcessor"),
     ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
     ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
+    ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),

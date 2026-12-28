@@ -33,6 +33,7 @@ from gptqmodel.quantization.config import (
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
+    KronQConfig,
     LLVQConfig,
     MSEConfig,
     QQQConfig,
@@ -404,6 +405,10 @@ OPTION_MATRIX = [
     (FITQConfig, "static_groups", True, False),
     (CDQuantConfig, "static_groups", True, False),
     (CDQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (KronQConfig, "static_groups", True, False),
+    (KronQConfig, "act_group_aware", True, False),
+    (KronQConfig, "gptaq", {"alpha": 0.25}, None),
+    (KronQConfig, "foem", {"alpha": 0.25}, None),
 ]
 
 

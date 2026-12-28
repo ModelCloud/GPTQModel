@@ -30,6 +30,7 @@ from .config import (
                      CPTCConfig,
                      CPTCodebookConfig,
                      CDQuantConfig,
+                     KronQConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -131,3 +132,4 @@ from .quantizer import Quantizer, quantize
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
+from .kronq import KronQ

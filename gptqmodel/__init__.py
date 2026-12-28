@@ -481,6 +481,7 @@ from .quantization import (
     GPTAQConfig,
     GPTQConfig,
     JointQConfig,
+    KronQConfig,
     LLVQConfig,
     LPCDConfig,
     MacaqConfig,
