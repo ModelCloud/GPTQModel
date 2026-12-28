@@ -76,7 +76,7 @@
 
 **7.14.0**
 
-- **New quantizers:** [SINQ](docs/sinq.md) (calibration-free, or calibrated A-SINQ with `SINQConfig(awq=True)`; NF4/NF3 codebooks and opt-in 2D tiling), [TWLA](docs/twla.md) ternary weights with optional low-bit activations, [Tetra](docs/tetra.md) 2-bit Leech-lattice blocks, [NVFP4](docs/nvfp4.md) weight-only with Schur Replay, an [OSTQuant](docs/ostquant.md) W4A16 stage, [JointQ](docs/jointq.md), [ADMM-Q](docs/admmq.md), [MoEQuant](docs/moequant.md) EBSS/AGQ calibration for MoE models, [G2PTQ](docs/g2ptq.md), [LeapQuant](docs/leapquant.md) recurrent-state quantization, and [CPTC](docs/cptc.md) trellis coding with two-sided YAQA calibration.
+- **New quantizers:** [SINQ](docs/sinq.md) (calibration-free, or calibrated A-SINQ with `SINQConfig(awq=True)`; NF4/NF3 codebooks and opt-in 2D tiling), [TWLA](docs/twla.md) ternary weights with optional low-bit activations, [Tetra](docs/tetra.md) 2-bit Leech-lattice blocks, [NVFP4](docs/nvfp4.md) weight-only with Schur Replay, an [OSTQuant](docs/ostquant.md) W4A16 stage, [JointQ](docs/jointq.md), [ADMM-Q](docs/admmq.md), [QuantEase](docs/quantease.md), [MoEQuant](docs/moequant.md) EBSS/AGQ calibration for MoE models, [G2PTQ](docs/g2ptq.md), [LeapQuant](docs/leapquant.md) recurrent-state quantization, and [CPTC](docs/cptc.md) trellis coding with two-sided YAQA calibration.
 - **New `package()` API:** `gptqmodel.package(PackageConfig)` converts a quantized checkpoint into a single-file runtime container and is the long-term replacement for export. Its first target, `GGUFPackageConfig`, writes a llama.cpp `.gguf` byte-exactly, with no re-quantization ([GGUF packaging](docs/gguf-package.md)).
 - **Calibration accuracy:** `SinkTokenPolicy.exclude` (in `CalibrationConfig.attention_sink`) defaults to `None`, so each model decides. Llama 3 models exclude the BOS attention sink for GPTQ and QQQ by default. On Llama-3.2-1B this takes default QQQ from unusable (perplexity 135) to 10.9 ([attention sinks](docs/calibration-attention-sinks.md)).
 - **Calibration memory:** `CalibrationConfig(spill_path=...)` streams the layer-to-layer calibration activations to disk instead of RAM or VRAM, for every quantization method ([spilling layer inputs](docs/calibration-config.md#spilling-layer-inputs-to-disk)).
@@ -149,7 +149,9 @@ compatible deployment engine.
 | --- | --- |
 | **[GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ)** | Calibration-driven, low-bit weight quantization with mixed precision and broad checkpoint/runtime support. |
 | **[ADMM-Q](docs/admmq.md)** | Hessian-based weight quantization that replaces GPTQ's one-pass column sweep with an ADMM solve over the whole layer, then refines it with PairSwap. Exports standard GPTQ checkpoints. Supports 3–8 bits; 2-bit is not supported. |
+| **[QuantEase](docs/quantease.md)** | Cyclic coordinate descent over the GPTQ affine grid with optional relaxed rounds. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[OSTQuant](docs/ostquant.md)** | Calibration-time orthogonal and scaling transformations learned with KL-Top distillation, then fused before the ordinary GPTQ solve. Exports standard GPTQ W4A16 checkpoints for Llama/Qwen2. |
+| **[TSGO](docs/tsgo.md)** | Two-stage grid optimization: a per-row, per-group affine grid from a coarse beta ladder, frozen-grid GPTQ error feedback, and Hessian/drift scale refinement. Exports standard GPTQ checkpoints for 2–8 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
 | **[QEP and LPCD](docs/onecompression-ptq.md)** | Sequential GPTQ refinements for input drift, affine residuals, and alternating Q/K, V/O, and up/down projections across compatible dense, MoE, and hybrid decoders. |
@@ -175,6 +177,7 @@ compatible deployment engine.
 | **[LLVQ](docs/llvq.md)** | 2-bit Leech lattice shape–gain quantization with shell indexing and a portable Torch decoder. |
 | **[Tetra](docs/tetra.md)** | Fixed 2-bit, 24-weight block quantization over the Leech lattice: one 48-bit Golay/trellis word per block with a shared rank table, rotation, two gain levels and a GPTQ-style block pass. |
 | **[FITQ](docs/fitq.md)** | Trellis-coded 16x16 tiles at 2, 2.5, 3, 3.5, 4, 5 or 6 bits per weight in a Hadamard-rotated basis ([format](https://github.com/Morrowmake/fitq)); integer-only decode with no lookup table. GPT-QModel's encoder is a tail-biting beam search inside block LDLQ. Native CUDA/RDNA4 kernels with `backend="fitq_cuda"` and a native CPU decoder with `backend="fitq_cpu"`. |
+| **[CDQuant](docs/cdquant.md)** | Calibrated affine group-grid quantization at 2, 3, or 4 bits per weight. Optimal weight clipping selects each group's scale and offset, then greedy coordinate descent and randomized block coordinate descent refine the codes against the calibration Hessian. Packed FP16 group parameters and unsigned codes load only through `GPTQModel.load`. |
 | **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
@@ -804,7 +807,9 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | GPT-QModel | ModelCloud.ai and contributors | [Project](https://github.com/ModelCloud/GPTQModel) |
 | [GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ) | Elias Frantar et al., IST-DASLab | [Paper](https://arxiv.org/abs/2210.17323) |
 | [ADMM-Q](docs/admmq.md) | Ryan Lucas et al., MIT | [Paper](https://arxiv.org/abs/2605.11222) · [Code](https://github.com/mazumder-lab/admm-q) |
+| [QuantEase](docs/quantease.md) | Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder | [Paper](https://arxiv.org/abs/2309.01885v2) · [Code](https://github.com/linkedin/QuantEase) |
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
+| [TSGO](docs/tsgo.md) | Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, Yongkweon Jeon | [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |
 | [LPCD](docs/onecompression-ptq.md#alternating-lpcd) | Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai | [Paper](https://arxiv.org/abs/2512.01546) |
@@ -826,6 +831,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | QTIP (trellis foundation for EXL3 and CPTC) | Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa | [Paper](https://arxiv.org/abs/2406.11235) · [Code](https://github.com/Cornell-RelaxML/qtip) |
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
+| [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala, NeurIPS 2024 Compression Workshop | [Paper](https://arxiv.org/abs/2406.17542) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
 | [NF28 / NF57](gptqmodel_ext/nfx/README.md) | [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |

@@ -29,6 +29,7 @@ from .config import (
                      CodebookConfig,
                      CPTCConfig,
                      CPTCodebookConfig,
+                     CDQuantConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -55,6 +56,7 @@ from .config import (
                      PreProcessorCode,
                      PreProcessorConfig,
                      QQQConfig,
+                     QuantEaseConfig,
                      QuantBits,
                      QuantizeConfig,
                      QuantizeEmbed,
@@ -76,6 +78,7 @@ from .config import (
                      TelemetryConfig,
                      TensorParallelPadderConfig,
                      TWLAConfig,
+                     TSGOConfig,
                      VPTQConfig,
                      TetraConfig,
                      LLVQConfig,
@@ -89,11 +92,13 @@ from .config import (
                      GSQConfig as GSQConfig,
 )
 from .admmq import ADMMQ
+from .quantease import QuantEase
 from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
 from .twla import TWLA
+from .tsgo import TSGO
 from .gsq_training_config import GSQTrainingConfig
 from .jointq import JointQ
 from .protocol import (
@@ -125,3 +130,4 @@ from .protocol import (
 from .quantizer import Quantizer, quantize
 from .rtn import RTN
 from .sinq import SINQ
+from .cdquant import CDQuant

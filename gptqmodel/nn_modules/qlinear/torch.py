@@ -753,6 +753,25 @@ class TorchLinear(PackableQuantLinear):
             return decode_dtype_for_scales(scales, bits)
         return None
 
+    def effective_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
+        """Return the dense weight including any online input rotation."""
+        if not (self.online_full_had or self.online_partial_had):
+            return self.dequantize_weight(num_itr=num_itr, dtype=dtype)
+
+        from ...quantization.rotation.hadamard_utils import fold_online_hadamard_weight
+
+        target_dtype = self._resolve_decode_dtype(dtype)
+        decode_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
+        weight = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
+        return fold_online_hadamard_weight(
+            weight,
+            online_full_had=self.online_full_had,
+            online_partial_had=self.online_partial_had,
+            had_K=self.had_K,
+            K=self.K,
+            had_dim=self.had_dim,
+        ).to(target_dtype)
+
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the packed weight, preferably in ``dtype``.
 
@@ -905,12 +924,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward(self, x, out_shape):
         x = self._apply_rotation_to_input(x)
-        if self._should_use_streaming(x):
-            out = self._forward_streaming(x, out_shape)
-        else:
-            out = self._forward_eager(x, out_shape)
-
-        return out
+        return self._forward_dispatch(x, out_shape)
 
     def _input_channel_scale(self) -> Optional[torch.Tensor]:
         """Optional per-input-channel factor folded into the reduction.
@@ -922,12 +936,16 @@ class TorchLinear(PackableQuantLinear):
         """
         return None
 
-    def _try_forward_fused(self, x: torch.Tensor, out_shape, input_scale):
+    def _try_forward_fused(self, x: torch.Tensor, out_shape, input_scale, *, streaming_workspace=None):
         """Return a fused projection result when the launch operands are eligible."""
         if self._can_use_rocm_gemv(x):
             from ..triton_utils.gptq_gemv import gptq_gemv
 
             out_dtype = self._fused_bias_out_dtype(x)
+            if streaming_workspace is not None and not self._fused_workspace_fits(
+                x, out_dtype, streaming_workspace
+            ):
+                return None
             out = gptq_gemv(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits, input_scale=input_scale,
@@ -938,14 +956,19 @@ class TorchLinear(PackableQuantLinear):
             return out
 
         if self._can_use_rocm_gemm(x):
-            from ..triton_utils.gptq_gemm import gptq_gemm
+            from ..triton_utils.gptq_gemm import gptq_gemm, launch_config, split_k_for
 
             out_dtype = self._fused_bias_out_dtype(x)
+            split_k = None
+            if streaming_workspace is not None:
+                split_k = split_k_for(x.shape[0], self.in_features) if launch_config(x.device).auto_split else 1
+                if not self._fused_workspace_fits(x, out_dtype, streaming_workspace, split_k=split_k):
+                    return None
             out = gptq_gemm(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits,
                 uniform_group=self._gptq_gemm_uniform_group_for_current_g_idx(),
-                input_scale=input_scale,
+                split_k=split_k, input_scale=input_scale,
             )
             out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
             if self.adapter:
@@ -954,11 +977,32 @@ class TorchLinear(PackableQuantLinear):
 
         return None
 
-    def _forward_eager(self, x: torch.Tensor, out_shape):
+    def _fused_workspace_fits(self, x, out_dtype, streaming_workspace, *, split_k=1):
+        # Compare temporary output-sized buffers with the streamed weight
+        # tiles. Both paths need the visible output, so exclude it here.
+        output_dtype = out_dtype or x.dtype
+        output_elements = x.shape[0] * self.out_features
+        scratch_per_element = (split_k + 1) * torch.float32.itemsize if split_k > 1 else 0
+        if self.bias is not None:
+            bias_dtype = torch.promote_types(output_dtype, self.bias.dtype)
+            scratch_per_element = max(
+                scratch_per_element, output_dtype.itemsize + bias_dtype.itemsize
+            )
+        return output_elements * scratch_per_element <= streaming_workspace
+
+    def _forward_dispatch(self, x: torch.Tensor, out_shape):
+        streaming = self._should_use_streaming(x)
+        streaming_workspace = None
+        if streaming:
+            streaming_workspace = (
+                self._stream_double_buffers * self.in_features * self._stream_tile_width() * x.element_size()
+            )
         input_scale = self._input_channel_scale()
-        out = self._try_forward_fused(x, out_shape, input_scale)
+        out = self._try_forward_fused(x, out_shape, input_scale, streaming_workspace=streaming_workspace)
         if out is not None:
             return out
+        if streaming:
+            return self._forward_streaming(x, out_shape)
         return self._forward_dequantized(x, out_shape, input_scale)
 
     def _forward_dequantized(self, x: torch.Tensor, out_shape, input_scale):
@@ -1312,8 +1356,11 @@ class TorchLinear(PackableQuantLinear):
             return False
         return True
 
+    def _stream_tile_width(self):
+        return max(64, min(self._stream_tile_cols, self.out_features))
+
     def _forward_streaming(self, x: torch.Tensor, out_shape):
-        tile = max(64, min(self._stream_tile_cols, self.out_features))
+        tile = self._stream_tile_width()
         total_tiles = math.ceil(self.out_features / tile)
         device = x.device
         input_scale = self._input_channel_scale()
@@ -2126,7 +2173,7 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
             "Only models loaded using TorchLinear are supported for dequantization. "
             "Please load model using backend=BACKEND.GPTQ_TORCH."
         ),
-        decode_weight=lambda module: module.effective_weight(),
+        decode_weight=lambda module, dtype: module.effective_weight(dtype=dtype),
     )
 
 

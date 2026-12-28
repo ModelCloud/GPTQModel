@@ -13,6 +13,9 @@ SPDX-License-Identifier: Apache-2.0 -->
   dispatch predicate bounds the operand its kernel reads. Look for a
   [same-row batch comparison](../../gptqmodel-regression-test-design/references/arithmetic.md#when-batch-size-changes-where-a-weight-rounds)
   that distinguishes an unsafe narrow path from a valid fast path.
+- For [blocked GPTQ feedback](../../gptqmodel-regression-test-design/references/arithmetic.md#gptq-feedback-across-a-block-boundary),
+  trace the pivot-normalized error through the within-block update and the
+  matrix product that updates later columns.
 - For [wide arithmetic](../../gptqmodel-regression-test-design/references/arithmetic.md#arithmetic-and-tensor-geometry),
   check which intermediate first overflows or loses a bit. Verify that
   rounding that intermediate early actually fails the assertion.
