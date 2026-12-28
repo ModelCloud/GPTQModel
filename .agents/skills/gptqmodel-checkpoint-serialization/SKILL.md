@@ -60,6 +60,9 @@ For a loaded GPTQ checkpoint, trace the source format through
 `resolve_resave_format_conversion` validates the load-time layout snapshot
 even when the requested format matches the source. Exercise the
 [same-format and conversion cases](../gptqmodel-regression-test-design/references/checkpoint-layout.md#re-saving-a-loaded-packed-checkpoint).
+For [mixed GPTQ zero points](../gptqmodel-regression-test-design/references/checkpoint-layout.md#mixed-gptq-zero-points),
+derive field and word widths from each layer and check the live layout
+before and after export.
 
 After a transform [splits a tied head](../gptqmodel-regression-test-design/references/checkpoint-layout.md#tied-embeddings-and-independent-heads),
 verify the writer publishes `tie_word_embeddings=False` and preserves the

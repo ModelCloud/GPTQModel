@@ -31,6 +31,17 @@ correction.
 2. Exercise the corrected default, an explicit caller override and the fallback path. Verify the public load result against an independent oracle. Use SentencePiece and tiktoken packages only for test comparisons.
 3. Re-run the dense baseline, then quantized save/reload/inference and the affected evaluation tasks. Compare exact rendered prompts and input IDs before comparing scores and record the tested revisions.
 
+## Tokenizer provider selection
+
+Hold the model family fixed and vary the declared tokenizer and serialized
+graph. Pair [Fuyu's usual ByteFallback graph](../../../tests/test_fuyu_owned_decode.py)
+with a declared GPT-2 ByteLevel checkpoint. Exercise the public tokenizer
+and the port loader. Check the selected provider and compare exact IDs and
+decoded text with the serialized graph run independently. With the
+[tiny ByteLevel vocabulary](../../../tests/test_package_tokenizer_selection.py)
+and automatic special tokens disabled, `"a"` encodes as `[1]` and `" a"` as
+`[5]` when prefix insertion is off. A round trip alone can hide a wrong ID.
+
 ## Added literals and byte runs
 
 Warm the ByteLevel decoder on model IDs. On that same tokenizer, add
