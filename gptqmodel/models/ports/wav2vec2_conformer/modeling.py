@@ -55,9 +55,12 @@ class Wav2Vec2ConformerAttention(nn.Module):
         self.dropout = nn.Dropout(config.attention_dropout)
         self.rotary = config.position_mode == "rotary"
         if not self.rotary:
-            self.bias_u = nn.Parameter(torch.empty(self.heads, self.head_dim))
-            self.bias_v = nn.Parameter(torch.empty(self.heads, self.head_dim))
-            self.relative_k_proj = nn.Linear(width, width, bias=False)
+            self._init_relative_positions(config)
+
+    def _init_relative_positions(self, config):
+        self.bias_u = nn.Parameter(torch.empty(self.heads, self.head_dim))
+        self.bias_v = nn.Parameter(torch.empty(self.heads, self.head_dim))
+        self.relative_k_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
 
     def split_heads(self, hidden_states):
         return hidden_states.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
@@ -95,39 +98,51 @@ class Wav2Vec2ConformerConvolution(nn.Module):
         kernel = config.conformer_kernel
         self.layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.up_conv = nn.Conv1d(width, 2 * width, kernel_size=1, bias=False)
-        self.depth_conv = nn.Conv1d(width, width, kernel, padding=kernel // 2, groups=width, bias=False)
-        self.batchnorm = nn.BatchNorm1d(width)
+        self._init_depthwise(config, width, kernel)
         self.down_conv = nn.Conv1d(width, width, kernel_size=1, bias=False)
         self.activation = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.conformer_conv_dropout)
+
+    def _init_depthwise(self, config, width, kernel):
+        self.depth_conv = nn.Conv1d(width, width, kernel, padding=kernel // 2, groups=width, bias=False)
+        self.batchnorm = nn.BatchNorm1d(width)
+
+    def _depthwise(self, state):
+        return self.batchnorm(self.depth_conv(state))
 
     def forward(self, state, attention_mask=None):
         state = self.layernorm(state)
         if attention_mask is not None:
             state = state.masked_fill(~attention_mask[:, :, None].bool(), 0)
         state = F.glu(self.up_conv(state.transpose(1, 2)), dim=1)
-        state = self.activation(self.batchnorm(self.depth_conv(state)))
+        state = self.activation(self._depthwise(state))
         return self.dropout(self.down_conv(state)).transpose(1, 2)
 
 
 class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
+    attention_class = Wav2Vec2ConformerAttention
+    convolution_class = Wav2Vec2ConformerConvolution
+
     def __init__(self, config, layer_idx):
         super().__init__()
         width, eps = config.hidden_size, config.layer_norm_eps
         self.mlp_before_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp_before = Speech2TextMLP(config)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = Wav2Vec2ConformerAttention(config)
-        self.conv = Wav2Vec2ConformerConvolution(config)
+        self.self_attn = self.attention_class(config)
+        self.conv = self.convolution_class(config)
         self.mlp_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = Speech2TextMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.dropout = nn.Dropout(config.dropout)
 
+    def _dropout_attention(self, attn):
+        return self.dropout(attn)
+
     def forward(self, state, attention_mask=None, position_embeddings=None, conv_attention_mask=None, **kwargs):
         state = state + 0.5 * self.dropout(self.mlp_before(self.mlp_before_layernorm(state)))
         attn, _ = self.self_attn(self.self_attn_layer_norm(state), position_embeddings, attention_mask)
-        state = state + self.dropout(attn)
+        state = state + self._dropout_attention(attn)
         state = state + self.conv(state, conv_attention_mask)
         state = state + 0.5 * self.dropout(self.mlp(self.mlp_layernorm(state)))
         return self.final_layernorm(state)

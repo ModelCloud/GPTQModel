@@ -21,19 +21,22 @@ from .configuration import SeamlessM4TConfig, SeamlessM4TEncoderConfig
 
 
 class SeamlessM4TAdapterLayer(GradientCheckpointingLayer):
-    def __init__(self, config):
+    def __init__(self, config, *, hidden_size=None, padding=None, mlp_dropout=0.0):
         super().__init__()
-        width, eps = config.hidden_size, config.layer_norm_eps
+        width = config.hidden_size if hidden_size is None else hidden_size
+        eps = config.layer_norm_eps
         kernel = config.adapter_kernel
-        geometry = {"kernel_size": kernel, "stride": config.adapter_stride, "padding": kernel // 2}
+        geometry = {"kernel_size": kernel, "stride": config.adapter_stride,
+                    "padding": kernel // 2 if padding is None else padding}
         self.residual_layer_norm = nn.LayerNorm(width, eps=eps)
         self.residual_conv = nn.Conv1d(width, width * 2, **geometry)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=eps)
         self.self_attn_conv = nn.Conv1d(width, width * 2, **geometry)
         self.self_attn = BartAttention(width, config.attention_heads, config.attention_dropout, config=config)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=eps)
-        self.mlp = Speech2TextMLP(config, activation_function=config.adapter_activation)
+        self.mlp = Speech2TextMLP(config, activation_function=config.adapter_activation, hidden_size=width)
         self.dropout = nn.Dropout(config.adapter_dropout)
+        self.mlp_dropout = nn.Dropout(mlp_dropout)
 
     def feature_lengths(self, lengths):
         layer = self.residual_conv
@@ -50,13 +53,16 @@ class SeamlessM4TAdapterLayer(GradientCheckpointingLayer):
         mask = create_bidirectional_mask(self.self_attn.config, state, keep)
         update, _ = self.self_attn(state, attention_mask=mask)
         state = residual + self.dropout(update)
-        return state + self.mlp(self.pre_mlp_layernorm(state)), lengths
+        return state + self.mlp_dropout(self.mlp(self.pre_mlp_layernorm(state))), lengths
 
 
 class SeamlessM4TSubsampler(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, hidden_size=None, padding=None, mlp_dropout=0.0):
         super().__init__()
-        self.layers = nn.ModuleList(SeamlessM4TAdapterLayer(config) for _ in range(config.adapter_layers))
+        self.layers = nn.ModuleList(
+            SeamlessM4TAdapterLayer(config, hidden_size=hidden_size, padding=padding, mlp_dropout=mlp_dropout)
+            for _ in range(config.adapter_layers)
+        )
 
     def attention_mask(self, mask, frames):
         lengths = mask.sum(-1)
@@ -96,11 +102,11 @@ class SeamlessM4TConformer(nn.Module):
 
 
 class SeamlessM4TFeatureProjection(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, dropout=None):
         super().__init__()
         self.layernorm = nn.LayerNorm(config.input_features, eps=config.layer_norm_eps)
         self.projection = nn.Linear(config.input_features, config.hidden_size)
-        self.dropout = nn.Dropout(config.dropout)
+        self.dropout = nn.Dropout(config.dropout if dropout is None else dropout)
 
     def forward(self, state):
         return self.dropout(self.projection(self.layernorm(state.to(self.projection.weight))))
