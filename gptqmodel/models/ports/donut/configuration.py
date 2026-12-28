@@ -6,6 +6,7 @@ from ...local import is_donut_vision_checkpoint
 from ..configuration import ModelingConfig
 from ..runtime import SubConfigSpec
 from ..seq_decoders.configuration import MBartConfig
+from ..vision_encoder_decoder import VisionEncoderDecoderConfig
 
 
 class DonutVisionConfig(ModelingConfig):
@@ -49,7 +50,7 @@ class DonutVisionConfig(ModelingConfig):
         self.hidden_size = self.embed_dim << (len(self.depths) - 1)
 
 
-class DonutConfig(ModelingConfig):
+class DonutConfig(VisionEncoderDecoderConfig):
     model_type = "donut"
     sub_configs_defaults = {
         "encoder": SubConfigSpec(DonutVisionConfig),
@@ -57,28 +58,13 @@ class DonutConfig(ModelingConfig):
     }
     encoder: DonutVisionConfig | dict | None = None
     decoder: MBartConfig | dict | None = None
-    is_encoder_decoder: bool = True
-    tie_word_embeddings: bool | None = None
-    use_cache: bool | None = None
-    bos_token_id: int | None = None
-    eos_token_id: int | list[int] | None = None
-    pad_token_id: int | None = None
-    decoder_start_token_id: int | None = None
+    _matches_checkpoint = staticmethod(is_donut_vision_checkpoint)
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         decoder = self.decoder
         if decoder.cross_attention_hidden_size is not None:
             raise ValueError("Donut's mBART decoder expects cross-attention at its hidden width")
-        # The generic released wrapper disables top-level tying while its mBART
-        # owner shares the embeddings and LM head. Move that policy with the head.
-        if self.tie_word_embeddings is None:
-            self.tie_word_embeddings = decoder.tie_word_embeddings
-        if self.use_cache is None:
-            self.use_cache = decoder.use_cache
-        self.bos_token_id = decoder.bos_token_id if self.bos_token_id is None else self.bos_token_id
-        self.eos_token_id = decoder.eos_token_id if self.eos_token_id is None else self.eos_token_id
-        self.pad_token_id = decoder.pad_token_id if self.pad_token_id is None else self.pad_token_id
 
     @classmethod
     def _normalize_subconfigs(cls, options):
@@ -92,19 +78,3 @@ class DonutConfig(ModelingConfig):
                 decoder.pop("num_attention_heads", None)
             options["decoder"] = decoder
         super()._normalize_subconfigs(options)
-
-    @classmethod
-    def _normalized_checkpoint(cls, payload):
-        if not is_donut_vision_checkpoint(payload):
-            return payload
-        return {**payload, "model_type": cls.model_type,
-                "tie_word_embeddings": payload["decoder"].get("tie_word_embeddings")}
-
-    @classmethod
-    def _read_config_dict(cls, src, **kwargs):
-        payload, remaining = super()._read_config_dict(src, **kwargs)
-        return cls._normalized_checkpoint(payload), remaining
-
-    @classmethod
-    def from_dict(cls, config_dict, **kwargs):
-        return super().from_dict(cls._normalized_checkpoint(config_dict), **kwargs)
