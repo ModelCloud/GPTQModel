@@ -83,6 +83,7 @@ class NativeProcessor(LoopProcessor):
         self._residual_inputs = {}
         self._residual_module_count = 0
         self._pair_capture = None
+        self._pair_layer_counts = {}
         # GPTAQ and FOEM (alpha > 0) consume one native entry per *sample*:
         # GPTQProcessor preserves the batch keep-mask and calls `add_batch`
         # once per sample, while this processor captures one entry per
@@ -266,6 +267,8 @@ class NativeProcessor(LoopProcessor):
             if modes:
                 self._pair_capture = PairCapture(lpcd, modes, teacher=True)
                 self._pair_capture.install(self, layer_module, handles)
+                for mode in modes:
+                    self._pair_layer_counts[mode] = self._pair_layer_counts.get(mode, 0) + 1
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Keep dense replay enabled even when this module does not store inputs."""
@@ -393,6 +396,14 @@ class NativeProcessor(LoopProcessor):
                 log.info("LPCD captured residuals for %d projections.", self._residual_module_count)
             else:
                 log.warn("LPCD found no active affine residual paths; using the base quantization recipe.")
+        if lpcd is not None:
+            for mode in lpcd.pair_modes:
+                count = self._pair_layer_counts.get(mode, 0)
+                if count:
+                    log.info("LPCD %s captured calibration for %d decoder blocks.", mode.upper(), count)
+                else:
+                    log.warn("LPCD %s found no eligible decoder blocks.", mode.upper())
+        self._pair_layer_counts.clear()
         super().finalize(model=model, **kwargs)
 
     calibration_dataset_owner = "NativeProcessor"

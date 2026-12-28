@@ -227,19 +227,45 @@ fixed GPTQ grid, and improvement of each accepted calibration objective.
 
 The quality gate runs the same comparison on a pretrained model and reports
 held-out perplexity, KLD, top-k overlap, RMSE, and greedy token agreement.
-Use WikiText-2 or provide two separate text files with `--calibration-text`
-and `--eval-text`.
+Use WikiText-2 or provide separate calibration and evaluation text files. This
+command reproduces the short MPS check on SmolLM2-135M-Instruct.
 
 ```sh
 python -m scripts.benchmark_quantization_quality_gate \
   --model HuggingFaceTB/SmolLM2-135M-Instruct --device mps \
   --configs gptq4,qep4,lpcd4,qep_lpcd4,lpcd_qk4,lpcd_vo4,lpcd_ud4,lpcd_pairs4,mdbf \
+  --calibration-text README.md --eval-text docs/weight-loader.md \
+  --calibration-tokens 1024 --calibration-seq-len 256 --eval-tokens 512 \
+  --window 128 --stride 64 --positions 16 --max-batches 4 --max-new-tokens 8 \
+  --mdbf-target-bits 1.5 --mdbf-admm-steps 4 \
   --output artifacts/onecompression-quality.json
 ```
 
-Compare each correction against `gptq4` at the same GPTQ rate. MDBF has a
-separate storage budget and should be compared at matched physical BPW for
-rate–quality conclusions.
+GPTQ uses four bits and group size 128 for every calibration variant below.
+The holdout uses 64 sampled logit positions across four windows. Perplexity
+and KLD are both lower-is-better.
+
+| Recipe | Perplexity | KL divergence | Top-1 agreement |
+| --- | ---: | ---: | ---: |
+| Dense FP16 | 73.42 | 0.0000 | 100.0% |
+| GPTQ | 84.62 | 0.2308 | 76.6% |
+| GPTQ + QEP | 79.28 | 0.1892 | 79.7% |
+| GPTQ + closed-form LPCD | 96.20 | 0.2768 | 70.3% |
+| GPTQ + QEP + closed-form LPCD | 87.82 | 0.1811 | 70.3% |
+| GPTQ + Q/K | 83.31 | 0.2373 | 75.0% |
+| GPTQ + V/O | 84.94 | 0.2671 | 71.9% |
+| GPTQ + up/down | 84.18 | 0.2315 | 73.4% |
+| GPTQ + all three alternating pairs | 83.86 | 0.2496 | 70.3% |
+
+All three pairs together lowered perplexity and increased KLD in this run.
+The paired solver guards each calibration reconstruction objective.
+Held-out metrics reflect how those layer updates affect the language model.
+
+MDBF at a 1.5 BPW projection budget and four outer ADMM updates measured
+14.5665 KLD and zero top-1 agreement on this holdout. Initialization alone
+produced the same scores. This weight-only recipe passes the packed
+reconstruction checks and performed poorly in the pretrained quality check.
+Rate–quality comparisons require matched physical bits per weight.
 
 ## ARC
 

@@ -349,6 +349,7 @@ def main() -> None:
         "text_sources": text_sources,
         "torch": torch.__version__,
         "calibration_tokens": int(calib_ids.numel()),
+        "calibration_seq_len": args.calibration_seq_len,
         "eval_tokens": int(eval_ids.numel()),
         "window": args.window,
         "stride": args.stride,

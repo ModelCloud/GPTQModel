@@ -116,6 +116,14 @@ def _capture_tensor(value, device="cpu"):
     return value.detach().to(device=device, dtype=torch.float32, copy=True)
 
 
+def _sample_tokens(values, row, tokens, *, unbatched_dims):
+    if values is None:
+        return None
+    if values.ndim == unbatched_dims:
+        return values[tokens]
+    return values[min(row, values.shape[0] - 1), tokens]
+
+
 def _attention_mask(mask, padding, row, tokens, window, causal):
     indices = torch.arange(tokens.stop - tokens.start)
     distance = indices[:, None] - indices
@@ -126,8 +134,9 @@ def _attention_mask(mask, padding, row, tokens, window, causal):
         allowed &= padding[tokens].unsqueeze(0)
     bias = torch.zeros_like(allowed, dtype=torch.float32)
     if isinstance(mask, torch.Tensor) and mask.ndim == 4:
-        sample = mask[min(row, mask.shape[0] - 1), :, tokens, tokens].cpu()
-        if sample.shape[-2:] != allowed.shape:
+        query_tokens = slice(None) if mask.shape[-2] == 1 else tokens
+        sample = mask[min(row, mask.shape[0] - 1), :, query_tokens, tokens].cpu()
+        if sample.shape[-1] != allowed.shape[-1] or sample.shape[-2] not in (1, allowed.shape[-2]):
             raise ValueError("LPCD requires square calibration attention without a populated past cache.")
         if sample.dtype == torch.bool:
             allowed = allowed & sample
@@ -229,12 +238,14 @@ class PairCapture:
                 present = None
                 if attention:
                     allowed, bias = _attention_mask(mask, pad_row, row, tokens, window, getattr(module, "is_causal", True))
+                    cosine = _sample_tokens(cos, row, tokens, unbatched_dims=2)
+                    sine = _sample_tokens(sin, row, tokens, unbatched_dims=2)
+                    position_ids = _sample_tokens(positions, row, tokens, unbatched_dims=1)
                     present = AttentionRows(
-                        _capture_tensor(cos[min(row, cos.shape[0] - 1), tokens]) if cos is not None else None,
-                        _capture_tensor(sin[min(row, sin.shape[0] - 1), tokens]) if sin is not None else None,
+                        _capture_tensor(cosine) if cosine is not None else None,
+                        _capture_tensor(sine) if sine is not None else None,
                         allowed, bias, self._qk_rows("q", row, tokens), self._qk_rows("k", row, tokens),
-                        positions[min(row, positions.shape[0] - 1), tokens].detach().cpu().clone()
-                        if positions is not None else None,
+                        position_ids.detach().to(device="cpu", copy=True) if position_ids is not None else None,
                     )
                 delta = (
                     _capture_tensor(residual[row, tokens]) / path.multiplier
@@ -353,7 +364,7 @@ def _attention_losses(mode, layer, weights, biases, pairs, device, layout, postp
         )
         probabilities = attention_probabilities(fixed_scores, live.attention.allowed, live.attention.bias)
         gate = projected(weights, live.inputs, "self_attn.gate").sigmoid() if layout.gated_query else None
-        target = postprocess(dense.target[live.keep]) + (dense.residual - live.residual)[live.keep]
+        target = postprocess(dense.target[live.keep]) + dense.residual[live.keep] - live.residual[live.keep]
 
         def loss(current):
             values = projected(current, live.inputs, "self_attn.v")
@@ -377,7 +388,7 @@ def _mlp_losses(layer, weights, biases, pairs, postprocess):
     def build(dense, live):
         x = live.inputs[live.keep]
         gate = activation(F.linear(x, weights["mlp.gate"], biases["mlp.gate"]))
-        target = postprocess(dense.target[live.keep]) + (dense.residual - live.residual)[live.keep]
+        target = postprocess(dense.target[live.keep]) + dense.residual[live.keep] - live.residual[live.keep]
 
         def loss(current):
             up = F.linear(x, current["mlp.up"], biases["mlp.up"])
