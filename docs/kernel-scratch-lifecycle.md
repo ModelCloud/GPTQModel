@@ -1564,6 +1564,32 @@ and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
 0.19 ms, and the Triton paths are untouched.
 [Tests](../tests/kernels/test_macaq_memory_scratch.py)
 
+## GPU linear algebra scratch
+
+The native CUDA/HIP Cholesky inverse and one-sided Jacobi SVD allocate only
+per-call scratch; no buffer is retained per device, stream or module.
+`invert_blocked_factor` no longer allocates a separate right-product buffer
+for its merge levels.  The right product is staged in the still-unused upper
+triangle of the inverse working matrix, the left launch reads that slot, and
+the final symmetric Gram launch overwrites the whole output.  The right-product
+buffer previously reached `n² / 4` elements (`64 MiB` at FP32 order 8192).
+
+`run_jacobi` caps its global workspace at one resident wave.  It queries
+`cudaOccupancyMaxActiveBlocksPerMultiprocessor`, allocates
+`min(count, resident_blocks) * workspace` doubles, and uses a persistent
+atomic work queue when the batch exceeds that wave; batches that fit in one
+wave keep the original one-block-per-matrix launch.  Previously the workspace
+grew as `count * workspace`, reaching `539 MiB` for 2048 FP32 128×128 matrices.
+
+| Scratch | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Cholesky inverse right-product tiles | Separate `temporary` buffer sized for the largest merge level | Upper triangle of the inverse working matrix until the final Gram overwrites it |
+| Jacobi SVD global workspace | `count * workspace` doubles, growing with the batch | One resident wave of slots reused through an atomic queue |
+
+Measured on RTX 4090 and RTX 5090; the full before/after tables, diagrams and
+reproduction command are in
+[GPU linear algebra](gpu-linalg.md#bounded-cholesky-inverse-and-jacobi-svd-scratch).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -1614,3 +1640,7 @@ and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
 - A SealKV encode scratch pair is keyed by device, stream, head width and
   dtype.  Its views and encode pointer cache are dropped when a plane grows,
   and the rotation pointer cache is cleared when a staging call returns.
+- The Cholesky inverse merge product lives in the inverse upper triangle and is
+  overwritten by the final Gram; no separate merge buffer is retained.
+- The Jacobi SVD global workspace is bounded to one resident wave, reused by
+  the persistent kernel, and released with the call.

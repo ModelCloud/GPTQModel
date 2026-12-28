@@ -367,6 +367,10 @@ __global__ void cutlass_multiply_tiles(
     const int local_row = (lane / threads_per_axis) * thread_tile;
     const int top = blockIdx.z * 2 * half;
     const int bottom = top + half;
+    // Store each pair's right product in the unused upper triangle. Full
+    // pairs use the symmetric block; a partial tail shifts its columns left
+    // so the half-wide rectangle remains inside the matrix.
+    const int temporary_col = bottom + half <= n ? bottom : n - half;
     int tile_row = blockIdx.y;
     int tile_col = blockIdx.x;
     if constexpr (kind == Product::gram) {
@@ -454,7 +458,7 @@ __global__ void cutlass_multiply_tiles(
                 const int k = k_base + inner;
                 const int col = col_begin + column;
                 const float4 b = (k < depth && col < cols)
-                    ? *reinterpret_cast<const float4*>(temporary + (blockIdx.z * half + k) * half + col)
+                    ? *reinterpret_cast<const float4*>(temporary + (top + k) * n + temporary_col + col)
                     : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
                 const int swap = depth_tile == 32 ? column / 32 : 0;
                 b_tile[inner][column ^ swap] = b.x;
@@ -495,7 +499,7 @@ __global__ void cutlass_multiply_tiles(
                 T b = 0;
                 if (col < cols && k_b < depth) {
                     if constexpr (kind == Product::left) {
-                        b = temporary[(blockIdx.z * half + k_b) * half + col];
+                        b = temporary[(top + k_b) * n + temporary_col + col];
                     } else if (k_b >= col) {
                         if constexpr (kind == Product::right) {
                             b = inverse[(top + k_b) * n + top + col];
@@ -565,7 +569,7 @@ __global__ void cutlass_multiply_tiles(
                         }
                     }
                 } else if constexpr (kind == Product::right) {
-                    output[(blockIdx.z * half + row) * half + col] = sum[i][j];
+                    output[(top + row) * n + temporary_col + col] = sum[i][j];
                 } else {
                     output[(bottom + row) * n + top + col] = -sum[i][j];
                 }
@@ -687,27 +691,20 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
         }
     }
     if (first_half < n) {
-        // Each level stores only the rectangular right-product tiles, packed
-        // by block pair. Reuse the largest such buffer across all levels.
-        int64_t scratch_elements = 0;
-        for (int half = first_half; half < n; half *= 2) {
-            const int pairs = (n + half - 1) / (2 * half);
-            const int rows = (pairs - 1) * half + std::min(half, n - (2 * pairs - 1) * half);
-            scratch_elements = std::max(scratch_elements, static_cast<int64_t>(rows) * half);
-        }
-        auto temporary = at::empty({scratch_elements}, options);
-        auto* scratch = temporary.mutable_data_ptr<T>();
         // [A 0; B C]^-1 = [A^-1, 0; -C^-1 B A^-1, C^-1]. Each level
         // combines disjoint pairs of diagonal blocks with two tiled products.
+        // The right product occupies the still-unused symmetric upper block
+        // of each pair, so the inverse matrix doubles as its own scratch and
+        // the upper triangle is overwritten only by the final Gram launch.
         for (int half = first_half; half < n; half *= 2) {
             const int tiles = (std::min(half, n - half) + tile - 1) / tile;
             const int column_tiles = (half + tile - 1) / tile;
             const int pairs = (n + half - 1) / (2 * half);
             const dim3 grid(column_tiles, tiles, pairs);
             multiply_right<<<grid, product_threads, 0, stream>>>(
-                source, inverse_data, nullptr, scratch, n, half, row_stride, col_stride, nullptr);
+                source, inverse_data, nullptr, inverse_data, n, half, row_stride, col_stride, nullptr);
             multiply_left<<<grid, product_threads, 0, stream>>>(
-                nullptr, inverse_data, scratch, inverse_data, n, half, 0, 0, nullptr);
+                nullptr, inverse_data, inverse_data, inverse_data, n, half, 0, 0, nullptr);
         }
     }
     const int tiles = (n + tile - 1) / tile;
