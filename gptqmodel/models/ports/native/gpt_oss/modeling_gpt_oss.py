@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.nn import rms_norm_with_float32_gain
+from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
 
 from ...runtime import DynamicCache
 from ...runtime import use_experts_implementation
@@ -83,8 +83,8 @@ class GptOssTopKRouter(nn.Module):
 
     def forward(self, hidden_states):
         logits = F.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight, self.bias)
-        values, ids = logits.topk(self.top_k, dim=-1)
-        return logits, values.softmax(-1), ids
+        weights, ids = topk_softmax(logits, self.top_k, stable=False)
+        return logits, weights, ids
 
 
 class GptOssMLP(nn.Module):

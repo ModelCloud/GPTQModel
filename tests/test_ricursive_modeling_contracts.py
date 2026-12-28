@@ -6,7 +6,6 @@
 import pytest
 import torch
 import torch.nn.functional as F
-import transformers
 from ricursive_test_utils import make_model
 
 
@@ -58,18 +57,10 @@ def test_fp16_loss_stays_finite():
 def test_default_cache_bounds_sliding_layers():
     model = make_model()
     out = model(torch.arange(3, 23).unsqueeze(0), use_cache=True)
-    cache = out.past_key_values
+    cache = out.cache
     assert cache.get_seq_length() == 20
-    if transformers.__version__.split(".", 1)[0] == "4":
-        # Transformers 4 cannot crop a configured sliding layer after it has
-        # seen more tokens than its window, so the default must stay a plain
-        # full cache that assisted decoding and rollback can crop.
-        assert all(layer.keys.shape[-2] == 20 for layer in cache.layers)
-        cache.crop(5)
-        assert cache.get_seq_length() == 5
-    else:
-        assert cache.layers[0].keys.shape[-2] <= model.config.sliding_window
-        assert cache.layers[1].keys.shape[-2] == 20
+    assert cache.layers[0].keys.shape[-2] <= model.config.sliding_window
+    assert cache.layers[1].keys.shape[-2] == 20
 
 
 @torch.inference_mode()
@@ -88,7 +79,7 @@ def test_assisted_decoding_reuses_default_cache_after_window():
         eos_token_id=96,
     )
     ids = torch.tensor([[3, 4, 5] * 4])
-    cache = model(ids[:, :10], use_cache=True).past_key_values
+    cache = model(ids[:, :10], use_cache=True).cache
     assert int(cache.get_seq_length()) == 10
     options = {
         "attention_mask": torch.ones_like(ids),
@@ -98,7 +89,7 @@ def test_assisted_decoding_reuses_default_cache_after_window():
         "suppress_tokens": [96],
     }
     expected = model.generate(ids, **options)
-    actual = model.generate(ids, past_key_values=cache, prompt_lookup_num_tokens=3, **options)
+    actual = model.generate(ids, cache=cache, prompt_lookup_num_tokens=3, **options)
     assert torch.equal(actual, expected)
 
 
@@ -151,7 +142,7 @@ def test_gradient_checkpointing_recomputes_and_preserves_gradients(use_reentrant
     # Checkpointed layers recompute through `forward`, so count a submodule call.
     handle = model.model.layers[0].mlp.register_forward_pre_hook(lambda *_: calls.append(1))
     actual = model(ids, labels=ids, use_cache=True)
-    assert actual.past_key_values is None
+    assert actual.cache is None
     actual.loss.backward()
     handle.remove()
     assert len(calls) == 2, "The decoder must run once forward and once during recomputation"
@@ -181,11 +172,8 @@ def test_requested_attention_weights_match_sdpa_and_mask():
 
 
 @torch.inference_mode()
-def test_default_return_dict_reads_transformers5_config_field(monkeypatch):
+def test_default_return_dict_reads_config():
     model = make_model()
-    # `use_return_dict` is deprecated in Transformers 5 and warns on every read.
-    monkeypatch.setattr(type(model.config), "use_return_dict",
-                        property(lambda self: pytest.fail("deprecated use_return_dict was read")))
     ids = torch.tensor([[3, 4, 5]])
     assert not isinstance(model(ids, use_cache=False), tuple)
     model.config.return_dict = False

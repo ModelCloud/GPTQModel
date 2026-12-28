@@ -10,7 +10,7 @@ from .gpt_oss_checkpoint import normalize_expert_banks
 from .llama import _Attention, _Layer, _positive_float, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts
 from .mx import E8M0Linear
-from .nn import rms_norm
+from .nn import rms_norm, topk_softmax
 
 
 def is_native_gpt_oss(config):
@@ -73,9 +73,7 @@ class _GptOssMLP(nn.Module):
         self.experts = nn.ModuleList(_GptOssExpert(config, group) for _ in range(count))
 
     def route(self, tokens):
-        logits = self.router(tokens)
-        experts = logits.argsort(dim=-1, descending=True, stable=True)[..., :self.top_k]
-        return logits.gather(-1, experts).softmax(-1), experts
+        return topk_softmax(self.router(tokens), self.top_k, stable=True)
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)

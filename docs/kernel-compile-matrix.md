@@ -99,6 +99,7 @@ python -m tests.kernels.gen_compile_matrix
 | `BitblasLinear` | `bitblas` | `EAGER` | `EAGER` | no | no | - |
 | `BitsAndBytesLinear` | `bitsandbytes` | `CUDAGRAPH` | `INDUCTOR` | yes | yes | - |
 | `BitsAndBytesMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `CDQuantLinear` | `cdquant` | `EAGER` | `EAGER` | no | no | CDQuant decodes affine codes per tile inside forward. |
 | `CPTCLinear` | `cptc` | `EAGER` | `EAGER` | no | no | - |
 | `CPTCMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `ExllamaV2Linear` | `exllamav2` | `EAGER` | `EAGER` | yes | no | - |

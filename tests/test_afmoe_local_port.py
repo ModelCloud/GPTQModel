@@ -62,8 +62,8 @@ def split_expert_checkpoint(model):
                 gate, up = expert.chunk(2, dim=0)
                 result[f"{prefix}.{index}.gate_proj.weight"] = gate.clone()
                 result[f"{prefix}.{index}.up_proj.weight"] = up.clone()
-        elif name.endswith(".experts.down_proj"):
-            prefix = name.removesuffix(".down_proj")
+        elif name.endswith((".experts.down_proj", ".experts.down")):
+            prefix = name.rsplit(".", 1)[0]
             for index, expert in enumerate(tensor):
                 result[f"{prefix}.{index}.down_proj.weight"] = expert.clone()
         else:

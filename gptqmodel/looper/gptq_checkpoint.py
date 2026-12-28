@@ -342,6 +342,11 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             "OSTQuant does not support `checkpoint` resume; the transform "
             "stage runs on the full model before the first layer is packed."
         )
+    if config.method == METHOD.TSGO:
+        raise NotImplementedError(
+            "TSGO does not support `checkpoint` resume because its "
+            "solver state is not resumable across layer boundaries."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential

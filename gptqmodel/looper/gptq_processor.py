@@ -32,7 +32,7 @@ from ..models.module_plan import _model_module_plan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, ResComp
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, QuantEase, ResComp
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -62,6 +62,7 @@ from ..quantization.config import (
 )
 from ..quantization.gptq import SharedHessianFactorCache
 from ..quantization.qep import QEP, QEPJointQ
+from ..quantization.tsgo import TSGO
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.device import get_device
 from ..utils.fallback import normalize_fallback
@@ -231,6 +232,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
         self.admmq_diagnostics: Dict[str, dict] = {}
+        self.tsgo_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
         # padded calibration rows. GPTQ then consumes the original [B, S, H]
         # activations and applies the current batch mask itself.
@@ -431,6 +433,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = ResComp(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.ADMMQ:
             tmp = ADMMQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.QUANTEASE:
+            tmp = QuantEase(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.TSGO:
+            tmp = TSGO(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.jointq is not None:
             tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         else:
@@ -587,7 +593,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         the activations before both ``H`` and ``dXXT`` (#5855).
         """
 
-        if type(task) in (GPTQ, ADMMQ):
+        if type(task) in (GPTQ, ADMMQ, QuantEase):
             return ("gptq", task.columns, *self._hessian_accumulation_settings(task))
         if isinstance(task, QEP) and task.lpcd is None:
             return (type(task), task.columns, task._paired_expert, task.sink_row_cap_median_multiple())
@@ -1052,6 +1058,14 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             module.state["admmq_diagnostics"] = entry
             with self.lock:
                 self.admmq_diagnostics[module.full_name] = entry
+        tsgo_diagnostics = getattr(g, "tsgo_diagnostics", None)
+        if tsgo_diagnostics:
+            entry = dict(tsgo_diagnostics)
+            entry["module"] = module.full_name
+            entry["layer_index"] = module.layer_index
+            module.state["tsgo_diagnostics"] = entry
+            with self.lock:
+                self.tsgo_diagnostics[module.full_name] = entry
 
         if PAIR_CAPTURE_STATE_KEY in module.state:
             module.state["lpcd_pair_bits"] = int(g.qcfg.bits)
@@ -1340,6 +1354,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # print_module_tree(model.model)
 
         self._publish_admmq_diagnostics(model)
+        self._publish_tsgo_diagnostics(model)
 
         # set quantized state
         model.quantized = True
@@ -1351,7 +1366,13 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # checkpoint restore the solver settings it recorded in `meta`.
         # OSTQuant is also its own method that exports the GPTQ layout; keep
         # it so the checkpoint records the fused transformation provenance.
-        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TWLA):
+        if model.quantize_config.method not in (
+            METHOD.ADMMQ,
+            METHOD.QUANTEASE,
+            METHOD.OSTQUANT,
+            METHOD.TSGO,
+            METHOD.TWLA,
+        ):
             model.quantize_config.method = METHOD.GPTQ
 
         super().finalize(model=model, **kwargs)
@@ -1393,6 +1414,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 alert,
             )
 
+    def _publish_tsgo_diagnostics(self, model: BaseQModel) -> None:
+        with self.lock:
+            entries = dict(self.tsgo_diagnostics)
+        if entries:
+            model.tsgo_diagnostics = {"layers": entries}
+
     calibration_dataset_owner = "GPTQProcessor"
 
     def name(self) -> str:
@@ -1408,6 +1435,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "rescomp"
         if qcfg.method == METHOD.ADMMQ:
             return "admmq"
+        if qcfg.method == METHOD.QUANTEASE:
+            return "quantease"
+        if qcfg.method == METHOD.TSGO:
+            return "tsgo"
         if qcfg.method == METHOD.OSTQUANT:
             return "ostquant"
         if qcfg.jointq is not None:

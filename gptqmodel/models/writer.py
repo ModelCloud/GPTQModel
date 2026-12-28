@@ -156,6 +156,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "channel_scales",
     "BH",
     "pre_scale",
+    "cdquant_codes",
+    "cdquant_scales",
+    "cdquant_offsets",
 )
 
 
@@ -620,7 +623,9 @@ def _gptq_explicit_quantized_modules(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     if (
@@ -670,7 +675,9 @@ def _gptq_block_name_to_quantize(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     extract = getattr(owner, "extract_layers_node", None)
@@ -2866,6 +2873,14 @@ def ModelWriter(cls):
                 mdbf_target_bits=str(quantize_config.target_bits),
                 mdbf_envelope_rank=str(quantize_config.envelope_rank),
                 mdbf_paths=str(quantize_config.paths),
+            )
+        elif quant_method == METHOD.CDQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.CDQUANT.value,
+                checkpoint_format=FORMAT.CDQUANT.value,
+                layout_version=quantize_config.layout_version,
+                cdquant_bits=str(quantize_config.bits),
+                cdquant_group_size=str(quantize_config.group_size),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

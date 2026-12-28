@@ -8,10 +8,10 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import AriaConfig as RefConfig
 from transformers import AriaForConditionalGeneration as RefModel
 from transformers import AriaImageProcessor as RefImageProcessor
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions.aria import AriaQModel
 from gptqmodel.models.ports.aria.processing import AriaImageProcessor, AriaProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 PHOTO = Path(__file__).parent / "models" / "ovis" / "10016.jpg"
@@ -52,7 +52,7 @@ def image_processor():
     vocab.update({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "<|img|>": 9})
     backend = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok = PreTrainedTokenizerFast(
+    tok = TokenizersBackend(
         tokenizer_object=backend,
         pad_token="[PAD]",
         bos_token="[BOS]",

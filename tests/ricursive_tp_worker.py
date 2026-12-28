@@ -64,7 +64,7 @@ def main():
                 saved[0],
                 tp_plan="auto",
                 device_mesh=mesh,
-                torch_dtype=dtype,
+                dtype=dtype,
             )
             .eval()
         )
@@ -106,7 +106,7 @@ def main():
             for cache in [DynamicCache(config=model.config), StaticCache(config=model.config, max_cache_len=16)]:
                 chunks = []
                 for start, end in [(0, 3), (3, 6), (6, 7)]:
-                    chunks.append(model(ids[:, start:end], past_key_values=cache, use_cache=True).logits)
+                    chunks.append(model(ids[:, start:end], cache=cache, use_cache=True).logits)
                 cached = torch.cat(chunks, dim=1)
                 torch.testing.assert_close(cached, expected, atol=2e-3, rtol=2e-3)
                 assert torch.equal(cached.argmax(-1), expected.argmax(-1))

@@ -181,6 +181,16 @@ def laguna_route(projection, correction_bias, top_k, softcap, normalize):
     return logits, weights.to(projection.dtype), indices
 
 
+def topk_softmax(logits, top_k, *, stable, dtype=None):
+    """Normalize only selected logits. GPT-OSS keeps the projection dtype."""
+    if stable:
+        indices = stable_expert_indices(logits, top_k)
+        selected = logits.gather(-1, indices)
+    else:
+        selected, indices = logits.topk(top_k, dim=-1)
+    return selected.softmax(-1, dtype=dtype), indices
+
+
 def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     """Route tokens in FP32 with the architecture's expert tie ordering."""
     scores = logits.softmax(dim=-1, dtype=torch.float32)
