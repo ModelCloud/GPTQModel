@@ -118,6 +118,7 @@ python -m tests.kernels.gen_compile_matrix
 | `HummingFP8Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingLinear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingMXFP4Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
+| `KronQLinear` | `kronq` | `EAGER` | `EAGER` | no | no | KronQ decodes codes per tile and applies Hadamard online in forward. |
 | `LLMAwqLinear` | `gemv_fast_awq` | `EAGER` | `EAGER` | yes | no | - |
 | `LLMAwqMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `LLMAwqTorchLinear` | `gemv_fast_awq` | `INDUCTOR` | `INDUCTOR` | no | no | portable GEMV_FAST fallback; no measured static-cache win (#4984) |

@@ -63,6 +63,12 @@ as a separate case.
 
 ## Per-device calibration reductions
 
+Trace the dimensions each downstream stage reads before allocating a Gram
+matrix per projection. When only the diagonal and maximum absolute entry
+of a positive semidefinite Gram are consumed, sum squares by channel and
+take the maximum of that vector. Compare the compact capture to the diagonal
+of a full Gram and exercise both through the solver with the same inputs.
+
 Worker arrival can change floating-point sums even when every worker
 contributes exactly once. Hold the device-to-payload mapping fixed and
 rebuild fresh state for all six insertion orders of three devices.

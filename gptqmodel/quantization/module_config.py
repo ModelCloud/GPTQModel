@@ -336,6 +336,10 @@ def module_constructor_config(
         }
     elif quant_type == "mdbf":
         options = module.checkpoint_options()
+    elif quant_type == "kronq":
+        options = {
+            "rotation": getattr(module, "rotation", "hadamard"),
+        }
     elif quant_type == "recast":
         options = {"recast_mode": module.recast_mode}
     if quant_type == "qqq":

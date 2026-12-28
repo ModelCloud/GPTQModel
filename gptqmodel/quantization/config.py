@@ -42,6 +42,7 @@ from ..utils.vptq import vptq_index_bits
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .gsq_training_config import GSQTrainingConfig
+from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
 from .recast_codec import (
     RECAST_LAYOUT_VERSION,
@@ -197,6 +198,8 @@ class FORMAT(str, Enum):
     FITQ = "fitq"
     # CDQuant greedy coordinate descent affine grid (layout cdquant-affine-v1).
     CDQUANT = "cdquant"
+    # KronQ bidirectional incoherence + GPTAQ drift layout (kronq-v1).
+    KRONQ = "kronq"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
     FTQ = "ftq"
@@ -269,6 +272,8 @@ class METHOD(str, Enum):
     FITQ = "fitq"
     # CDQuant: greedy coordinate descent on affine group grids.
     CDQUANT = "cdquant"
+    # KronQ: bidirectional incoherence processing with drift feedback.
+    KRONQ = "kronq"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
     FTQ = "ftq"
@@ -366,6 +371,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # CDQuant stores 2/3/4-bit affine grids with FP16 group parameters.
     METHOD.CDQUANT: (2, 3, 4),
+    # KronQ stores packed 2/4-bit affine codes with FP16 grid and multipliers.
+    METHOD.KRONQ: (2, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
@@ -1541,6 +1548,8 @@ def resolve_quant_format(
         return FORMAT.SINQ
     if method == METHOD.CDQUANT:
         return FORMAT.CDQUANT
+    if method == METHOD.KRONQ:
+        return FORMAT.KRONQ
     if method == METHOD.RECAST:
         return FORMAT.RECAST
 
@@ -3703,6 +3712,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.CDQUANT: {
         FORMAT.CDQUANT,
     },
+    METHOD.KRONQ: {
+        FORMAT.KRONQ,
+    },
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
@@ -3784,6 +3796,9 @@ FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 CDQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.CDQUANT,
 )
+KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.KRONQ,
+)
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
@@ -3793,6 +3808,9 @@ MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
 # MACaQ reuses `rotation` for its per-layer transform, so checkpoints carry
 # it under its own key and leave the shared model-wide `rotation` null.
 MACAQ_ROTATION_FIELD = "macaq_rotation"
+# KronQ reuses `rotation` for its per-layer BiIP transform, so checkpoints
+# carry it under its own key and leave the shared model-wide `rotation` null.
+KRONQ_ROTATION_FIELD = "kronq_rotation"
 
 MACAQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.MXFP4_MACAQ,
@@ -3846,6 +3864,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.CDQUANT: METHOD.CDQUANT,
+    FORMAT.KRONQ: METHOD.KRONQ,
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
@@ -5353,6 +5372,9 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     """
 
     qep, lpcd = getattr(config, "qep", None), getattr(config, "lpcd", None)
+    if getattr(config, "method", None) == METHOD.KRONQ:
+        alpha = getattr(config, "alpha", 0.0)
+        return isinstance(alpha, (int, float)) and float(alpha) > 0.0
     if qep is not None and qep.perccorr > 0:
         return True
     if lpcd is not None and lpcd.perccorr > 0 and (lpcd.enable_residual or lpcd.pair_modes):
@@ -5422,6 +5444,12 @@ def native_correction_config_for_module(
     resolved = config.resolve_module_config(module_name)
     if resolved.excluded:
         return None, None
+
+    if getattr(config, "method", None) == METHOD.KRONQ:
+        alpha = resolved.get("alpha", getattr(config, "alpha", 0.0))
+        if not isinstance(alpha, (int, float)) or float(alpha) <= 0.0:
+            return None, None
+        return config, getattr(config, "drift_device", "cpu")
 
     def setting(key, normalizer, cls):
         global_config = getattr(config, key, None)
@@ -6633,13 +6661,16 @@ def _default_damp_percent(method: METHOD) -> float:
         # SignRound trains directly against captured outputs; it has no
         # Hessian damping step.
         return 0.0
-    if method == METHOD.VQROUND:
-        # The paper's Hessian-aware residual initialization uses percdamp 0.01.
+    if method in (METHOD.KRONQ, METHOD.VQROUND):
+        # VQRound uses this damping for Hessian-aware residual initialization.
         return 0.01
     return 0.05
 
 
 def _default_damp_auto_increment(method: METHOD) -> float:
+    if method == METHOD.KRONQ:
+        # The paper fixes one damping pass; recovery is opt-in.
+        return 0.0
     if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TSGO, METHOD.RECAST):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
@@ -6848,6 +6879,8 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
     # `macaq_rotation`; the shared `rotation` key is model-wide (#4225).
     if issubclass(target_cls, MacaqConfig) and MACAQ_ROTATION_FIELD in normalized:
         normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
+    if issubclass(target_cls, KronQConfig) and KRONQ_ROTATION_FIELD in normalized:
+        normalized["rotation"] = normalized.pop(KRONQ_ROTATION_FIELD)
 
     accepted_formats = target_cls._FACTORY_FORMATS
     format_value = normalized.get(FORMAT_FIELD_CODE)
@@ -7177,6 +7210,11 @@ def _normalize_quantize_config_constructor_kwargs(kwargs: Dict[str, Any]) -> Dic
     if MACAQ_ROTATION_FIELD in normalized:
         # Factory round-trip of a MACaQ `to_dict()` payload (#4225).
         normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
+    if KRONQ_ROTATION_FIELD in normalized:
+        # Factory round-trip of a KronQ `to_dict()` payload.
+        kronq_rotation = normalized.pop(KRONQ_ROTATION_FIELD)
+        if normalized.get("rotation") is None:
+            normalized["rotation"] = kronq_rotation
     return normalized
 
 
@@ -7266,6 +7304,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.TETRA,
         METHOD.LLVQ,
         METHOD.CDQUANT,
+        METHOD.KRONQ,
         METHOD.RECAST,
         METHOD.MACAQ,
         METHOD.TWLA,
@@ -7925,6 +7964,54 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "CDQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.KRONQ,
+        "static_groups",
+        lambda value: value is True,
+        "KronQ fits its affine grid dynamically; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.KRONQ,
+        "act_group_aware",
+        lambda value: value is True,
+        "KronQ has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.KRONQ,
+        "gptaq",
+        lambda value: value is not None,
+        "KronQ owns its drift correction; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.KRONQ,
+        "foem",
+        lambda value: value is not None,
+        "KronQ does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.KRONQ,
+        "g2ptq",
+        lambda value: value is not None,
+        "KronQ does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.KRONQ,
+        "jointq",
+        lambda value: value is not None,
+        "KronQ does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.KRONQ,
+        "moequant",
+        lambda value: value is not None,
+        "KronQ does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.KRONQ,
+        "gsq",
+        lambda value: value not in (None, False),
+        "KronQ does not run GSQ; remove `gsq`.",
     ),
     (
         METHOD.RECAST,
@@ -9389,6 +9476,12 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 # MACaQ's per-layer transform lives under its own key so the
                 # shared model-wide `rotation` stays null (#4225).
                 normalized[MACAQ_ROTATION_FIELD] = val
+                continue
+
+            if key == KRONQ_ROTATION_FIELD:
+                # KronQ's per-layer BiIP transform lives under its own key so
+                # the shared model-wide `rotation` stays null.
+                normalized[KRONQ_ROTATION_FIELD] = val
                 continue
 
             if key in _EXTERNAL_EXCLUSION_KEYS:
@@ -12409,6 +12502,185 @@ class FITQConfig(GPTQConfig):
         return {"kernel": resolve_kernel_config(self)}
 
 
+KRONQ_VALID_BITS: Tuple[int, ...] = tuple(KRONQ_BITS)
+KRONQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
+
+
+@dataclass
+class KronQConfig(GPTQConfig):
+    """Configuration for KronQ bidirectional incoherence quantization.
+
+    KronQ (arXiv:2607.07964v2) applies randomized Hadamard rotations and
+    diagonal rescaling on both input and output sides before a GPTAQ-style
+    affine solve.  The ``kronq-v1`` checkpoint stores packed 2/4-bit codes,
+    FP16 per-row or per-group affine parameters, FP16 folded multipliers and
+    (for grouped grids) an int32 group map.
+    """
+
+    method: METHOD = field(default=METHOD.KRONQ)
+    format: FORMAT = field(default=FORMAT.KRONQ)
+    bits: int = field(default=4, metadata={"choices": list(KRONQ_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    alpha: float = field(default=0.25)
+    block_size: int = field(default=128)
+    seed: int = field(default=0)
+    rotation: str = field(
+        default="hadamard", metadata={"choices": list(KRONQ_ROTATIONS)}
+    )
+    fisher_samples: int = field(default=1)
+    drift_device: str = field(default="cpu")
+    layout_version: str = field(default=KRONQ_LAYOUT_VERSION)
+
+    _METHOD = METHOD.KRONQ
+    _EXPORT_FORMATS = KRONQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = KRONQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "alpha",
+        "block_size",
+        "seed",
+        "fisher_samples",
+        "drift_device",
+        "layout_version",
+    )
+
+    @property
+    def model_rotation(self) -> Optional[str]:
+        # `rotation` is KronQ's per-layer BiIP transform, not model-wide.
+        return None
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        out[KRONQ_ROTATION_FIELD] = self.rotation
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if self.desc_act is None:
+            self.desc_act = False
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if bool(self.sym):
+            raise ValueError("KronQConfig: KronQ grids are asymmetric; `sym` must be False.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"KronQConfig: `bits` must be one of {list(KRONQ_VALID_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in KRONQ_VALID_BITS:
+            raise ValueError(
+                f"KronQConfig: `bits` must be one of {list(KRONQ_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise ValueError(
+                f"KronQConfig: `group_size` must be -1 or a positive integer, got {self.group_size!r}."
+            )
+        if self.group_size <= 0 and self.group_size != -1:
+            raise ValueError(
+                f"KronQConfig: `group_size` must be -1 or a positive integer, got {self.group_size!r}."
+            )
+        if isinstance(self.alpha, bool) or not isinstance(self.alpha, (int, float)):
+            raise ValueError("KronQConfig: `alpha` must be a finite non-negative number.")
+        if not math.isfinite(float(self.alpha)) or float(self.alpha) < 0.0:
+            raise ValueError("KronQConfig: `alpha` must be a finite non-negative number.")
+        self.alpha = float(self.alpha)
+        if isinstance(self.block_size, bool) or not isinstance(self.block_size, int):
+            raise TypeError(
+                f"KronQConfig: `block_size` must be an integer, got {self.block_size!r}."
+            )
+        if self.block_size <= 0:
+            raise ValueError(
+                f"KronQConfig: `block_size` must be positive, got {self.block_size!r}."
+            )
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise TypeError(f"KronQConfig: `seed` must be an integer, got {self.seed!r}.")
+        if self.rotation == "hadamard" and self.seed >= 2**64:
+            raise ValueError("KronQConfig: `seed` must fit in 64 bits for Fisher sampling.")
+        if self.seed < 0:
+            raise ValueError(
+                "KronQConfig: `seed` must be non-negative, got "
+                f"{self.seed!r}."
+            )
+        if not isinstance(self.rotation, str) or self.rotation not in KRONQ_ROTATIONS:
+            raise ValueError(
+                "KronQConfig: `rotation` must be one of "
+                f"{KRONQ_ROTATIONS}, got {self.rotation!r}."
+            )
+        if isinstance(self.fisher_samples, bool) or not isinstance(self.fisher_samples, int):
+            raise TypeError(
+                "KronQConfig: `fisher_samples` must be a positive integer, got "
+                f"{self.fisher_samples!r}."
+            )
+        if self.fisher_samples <= 0:
+            raise ValueError(
+                "KronQConfig: `fisher_samples` must be a positive integer, got "
+                f"{self.fisher_samples!r}."
+            )
+        if not isinstance(self.drift_device, (str, torch.device)) or not str(self.drift_device):
+            raise ValueError(
+                "KronQConfig: `drift_device` must be a non-empty device string or torch.device."
+            )
+        self.drift_device = str(self.drift_device)
+        if self.layout_version != KRONQ_LAYOUT_VERSION:
+            raise ValueError(
+                f"KronQConfig: `layout_version` must be {KRONQ_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return KRONQ_VALID_BITS
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "KronQConfig: "
+                f"`{field}` must be one of {list(KRONQ_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in KRONQ_VALID_BITS:
+            raise ValueError(
+                "KronQConfig: "
+                f"`{field}` must be one of {list(KRONQ_VALID_BITS)}, got {bits_value!r}."
+            )
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"KronQ: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "rotation": self.rotation,
+        }
+
+
 CDQUANT_VALID_BITS: Tuple[int, ...] = tuple(CDQUANT_BITS)
 CDQUANT_DAMPING_SPACES: Tuple[str, ...] = ("weight", "code")
 CDQUANT_SCALE_ROUNDINGS: Tuple[str, ...] = ("stored", "exact")
@@ -14739,6 +15011,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
+    (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
@@ -14849,7 +15122,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

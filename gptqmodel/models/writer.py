@@ -162,6 +162,12 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "cdquant_codes",
     "cdquant_scales",
     "cdquant_offsets",
+    "kronq_codes",
+    "kronq_scale",
+    "kronq_zero",
+    "kronq_gid",
+    "kronq_input_mul",
+    "kronq_output_mul",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -2949,6 +2955,16 @@ def ModelWriter(cls):
                 layout_version=quantize_config.layout_version,
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
+            )
+        elif quant_method == METHOD.KRONQ:
+            metadata_dict.update(
+                quant_method=METHOD.KRONQ.value,
+                checkpoint_format=FORMAT.KRONQ.value,
+                layout_version=quantize_config.layout_version,
+                kronq_bits=str(quantize_config.bits),
+                kronq_group_size=str(quantize_config.group_size),
+                kronq_rotation=str(quantize_config.rotation),
+                kronq_seed=str(quantize_config.seed),
             )
         elif quant_method == METHOD.RECAST:
             metadata_dict.update(
