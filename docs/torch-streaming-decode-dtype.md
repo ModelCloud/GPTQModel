@@ -3,30 +3,29 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # TorchLinear streaming decode dtype contract
 
-`TorchLinear._forward_streaming` reconstructs packed GPTQ weights one output
-tile at a time in an activation-dtype workspace. Without an input-channel
-scale, `_stream_dequantize_tile` now chooses its arithmetic dtype with
-`_forward_decode_dtype(dtype)`, the same rule as the dense fallback. The stored
-scale dtype no longer forces a half-precision intermediate product when the
-decoded weight fits the activation dtype.
-
-## Contract
+`TorchLinear._forward_streaming` reconstructs packed weights in output-column
+tiles. For an ordinary GPTQ tile, `_forward_decode_dtype` chooses the staging
+dtype and `_decode_248_work_dtype` chooses the arithmetic dtype. The dense
+2/4/8-bit decoder uses the same arithmetic rule. When a tile stages weights in
+a different half dtype from its stored scales, the product is formed in FP32
+and rounded to the workspace dtype. This preserves the checkpoint scale in the
+multiplication and avoids a rounded half-precision intermediate product.
 
 | Field | Contract |
 | --- | --- |
-| Operation | Unpack `(code - zero) * scale` for one output tile, optionally fold the input-channel scale, then cast once to the activation dtype before the GEMM and bias epilogue. |
-| Regimes | Decode and prefill forwards admitted by `_should_use_streaming`; the tile width is `max(64, min(stream_tile_cols, out_features))`. |
-| Dispatch domain | Streaming is enabled, bits are 2/4/8, device is CUDA/HIP, packed operands are on the input device, `num_itr == 1`, no differentiable operand is active, and every decoded weight fits the activation dtype. Otherwise `_forward_eager` runs. |
-| Layouts | Packed GPTQ `qweight`, `qzeros`, `scales` and `g_idx` layouts are unchanged. Workspace tiles are `[in_features, tile]` in the activation dtype. |
-| Numerics | Without an input-channel scale, decode in the activation dtype when the decoded range fits; otherwise use the range-safe wide dtype from `_decode_dtype`. With an input-channel scale, keep the existing FP32 fold before the single cast. Output dtype equals input dtype. |
-| Determinism | Tiles are consumed in fixed output-column order with independent GEMMs; no cross-tile atomic accumulation is introduced. |
-| Arch coverage | CUDA and ROCm streaming paths are validated by the same regression; other declared devices use the eager fallback. |
-| Resources | Two transient `[in_features, tile]` workspace buffers per call; no dense weight cache is retained after the forward. |
-| Runtime contract | Dequant and compute streams exchange events; workspace tensors are released before return. The existing `SUPPORTS_GRAPH_CAPTURE` declaration is unchanged; this change does not add a new capture claim. |
-| Selectability | `enable_streaming(True, tile_cols=...)` or `TorchConfig(streaming=True, stream_tile=...)`; `enable_streaming(False)` forces the eager reference path. No environment switch selects the decode dtype. |
+| Operation | Unpack integer codes and zero points, multiply their difference by the stored scale, optionally fold the input-channel scale, then stage in the activation dtype for the GEMM and bias epilogue. |
+| Regimes | Decode and prefill forwards admitted by `_should_use_streaming`. Output tiles are `max(64, min(stream_tile_cols, out_features))` columns wide, with a partial final tile as needed. |
+| Dispatch | Streaming is opt-in. The accelerator path requires 2/4/8-bit packed operands resident on the input device, `num_itr == 1`, a decoded range within the activation dtype, and no active autograd requirement on the activation, scales or bias. When a guard fails, eager dispatch runs. |
+| Layouts | Packed `qweight`, `qzeros`, `scales` and `g_idx` are read in their existing layouts. Each workspace tile is `[in_features, tile]` in the activation dtype. |
+| Numerics | Mixed half decode multiplies in FP32 and stages the result with one cast. Same-dtype decode uses the chosen activation dtype. The input-channel scale folds in FP32 before staging. An out-of-range weight takes eager dispatch with a wide fallback. Output dtype follows the input. |
+| Determinism | The schedule visits output columns in order with independent GEMMs. |
+| Devices | Streaming uses the CUDA API on NVIDIA and HIP. Other devices use eager dispatch. |
+| Workspace | Two transient weight tiles per forward. Packed weights and indexed decode metadata are the only weight data retained for reuse. |
+| Streams | Dequantization and compute streams exchange events before a buffer is read or reused. This path has the TorchLinear eager execution contract. |
+| Selection | Use `TorchConfig(streaming=True, stream_tile=...)` or `enable_streaming(True, tile_cols=...)`. `enable_streaming(False)` selects eager dispatch. |
 
-## Regression
-
-`tests/kernels/test_torch_streaming_decode_dtype.py` covers a cancelling FP32
-bias, a BF16 activation whose FP16 intermediate product would double-round, and
-the CUDA public forward against eager and an independent FP64 oracle.
+`tests/kernels/test_torch_streaming_decode_dtype.py` checks exact agreement
+with independent FP64 formulas for mixed FP16-scale/BF16-activation decode,
+FP32 bias cancellation, and the wide fallback when a weight exceeds FP16
+range. The mixed-precision cases exercise decode and prefill across 2/4/8-bit
+weights with a partial output tile.
