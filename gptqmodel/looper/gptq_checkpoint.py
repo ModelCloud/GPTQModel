@@ -343,6 +343,11 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             "TSGO does not support `checkpoint` resume because its "
             "solver state is not resumable across layer boundaries."
         )
+    if config.method == METHOD.VQROUND:
+        raise NotImplementedError(
+            "VQRound does not support `checkpoint` resume because its "
+            "vector-quantized rounding state is not resumable across layer boundaries."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential

@@ -12,6 +12,7 @@ reference inventories, not a promise that every combination works on every devic
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [VQRound](vqround.md)      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -64,6 +65,11 @@ TSGO also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 `method: tsgo` and the solver settings recorded under `meta`, so external
 runtimes consume it as GPTQ. It supports 2–8 bits; see
 [two-stage grid optimization](tsgo.md).
+
+VQRound also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
+`method: vqround` and the solver settings recorded under `meta`, so external
+runtimes consume it as GPTQ. It supports 2–8 bits; see
+[VQRound weight quantization](vqround.md).
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
