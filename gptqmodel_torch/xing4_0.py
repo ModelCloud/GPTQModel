@@ -28,6 +28,7 @@ class _XingAttention(_LatentAttention):
 
 class _XingMoE(_RoutedMLP):
     wide_expert_sum = True
+    inactive_router_score = -torch.inf
 
 
 class _HyperConnection(nn.Module):

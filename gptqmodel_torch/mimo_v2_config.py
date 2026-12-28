@@ -3,6 +3,7 @@
 """Normalize MiMo V2 checkpoint schedules, dimensions, and rotary parameters."""
 
 from .deepseek_config import _validate_groups
+from .expert_selection import ExpertSelectionConfig
 from .mimo_projection import MiMoProjectionConfig
 from .model_config import _positive_float, _positive_int
 
@@ -21,6 +22,15 @@ def _layer_schedule(config, key, legacy, types, default):
     if not isinstance(choices, list) or len(choices) != count or any(choice not in types for choice in choices):
         raise ValueError(f"MiMo V2 requires one supported {key} entry per layer")
     return choices
+
+
+def mimo_expert_selection(count, groups, keep, top_k, normalize, scale):
+    selection = ExpertSelectionConfig(
+        1 if groups is None else groups, 1 if keep is None else keep, top_k, normalize,
+        1.0 if scale is None else scale,
+    )
+    _validate_groups({"n_routed_experts": count, "expert_selection": selection})
+    return selection
 
 
 def mimo_v2_config(config):
@@ -66,7 +76,11 @@ def mimo_v2_config(config):
     if "sparse" in settings["mlp_layer_types"]:
         _positive_int(settings["n_routed_experts"], "n_routed_experts")
         _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
-        _validate_groups(settings)
+        selection = mimo_expert_selection(
+            settings["n_routed_experts"], settings["n_group"], settings["topk_group"], settings["experts_per_token"],
+            settings["norm_topk_prob"], settings["routed_scaling_factor"],
+        )
+        settings["n_group"], settings["topk_group"] = selection.groups, selection.selected_groups
     rotary = settings.get("rope_parameters")
     if rotary is None:
         rotary = {

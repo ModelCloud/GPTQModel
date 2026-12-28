@@ -327,10 +327,6 @@
       "definition": "DbrxQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
     },
-    "dbrx_converted": {
-      "definition": "DbrxConvertedQModel",
-      "reason": "Fused projection execution has not been qualified for package-owned converted DBRX."
-    },
     "deci": {
       "definition": "DeciLMQModel",
       "reason": "Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor."

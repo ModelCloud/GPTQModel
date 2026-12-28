@@ -26,6 +26,9 @@ import torch.nn.functional as F
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.mimo_v2_config import mimo_expert_selection
+from gptqmodel_torch.mixtral import apply_experts
+from gptqmodel_torch.mla import mimo_v2_topk
 from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
@@ -130,53 +133,28 @@ class MiMoV2MoEGate(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.top_k = config.experts_per_token
+        self.selection = mimo_expert_selection(
+            config.n_routed_experts, config.n_group, config.topk_group, config.experts_per_token,
+            config.norm_topk_prob, config.routed_scaling_factor,
+        )
         self.n_routed_experts = config.n_routed_experts
-        self.routed_scaling_factor = config.routed_scaling_factor if config.routed_scaling_factor is not None else 1.0
         self.scoring_func = config.scoring_func
         self.topk_method = config.topk_method
-        # Native MiMo-V2-Flash/DeepSeek-V3 default to one routing group.
-        self.n_group = config.n_group or 1
-        self.topk_group = config.topk_group or 1
-        self.norm_topk_prob = config.norm_topk_prob
         self.gating_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty((self.n_routed_experts, self.gating_dim)))
         if self.topk_method == "noaux_tc":
             self.e_score_correction_bias = nn.Parameter(torch.zeros(self.n_routed_experts))
 
     def forward(self, hidden_states):
-        bsz, seq_len, h = hidden_states.shape
-        hidden_states = hidden_states.view(-1, h)
-        logits = F.linear(hidden_states.type(torch.float32), self.weight.type(torch.float32), None)
-        if self.scoring_func == "sigmoid":
-            scores = logits.sigmoid()
-        else:
+        if self.scoring_func != "sigmoid":
             raise NotImplementedError(f"Unsupported scoring function for MoE gating: {self.scoring_func}")
-
-        if self.topk_method == "noaux_tc":
-            if self.training:
-                raise ValueError("MiMoV2 noaux_tc routing is only implemented for inference.")
-            scores_for_choice = scores.view(bsz * seq_len, -1) + self.e_score_correction_bias.unsqueeze(0)
-            group_scores = scores_for_choice.view(bsz * seq_len, self.n_group, -1).topk(2, dim=-1)[0].sum(dim=-1)
-            group_idx = torch.topk(group_scores, k=self.topk_group, dim=-1, sorted=False)[1]
-            group_mask = torch.zeros_like(group_scores)
-            group_mask.scatter_(1, group_idx, 1)
-            score_mask = (
-                group_mask.unsqueeze(-1)
-                .expand(bsz * seq_len, self.n_group, self.n_routed_experts // self.n_group)
-                .reshape(bsz * seq_len, -1)
-            )
-            tmp_scores = scores_for_choice.masked_fill(~score_mask.bool(), float("-inf"))
-            _, topk_idx = torch.topk(tmp_scores, k=self.top_k, dim=-1, sorted=False)
-            topk_weight = scores.gather(1, topk_idx)
-        else:
+        if self.topk_method != "noaux_tc":
             raise NotImplementedError(f"Unsupported TopK function for MoE gating: {self.topk_method}")
-
-        if self.top_k > 1 and self.norm_topk_prob:
-            denominator = topk_weight.sum(dim=-1, keepdim=True) + 1e-20
-            topk_weight = topk_weight / denominator
-        topk_weight = topk_weight * self.routed_scaling_factor
-        return topk_idx, topk_weight
+        if self.training:
+            raise ValueError("MiMoV2 noaux_tc routing is only implemented for inference.")
+        logits = F.linear(hidden_states.reshape(-1, self.gating_dim).float(), self.weight.float())
+        weights, indices = mimo_v2_topk(logits, self.e_score_correction_bias, *self.selection.routing_args())
+        return indices, weights
 
 
 class MiMoV2MoE(nn.Module):
@@ -189,20 +167,9 @@ class MiMoV2MoE(nn.Module):
         self.router = MiMoV2MoEGate(config)
 
     def moe(self, hidden_states: torch.Tensor, topk_indices: torch.Tensor, topk_weights: torch.Tensor):
-        final_hidden_states = torch.zeros_like(hidden_states, dtype=topk_weights.dtype)
-        expert_mask = torch.nn.functional.one_hot(topk_indices, num_classes=len(self.experts))
-        expert_mask = expert_mask.permute(2, 0, 1)
-
-        for expert_idx, expert in enumerate(self.experts):
-            mask = expert_mask[expert_idx]
-            token_indices, weight_indices = torch.where(mask)
-            if token_indices.numel() > 0:
-                expert_weights = topk_weights[token_indices, weight_indices]
-                expert_input = hidden_states[token_indices]
-                expert_output = expert(expert_input)
-                final_hidden_states.index_add_(0, token_indices, expert_output * expert_weights.unsqueeze(-1))
-
-        return final_hidden_states.type(hidden_states.dtype)
+        return apply_experts(
+            hidden_states, self.experts, topk_indices, topk_weights, accumulation_dtype=topk_weights.dtype
+        ).to(hidden_states.dtype)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         orig_shape = hidden_states.shape

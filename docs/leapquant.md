@@ -80,6 +80,13 @@ GDN permits fewer key heads than value heads. The quantizer repeats each key
 head across its value-head group in the same order as the port's delta-rule
 kernel, and each value head keeps an independent packed state.
 
+## Continue a cached sequence
+
+For Qwen3.5, Qwen3.5-MoE, Qwen3-Next, Kimi K3 and GLM-5.3, run the prefix with
+`use_cache=True`. Pass `cache=output.cache` with the new tokens on the next
+forward call. Reuse the same cache to keep its packed recurrent state and
+quantization policy. Start a new cache to apply a different policy.
+
 ## Flow
 
 `generate()` prepares the cache before the first forward. Qwen3.5, Qwen3.5-MoE,

@@ -1005,7 +1005,12 @@ class JointQ(GPTQ):
             )
             return self._fallback_quantize(strategy, blocksize)
 
-        weight = self.clone_module(device=hessian.device)
+        weight = (
+            self.clone_module(device=hessian.device)
+            if self.module_copy is None
+            else safe_move_to(self.module_copy, hessian.device)
+        )
+        self.module_copy = None
         weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
         regularization = self._resolve_regularization()
         solver_device = hessian.device if config.device == "auto" else torch.device(config.device)

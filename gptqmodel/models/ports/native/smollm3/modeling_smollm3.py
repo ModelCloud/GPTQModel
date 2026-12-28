@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from ...residual_paths import lpcd_gqa
 from ...runtime import DynamicCache
 from ...runtime import GenerationMixin
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
@@ -32,6 +33,11 @@ from .configuration_smollm3 import SmolLM3Config
 
 class SmolLM3Attention(DenseGqaAttention):
 
+    @lpcd_gqa(
+        rotary_enabled=lambda module: module.config.no_rope_layers[module.layer_idx],
+        window=lambda module: module.config.sliding_window
+        if module.config.layer_types[module.layer_idx] == "sliding_attention" else None,
+    )
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]

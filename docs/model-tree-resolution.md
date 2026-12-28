@@ -335,8 +335,8 @@ loop, so the checkpoint failed to quantize at all. A *missing* field still raise
 | ERNIE `dynamic_expert_index` | unset | `"moe_num_experts"` | `gptqmodel/models/definitions/ernie4_5_vl_moe.py:44` |
 | ERNIE expert specs | 6 literal placeholders of 16 | 384 concrete of 394 (192 per family) | measured on the default 64-expert config |
 | ERNIE router bias | `gate:!` only | `moe_statics:!` per family | `ernie4_5_vl_moe.py:74,81` |
-| DBRX `dynamic_expert_index` | unset | `"moe_num_experts"` | `dbrx_converted.py:15` |
-| DBRX undeclared owners | `norm_1`, `norm_2`, `router.layer` | explicit `:!` each | `dbrx_converted.py:25,27,31` |
+| DBRX `dynamic_expert_index` | unset | `"moe_num_experts"` | `dbrx.py` |
+| DBRX undeclared owners | `norm_1`, `norm_2`, `router.layer` | explicit `:!` each | `dbrx.py` |
 | Silent-miss path | placeholder reaches `create_named_modules` and is only recorded | concrete names, no expert miss | `gptqmodel/looper/module_looper.py:2063-2066` |
 | Non-scalar expert count | `TypeError` in `range()` | unresolved → placeholder kept, warned, recorded as miss | `gptqmodel/models/base.py` `_coerce_expert_count` |
 
@@ -364,10 +364,7 @@ committed `fixtures/registered_module_plans.json` records reviewed decoder
 prefixes and ordered quantization/capture/exclusion blocks. A new registered
 model without an explicit case fails the suite.
 
-The tested registry contains 202 model-type entries, 177 definition classes,
-and 179 definition/method cases. Original `dbrx` is a documented unsupported
-sentinel and receives a rejection test; `dbrx_converted` receives a positive
-contract test. This suite validates definitions and compiler/consumer agreement.
+The DBRX contract covers fused attention and the built-in defuser’s per-expert gate, up and down projections. This suite validates definitions and compiler/consumer agreement.
 Real model layout and checkpoint weight ownership are verified separately by
 model-specific tests such as `test_flash_model_tree_consumption.py`.
 

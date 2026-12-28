@@ -2857,6 +2857,14 @@ def ModelWriter(cls):
                 nvfp4_bits=str(quantize_config.bits),
                 nvfp4_block_size=str(quantize_config.block_size),
             )
+        elif quant_method == METHOD.MDBF:
+            metadata_dict.update(
+                quant_method=METHOD.MDBF.value,
+                checkpoint_format=FORMAT.MDBF.value,
+                mdbf_target_bits=str(quantize_config.target_bits),
+                mdbf_envelope_rank=str(quantize_config.envelope_rank),
+                mdbf_paths=str(quantize_config.paths),
+            )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
         elif quant_method == METHOD.CPTC:

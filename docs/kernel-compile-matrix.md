@@ -122,6 +122,8 @@ python -m tests.kernels.gen_compile_matrix
 | `LLMAwqTorchLinear` | `gemv_fast_awq` | `INDUCTOR` | `INDUCTOR` | no | no | portable GEMV_FAST fallback; no measured static-cache win (#4984) |
 | `LLVQLinear` | `llvq_torch` | `DYNAMO` | `EAGER` | no | no | LLVQ uses an eager shell decoder. |
 | `LLVQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `MDBFLinear` | `mdbf` | `EAGER` | `EAGER` | no | no | MDBF v1 uses eager factor reconstruction. |
+| `MDBFTritonLinear` | `mdbf_triton` | `EAGER` | `EAGER` | no | no | MDBF Triton factor decode is launched eagerly. |
 | `MacaqLinear` | `macaq` | `CUDAGRAPH` | `CUDAGRAPH` | no | yes | - |
 | `MacaqMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `MacaqTritonLinear` | `macaq` | `EAGER` | `EAGER` | yes | no | - |

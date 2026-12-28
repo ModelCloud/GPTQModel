@@ -30,7 +30,7 @@ def _trace(model, device, standalone):
     for index, (ids, media) in enumerate(_media_requests(device)):
         mask = torch.ones_like(ids)
         result = model(ids, attention_mask=mask, **media, use_cache=True)
-        cache = result.cache if standalone else result.past_key_values
+        cache = result.cache
         output[f"{index}.prefill"] = result.logits.cpu()
         expanded_length = ids.size(1) + bool(media)
         assert result.logits.size(1) == expanded_length
@@ -52,7 +52,7 @@ def _trace(model, device, standalone):
     media["grid_thws"][1] = ids.new_tensor([2, 2, 2])
     media["pixel_values"] = media["pixel_values"][:16]
     result = model(ids, attention_mask=ids.ne(_PAD).long(), **media, use_cache=True)
-    cache = result.cache if standalone else result.past_key_values
+    cache = result.cache
     mask = cache.media_attention_mask if standalone else cache.multimodal_attention_mask
     assert mask.tolist() == [[1, 1, 1, 1, 1], [0, 0, 1, 1, 1]]
     output["left_padded"] = result.logits[mask.bool()].cpu()

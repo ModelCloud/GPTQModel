@@ -1,0 +1,153 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""MDBF v1 Torch inference. Layout and dispatch contract in docs/onecompression-ptq.md."""
+
+import torch
+
+from gptqmodel_torch.conv1d import Conv1D
+
+from ...models._const import DEVICE, PLATFORM
+from ...quantization.config import FORMAT, METHOD, MDBFConfig
+from ...quantization.mdbf import decode_factor, encode_mdbf, mdbf_rank, mdbf_shapes
+from ...utils.backend import BACKEND
+from ...utils.p2p import safe_move_to
+from ...utils.torch import as_torch_device
+from . import WeightOnlyQuantLinear, empty_linear_output
+from ._checkpoint_layout import TensorRule
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_epilogue_context
+
+
+class MDBFLinear(WeightOnlyQuantLinear):
+    """Run each double-binary path as two eager GEMMs with local unpacking."""
+
+    SUPPORTS_BACKENDS = [BACKEND.MDBF_TORCH]
+    SUPPORTS_METHODS = [METHOD.MDBF]
+    SUPPORTS_FORMATS = {FORMAT.MDBF: 100}
+    SUPPORTS_BITS = [1]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_COMPILE_EAGER_REASON = "MDBF v1 uses eager factor reconstruction."
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    SUPPORTS_ADAPTERS = []
+
+    QUANT_TYPE = "mdbf"
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = (
+        "mdbf_u_signs", "mdbf_v_signs", "mdbf_u_row", "mdbf_u_rank", "mdbf_v_row", "mdbf_v_rank", "bias",
+    )
+    CHECKPOINT_REQUIRED_BUFFERS = CHECKPOINT_EXACT_DTYPE_BUFFERS
+
+    def __init__(
+        self, bits, in_features, out_features, bias=False, *, adapter=None,
+        register_buffers=True, dtype=None, pack_dtype=torch.int32, backend=BACKEND.MDBF_TORCH,
+        target_bits=1.0, envelope_rank=2, paths=1, admm_steps=16, admm_inner_iters=3,
+        admm_reg=0.03, seed=0, **kwargs,
+    ):
+        super().__init__(
+            bits=bits, in_features=in_features, out_features=out_features, bias=bias,
+            backend=backend, adapter=adapter, dtype=dtype, pack_dtype=pack_dtype,
+            register_buffers=False, **kwargs,
+        )
+        self._recipe = MDBFConfig(
+            target_bits=target_bits, envelope_rank=envelope_rank, paths=paths, seed=seed,
+            admm_steps=admm_steps, admm_inner_iters=admm_inner_iters, admm_reg=admm_reg,
+            offload_to_disk=False,
+        )
+        self._rank = mdbf_rank(out_features, in_features, target_bits, envelope_rank, paths)
+        if register_buffers:
+            for name, (shape, storage_dtype) in mdbf_shapes(
+                out_features, in_features, self._rank, envelope_rank, paths
+            ).items():
+                self.register_buffer(name, torch.zeros(shape, dtype=storage_dtype))
+            self.register_buffer("bias", torch.zeros(out_features, dtype=torch.float32) if bias else None)
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        rows, columns = module_config["out_features"], module_config["in_features"]
+        options = module_config.get("options", module_config)
+        rank = mdbf_rank(rows, columns, options["target_bits"], options["envelope_rank"], options["paths"])
+        layout = mdbf_shapes(rows, columns, rank, options["envelope_rank"], options["paths"])
+        result = {name: TensorRule.fixed(shape, (storage_dtype,)) for name, (shape, storage_dtype) in layout.items()}
+        if module_config.get("bias"):
+            result["bias"] = TensorRule.fixed((rows,), (torch.float32,))
+        return result
+
+    def _weight_to_matrix(self, linear):
+        return linear.weight.T if isinstance(linear, Conv1D) else linear.weight
+
+    @torch.no_grad()
+    def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, device=None, **kwargs):
+        weight = self._weight_to_matrix(linear)
+        if weight.shape != (self.out_features, self.in_features) or weight.dtype not in self.SUPPORTS_DTYPES:
+            raise ValueError("MDBF pack requires a matching FP16, BF16 or FP32 projection.")
+        bias = linear.bias
+        if bias is not None:
+            bias = bias.detach().to(device="cpu", dtype=torch.float32, copy=True)
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError("MDBF requires a finite bias.")
+        target = weight.device if device is None else as_torch_device(device)
+        # The factor fitter needs both a local Generator and SVD. Metal
+        # executes the packed inference path while these solves run on CPU.
+        if target.type == "mps":
+            target = torch.device("cpu")
+        packed = encode_mdbf(safe_move_to(weight, target), self._rank, self._recipe)
+        for name, value in packed.items():
+            self.register_buffer(name, value)
+        self.register_buffer("bias", bias)
+
+    pack = pack_original
+
+    def checkpoint_options(self):
+        return {
+            name: getattr(self._recipe, name)
+            for name in ("target_bits", "envelope_rank", "paths")
+        }
+
+    def validate_decode_range(self):
+        for name in ("mdbf_u_row", "mdbf_v_row", "mdbf_u_rank", "mdbf_v_rank", "bias"):
+            value = getattr(self, name)
+            if value is not None and not bool(torch.isfinite(value).all()):
+                raise ValueError(f"MDBF checkpoint buffer {name} must be finite.")
+
+    def _factors(self, path):
+        return (
+            decode_factor(self.mdbf_u_signs[path], self.mdbf_u_row[path], self.mdbf_u_rank[path]),
+            decode_factor(self.mdbf_v_signs[path], self.mdbf_v_row[path], self.mdbf_v_rank[path]),
+        )
+
+    def dequantize_weight(self, dtype=None):
+        with fp32_epilogue_context(self.mdbf_u_signs.device.type):
+            weight = self.mdbf_u_row.new_zeros((self.out_features, self.in_features), dtype=torch.float32)
+            for path in range(self._recipe.paths):
+                left, right = self._factors(path)
+                weight.addmm_(left, right.T)
+        return weight if dtype is None else weight.to(dtype=dtype)
+
+    def _decode_model_frame_source(self, *, dtype=None):
+        return self.dequantize_weight(dtype=dtype)
+
+    def forward(self, x):
+        if x.ndim == 0 or x.shape[-1] != self.in_features:
+            raise ValueError(f"MDBF expected an input with {self.in_features} features.")
+        if x.numel() == 0:
+            return empty_linear_output(x, self.out_features)
+        with fp32_epilogue_context(x.device.type):
+            rows = x.reshape(-1, self.in_features).float()
+            output = rows.new_zeros((rows.shape[0], self.out_features))
+            for path in range(self._recipe.paths):
+                left, right = self._factors(path)
+                output = torch.addmm(output, rows @ right, left.T)
+            if self.bias is not None:
+                output = output + self.bias.float()
+        return output.to(x.dtype).reshape(*x.shape[:-1], self.out_features)

@@ -5,11 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_compression_mask
-from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.activations import ACT2FN
@@ -18,6 +13,7 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
@@ -25,10 +21,14 @@ from ...runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_compression_mask,
+    get_vision_attention_seqlens,
+    get_vision_position_ids,
     merge_with_config_defaults,
     slice_logits_to_keep,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from ..deepseek_v3 import modeling_deepseek_v3 as core
@@ -299,8 +299,6 @@ class Glm5NextTextLinearAttention(nn.Module):
         self.out = nn.Linear(h * d, width, bias=False)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
-        if cache is None:
-            cache = kwargs.pop("cache_params", None)
         packed_layer = None if cache is None else cache.layers[self.layer_idx]
         quantized = getattr(packed_layer, "state_quant", None) is not None
         if quantized:
@@ -552,7 +550,6 @@ class Glm5NextTextModel(Glm5NextModelBase):
         self.hc_head = Glm5NextTextHyperHead()
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

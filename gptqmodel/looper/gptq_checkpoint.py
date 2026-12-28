@@ -360,7 +360,9 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type
-    if model_type not in CHECKPOINT_MODEL_TYPES:
+    # MDBF only restores packed affine projections and untouched source
+    # tensors. It has no architecture-owned calibration continuation.
+    if config.method is not METHOD.MDBF and model_type not in CHECKPOINT_MODEL_TYPES:
         supported = ", ".join(sorted(CHECKPOINT_MODEL_TYPES))
         raise NotImplementedError(
             f"checkpoint state adapters currently support {supported}; "

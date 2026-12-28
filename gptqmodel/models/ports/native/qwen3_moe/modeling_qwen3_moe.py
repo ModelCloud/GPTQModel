@@ -4,10 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
@@ -18,8 +14,11 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
+from ...residual_paths import lpcd_gqa
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
@@ -27,9 +26,13 @@ from ...runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
@@ -38,7 +41,6 @@ from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from ..expert_forward import GatedExpertsForward
 from .configuration_qwen3_moe import Qwen3MoeConfig
-from ...runtime import initialization as init
 
 
 class Qwen3MoeRotaryEmbedding(DecoderRotaryEmbedding):
@@ -52,6 +54,7 @@ class Qwen3MoeAttention(DenseGqaAttention):
         self.q_norm = Qwen3MoeRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Qwen3MoeRMSNorm(self.head_dim, config.rms_norm_eps)
 
+    @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)

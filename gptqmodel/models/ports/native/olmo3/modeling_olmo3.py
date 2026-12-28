@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from ...residual_paths import lpcd_gqa
 from ...runtime import DynamicCache
 from ...runtime import GenerationMixin
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
@@ -46,6 +47,7 @@ class Olmo3Attention(DenseGqaAttention):
         self.q_norm = Olmo3RMSNorm(config.attention_heads * self.head_dim, config.rms_norm_eps)
         self.k_norm = Olmo3RMSNorm(config.key_value_heads * self.head_dim, config.rms_norm_eps)
 
+    @lpcd_gqa(norm_layout="flat")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)

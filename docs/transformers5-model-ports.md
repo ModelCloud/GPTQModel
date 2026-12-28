@@ -734,7 +734,7 @@ flowchart LR
 | `CloverMoeQModel` / `clover_moe` | Clean-room Apache-2.0 preview/commit block diffusion, hybrid linear/full attention and MoE; the released shard index resolves right convolution taps and block-softmax scalars | Released tokenizer and tiny checkpoint replay verified; AWQ uses plain packing only; trained-checkpoint quality, performance and fusion remain unqualified |
 | `IQuestQ1QModel` / `iquest_q1` | Clean-room hybrid full/sliding GQA, learned sink keys, sandwich norms and routed experts (see [port NOTICE](../gptqmodel/models/ports/iquest_q1/NOTICE)) | Released tokenizer/chat template and tiny BF16 prefill/generation fixtures verified; AWQ uses plain quantization only; trained-checkpoint quality, GPU kernels and fusion remain unqualified |
 | `CodeGenQModel` / `codegen` | CodeGen/CodeGen2 partition and checkpoint provenance; native four partitions, package-owned eight partitions | No trained multi-GB/GPU accuracy, packed quantized reload or multi-GPU concurrency qualification; ambiguous legacy metadata requires explicit `qkv_layout` |
-| `DbrxConvertedQModel` / `dbrx_converted` | Converted DBRX sources, Databricks license and cache/mask lifecycle | Cache failure requires reset and full-prefix refill; arbitrary 4D masks unsupported for router loss; eager only, no GPU, trained 132B quality, compilation, SDPA/FlashAttention or fusion qualification |
+| `DbrxQModel` / `dbrx` | Native fused QKV and expert banks with built-in defusion | GPTQ and AWQ public quantization and reload in `tests/test_dbrx_local_port.py` |
 | `Ernie4_5_MoeQModel` / `ernie4_5_moe` | Native Transformers 5.23 selection and checkpoint ownership | Native MTP remains excluded; no GPU, trained 21B, non-dynamic cache or fusion qualification |
 | `Ernie4_5_VLMoeQModel` / `ernie4_5_moe_vl`, `ernie4_5_vl_moe` | Native ERNIE VL, legacy metadata, processor and font provenance | Uses the bundled tokenizer compatibility path; no trained 28B, GPU, long-context or legacy-alias fusion qualification |
 | `ExaOneQModel` / `exaone` | EXAONE 3.0/3.5 source and rollback flow, validation | No trained-checkpoint quality, GPU, FlashAttention or fusion qualification; unsupported cache layers/offloading rejected |
@@ -932,9 +932,7 @@ the checkpoint inventory.
 
 ## DBRX router query scope
 
-The fused DBRX decoder previously handed every cached key slot to the router
-loss, while converted DBRX already selected current queries. Both averaged
-over the valid-token count, which is zero for an entirely masked batch.
+DBRX selects current router rows by cache position and guards the valid-token denominator for fully masked batches.
 
 ```mermaid
 flowchart LR
