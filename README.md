@@ -41,6 +41,7 @@
 - **Tokenization** delegates checkpoint tokenizer initialization, encode/decode, chat templates, and vocabulary conversion to Tokenicer. Existing GPT-QModel tokenizer imports resolve to the upstream providers. [Integration](docs/standalone-transformers-coverage.md#tokenicer-integration) · [Tokenicer](https://github.com/ModelCloud/Tokenicer)
 - **[SignRound](docs/signround.md)** learns rounding offsets and group clipping thresholds for 2–8 bit weights and exports GPTQ checkpoints.
 - **Granite Speech 5.0 TurboCTC** adds native multilingual recognition with GPTQ and AWQ acoustic encoder quantization. [Granite Speech 5.0 TurboCTC](docs/supported-models.md#granite-speech-50-turboctc)
+- **OmniASR CTC** adds native multilingual transcription with GPTQ and AWQ quantization of the 300M v2 acoustic encoder. [OmniASR CTC](docs/supported-models.md#omniasr-ctc)
 - **SEW CTC** adds native speech recognition with GPTQ and AWQ encoder quantization for the Tiny LibriSpeech checkpoint. [SEW CTC](docs/supported-models.md#sew-ctc)
 - **SEW-D CTC** adds native disentangled speech recognition with GPTQ and AWQ encoder quantization for the Tiny and Mid-K127 LibriSpeech checkpoints. [SEW-D CTC](docs/supported-models.md#sew-d-ctc)
 - **WavLM CTC** adds native speech recognition and GPTQ and AWQ quantization for the Base and Base Plus checkpoints. [WavLM CTC](docs/supported-models.md#wavlm-ctc)
@@ -522,6 +523,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
+| [OmniASR CTC](docs/supported-models.md#omniasr-ctc) | `omniasr_ctc` |
 | OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
 | OpenVLA | `openvla` |
 | OPT | `opt` |

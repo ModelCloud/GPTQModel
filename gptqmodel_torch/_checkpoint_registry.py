@@ -670,6 +670,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.nemotron_parse.modeling.NemotronParseConfig": [
         "nemotron_parse"
     ],
+    "gptqmodel.models.ports.omniasr.OmniASRCTCConfig": [
+        "omniasr_ctc"
+    ],
     "gptqmodel.models.ports.omniasr.OmniASRConfig": [
         "omniasr"
     ],

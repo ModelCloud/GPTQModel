@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
+from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaModel
 from ..runtime import (
@@ -16,6 +16,7 @@ from ..runtime import (
     can_return_tuple,
     torch_compilable_check,
 )
+from ..runtime.loss import ForCTCLoss
 from .audio import OmniASRAudioModel
 from .configuration import OmniASRConfig, OmniASRCTCConfig
 
@@ -45,20 +46,37 @@ class OmniASRForCTC(TypedModelBase):
         self.ctc_head = nn.Linear(config.audio_config.hidden_size, config.vocab)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return None
+
+    def get_output_embeddings(self):
+        return self.ctc_head
+
     @can_return_tuple
     def forward(self, input_values, padding_mask=None, labels=None, **kwargs):
-        enc = self.model(input_values, padding_mask=padding_mask, return_dict=True, **kwargs)
+        if labels is not None:
+            kwargs["output_attention_mask"] = True
+        enc = self.model(input_values, padding_mask=padding_mask, **kwargs)
         logits = self.ctc_head(enc.last_hidden_state)
         loss = None
         if labels is not None:
-            valid_labels = labels >= 0
-            batch, frames, _ = logits.shape
-            lengths = (enc.attention_mask.sum(-1) if enc.attention_mask is not None else
-                       torch.full((batch,), frames, dtype=torch.long, device=logits.device))
-            loss = F.ctc_loss(logits.float().log_softmax(-1).transpose(0, 1), labels[valid_labels],
-                              lengths, valid_labels.sum(-1), blank=self.config.blank_token_id,
+            lengths = (enc.attention_mask.sum(-1) if enc.attention_mask is not None
+                       else logits.new_full((logits.size(0),), logits.size(1), dtype=torch.long))
+            loss = ForCTCLoss(logits, labels, lengths, self.config.blank_token_id,
                               reduction=self.config.ctc_loss_reduction, zero_infinity=self.config.ctc_zero_infinity)
         return CausalLMOutput(loss=loss, logits=logits, hidden_states=enc.hidden_states, attentions=enc.attentions)
+
+    @torch.no_grad()
+    def generate(self, input_values=None, padding_mask=None, return_dict_in_generate=False,
+                 compile_config=None, pad_token_id=None, *, inputs=None, **kwargs):
+        if (input_values is None) == (inputs is None):
+            raise ValueError("Supply the waveform exactly once using inputs or input_values")
+        call = self if compile_config is None else self.get_compiled_call(compile_config)
+        output = call(input_values if inputs is None else inputs, padding_mask=padding_mask, return_dict=True, **kwargs)
+        return greedy_ctc_output(
+            output, padding_mask, self.model.audio_tower.feature_mask, self.config.pad_token_id,
+            return_dict_in_generate=return_dict_in_generate,
+        )
 
 
 @dataclass

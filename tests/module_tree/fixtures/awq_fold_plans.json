@@ -3104,6 +3104,15 @@
       }
     }
   },
+  "omniasr_ctc": {
+    "default": {
+      "layers": {
+        "model.audio_tower.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "openai-gpt": {
     "default": {
       "layers": {

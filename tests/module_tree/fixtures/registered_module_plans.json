@@ -398,6 +398,7 @@
     "llava_onevision1_5": "LlavaOnevision15QModel",
     "minicpm5_moe": "MiniCPM5MoeQModel",
     "omniasr": "OmniASRQModel",
+    "omniasr_ctc": "OmniASRCTCQModel",
     "param2moe": "Param2MoeQModel",
     "sarvam_mla": "SarvamMLAQModel",
     "sarvam_moe": "SarvamMoEQModel",
@@ -2431,6 +2432,17 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "OmniASRCTCQModel/gptq": {
+      "layers": ["model.audio_tower.layers"],
+      "blocks": [
+        ["layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["mlp.up"],
         ["mlp.down"]
       ]
     },

@@ -8,11 +8,11 @@ import pytest
 import torch
 import transformers as oracle
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import TokenizersBackend
 
 from gptqmodel.models.definitions.omniasr import OmniASRQModel
 from gptqmodel.models.ports import omniasr
 from gptqmodel.models.ports.native.parakeet.tokenization_parakeet import ParakeetTokenizer
+from gptqmodel.models.ports.omniasr.tokenization_omniasr import TokenizersBackend
 
 
 def audio_spec():
