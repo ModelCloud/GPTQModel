@@ -382,7 +382,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
+    "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
     "kosmos-2", "seamless_m4t", "speech_to_text", "video_llava",
 )}
