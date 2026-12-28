@@ -1340,6 +1340,11 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
 
     if pad_to_multiple_of is not None:
         new_num_tokens = new_embeddings.weight.shape[0]
+    resize_output_embeddings(model, new_num_tokens, mean_resizing)
+    return model.get_input_embeddings()
+
+
+def resize_output_embeddings(model, new_num_tokens, mean_resizing=True):
     if model.get_output_embeddings() is not None:
         old_lm_head = model.get_output_embeddings()
         if isinstance(old_lm_head, nn.Embedding):
@@ -1355,7 +1360,6 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
         old_lm_head_requires_grad = old_lm_head.weight.requires_grad
         new_lm_head.requires_grad_(old_lm_head_requires_grad)
         model.set_output_embeddings(new_lm_head)
-    return model.get_input_embeddings()
 
 
 def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):

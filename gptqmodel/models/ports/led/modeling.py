@@ -9,7 +9,13 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention, BartDecoder, BartDecoderLayer, shift_tokens_right
+from ..native.bart.modeling_bart import (
+    BartAttention,
+    BartDecoder,
+    BartDecoderLayer,
+    BartVocabularyMixin,
+    shift_tokens_right,
+)
 from ..runtime import (
     BaseModelOutput,
     GenerationMixin,
@@ -211,7 +217,7 @@ class LEDModel(LEDModelBase):
         )
 
 
-class LEDForConditionalGeneration(LEDModelBase, GenerationMixin):
+class LEDForConditionalGeneration(BartVocabularyMixin, LEDModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
     def __init__(self, config):

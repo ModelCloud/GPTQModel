@@ -4,10 +4,9 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartLearnedPositionalEmbedding
+from ..native.bart.modeling_bart import BartLearnedPositionalEmbedding, BartVocabularyMixin
 from ..runtime import (
     BaseModelOutput,
     GenerationMixin,
@@ -99,7 +98,7 @@ class MBartModel(TypedModelBase):
         self.shared = self.encoder.token_embedding = self.decoder.token_embedding = embeddings
 
 
-class MBartForConditionalGeneration(TypedModelBase, GenerationMixin):
+class MBartForConditionalGeneration(BartVocabularyMixin, TypedModelBase, GenerationMixin):
     config_class = MBartConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -119,15 +118,9 @@ class MBartForConditionalGeneration(TypedModelBase, GenerationMixin):
         if module is self:
             init.zeros_(self.final_logits_bias)
 
-    def resize_token_embeddings(self, *args, **kwargs):
-        embeddings = super().resize_token_embeddings(*args, **kwargs)
-        vocab = embeddings.num_embeddings
-        bias = self.final_logits_bias
-        if vocab != bias.size(1):
-            self.config.vocab = self.config.decoder_vocab_size = vocab
-            self.model.encoder.config.vocab = self.model.decoder.config.vocab = vocab
-            self.final_logits_bias = F.pad(bias[:, :vocab], (0, max(0, vocab - bias.size(1))))
-        return embeddings
+    def _resize_translation_head(self, vocab, mean_resizing):
+        super()._resize_translation_head(vocab, mean_resizing)
+        self.config.decoder_vocab_size = vocab
 
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_translation_tokens(labels, self.config.pad_token_id)
