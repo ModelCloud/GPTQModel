@@ -28,6 +28,7 @@ from gptqmodel.quantization.config import (
     NF12Config,
     ParoConfig,
     QQQConfig,
+    QuantEaseConfig,
     QuantizeConfig,
     RTNConfig,
     TelemetryConfig,
@@ -43,6 +44,7 @@ CONFIG_CLASSES = (
     AWQConfig,
     ParoConfig,
     QQQConfig,
+    QuantEaseConfig,
     VPTQConfig,
     NF12Config,
     TTBlockfloatConfig,
@@ -57,7 +59,7 @@ CONFIG_CLASSES = (
 #: Methods whose quantizer reads the MSE shrink grid. Every other config
 #: refuses a non-default ``mse`` at construction (#5583), so the sweep
 #: exercises the dict-to-dataclass normalization with the default value there.
-MSE_APPLIED = (GPTQConfig, QQQConfig, RTNConfig)
+MSE_APPLIED = (GPTQConfig, QQQConfig, QuantEaseConfig, RTNConfig)
 
 
 @pytest.mark.parametrize("config_cls", CONFIG_CLASSES, ids=lambda cls: cls.__name__)
@@ -196,6 +198,7 @@ _ADMMQ_META_TAIL = (
     "refresh_on_stagnation refresh_accept_rel pairswap_mode pairswap_rounds pairswap_pairs pairswap_batch "
     "pairswap_seed pairswap_condition_threshold grid_search"
 ).split()
+_QUANTEASE_META_TAIL = "rounds relax_projection".split()
 
 
 @pytest.mark.parametrize(
@@ -237,6 +240,8 @@ def test_to_dict_declared_meta_fields_follow_method_meta():
     assert list(paro.to_dict()["meta"])[-31:] == ["preprocessors"] + _PARO_META_TAIL
     admmq_tail = ["hessian", *_ADMMQ_META_TAIL]
     assert list(ADMMQConfig().to_dict()["meta"])[-len(admmq_tail):] == admmq_tail
+    quantease_tail = ["hessian", *_QUANTEASE_META_TAIL]
+    assert list(QuantEaseConfig().to_dict()["meta"])[-len(quantease_tail):] == quantease_tail
 
 
 def test_admmq_grid_search_round_trips():

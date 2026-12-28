@@ -494,6 +494,7 @@ from .quantization import (
     ParoConfig,
     QEPConfig,
     QQQConfig,
+    QuantEaseConfig,
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,

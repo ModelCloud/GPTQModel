@@ -222,6 +222,9 @@ class METHOD(str, Enum):
     # ADMM-Q: an ADMM split between the continuous Hessian-weighted update and
     # the discrete grid projection. It exports the ordinary GPTQ packing.
     ADMMQ = "admmq"
+    # QuantEase: cyclic coordinate descent over the GPTQ grid. It exports the
+    # ordinary GPTQ packing.
+    QUANTEASE = "quantease"
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
     # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
     OSTQUANT = "ostquant"
@@ -296,6 +299,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # Pure weight-only 2-bit is not a usable quality point, so it is rejected
     # instead of being advertised as supported (see docs/admmq.md).
     METHOD.ADMMQ: (3, 4, 5, 6, 7, 8),
+    # QuantEase is a GPTQ-family coordinate-descent solver over the same grids.
+    METHOD.QUANTEASE: (2, 3, 4, 5, 6, 7, 8),
     # TSGO shares GPTQ's 2-8 bit affine grids and packing.
     METHOD.TSGO: (2, 3, 4, 5, 6, 7, 8),
     # OSTQuant is a GPTQ-family pre-transform: it produces the same packed
@@ -3417,6 +3422,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.QUANTEASE: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.TSGO: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
@@ -5465,13 +5477,12 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     act_group_aware = resolved_cfg.get("act_group_aware", None)
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
-    # ADMM-Q owns its solver controls. They are validated by
-    # `_validate_dynamic_numeric_overrides` at construction, so copying the
-    # resolved value here cannot introduce an unchecked setting.
-    for field_name in _ADMMQ_SOLVER_FIELDS:
+    # Dynamic integer validation accepts integer strings and integral floats.
+    # QuantEase needs the converted count for range() in the coordinate sweep.
+    for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS):
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
-            setattr(config, field_name, value)
+            setattr(config, field_name, int(value) if field_name == "rounds" else value)
     for field_name in _TSGO_META_KEYS:
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
@@ -6094,6 +6105,8 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     "pairswap_pairs": (1, None, True, True, "a positive integer"),
     "pairswap_batch": (1, None, True, True, "a positive integer"),
     "pairswap_seed": (0, None, True, True, "a non-negative integer"),
+    # QuantEase coordinate-descent round count.
+    "rounds": (1, None, True, True, "a positive integer"),
     # TSGO grid and refinement controls.
     "beta_steps": (1, 100, True, True, "an integer between 1 and 100"),
     "sweeps": (1, 100, True, True, "an integer between 1 and 100"),
@@ -6227,6 +6240,14 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
             continue
         minimum, maximum, include_minimum, include_maximum, range_text = bounds
         number = _validate_finite_float(owner_name, label, value)
+        if (
+            canonical == "damp_percent"
+            and getattr(owner, "method", None) is METHOD.QUANTEASE
+            and number == 0.0
+        ):
+            # QuantEase's default is the unregularized paper objective; a
+            # per-module rule may explicitly keep that zero damping.
+            continue
         if minimum is not None and (number < minimum or (not include_minimum and number == minimum)):
             raise ValueError(f"{owner_name}: `{label}` must be {range_text}, got {value!r}.")
         if maximum is not None and (number > maximum or (not include_maximum and number == maximum)):
@@ -6265,11 +6286,15 @@ def _default_damp_percent(method: METHOD) -> float:
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
         return 0.01
+    if method == METHOD.QUANTEASE:
+        # QuantEase's coordinate updates use the unregularized calibration
+        # Gram, as defined by the paper; damping is opt-in.
+        return 0.0
     return 0.05
 
 
 def _default_damp_auto_increment(method: METHOD) -> float:
-    if method in (METHOD.ADMMQ, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.TSGO):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6541,6 +6566,12 @@ _ADMMQ_SOLVER_FIELDS = (
     "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
     "grid_search",
 )
+# QuantEase coordinate-descent controls. They are calibration settings, so
+# they live in `meta` and are restored from a checkpoint config.
+_QUANTEASE_SOLVER_FIELDS = (
+    "rounds",
+    "relax_projection",
+)
 # TSGO grid/solver settings. They only change calibration math, so they are
 # persisted under `meta` and lifted back on reload.
 _TSGO_META_KEYS = (
@@ -6619,6 +6650,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     *_PARO_OPT_FIELDS,
     "scale_search_chunked_activations",
     *_ADMMQ_SOLVER_FIELDS,
+    *_QUANTEASE_SOLVER_FIELDS,
     *_TSGO_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
@@ -6850,6 +6882,7 @@ _CALIBRATED_METHODS = frozenset(
     {
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
         METHOD.TSGO,
         METHOD.QQQ,
@@ -6867,7 +6900,7 @@ _CALIBRATED_METHODS = frozenset(
 #: Calibrated methods whose fallback path does read a smoother. The others
 #: have no smoothing step anywhere, so pointing at `fallback` would be wrong.
 _FALLBACK_SMOOTHER_METHODS = frozenset(
-    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TSGO, METHOD.QQQ}
+    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO, METHOD.QQQ}
 )
 
 #: Weight-only methods whose packing path never applies a top-level `smooth`.
@@ -7058,6 +7091,7 @@ def validate_smoother_support(qcfg: Any) -> None:
 _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
     METHOD.GPTQ: frozenset({"norm", "grid_budget"}),
     METHOD.ADMMQ: frozenset({"norm", "grid_budget"}),
+    METHOD.QUANTEASE: frozenset({"norm", "grid_budget"}),
     METHOD.OSTQUANT: frozenset({"norm", "grid_budget"}),
     METHOD.QQQ: frozenset({"norm", "grid_budget"}),
     METHOD.AWQ: frozenset({"clip_grid_budget"}),
@@ -7166,6 +7200,13 @@ _UNAPPLIED_OPTION_RULES = (
         "damp_auto_increment",
         _damp_auto_increment_requested,
         "ADMM-Q damps the Hessian once with `damp_percent` and runs no incremental damp-recovery grid; "
+        "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.QUANTEASE,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "QuantEase does not run GPTQ's incremental damp-recovery grid; "
         "leave `damp_auto_increment=0` (the default).",
     ),
     (
@@ -7358,7 +7399,7 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                 field_prefix=f"{label}.mse",
             )
 
-    if method is METHOD.ADMMQ:
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE):
         incompatible = [
             key for key in ("activation", "gptaq", "foem")
             if layer_dict.get(key) is not None
@@ -7377,7 +7418,8 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                 incompatible.append(key)
         if incompatible:
             options = ", ".join(f"`{label}.{key}`" for key in incompatible)
-            raise ValueError(f"{owner_name}: ADMM-Q does not support {options}.")
+            method_label = "ADMM-Q" if method is METHOD.ADMMQ else "QuantEase"
+            raise ValueError(f"{owner_name}: {method_label} does not support {options}.")
 
     if method is METHOD.TSGO:
         if "drift_device" in layer_dict:
@@ -8244,7 +8286,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 if not layer.startswith('-')
             )
         if (
-            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TSGO)
+            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO)
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
             and planar_only_bits
         ):
@@ -9131,7 +9173,10 @@ class GPTQConfig(PreProcessorConfig):
             self.damp_percent = _default_damp_percent(self.method)
         if self.damp_auto_increment is None:
             self.damp_auto_increment = _default_damp_auto_increment(self.method)
-        if not (0 < self.damp_percent < 1):
+        if not (
+            (0 < self.damp_percent < 1)
+            or (self.method is METHOD.QUANTEASE and self.damp_percent == 0.0)
+        ):
             raise ValueError("QuantizeConfig: `damp_percent` must between 0 and 1.")
         self.damp_auto_increment = _validate_finite_float(
             "QuantizeConfig",
@@ -9782,6 +9827,65 @@ class ADMMQConfig(GPTQConfig):
             "grid_budget": self.mse.grid_budget,
             "clip_grid_budget": self.mse.clip_grid_budget,
         }
+
+
+@dataclass
+class QuantEaseConfig(GPTQConfig):
+    """Configuration for the QuantEase cyclic coordinate-descent solver.
+
+    QuantEase ("QuantEase: Optimization-based Quantization for Language
+    Models", arXiv:2309.01885v2) minimizes the same Hessian-weighted
+    reconstruction objective as GPTQ. It starts from the source weights and
+    sweeps columns in order, replacing each column by its exact one-dimensional
+    grid minimizer. The exported tensors are ordinary GPTQ-packed tensors:
+    checkpoints publish ``quant_method: gptq`` and keep ``method: quantease``
+    plus the calibration-time solver settings in ``meta``.
+
+    The outlier-aware variant needs a residual sparse payload and a matching
+    inference decoder, so this config deliberately owns only the plain solver
+    that reuses GPTQ packing.
+    """
+
+    method: METHOD = field(default=METHOD.QUANTEASE)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    rounds: int = field(default=25)
+    relax_projection: bool = field(default=True)
+
+    _METHOD = METHOD.QUANTEASE
+    _META_FIELDS = _QUANTEASE_SOLVER_FIELDS
+
+    def export_quant_method(self) -> METHOD:
+        # Every exported tensor uses the GPTQ packing contract, including
+        # formats whose generic resolver would otherwise return this method.
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        if self.activation is not None:
+            raise ValueError(
+                "QuantEaseConfig: `activation` stream quantization is not supported by QuantEase."
+            )
+        super().__post_init__()
+
+        if self.mock_quantization:
+            raise ValueError("QuantEaseConfig: `mock_quantization` is incompatible with QuantEase.")
+        if self.gptaq is not None:
+            raise ValueError("QuantEaseConfig: `gptaq` is incompatible with QuantEase.")
+        if self.foem is not None:
+            raise ValueError("QuantEaseConfig: `foem` is incompatible with QuantEase.")
+        if self.g2ptq is not None:
+            raise ValueError("QuantEaseConfig: `g2ptq` is incompatible with QuantEase.")
+        if self.gsq is not None and self.gsq.enabled:
+            raise ValueError("QuantEaseConfig: per-linear GSQ is incompatible with QuantEase.")
+        if self.gsq_training is not None and self.gsq_training.enabled:
+            raise ValueError("QuantEaseConfig: staged GSQ is incompatible with QuantEase.")
+        if self.static_groups:
+            raise ValueError("QuantEaseConfig: `static_groups` is not supported by QuantEase.")
+        if self.act_group_aware:
+            raise ValueError("QuantEaseConfig: `act_group_aware` is not supported by QuantEase.")
+        if isinstance(self.rounds, bool) or not isinstance(self.rounds, int) or self.rounds < 1:
+            raise ValueError(
+                f"QuantEaseConfig: `rounds` must be a positive integer, got {self.rounds!r}."
+            )
 
 
 @dataclass
@@ -13274,6 +13378,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.QQQ, FORMAT.QQQ, QQQConfig),
     (METHOD.TWLA, FORMAT.TWLA, TWLAConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
+    (METHOD.QUANTEASE, None, QuantEaseConfig),
     (METHOD.TSGO, None, TSGOConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.AWQ, None, AWQConfig),
@@ -13368,7 +13473,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,

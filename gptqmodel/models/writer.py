@@ -619,6 +619,7 @@ def _gptq_explicit_quantized_modules(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
         METHOD.TSGO,
     ):
@@ -670,6 +671,7 @@ def _gptq_block_name_to_quantize(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
         METHOD.TSGO,
     ):

@@ -18,6 +18,7 @@ from gptqmodel.quantization import config as config_module
 
 CONFIG_CLASSES = [
     config_module.GPTQConfig,
+    config_module.QuantEaseConfig,
     config_module.AWQConfig,
     config_module.RTNConfig,
     config_module.ParoConfig,
