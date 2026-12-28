@@ -22,7 +22,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For resumable exports, change only the decode configuration while keeping
   shard bytes fixed: checkpoint format, bits, group size, a legacy sidecar,
   and the first-match order of dynamic rules. Assert resume rebuilds and
-  matches a fresh export, with an unchanged-config reuse control.
+  matches a fresh export, with an equivalent-config reuse control. Preserve
+  JSON value types in the identity so an invalid edit cannot bypass decoding.
+  For a changed layout, interrupt after a replacement shard is recorded and
+  check that retry still retires every obsolete shard.
 - For model or tokenizer settings, distinguish an absent field, an explicit
   null, and an explicit override with different values. Preserve released
   attention, RoPE, tokenizer and dtype metadata when shrinking a fixture.

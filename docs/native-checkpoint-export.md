@@ -189,3 +189,27 @@ flowchart TD
     I --> R["Retire superseded checkpoint shards"]
     P -->|Write fails| E["Report write error"]
 ```
+
+
+## Resuming a dense export
+
+`dequantize_model(..., resume=True)` reads the source configuration and merges
+in legacy quantization sidecar fields before deciding whether to reuse output
+shards. Reuse requires a matching manifest and a readable shard.
+
+| Resume input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Decode configuration or detected format changes | A matching path, shard layout and dtype could reuse the previous weights | Rebuild using the effective configuration and detected format |
+| Dynamic rules change order | The manifest did not record rule order | Rebuild using the new first-match order |
+| A replacement layout is interrupted | The first new progress record could lose track of obsolete files | Keep obsolete files on the cleanup list until the replacement index is published and the files are removed |
+
+```mermaid
+flowchart TD
+    S["dequantize_model merges checkpoint configuration"] --> I["_resume_identity records config, format and source"]
+    I --> M{"Matching manifest and readable shard?"}
+    M -->|Yes| R["Reuse completed shard"]
+    M -->|No| D["Decode shard and record progress and pending cleanup"]
+    R --> P["Publish replacement index after all shards finish"]
+    D --> P
+    P --> C["Remove obsolete shards and record final manifest"]
+```

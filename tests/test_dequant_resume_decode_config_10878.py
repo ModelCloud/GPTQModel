@@ -18,8 +18,12 @@ import json
 import pytest
 import torch
 from safetensors import safe_open
+from safetensors.torch import save_file
 
+from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from gptqmodel.utils.model_dequant import dequantize_model
+from tests.test_awq_dequant_layouts import _PREFIX as AWQ_PREFIX
+from tests.test_awq_dequant_layouts import _packed_tensors
 from tests.test_model_dequant_dense import _tiny_llama_checkpoint
 
 
@@ -122,45 +126,64 @@ def test_resume_rebuilds_when_the_legacy_sidecar_changes(tmp_path):
 
 
 def test_resume_rebuilds_when_dynamic_rule_order_changes(tmp_path):
-    source = _source(tmp_path / "source", legacy_config=False)
-    _update_checkpoint_config(
-        source,
-        legacy_config=False,
-        update=lambda config: config.update(
-            dynamic={
-                "model.layers.0.self.*": {"group_size": 32},
-                "model.layers.0.*": {"group_size": 16},
-            }
-        ),
-    )
+    source = tmp_path / "source"
+    source.mkdir()
+    tensors, expected = _packed_tensors(AWQ_PREFIX, AwqGEMVLinear, 4, 128, 128, 256)
+    save_file(tensors, str(source / "model.safetensors"))
+    rules = {
+        r"^model[.]layers[.]0[.]mlp[.]down_proj$": {"group_size": 128},
+        r"^model[.]layers[.]0[.]mlp[.]": {"group_size": 256},
+    }
+    config_path = source / "config.json"
+    config = {
+        "model_type": "llama",
+        "quantization_config": {
+            "method": "awq",
+            "format": "gemv",
+            "bits": 4,
+            "group_size": 256,
+            "dynamic": rules,
+        },
+    }
+    config_path.write_text(json.dumps(config), encoding="utf-8")
 
     out = tmp_path / "out"
     dequantize_model(src=source, dst=out, dtype=torch.float32)
-    shard = out / "model.safetensors"
-    before = (shard.stat().st_mtime_ns, shard.stat().st_size)
+    weight_name = f"{AWQ_PREFIX}.weight"
+    stale = _exported(out)
+    torch.testing.assert_close(stale[weight_name], expected, rtol=0.0, atol=0.0)
 
-    # Same rules, different first-match order; the first matching rule wins.
-    _update_checkpoint_config(
-        source,
-        legacy_config=False,
-        update=lambda config: config.update(
-            dynamic={
-                "model.layers.0.*": {"group_size": 16},
-                "model.layers.0.self.*": {"group_size": 32},
-            }
-        ),
-    )
+    config["quantization_config"]["dynamic"] = dict(reversed(rules.items()))
+    config_path.write_text(json.dumps(config), encoding="utf-8")
     dequantize_model(src=source, dst=out, dtype=torch.float32, resume=True)
-    after = (shard.stat().st_mtime_ns, shard.stat().st_size)
-
-    assert after[0] != before[0], "resume reused a shard from a different dynamic rule order"
 
     control = tmp_path / "control"
     dequantize_model(src=source, dst=control, dtype=torch.float32)
-    _assert_close(_exported(out), _exported(control))
+    resumed = _exported(out)
+    _assert_close(resumed, _exported(control))
+    assert not torch.equal(resumed[weight_name], stale[weight_name])
 
-    # The unchanged control still resumes without rewriting the shard.
-    stable_before = after
+    # A different order for ordinary config keys still reuses the shard.
+    shard = out / "model.safetensors"
+    before = shard.stat().st_mtime_ns
+    config["quantization_config"] = dict(reversed(config["quantization_config"].items()))
+    config_path.write_text(json.dumps(config), encoding="utf-8")
     dequantize_model(src=source, dst=out, dtype=torch.float32, resume=True)
-    stable_after = (shard.stat().st_mtime_ns, shard.stat().st_size)
-    assert stable_after == stable_before
+    assert shard.stat().st_mtime_ns == before
+
+
+def test_resume_does_not_treat_dynamic_pairs_as_an_object(tmp_path):
+    source = _source(tmp_path / "source", legacy_config=False)
+    out = tmp_path / "out"
+    dequantize_model(src=source, dst=out, dtype=torch.float32)
+
+    _update_checkpoint_config(
+        source,
+        legacy_config=False,
+        update=lambda config: config.update(dynamic=list(config["dynamic"].items())),
+    )
+
+    with pytest.raises(AttributeError, match="keys"):
+        dequantize_model(src=source, dst=tmp_path / "fresh", dtype=torch.float32)
+    with pytest.raises(AttributeError, match="keys"):
+        dequantize_model(src=source, dst=out, dtype=torch.float32, resume=True)

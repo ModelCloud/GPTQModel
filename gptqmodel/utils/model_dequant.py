@@ -136,19 +136,11 @@ def _canonical_decode_config(value: Any, *, preserve_mapping_order: bool = False
     """
 
     if isinstance(value, dict):
-        items = list(value.items())
-        if not preserve_mapping_order:
-            items.sort(key=lambda item: str(item[0]))
-        return [
-            [
-                str(key),
-                _canonical_decode_config(
-                    item,
-                    preserve_mapping_order=str(key) == "dynamic",
-                ),
-            ]
+        items = value.items() if preserve_mapping_order else sorted(value.items())
+        return {
+            key: _canonical_decode_config(item, preserve_mapping_order=key == "dynamic")
             for key, item in items
-        ]
+        }
     if isinstance(value, (list, tuple)):
         return [_canonical_decode_config(item) for item in value]
     return value
@@ -160,7 +152,6 @@ def _decode_config_sha256(config: dict) -> str:
     payload = json.dumps(
         _canonical_decode_config(config),
         separators=(",", ":"),
-        ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -170,8 +161,8 @@ def _resume_identity(
     files: Sequence[str],
     target_dtype: torch.dtype,
     *,
-    decode_config: Optional[dict] = None,
-    format_name: Optional[str] = None,
+    decode_config: dict,
+    format_name: str,
 ) -> dict:
     """Describe the export a resume may continue.
 
@@ -187,32 +178,31 @@ def _resume_identity(
             shards.append([name, stat.st_size, stat.st_mtime_ns])
         except OSError:
             shards.append([name, None, None])
-    identity = {
+    return {
         "version": _RESUME_MANIFEST_VERSION,
         "source": {"path": str(model_path.expanduser().resolve()), "shards": shards},
         "layout": list(files),
         "target_dtype": str(target_dtype).split(".")[-1],
         "export_key_vocabulary": _DENSE_EXPORT_KEY_VOCABULARY,
+        "format": format_name,
+        "decode_config_sha256": _decode_config_sha256(decode_config),
     }
-    if format_name is not None:
-        identity["format"] = format_name
-    if decode_config is not None:
-        # Quantization settings (format, bits, group size, dynamic overrides,
-        # ignored layers, block size and export mappings) change the decoded
-        # weights without touching the source shard files.
-        identity["decode_config_sha256"] = _decode_config_sha256(decode_config)
-    return identity
 
 
 def _write_resume_manifest(
     output_path: Path,
     identity: dict,
     completed: Sequence[str],
+    *,
+    previous_files: Iterable[str] = (),
 ) -> None:
-    """Atomically publish the shards this export has finished."""
+    """Atomically publish progress and retain earlier shards pending cleanup."""
 
     payload = dict(identity)
     payload["completed"] = sorted(set(completed))
+    pending_cleanup = set(previous_files).difference(completed)
+    if pending_cleanup:
+        payload["pending_cleanup"] = sorted(pending_cleanup)
     tmp_path = output_path / f".{_RESUME_MANIFEST_NAME}.tmp"
     write_json(tmp_path, payload)
     tmp_path.replace(output_path / _RESUME_MANIFEST_NAME)
@@ -250,7 +240,7 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
         return set()
     if payload.get("version") != identity["version"]:
         return set()
-    if payload.get("format") != identity.get("format"):
+    if payload.get("format") != identity["format"]:
         return set()
     if payload.get("layout") != identity["layout"]:
         LOG.warning(
@@ -278,7 +268,7 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
             output_path / _RESUME_MANIFEST_NAME,
         )
         return set()
-    if payload.get("decode_config_sha256") != identity.get("decode_config_sha256"):
+    if payload.get("decode_config_sha256") != identity["decode_config_sha256"]:
         LOG.warning(
             "Resume manifest at `%s` was written with different quantization "
             "decode settings; rebuilding the export.",
@@ -311,10 +301,12 @@ def _previous_resume_files(output_path: Path) -> set:
     payload = load_json(output_path / _RESUME_MANIFEST_NAME)
     if not isinstance(payload, dict):
         return set()
-    completed = payload.get("completed")
-    if not isinstance(completed, list):
-        return set()
-    return {str(name) for name in completed if isinstance(name, str)}
+    files = set()
+    for field in ("completed", "pending_cleanup"):
+        names = payload.get(field)
+        if isinstance(names, list):
+            files.update(name for name in names if isinstance(name, str))
+    return files
 
 
 def list_safetensor_files(model_path: Path) -> Tuple[list, Optional[dict]]:
@@ -3544,9 +3536,8 @@ def dequantize_model(
     transpose_weight = transpose_published_weight if export_transpose_fn is not None else None
 
     # A resume continues only the export this directory already holds. The
-    # manifest binds it to the source checkpoint, the shard layout and the
-    # target dtype; without one, an output file whose name matches a source
-    # shard may belong to a different model or dtype (#5396).
+    # manifest binds it to the source checkpoint, the shard layout, the
+    # target dtype, the detected format and the effective decode configuration.
     resume_identity = _resume_identity(
         src,
         files,
@@ -3763,7 +3754,9 @@ def dequantize_model(
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())
                 completed_shards.append(filename)
-                _write_resume_manifest(dst, resume_identity, completed_shards)
+                _write_resume_manifest(
+                    dst, resume_identity, completed_shards, previous_files=previous_resume_files
+                )
             else:
                 # Auxiliary-only shards disappear once dense weights are emitted elsewhere.
                 LOG.debug("Skipping empty output shard '%s' after dequantization", filename)
@@ -3776,9 +3769,6 @@ def dequantize_model(
         if tensor_lookup is not None:
             tensor_lookup.close()
         pb.close()
-
-    # Publish the final set even when every shard was auxiliary-only.
-    _write_resume_manifest(dst, resume_identity, completed_shards)
 
     if index is not None:
         new_index = dict(index)
@@ -3801,6 +3791,10 @@ def dequantize_model(
             LOG.info(
                 "Removed stale export shard `%s` left by the previous layout", stale_name
             )
+
+    # Clear pending cleanup only after the replacement layout is published
+    # and stale shards are gone. This also records auxiliary-only exports.
+    _write_resume_manifest(dst, resume_identity, completed_shards)
 
     new_config = dict(config)
     from .mimo import is_mimo_mixed_source
