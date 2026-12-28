@@ -48,6 +48,8 @@ _CALIBRATED_PRIMARY = {
     METHOD.ADMMQ: ProcessorStep.GPTQ,
     # QuantEase likewise reuses GPTQ capture, packing and checkpoint layout.
     METHOD.QUANTEASE: ProcessorStep.GPTQ,
+    # SignRound likewise reuses GPTQ capture, packing and checkpoint layout.
+    METHOD.SIGNROUND: ProcessorStep.GPTQ,
     METHOD.VQROUND: ProcessorStep.GPTQ,
     # OSTQuant fuses its transformations before the GPTQ calibration loop and
     # then shares the GPTQ processor unchanged.
