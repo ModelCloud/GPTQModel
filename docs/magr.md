@@ -10,11 +10,12 @@ inference-time transform. The checkpoint layout does not change: MagR reuses
 the existing GPTQ or RTN packing, loaders and kernels. The option is recorded
 in `meta.magr`; `quant_method` remains `gptq`.
 
-Reference: Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang and
+Reference: Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and
 Penghang Yin, *MagR: Weight Magnitude Reduction for Enhancing
 Post-Training Quantization*, [arXiv:2406.00800v2](https://arxiv.org/abs/2406.00800v2)
-(2024). `gptqmodel/quantization/magr.py` is a clean-room implementation from
-the paper; no code was copied from the authors' MIT-licensed repository.
+· [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [BibTeX](citations.md).
+GPT-QModel implements the paper independently in `gptqmodel/quantization/magr.py`.
+The authors publish their [reference implementation](https://github.com/AozhongZhang/MagR).
 
 ## Usage
 
