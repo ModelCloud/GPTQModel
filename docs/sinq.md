@@ -364,7 +364,7 @@ flowchart LR
 ### 5. Inference dispatch
 
 `SinqLinear.forward` routes the 1D uniform affine path through the shared
-`TorchLinear._forward` dispatch. `TorchLinear._input_channel_scale()` returns
+`TorchLinear._forward_dispatch` path. The SINQ `_input_channel_scale()` returns
 `sinq_scale` for that path, so the fused GPTQ GEMV, the small-M GEMM, the
 streaming tile decoder and the dense fallback each apply the column factor
 exactly once. With `tiling_mode="2d"`, `sinq_scale` has one row per
@@ -384,15 +384,13 @@ flowchart TD
     C -- "nf4/nf3" --> D["_forward_tiled: bounded output-column tiles"]
     C -- "2d" --> D
     D --> W["per tile: FP32 decode, block column scale, wide reduce; bias once, one round"]
-    C -- "uniform 1D" --> F["TorchLinear._forward, identity rotation skipped"]
-    F --> G{"streaming enabled and gate passes?"}
+    C -- "uniform 1D" --> F["TorchLinear._forward_dispatch"]
+    F --> I{"Fused projection eligible and within workspace limit?"}
+    I -- "GEMV" --> K["gptq_gemv folds sinq_scale into the FP32 weight"]
+    I -- "GEMM" --> M["gptq_gemm folds sinq_scale into the FP32 weight"]
+    I -- "declined" --> G{"Streaming available?"}
     G -- "yes" --> H["_forward_streaming: fold sinq_scale into each FP32 tile before the cast"]
-    G -- "no" --> I["_forward_eager"]
-    I --> J{"fused GEMV gate"}
-    J -- "yes" --> K["gptq_gemv folds sinq_scale into the FP32 weight"]
-    J -- "no" --> L{"fused small-M GEMM gate"}
-    L -- "yes" --> M["gptq_gemm folds sinq_scale into the FP32 weight"]
-    L -- "no" --> N{"scaled weight fits the activation dtype?"}
+    G -- "no" --> N{"scaled weight fits the activation dtype?"}
     N -- "yes" --> N1["FP32 dense decode and fold, then cast the folded weight"]
     N -- "no" --> N2["FP32 or FP64 dense decode and fold, linear_wide_bias"]
     K --> O["fused bias epilogue, one output round"]

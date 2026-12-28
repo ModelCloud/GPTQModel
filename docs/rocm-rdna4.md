@@ -385,10 +385,13 @@ epilogue so the fused reduction keeps its FP32 precision.
 
 ```mermaid
 flowchart TD
-    A["TorchLinear._forward_eager"] --> B{"fused GEMV / GEMM?"}
+    A["TorchLinear._forward_dispatch"] --> B{"Fused GEMV / GEMM selected?"}
     B -- "yes" --> C["gptq_gemv / gptq_gemm with out_dtype=float32"]
     C --> D["_apply_fused_bias: (out + bias.float()).to(x.dtype)"]
-    B -- "no" --> E{"_can_fuse_cpu_hip_bias?"}
+    B -- "no" --> S{"Streaming available?"}
+    S -- "yes" --> T["_forward_streaming: per-tile bias epilogue"]
+    S -- "no" --> E{"_can_fuse_cpu_hip_bias?"}
+    T --> H
     E -- "yes" --> F["torch.addmm(bias, x_flat, weight)"]
     E -- "no" --> G["torch.matmul then add bias"]
     D --> H["visible output"]
