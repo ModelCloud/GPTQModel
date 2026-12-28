@@ -154,6 +154,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GPTQ Marlin asymmetric zero points: kU4/kU8 selection and layout](gptq-marlin-asymmetric-selection.md)
 - [Marlin bias epilogue and storage](marlin-bias-epilogue.md)
 - [Marlin hybrid work schedule](marlin-hybrid-schedule.md)
+- [MDBF native CUDA and HIP kernel contract](mdbf-native-kernel.md)
 - [Machete asymmetric zero points: one dtype, one rounding step](machete-asymmetric-zero-point.md)
 - [MLX runtime generation and conversion flow](mlx-runtime.md)
 - [NF12 fallback epilogue](nf12-bias-epilogue.md)

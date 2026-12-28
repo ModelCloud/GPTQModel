@@ -35,6 +35,7 @@ ROCM_KERNELS = set("""
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
     MacaqLinear MacaqTritonLinear TetraLinear TetraTritonLinear TwlaTorchLinear
     FITQLinear FITQCudaLinear FTQModelLinear LLVQLinear CDQuantLinear MDBFLinear MDBFTritonLinear
+    MDBFNativeLinear
     NVFP4Linear
     AwqGEMVFastTorchLinear LLMAwqTorchLinear
     TTBlockfloatLinear

@@ -8,6 +8,8 @@ import math
 import torch
 from torch.nn import functional as F
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 
 def mdbf_shapes(rows, columns, rank, envelopes, paths):
     """MDBF v1 buffers. Each path packs its two sign matrices independently."""
@@ -94,7 +96,7 @@ def _admm_update(matrix, fixed, current, config, generator):
     if not bool(rho > 0):
         rho = gram.new_tensor(config.admm_reg)
     gram.diagonal().add_(rho)
-    cholesky = torch.linalg.cholesky(gram)
+    cholesky = linalg_dispatch("cholesky", gram)
     del gram
     cross = matrix @ fixed
     dual = torch.zeros_like(current)
