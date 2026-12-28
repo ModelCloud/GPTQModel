@@ -1014,6 +1014,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return None
         bound: Optional[float] = None
         smallest_scale: Optional[float] = None
+        block_products_fit = False
         try:
             code_max = float(torch.finfo(self.fp8_dtype).max)
         except (TypeError, ValueError):
@@ -1025,7 +1026,18 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 bound = code_max * float(scale_abs.max())
             else:
                 bound = float("inf") if smallest_scale == 0.0 else code_max / smallest_scale
-        self._decoded_weight_cache = (key, bound, smallest_scale)
+            if self.weight_scale_method == "block":
+                # The token scale can restore a tiny code product only if
+                # decode and reduction have not already rounded it to zero.
+                info = torch.finfo(self.fp8_dtype)
+                min_code = info.tiny * info.eps
+                if self.weight_scale_semantics == "multiplier":
+                    min_product = min_code ** 2 * smallest_scale
+                else:
+                    largest_scale = float(scale_abs.max())
+                    min_product = min_code ** 2 / largest_scale if largest_scale else 0.0
+                block_products_fit = min_product >= torch.finfo(torch.float32).tiny
+        self._decoded_weight_cache = (key, bound, smallest_scale, block_products_fit)
         return bound
 
     def _weights_fit_activation_dtype(self, dtype: torch.dtype) -> bool:
@@ -1618,7 +1630,13 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 # from the final, token-scaled output.
                 bound = self._decoded_weight_absmax_bound()
                 code_sum_max = torch.finfo(self.fp8_dtype).max * self.in_features
-                if bound is not None and bound * code_sum_max <= torch.finfo(torch.float32).max / 2:
+                cache = self._decoded_weight_cache
+                if (
+                    bound is not None
+                    and cache is not None
+                    and cache[3]
+                    and bound * code_sum_max <= torch.finfo(torch.float32).max / 2
+                ):
                     activations = x_q.float()
                     if self._block_decode_eligible(activations, fused=False):
                         output = self._forward_block_decode(activations)

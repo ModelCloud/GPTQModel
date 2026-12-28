@@ -657,6 +657,34 @@ def test_fp8_w8a8_block_fallback_keeps_scaled_product_in_range(device):
     torch.testing.assert_close(actual, x.new_full((1, 16), 256.0), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+@pytest.mark.parametrize("semantics", ["inverse", "multiplier"])
+def test_fp8_w8a8_block_fallback_preserves_tiny_products(device, semantics):
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8, group_size=-1, desc_act=False, sym=True, in_features=65, out_features=16,
+        format="float8_e5m2", weight_scale_method="block", weight_block_size=(16, 32),
+        weight_scale_semantics=semantics, activation_quant_method="per_token",
+    )
+    weight = torch.zeros((16, 65))
+    weight[:, 1] = 2.0 ** -16
+    kernel.weight.copy_(weight.to(kernel.fp8_dtype))
+    kernel.weight_scale_inv.fill_(1.0)
+    kernel.weight_scale_inv[0, 0] = 2.0 ** (120 if semantics == "inverse" else -120)
+    kernel = kernel.to(device)
+    x = torch.zeros((1, 65), device=device, dtype=torch.bfloat16)
+    x[0, 0] = 57344.0 * 2.0 ** 100
+    x[0, 1] = 2.0 ** 84
+
+    # Both channel 1 codes are 2**-16. Their scaled product 2**-152
+    # underflows FP32 before the token scale 2**100 restores it to 2**-52.
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, x.new_full((1, 16), 2.0 ** -52), rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
 @pytest.mark.parametrize("fmt,min_exponent", [("float8_e5m2", -16), ("float8_e5m2fnuz", -17)])
 def test_fp8_w8a8_fallback_retains_fp16_subnormal_operands(fmt, min_exponent):

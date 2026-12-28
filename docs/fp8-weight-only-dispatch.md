@@ -72,7 +72,9 @@ activation row. The Torch fallback applies block weight scales before reducing
 over the input channels. Tensor and row weight scales can be applied after the
 reduction. It applies the activation scale and checkpoint bias in FP64 before
 casting to the input dtype. The block path uses an FP64 reduction when the
-decoded weights and unscaled activation codes could exceed the FP32 range.
+decoded weights and unscaled activation codes could exceed the FP32 range
+or their smallest nonzero product could fall below the FP32 normal range.
+The token scale can bring that product back into range after reduction.
 
 The opt-in is the module method `set_activation_quant_method`, or the
 `activation_quant_method` constructor keyword:
