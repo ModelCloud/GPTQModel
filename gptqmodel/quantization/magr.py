@@ -1,0 +1,217 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""MagR: activation-aware weight-magnitude preprocessing.
+
+Clean-room implementation of the proximal weight preprocessing described in
+``MagR: Weight Magnitude Reduction for Enhancing Post-Training Quantization``
+(arXiv:2406.00800v2).  MagR minimizes
+
+    F(U) = 1/2 tr((U - W0) H (U - W0)^T) + alpha * sum_i sum_G ||U[i, G]||_inf
+
+with H = X^T X over a calibration set, then leaves the quantizer (RTN or
+GPTQ) to round U.  The proximal operator of the group l-infinity term is
+computed by projecting onto the l1 ball of radius r = alpha / lambda_max(H).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import torch
+
+
+_AUTO_ALPHA_PER_CHANNEL = 1e-3
+_AUTO_ALPHA_PER_GROUP = 1e-4
+
+
+def resolve_magr_alpha(alpha: Optional[float], group_size: int, columns: int) -> float:
+    """Resolve ``None`` to the paper's per-channel or per-group default.
+
+    ``group_size <= 0`` and ``group_size >= columns`` both mean one group per
+    output row (per-channel); every narrower grouping uses the grouped
+    coefficient.
+    """
+
+    if alpha is not None:
+        return float(alpha)
+    if group_size is None or group_size <= 0 or group_size >= columns:
+        return _AUTO_ALPHA_PER_CHANNEL
+    return _AUTO_ALPHA_PER_GROUP
+
+
+def _validate_group_size(group_size: int, columns: int) -> int:
+    if isinstance(group_size, bool) or not isinstance(group_size, int):
+        raise ValueError(f"MagR: `group_size` must be an integer, got {group_size!r}.")
+    if group_size <= 0:
+        return columns
+    if group_size > columns:
+        return columns
+    return group_size
+
+
+def prox_l_infinity(values: torch.Tensor, radius: float) -> torch.Tensor:
+    """Proximal operator of ``radius * ||.||_inf`` along the last dimension.
+
+    For a row ``v`` the proximal point is ``v - Proj_{||.||_1 <= r}(v)``:
+    zero when ``||v||_1 <= r``, otherwise the projection clips each magnitude
+    by the l1-ball threshold ``theta``.  ``radius <= 0`` is the identity.
+    """
+
+    if values.numel() == 0:
+        return values.clone()
+    radius = float(radius)
+    if radius <= 0.0:
+        return values.clone()
+
+    magnitude = values.abs()
+    l1 = magnitude.sum(dim=-1)
+    inside = l1 <= radius
+
+    width = values.shape[-1]
+    sorted_abs = torch.sort(magnitude, dim=-1, descending=True, stable=True).values
+    prefix = sorted_abs.clone()
+    prefix.cumsum_(dim=-1)
+    positions = torch.arange(
+        1, width + 1, dtype=sorted_abs.dtype, device=sorted_abs.device
+    )
+    # g_j = S_j - j * a_j is nondecreasing in j.  The threshold index is the
+    # last j with g_j < radius (the strict comparison in Algorithm 1).
+    margins = prefix.addcmul_(positions, sorted_abs, value=-1.0)
+    last = torch.where(margins < radius, positions, torch.zeros_like(positions))
+    rho = last.max(dim=-1).values
+    rho_safe = rho.clamp_min(1.0)
+    gather_index = (rho_safe - 1.0).to(torch.long).unsqueeze(-1)
+    margin_rho = margins.gather(-1, gather_index).squeeze(-1)
+    sorted_rho = sorted_abs.gather(-1, gather_index).squeeze(-1)
+    prefix_rho = margin_rho + rho_safe * sorted_rho
+    theta = ((prefix_rho - radius) / rho_safe).clamp_min(0.0)
+
+    prox = values.clamp(min=-theta.unsqueeze(-1), max=theta.unsqueeze(-1))
+    prox.masked_fill_(inside.unsqueeze(-1), 0.0)
+    return prox
+
+
+def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radius: float) -> None:
+    """Replace every contiguous input group with its proximal point."""
+
+    columns = values.shape[-1]
+    width = columns if group_size <= 0 else min(int(group_size), columns)
+    if width >= columns:
+        values.copy_(prox_l_infinity(values, radius))
+        return
+    for start in range(0, columns, width):
+        end = min(start + width, columns)
+        block = values[..., start:end]
+        block.copy_(prox_l_infinity(block, radius))
+
+
+def magr_preprocess(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    *,
+    alpha: float,
+    iterations: int,
+    group_size: int = -1,
+    hessian_scale: float = 1.0,
+    work_dtype: torch.dtype = torch.float32,
+    device: Optional[torch.device | str] = None,
+) -> torch.Tensor:
+    """Return the MagR-preprocessed copy of ``weight``.
+
+    Args:
+        weight: ``[output_rows, input_columns]`` source weights.
+        hessian: ``[input_columns, input_columns]`` captured Hessian.  GPT-QModel
+            captures ``(2 / nsamples) * X^T X``; pass ``hessian_scale=nsamples /
+            2`` so ``hessian * hessian_scale`` is the paper's ``H = X^T X``.
+        alpha: Coefficient of the paper's group l-infinity regularizer, in the
+            original ``H = X^T X`` objective units.
+        iterations: Number of proximal-gradient iterations.
+        group_size: ``-1`` (or ``<= 0``) means one group per output row; a
+            positive value partitions each row into contiguous input groups.
+        hessian_scale: Multiplier converting ``hessian`` to the paper's
+            ``H = X^T X`` units.
+        work_dtype: ``float32`` or ``float64`` for the solver.
+        device: Optional solver device; ``None`` follows the Hessian device.
+
+    The returned tensor has the source ``weight``'s dtype and device.  A
+    zero Hessian, non-positive ``alpha`` or zero iterations leave the weights
+    unchanged, matching the paper's stated skip conditions.
+    """
+
+    if not torch.is_tensor(weight) or weight.ndim != 2:
+        raise ValueError("MagR: `weight` must be a 2-D tensor.")
+    if not torch.is_tensor(hessian) or hessian.ndim != 2:
+        raise ValueError("MagR: `hessian` must be a 2-D tensor.")
+    _, columns = weight.shape
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"MagR: `hessian` shape {tuple(hessian.shape)} does not match "
+            f"weight columns {columns}."
+        )
+    if work_dtype not in (torch.float32, torch.float64):
+        raise ValueError("MagR: `work_dtype` must be float32 or float64.")
+    alpha = float(alpha)
+    if not math.isfinite(alpha):
+        raise ValueError("MagR: `alpha` must be finite.")
+    if alpha < 0.0:
+        raise ValueError("MagR: `alpha` must be non-negative.")
+    hessian_scale = float(hessian_scale)
+    if not math.isfinite(hessian_scale) or hessian_scale <= 0.0:
+        raise ValueError("MagR: `hessian_scale` must be positive and finite.")
+    if isinstance(iterations, bool) or not isinstance(iterations, int):
+        raise ValueError("MagR: `iterations` must be an integer.")
+    if iterations < 0:
+        raise ValueError("MagR: `iterations` must be non-negative.")
+    width = _validate_group_size(group_size, columns)
+
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("MagR received non-finite weight values.")
+    if not bool(torch.isfinite(hessian).all()):
+        raise ValueError("MagR received non-finite Hessian values.")
+
+    if iterations == 0 or alpha == 0.0:
+        return weight.detach().clone()
+
+    if device is None or (isinstance(device, str) and device == "auto"):
+        compute_device = hessian.device
+    else:
+        compute_device = torch.device(device)
+    compute_dtype = work_dtype
+
+    w0 = weight.to(device=compute_device, dtype=compute_dtype)
+    h = hessian.to(device=compute_device, dtype=compute_dtype)
+    if not bool(torch.isfinite(w0).all()) or not bool(torch.isfinite(h).all()):
+        raise ValueError("MagR received non-finite values after dtype conversion.")
+
+    eigenvalues = torch.linalg.eigvalsh(h)
+    lambda_max = eigenvalues[-1]
+    if not bool(torch.isfinite(lambda_max)):
+        raise ValueError("MagR Hessian eigenvalue is non-finite.")
+    if float(lambda_max) <= 0.0:
+        if bool(torch.count_nonzero(h) == 0):
+            # A zero Hessian carries no calibration signal: skip preprocessing
+            # and preserve the source weight.
+            return weight.detach().clone()
+        raise ValueError(
+            "MagR requires a positive largest Hessian eigenvalue; got "
+            f"{float(lambda_max)!r}."
+        )
+    # The normalized objective uses H / lambda_max and radius alpha / L_raw,
+    # where L_raw = lambda_max * hessian_scale.
+    radius = alpha / (float(lambda_max) * hessian_scale)
+    inv_lambda = 1.0 / float(lambda_max)
+
+    u = w0.clone()
+    w0_h = torch.mm(u, h)
+    for _ in range(iterations):
+        gradient = torch.mm(u, h)
+        gradient.sub_(w0_h)
+        gradient.mul_(inv_lambda)
+        u.sub_(gradient)
+        del gradient
+        _apply_grouped_prox_(u, width, radius)
+
+    del w0_h, w0, h
+    return u.to(device=weight.device, dtype=weight.dtype)

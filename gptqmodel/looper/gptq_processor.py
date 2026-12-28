@@ -55,6 +55,7 @@ from ..quantization.config import (
     _normalize_g2ptq,
     _normalize_gptaq,
     _normalize_jointq,
+    _normalize_magr,
     apply_scalar_module_overrides,
     normalize_gsq_config,
     propagation_config_for_module,
@@ -168,10 +169,12 @@ def clone_gptq_config_for_module(
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
+        qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
 
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
+        qcfg_clone.validate_magr()
         if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
             qcfg_clone.validate_propagation()
 
@@ -1397,6 +1400,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "ostquant"
         if qcfg.jointq is not None:
             return "jointq"
+        if qcfg.magr is not None:
+            return "magr"
         return "gptq"
 
     def _release_host_buffers(self, *tensors: torch.Tensor) -> None:
