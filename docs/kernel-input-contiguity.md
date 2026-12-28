@@ -48,7 +48,7 @@ flowchart TD
 
 | Kernel path | Before | Current |
 | --- | --- | --- |
-| BitBLAS fp16 | `bitblas.py:865` reshaped and passed the strided view's `data_ptr()` (`bitblas.py:889-899`). | `bitblas.py:875` packs the operand; the dtype cast above already copies, so this is a no-op for bf16. |
+| BitBLAS fp16 | `bitblas.py:865` reshaped and passed the strided view's `data_ptr()` (`bitblas.py:889-899`). | `bitblas.py:953` reshapes; the dtype cast copies with `contiguous_format` (`bitblas.py:956`) or the same-dtype path packs with `contiguous()` (`bitblas.py:962`). Adapter dtype casts remain limited to `bitblas.py:949-950`. |
 | EXL3 fp16 | `exl3.py:135` used `x.view(-1, in_features)` and the kernels assumed packed rows. | `exl3.py:139` packs; `hadamard.cu`, `hgemm.cu`, and `libtorch/linear.cpp` now reject a strided operand. |
 | Machete | `machete.py:314` / `machete_awq.py:212` passed the strided view. | `machete.py:317` / `machete_awq.py:215` pack first. |
 | Paro | `paro.py:593` fed the strided view to the fused rotation. | `paro.py:595` packs first. |
