@@ -53,10 +53,9 @@ def dequantize_quantized_model(
     owner_references: dict[int, list[tuple[nn.Module, str]]] = {}
 
     for module, parent, attribute in _iter_module_owners(model):
-        if isinstance(module, BaseQuantLinear) and not isinstance(module, quantized_type):
-            raise ValueError(unsupported_backend_message)
-
-        if not isinstance(module, quantized_type):
+        if not isinstance(module, (quantized_type, TorchQuantEmbeddings)):
+            if isinstance(module, BaseQuantLinear):
+                raise ValueError(unsupported_backend_message)
             continue
 
         key = id(module)
@@ -78,8 +77,9 @@ def dequantize_quantized_model(
         device = qweight.device if isinstance(qweight, torch.Tensor) else None
         # Embeddings inherit TorchLinear but index rows of the decoded table.
         if isinstance(module, TorchQuantEmbeddings):
-            decode_dtype = torch.promote_types(module._decode_dtype(), target_dtype)
-            table = decode_weight(module, decode_dtype).detach().to(device=device, dtype=target_dtype)
+            output_dtype = dtype if dtype is not None else module.embedding_output_dtype()
+            decode_dtype = module._embedding_decode_dtype(output_dtype)
+            table = module.dequantize_weight(dtype=decode_dtype).detach().to(device=device, dtype=output_dtype)
             replacements[key] = nn.Embedding.from_pretrained(table, freeze=False)
             continue
 
