@@ -6676,6 +6676,21 @@ class BaseQModel(nn.Module):
             return None
         return sliding_window_bidirectional_overlay(window)
 
+    def _build_layer_type_attention_masks(
+        self,
+        *,
+        text_config,
+        layer_types: Sequence[str],
+        hidden_states: torch.Tensor,
+        raw_attention_mask: Optional[torch.Tensor],
+        position_ids: torch.Tensor,
+        source: Mapping[str, Any],
+    ) -> Optional[Mapping[str, Any]]:
+        """Optional port-specific resolver returning per-pattern masks for one batch."""
+
+        del text_config, layer_types, hidden_states, raw_attention_mask, position_ids, source
+        return None
+
     def _build_layer_type_attention_mask(
         self,
         text_config,
@@ -6695,10 +6710,15 @@ class BaseQModel(nn.Module):
             "cache": None,
             "position_ids": position_ids,
         }
-        # "vision" lets only the tokens of one image attend to each other. Image
-        # spans are not known here, so these masks are causal for every row.
+        # "vision" lets only the tokens of one image attend to each other. The
+        # generic builder table has no port-specific image-group rule, so text
+        # stays causal and grouped multimodal inputs fail closed as unsupported.
         bidirectional = getattr(text_config, "use_bidirectional_attention", False)
-        if bidirectional and bidirectional != "vision":
+        if bidirectional == "vision":
+            source = object.__getattribute__(self, "__dict__").get("_layer_type_replay_source")
+            if isinstance(source, Mapping) and source.get("mm_token_type_ids") is not None:
+                return _LAYER_TYPE_MASK_UNSUPPORTED
+        elif bidirectional:
             or_mask_function = self._layer_type_or_mask(layer_type, text_config)
             if or_mask_function is None:
                 return _LAYER_TYPE_MASK_UNSUPPORTED
@@ -6819,17 +6839,33 @@ class BaseQModel(nn.Module):
         # those embeddings would index a rotary table that was never created.
         rope_parameters = getattr(text_config, "rope_parameters", None)
 
+        resolved_masks = self._build_layer_type_attention_masks(
+            text_config=text_config,
+            layer_types=layer_types,
+            hidden_states=hidden_states,
+            raw_attention_mask=raw_attention_mask,
+            position_ids=position_ids,
+            source=source,
+        )
+
         by_type: Dict[str, Dict[str, Any]] = {}
         for layer_type in sorted(set(layer_types)):
             entry: Dict[str, Any] = {}
-            layer_type_mask = self._build_layer_type_attention_mask(
-                text_config=text_config,
-                layer_type=layer_type,
-                hidden_states=hidden_states,
-                raw_attention_mask=raw_attention_mask,
-                position_ids=position_ids,
-            )
-            if layer_type_mask is not _LAYER_TYPE_MASK_UNSUPPORTED:
+            if resolved_masks is not None:
+                layer_type_mask = resolved_masks.get(layer_type, _LAYER_TYPE_MASK_UNSUPPORTED)
+            else:
+                layer_type_mask = self._build_layer_type_attention_mask(
+                    text_config=text_config,
+                    layer_type=layer_type,
+                    hidden_states=hidden_states,
+                    raw_attention_mask=raw_attention_mask,
+                    position_ids=position_ids,
+                )
+            if layer_type_mask is _LAYER_TYPE_MASK_UNSUPPORTED:
+                entry["attention_mask_unsupported"] = True
+            else:
+                if torch.is_tensor(layer_type_mask):
+                    layer_type_mask = move_to(layer_type_mask, device=batch_device)
                 entry["attention_mask"] = layer_type_mask
             # The first declared type already owns the captured rotary tuple, but
             # its mask is still needed: `support_batch_quantize=False` replay
@@ -7017,25 +7053,26 @@ class BaseQModel(nn.Module):
             return
         is_base_type = layer_type == layer_type_kwargs.get("base_type")
 
-        # A `None` layer-0 mask can mean "causal skip" rather than "masks are
-        # disabled", so a later layer type that needs a materialized mask (for
-        # example chunked attention after a full-attention layer 0) must still
-        # receive it. Only skip the write when both sides are `None`.
+        # Distinguish three mask states per layer type: a concrete mask tensor,
+        # an explicit `None` for backend-managed attention, and an unsupported
+        # reconstruction. For unsupported entries, keep a matching base-type
+        # capture intact, but fail closed before replaying a different pattern.
         if "attention_mask" in entry:
             layer_type_mask = entry["attention_mask"]
-            if is_base_type:
-                # The base type's captured mask is discarded by
-                # `support_batch_quantize=False`; apply the rebuilt mask whenever
-                # one exists instead of leaving the layer in full causal mode.
-                if layer_type_mask is not None:
-                    additional_inputs["attention_mask"] = move_to(
-                        layer_type_mask, device=target_device
-                    )
-            elif layer_type_mask is not None or additional_inputs.get("attention_mask") is not None:
-                additional_inputs["attention_mask"] = (
-                    None
-                    if layer_type_mask is None
-                    else move_to(layer_type_mask, device=target_device)
+            if layer_type_mask is None:
+                if additional_inputs.get("attention_mask") is not None:
+                    additional_inputs["attention_mask"] = None
+            else:
+                additional_inputs["attention_mask"] = move_to(
+                    layer_type_mask, device=target_device
+                )
+        elif entry.get("attention_mask_unsupported"):
+            if not is_base_type:
+                raise ValueError(
+                    f"{type(self).__name__}: cannot reconstruct replay attention_mask for "
+                    f"layer type {layer_type!r} (captured base layer type "
+                    f"{layer_type_kwargs.get('base_type')!r}); implement a port-specific "
+                    "mask builder on the model definition."
                 )
         if not is_base_type and "position_embeddings" in entry:
             position_embeddings = entry["position_embeddings"]

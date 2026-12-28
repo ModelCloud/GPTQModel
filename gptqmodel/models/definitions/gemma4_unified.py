@@ -11,7 +11,7 @@ from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ._kv_shared_replay import kv_shared_attention_folds
-from .gemma4 import _gemma4_awq_replay_inputs
+from .gemma4 import _build_gemma4_layer_type_attention_masks, _gemma4_awq_replay_inputs
 
 
 def _prepare_gemma4_unified_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -124,6 +124,45 @@ class Gemma4UnifiedTextQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
+
+    def _build_layer_type_attention_masks(
+        self,
+        *,
+        text_config,
+        layer_types,
+        hidden_states,
+        raw_attention_mask,
+        position_ids,
+        source,
+    ):
+        return _build_gemma4_layer_type_attention_masks(
+            self,
+            text_config=text_config,
+            layer_types=layer_types,
+            hidden_states=hidden_states,
+            raw_attention_mask=raw_attention_mask,
+            position_ids=position_ids,
+            source=source,
+        )
+
+    def _build_layer_type_attention_mask(
+        self,
+        text_config,
+        layer_type,
+        hidden_states,
+        raw_attention_mask,
+        position_ids,
+    ):
+        source = object.__getattribute__(self, "__dict__").get("_layer_type_replay_source")
+        return _build_gemma4_layer_type_attention_masks(
+            self,
+            text_config=text_config,
+            layer_types=(layer_type,),
+            hidden_states=hidden_states,
+            raw_attention_mask=raw_attention_mask,
+            position_ids=position_ids,
+            source=source,
+        )[layer_type]
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
