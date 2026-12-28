@@ -30,7 +30,9 @@ SINQ_EXPORT_QUANT_METHOD = "gptqmodel_sinq"
 #: checkpoint as GPTQ; the internal method is preserved separately in ``meta``.
 EXPORTED_QUANT_METHOD_NAMES = {
     "admmq": "gptq",
+    "quantease": "gptq",
     "ostquant": "gptq",
+    "tsgo": "gptq",
     "sinq": SINQ_EXPORT_QUANT_METHOD,
 }
 

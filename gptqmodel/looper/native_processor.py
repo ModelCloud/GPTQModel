@@ -18,6 +18,7 @@ from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.moe_lifecycle import is_all_token_expert_replay
 from ..quantization.config import (
+    METHOD,
     CalibrationConfig,
     QEPConfig,
     QuantizeConfig,
@@ -295,6 +296,8 @@ class NativeProcessor(LoopProcessor):
                 gptaq_device = self.qcfg.gptaq.device
             elif self.qcfg.foem is not None:
                 gptaq_device = self.qcfg.foem.device
+            elif getattr(self.qcfg, "method", None) == METHOD.TSGO:
+                gptaq_device = getattr(self.qcfg, "drift_device", "cpu")
             else:
                 gptaq_device = "auto"
             gptaq_device = self._native_devices.get(name, gptaq_device)

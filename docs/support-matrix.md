@@ -11,7 +11,9 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
 | Paro                 | ✅          | x | x | x | ✅             |
 | GGUF                      | ✅          | x | x | x | x             |
@@ -45,9 +47,9 @@ reference inventories, not a promise that every combination works on every devic
 
 † GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
 
-ADMM-Q exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
-`method: admmq` recorded for provenance, so external runtimes consume it as
-GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
+ADMM-Q and QuantEase export ordinary GPTQ checkpoints (`quant_method: gptq`)
+with their internal method recorded for provenance, so external runtimes consume
+them as GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
 See [ADMM-Q weight quantization](admmq.md).
 
@@ -56,6 +58,11 @@ OSTQuant also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 external runtimes consume it as GPTQ. It is a W4A16 calibration-time stage for
 Llama/Qwen2 and accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [OSTQuant weight quantization](ostquant.md).
+
+TSGO also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
+`method: tsgo` and the solver settings recorded under `meta`, so external
+runtimes consume it as GPTQ. It supports 2–8 bits; see
+[two-stage grid optimization](tsgo.md).
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves

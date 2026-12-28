@@ -46,9 +46,12 @@ _CALIBRATED_PRIMARY = {
     # ADMM-Q shares the GPTQ calibration processor and swaps only the
     # per-module weight solver.
     METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # QuantEase likewise reuses GPTQ capture, packing and checkpoint layout.
+    METHOD.QUANTEASE: ProcessorStep.GPTQ,
     # OSTQuant fuses its transformations before the GPTQ calibration loop and
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
+    METHOD.TSGO: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
@@ -233,9 +236,9 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
-        if self.method == METHOD.OSTQUANT:
-            # The GPTQ processor can resume its own state, but the preceding
-            # model-wide OST fusion is absent from layer checkpoints.
+        if self.method in (METHOD.OSTQUANT, METHOD.TSGO):
+            # Layer checkpoints omit OSTQuant's model-wide fusion and
+            # TSGO's solver state.
             return False
         roles = tuple(
             CheckpointSupport(

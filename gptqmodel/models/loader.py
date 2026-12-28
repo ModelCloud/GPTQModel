@@ -743,6 +743,8 @@ def configure_native_floatx_source_quantization(
     if source_format is None or quantize_config.method not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
+        METHOD.TSGO,
         METHOD.AWQ,
     ):
         return None
