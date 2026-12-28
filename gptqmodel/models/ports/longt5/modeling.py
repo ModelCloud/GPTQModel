@@ -170,6 +170,3 @@ class LongT5ForConditionalGeneration(T5ForConditionalGeneration):
     config_class = LongT5Config
     _encoder_class = LongT5Encoder
     _no_split_modules = ["T5Layer", "LongT5EncoderLayer"]
-
-    def _use_scaled_head(self):
-        return self.config.scale_decoder_outputs

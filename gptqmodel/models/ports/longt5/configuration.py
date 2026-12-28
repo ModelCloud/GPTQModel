@@ -17,12 +17,6 @@ class LongT5Config(T5Config):
     local_radius: int = 127
     global_block_size: int = 16
     encoder_attention_type: str = "local"
-    scale_decoder_outputs: bool | None = None
-
-    def __post_init__(self, **kwargs):
-        if self.scale_decoder_outputs is None:
-            self.scale_decoder_outputs = self.tie_word_embeddings
-        super().__post_init__(**kwargs)
 
     def _build_encoder_config(self, fields):
         if self.encoder_attention_type not in {"local", "transient-global"}:

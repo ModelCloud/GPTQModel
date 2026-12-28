@@ -49,6 +49,7 @@ class T5Config(ModelingConfig):
     dense_act_fn: str | None = None
     is_encoder_decoder: bool = True
     tie_word_embeddings: bool = True
+    scale_decoder_outputs: bool | None = None
     use_cache: bool = True
     bos_token_id: int | None = None
     pad_token_id: int = 0
@@ -56,6 +57,10 @@ class T5Config(ModelingConfig):
     decoder_start_token_id: int = 0
 
     def __post_init__(self, **kwargs):
+        # Older checkpoints used the tying flag for scaling. Resolve it before
+        # the loader checks whether a separate output table was actually saved.
+        if self.scale_decoder_outputs is None:
+            self.scale_decoder_outputs = self.tie_word_embeddings
         super().__post_init__(**kwargs)
         buckets = self.relative_attention_num_buckets
         if buckets < 4 or buckets % 2 or self.relative_attention_max_distance <= buckets // 2:
@@ -108,9 +113,3 @@ class MT5Config(T5Config):
 class UMT5Config(MT5Config):
     model_type = "umt5"
     _relative_attention_per_layer = True
-    scale_decoder_outputs: bool | None = None
-
-    def __post_init__(self, **kwargs):
-        if self.scale_decoder_outputs is None:
-            self.scale_decoder_outputs = self.tie_word_embeddings
-        super().__post_init__(**kwargs)
