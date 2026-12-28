@@ -1811,6 +1811,10 @@
       "definition": "GraniteSpeechPlusQModel",
       "reason": "Projection fusion has not been qualified for Granite Speech Plus."
     },
+    "granite4_vision": {
+      "definition": "Granite4VisionQModel",
+      "reason": "Projection fusion has not been qualified for the vision adapter."
+    },
     "granite_speech": {
       "definition": "GraniteSpeechQModel",
       "reason": "Projection fusion has not been qualified for the conditional speech adapter."
