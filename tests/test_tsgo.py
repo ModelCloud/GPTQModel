@@ -982,3 +982,22 @@ def test_tsgo_literal_lm_head_keeps_the_literal_grid():
     named, _ = _named_linear(torch.ones((1, 32)), full_name="lm_head")
     clone = clone_gptq_config_for_module(cfg, named.full_name)
     assert clone.literal and not clone.sym
+
+
+def test_refine_scales_unsigned_codes_preserve_negative_offsets():
+    scales, replay, _ = refine_scales(
+        torch.tensor([[-2., 2.]]), torch.eye(2), None, torch.ones(1, 1),
+        torch.tensor([[1]], dtype=torch.uint8), torch.tensor([[0, 2]], dtype=torch.uint8),
+        [(0, 2)], torch.tensor([0, 0]),
+    )
+    assert scales.item() == 2
+    assert replay.tolist() == [[-2., 2.]]
+
+
+@pytest.mark.parametrize("mapping", [[1, 0], [0.5, 1]])
+def test_refine_scales_rejects_inconsistent_groups(mapping):
+    with pytest.raises(ValueError, match="group_of_column"):
+        refine_scales(
+            torch.ones(1, 2), torch.eye(2), None, torch.ones(1, 2),
+            torch.zeros(1, 2), torch.ones(1, 2), [(0, 1), (1, 2)], torch.tensor(mapping),
+        )

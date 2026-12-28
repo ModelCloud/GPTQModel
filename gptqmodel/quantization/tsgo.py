@@ -90,6 +90,8 @@ def _validate_group_map(
             f"TSGO: `group_of_column` has {group_of_column.numel()} entries, expected {columns}."
         )
     mapping = group_of_column.to(dtype=torch.long)
+    if not torch.equal(mapping, group_of_column):
+        raise ValueError("TSGO: `group_of_column` must contain integer indices.")
     if mapping.numel() and (
         int(mapping.min().item()) < 0 or int(mapping.max().item()) >= group_count
     ):
@@ -344,7 +346,7 @@ def assign_codes_gptq(
         raise ValueError("TSGO: `zeros` must match `scales`.")
     if bool((scales <= 0).any()) or not torch.isfinite(scales).all():
         raise ValueError("TSGO: every scale must be finite and positive.")
-    if not torch.allclose(zeros, zeros.round()):
+    if not torch.equal(zeros, zeros.round()):
         raise ValueError("TSGO: `zeros` must be integer-valued.")
     maxq = (1 << bits) - 1
     if bool((zeros < 0).any()) or bool((zeros > maxq).any()):
@@ -489,9 +491,9 @@ def refine_scales(
         raise ValueError("TSGO: `zeros` must match `scales`.")
     if codes.shape != weight.shape:
         raise ValueError("TSGO: `codes` must match `weight`.")
-    if not torch.allclose(codes, codes.round()):
+    if not torch.equal(codes, codes.round()):
         raise ValueError("TSGO: `codes` must be integer-valued.")
-    if not torch.allclose(zeros, zeros.round()):
+    if not torch.equal(zeros, zeros.round()):
         raise ValueError("TSGO: `zeros` must be integer-valued.")
     if bool((scales <= 0).any()) or not torch.isfinite(scales).all():
         raise ValueError("TSGO: every scale must be finite and positive.")
@@ -501,14 +503,20 @@ def refine_scales(
         raise ValueError("TSGO: `value_limit` must be finite and non-negative.")
 
     ranges = _validate_group_ranges(columns, group_ranges)
-    _validate_group_map(group_of_column, columns, scales.shape[1])
+    if len(ranges) != scales.shape[1]:
+        raise ValueError("TSGO: expected one scale per group and row.")
+    mapping = _validate_group_map(group_of_column, columns, len(ranges))
+    expected = [group for group, (start, end) in enumerate(ranges) for _ in range(start, end)]
+    if mapping.tolist() != expected:
+        raise ValueError("TSGO: `group_of_column` must agree with `group_ranges`.")
 
     w = weight.to(dtype=torch.float32)
     h = hessian.to(device=w.device, dtype=torch.float32)
     d = None if drift is None else drift.to(device=w.device, dtype=torch.float32)
     s = scales.to(device=w.device, dtype=torch.float32).clone()
-    z = zeros.to(device=w.device)
-    c = codes.to(device=w.device)
+    # Widen before subtraction so unsigned codes can represent negative offsets.
+    z = zeros.to(device=w.device, dtype=torch.float32)
+    c = codes.to(device=w.device, dtype=torch.float32)
     q = torch.empty_like(w)
     for group, (start, end) in enumerate(ranges):
         q[:, start:end] = s[:, group : group + 1] * (c[:, start:end] - z[:, group : group + 1])
