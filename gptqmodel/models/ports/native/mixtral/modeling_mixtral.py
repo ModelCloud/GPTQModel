@@ -7,6 +7,7 @@ from torch import nn
 from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
     MoeCausalLMOutputWithPast,
@@ -118,31 +119,6 @@ class MixtralModel(MixtralModelBase, mistral.MistralModel):
     rotary_class = MixtralRotaryEmbedding
     norm_class = MixtralRMSNorm
     output_class = MoeModelOutputWithPast
-
-
-def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
-    if not isinstance(gate_logits, tuple):
-        return 0
-    device = gate_logits[0].device
-    routes = torch.zeros(num_experts, device=device)
-    mass = torch.zeros_like(routes)
-    token_count = 0
-    for logits in gate_logits:
-        probabilities = logits.softmax(dim=-1)
-        selected = probabilities.topk(top_k).indices
-        probabilities = probabilities.float()
-        if attention_mask is None:
-            counts = torch.bincount(selected.flatten(), minlength=num_experts)
-            token_count += logits.shape[0]
-        else:
-            mask = attention_mask.to(device=logits.device, dtype=torch.float32).reshape(-1)
-            counts = mask.new_zeros(num_experts)
-            counts.scatter_add_(0, selected.flatten(), mask[:, None].expand_as(selected).reshape(-1))
-            probabilities = probabilities * mask[:, None]
-            token_count += mask.sum().to(device)
-        routes = routes + counts.to(device)
-        mass = mass + probabilities.sum(dim=0).to(device)
-    return num_experts * ((routes / token_count) * (mass / token_count)).sum()
 
 
 class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):

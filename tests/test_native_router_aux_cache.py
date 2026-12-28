@@ -33,3 +33,25 @@ def test_qwen3_moe_router_loss_uses_current_tokens_and_handles_empty_masks():
     recomputed = model.generate(ids, attention_mask=mask, max_new_tokens=2, do_sample=False, use_cache=False)
     assert torch.equal(generated, recomputed)
 
+
+def test_router_loss_cached_mask_and_gradients():
+    from gptqmodel.models.ports.native.granitemoe import modeling_granitemoe
+    from gptqmodel.models.ports.native.mixtral import modeling_mixtral
+    from gptqmodel_torch import router_loss
+
+    mask = torch.tensor([[1, 1, 0, 1], [0, 1, 1, 1]])
+    for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+        layers = tuple(torch.randn(4, 8, device=device, requires_grad=True) for _ in range(2))
+        for valid in (None, mask, mask.bool(), torch.zeros_like(mask)):
+            logits = torch.cat(layers)
+            if valid is not None:
+                logits = logits[valid[:, -2:].flatten().bool().repeat(2).to(device)]
+            probabilities = logits.softmax(-1)
+            choices = F.one_hot(probabilities.topk(3).indices, 8).float()
+            expected = (choices.sum(0) * probabilities.sum(0)).sum() * 8 / max(len(logits), 1) ** 2
+            gradients = torch.autograd.grad(expected, layers)
+            for loss in (modeling_granitemoe.load_balancing_loss_func, modeling_mixtral.load_balancing_loss_func,
+                         router_loss.load_balancing_loss_func, router_loss.masked_load_balancing_loss):
+                actual = loss(layers, 8, 3, valid)
+                torch.testing.assert_close(actual, expected)
+                torch.testing.assert_close(torch.autograd.grad(actual, layers), gradients)
