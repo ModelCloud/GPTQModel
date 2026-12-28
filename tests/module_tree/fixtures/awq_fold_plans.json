@@ -246,6 +246,15 @@
       }
     }
   },
+  "kosmos-2.5": {
+    "default": {
+      "layers": {
+        "text_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "blip": {
     "default": {
       "layers": {

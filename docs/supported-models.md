@@ -26,6 +26,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
+| [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
@@ -604,6 +605,35 @@ flowchart LR
     M --> H["Text decoder and cache"]
     H --> O["Kosmos2Processor post_process_generation"]
 ```
+
+### Kosmos-2.5 OCR and Markdown
+
+Load the official sharded safetensors checkpoint with `GPTQModel.load`. Use
+`<ocr>` for text blocks with bounding coordinates and `<md>` for Markdown.
+The processor returns the resized `width` and `height` for interpreting OCR
+coordinates in the patch grid. [Microsoft Kosmos-2.5 checkpoint](https://huggingface.co/microsoft/kosmos-2.5/tree/ec3c8051b697166514a31d646cfa36d6ef4c93d7)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/kosmos-2.5")
+batch = model.processor(images=image, text="<ocr>", return_tensors="pt").to(model.model.device)
+sequences = model.generate(**batch, max_new_tokens=256)
+print(model.processor.batch_decode(sequences[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Document image] --> B[Positioned image patches]
+    B --> C[Vision encoder and latent resampler]
+    C --> D[Image slots in the task prompt]
+    D --> E[Cached decoder]
+    E --> F[Tokenicer OCR or Markdown text]
+```
+
+GPTQ and plain AWQ quantize six projections per decoder block. The vision
+encoder, image resampler, segment embeddings, and tied token weights stay
+dense. For calibration, provide processor output for each image and task prompt.
 
 ### BLIP image captioning
 

@@ -322,6 +322,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.kosmos2.configuration.Kosmos2Config": [
         "kosmos-2"
     ],
+    "gptqmodel.models.ports.kosmos25.configuration.Kosmos25Config": [
+        "kosmos-2.5"
+    ],
     "gptqmodel.models.ports.language_variants.IQuestCoderConfig": [
         "iquestcoder"
     ],

@@ -104,6 +104,10 @@
       "definition": "Kosmos2QModel",
       "reason": "Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization."
     },
+    "kosmos-2.5": {
+      "definition": "Kosmos25QModel",
+      "reason": "Kosmos-2.5 keeps split decoder projections around its normalized expanded activations."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."

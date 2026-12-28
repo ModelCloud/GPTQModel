@@ -2,6 +2,7 @@
   "models": {
     "blip": "BlipQModel",
     "kosmos-2": "Kosmos2QModel",
+    "kosmos-2.5": "Kosmos25QModel",
     "blip-2": "Blip2QModel",
     "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
     "blt": "BltQModel",
@@ -393,6 +394,18 @@
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.context_layernorm:!"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.activation_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Kosmos25QModel/gptq": {
+      "layers": ["text_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["pre_mlp_layernorm:!"],
         ["mlp.activation_layernorm:!"],
