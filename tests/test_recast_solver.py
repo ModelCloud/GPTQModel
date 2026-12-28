@@ -17,6 +17,22 @@ from gptqmodel.quantization import recast_codec as codec
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("high,expected", [(100_000.0, 99_968.0), (2.0 ** -26, 0.0), (0.5, 0.5)])
+def test_grid_search_can_finalize_at_fp16_scale_limits(device, high, expected):
+    weight = torch.tensor([[0.0, high]], device=device)
+    grid = recast.initialize_recast_grid(
+        weight, torch.ones(2, device=device), clip_ratios=(1.0,)
+    )
+    result = recast.finalize_recast_quantization(weight, grid.scales, grid.zeros)
+
+    assert torch.isfinite(result.scales).all()
+    assert (result.scales != 0).all()
+    torch.testing.assert_close(
+        result.quantized_weight, torch.tensor([[0.0, expected]], device=device), rtol=0, atol=0
+    )
+
+
 def _clip_ratios(clip_min=0.35, clip_max=1.0, clip_step=0.05):
     count = int(round((clip_max - clip_min) / clip_step)) + 1
     return [clip_min + index * clip_step for index in range(count)]

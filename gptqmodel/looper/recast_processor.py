@@ -25,6 +25,8 @@ from ..nn_modules.qlinear.recast import ReCastLinear
 from ..quantization import FORMAT, METHOD
 from ..quantization.config import QuantizeConfig
 from ..quantization.recast import (
+    RECAST_MAX_SCALE,
+    RECAST_MIN_SCALE,
     ReCastBlockOptimizer,
     ReCastPrefixLinear,
     finalize_recast_quantization,
@@ -279,19 +281,17 @@ class ReCastProcessor(GPTQProcessor):
 
     # ------------------------------------------------------------------ block shaping
     def _drop_shaped_layer(self, layer_index: int) -> None:
-        prefix = f"model.layers.{layer_index}."
         with self._recast_lock:
-            for name in list(self._recast_shaped):
-                if name.startswith(prefix):
-                    self._recast_shaped.pop(name, None)
+            for _, named, _ in self._layer_targets(layer_index):
+                self._recast_shaped.pop(named.full_name, None)
 
-    def _layer_targets(self, layer_index: int) -> List[Tuple[str, Any]]:
+    def _layer_targets(self, layer_index: int) -> List[Tuple[str, NamedModule, QuantizeConfig]]:
         targets = []
         for task in list(self.tasks.values()):
             named = getattr(task, "_named_module", None)
             if named is None or named.layer_index != layer_index:
                 continue
-            targets.append((named.name, named))
+            targets.append((named.name, named, task.qcfg))
         return targets
 
     @staticmethod
@@ -348,7 +348,7 @@ class ReCastProcessor(GPTQProcessor):
     @staticmethod
     def _collect_input_energies(
         block: nn.Module,
-        targets: List[Tuple[str, Any]],
+        target_paths: List[str],
         batches: List[Any],
         layer_kwargs: List[Dict[str, Any]],
         attention_masks: List[Any],
@@ -357,7 +357,6 @@ class ReCastProcessor(GPTQProcessor):
     ) -> Dict[str, torch.Tensor]:
         """Collect ``sum_t x_tj**2 / T`` for each target over all rows."""
 
-        capture_block = ReCastProcessor._clone_for_autograd(block, device)
         energies: Dict[str, torch.Tensor] = {}
         handles = []
         current_keep = [None]
@@ -382,9 +381,9 @@ class ReCastProcessor(GPTQProcessor):
 
             return hook
 
-        for local_name, _ in targets:
+        for local_name in target_paths:
             try:
-                child = capture_block.get_submodule(local_name)
+                child = block.get_submodule(local_name)
             except AttributeError:
                 continue
             handles.append(
@@ -415,7 +414,7 @@ class ReCastProcessor(GPTQProcessor):
                     elif row_counts:
                         total_rows += row_counts[0]
                     kwargs = ReCastProcessor._replay_kwargs(
-                        block=capture_block,
+                        block=block,
                         captured=(
                             layer_kwargs[index]
                             if index < len(layer_kwargs)
@@ -433,7 +432,7 @@ class ReCastProcessor(GPTQProcessor):
                         ),
                         device=device,
                     )
-                    capture_block(*moved, **kwargs)
+                    block(*moved, **kwargs)
         finally:
             for handle in handles:
                 handle.remove()
@@ -460,9 +459,8 @@ class ReCastProcessor(GPTQProcessor):
             return
         device = _module_device(pristine)
         micro_batch = max(1, min(int(qcfg.micro_batch), len(inputs)))
-        bits = int(qcfg.bits)
         group_size = int(qcfg.group_size)
-        mode = str(getattr(qcfg, "recast_mode", None) or "signed")
+        mode = qcfg.recast_mode
         prefix_width = max(0, int(getattr(qcfg, "prefix_width", 0)))
         clip_ratios = recast_clip_ratios(
             qcfg.clip_min, qcfg.clip_max, qcfg.clip_step
@@ -471,7 +469,7 @@ class ReCastProcessor(GPTQProcessor):
         # Collect the pristine current-layer input moments per projection.
         energies = self._collect_input_energies(
             pristine,
-            targets,
+            [local_name for local_name, _, _ in targets],
             inputs,
             kwargs_list,
             state.get("attention_masks") or [],
@@ -483,7 +481,7 @@ class ReCastProcessor(GPTQProcessor):
         current_block = self._clone_for_autograd(pristine, device)
         current_params: List[torch.Tensor] = []
         current_specs: List[Dict[str, Any]] = []
-        for local_name, named in targets:
+        for local_name, named, module_config in targets:
             try:
                 child = current_block.get_submodule(local_name)
             except AttributeError:
@@ -494,6 +492,7 @@ class ReCastProcessor(GPTQProcessor):
             weight = source.detach().to(device=device, dtype=torch.float32).clone()
             child.weight = nn.Parameter(weight, requires_grad=True)
             current_params.append(child.weight)
+            bits = int(module_config.bits)
             h = energies.get(local_name)
             if h is None:
                 h = torch.ones(weight.shape[1], dtype=torch.float32, device=device)
@@ -517,12 +516,12 @@ class ReCastProcessor(GPTQProcessor):
                 current_params.append(zeros)
             current_specs.append(
                 {
-                    "local_name": local_name,
                     "full_name": named.full_name,
                     "weight": child.weight,
                     "scales": scales,
                     "zeros": zeros,
                     "h": h,
+                    "bits": bits,
                 }
             )
 
@@ -532,11 +531,19 @@ class ReCastProcessor(GPTQProcessor):
         prefix_specs: List[Dict[str, Any]] = []
         if prefix_width > 0:
             start = max(0, layer_index - prefix_width)
-            for index in range(start, layer_index):
-                layer_pristine = self._recast_pristine.get(index)
-                results = self._recast_results_by_layer.get(index) or {}
-                if layer_pristine is None or not results:
-                    continue
+            branch_starts = self.inputs_cache.branch_first_layer_inputs or {}
+            start = max(
+                (index for index in branch_starts if start <= index <= layer_index),
+                default=start,
+            )
+            indices = []
+            for index in range(layer_index - 1, start - 1, -1):
+                if index not in self._recast_pristine or not self._recast_results_by_layer.get(index):
+                    break
+                indices.append(index)
+            for index in reversed(indices):
+                layer_pristine = self._recast_pristine[index]
+                results = self._recast_results_by_layer[index]
                 block = self._clone_for_autograd(layer_pristine, device)
                 for local_name, (full_name, result) in results.items():
                     try:
@@ -569,8 +576,6 @@ class ReCastProcessor(GPTQProcessor):
                         prefix_params.append(prefix.zeros)
                     prefix_specs.append(
                         {
-                            "layer_index": index,
-                            "local_name": local_name,
                             "full_name": full_name,
                             "module": prefix,
                             "result": result,
@@ -725,9 +730,9 @@ class ReCastProcessor(GPTQProcessor):
                 penalty = recast_grid_penalty(
                     spec["weight"],
                     spec["scales"],
-                    zeros if mode == "asymmetric" else zeros,
+                    zeros,
                     spec["h"],
-                    bits=bits,
+                    bits=spec["bits"],
                     group_size=group_size,
                     mode=mode,
                 )
@@ -742,40 +747,19 @@ class ReCastProcessor(GPTQProcessor):
             del step_index, penalty_weight
             with torch.no_grad():
                 for spec in current_specs:
-                    spec["scales"].clamp_(min=1e-6)
+                    spec["scales"].clamp_(min=RECAST_MIN_SCALE, max=RECAST_MAX_SCALE)
                     if mode == "asymmetric":
-                        spec["zeros"].clamp_(min=0.0, max=float((1 << bits) - 1))
-                    elif mode == "signed":
-                        z0 = float(1 << (bits - 1))
-                        spec["zeros"].copy_(
-                            torch.where(
-                                (spec["zeros"] - (z0 - 1.0)).abs()
-                                <= (spec["zeros"] - z0).abs(),
-                                torch.full_like(spec["zeros"], z0 - 1.0),
-                                torch.full_like(spec["zeros"], z0),
-                            )
-                        )
-                    else:
-                        spec["zeros"].fill_(1.0)
+                        spec["zeros"].clamp_(min=0.0, max=float((1 << spec["bits"]) - 1))
                 for spec in prefix_specs:
                     module = spec["module"]
-                    with torch.no_grad():
-                        if mode == "signed":
-                            sign = spec.get("sign")
-                            if sign is None:
-                                sign = torch.where(
-                                    module.scales < 0,
-                                    -torch.ones_like(module.scales),
-                                    torch.ones_like(module.scales),
-                                )
-                                spec["sign"] = sign
-                            module.scales.copy_(
-                                sign * module.scales.abs().clamp_min(1e-6)
-                            )
-                        else:
-                            module.scales.clamp_(min=1e-6)
-                        if module.zeros is not None:
-                            module.zeros.clamp_(min=0.0, max=float((1 << int(module.bits)) - 1))
+                    if mode == "signed":
+                        sign = spec["sign"]
+                        magnitude = (sign * module.scales).clamp(min=RECAST_MIN_SCALE, max=RECAST_MAX_SCALE)
+                        module.scales.copy_(sign * magnitude)
+                    else:
+                        module.scales.clamp_(min=RECAST_MIN_SCALE, max=RECAST_MAX_SCALE)
+                    if module.zeros is not None:
+                        module.zeros.clamp_(min=0.0, max=float((1 << module.bits) - 1))
 
         with torch.inference_mode(False), torch.enable_grad():
             optimizer.run(loss_fn, project=project)
@@ -790,7 +774,7 @@ class ReCastProcessor(GPTQProcessor):
                 )
                 valid = valid and bool(torch.isfinite(zeros_fp16).all())
                 if mode == "asymmetric":
-                    max_code = float((1 << bits) - 1)
+                    max_code = float((1 << spec["bits"]) - 1)
                     valid = valid and bool(
                         ((zeros_fp16 >= 0) & (zeros_fp16 <= max_code)).all()
                     )
@@ -802,7 +786,8 @@ class ReCastProcessor(GPTQProcessor):
                     "zeros": spec["zeros"].detach().to(device=CPU, dtype=torch.float32).clone(),
                 }
 
-        # Rescale the already packed prefix layers and their stored grids.
+        # Round the temporary prefix grids before replaying them.
+        prefix_updates = []
         for spec in prefix_specs:
             module = spec["module"]
             result = spec["result"]
@@ -820,7 +805,7 @@ class ReCastProcessor(GPTQProcessor):
             if zeros_fp16 is not None:
                 valid = valid and bool(torch.isfinite(zeros_fp16).all())
                 if mode == "asymmetric":
-                    max_code = float((1 << bits) - 1)
+                    max_code = float((1 << module.bits) - 1)
                     valid = valid and bool(
                         ((zeros_fp16 >= 0) & (zeros_fp16 <= max_code)).all()
                     )
@@ -842,32 +827,21 @@ class ReCastProcessor(GPTQProcessor):
                 module.scales.copy_(scales_fp16.to(module.scales.device))
                 if zeros_fp16 is not None:
                     module.zeros.copy_(zeros_fp16.to(module.zeros.device))
-            result.scales = scales_fp16.cpu()
-            if zeros_fp16 is not None:
-                result.zeros = zeros_fp16.cpu()
-            if self._recast_model is not None:
-                try:
-                    packed = self._recast_model.model.get_submodule(spec["full_name"])
-                except AttributeError:
-                    packed = None
-                if isinstance(packed, ReCastLinear):
-                    with torch.no_grad():
-                        packed.recast_scales.copy_(scales_fp16.to(packed.recast_scales.device))
-                        if zeros_fp16 is not None and packed.recast_zeros is not None:
-                            packed.recast_zeros.copy_(zeros_fp16.to(packed.recast_zeros.device))
+            packed = self._recast_model.model.get_submodule(spec["full_name"])
+            if not isinstance(packed, ReCastLinear):
+                raise RuntimeError(f"ReCast prefix projection {spec['full_name']} has not been packed.")
+            prefix_updates.append((packed, result, scales_fp16, zeros_fp16))
 
-        # Refresh the current layer inputs by replaying the rounded prefix
-        # through the calibration batches and updating the stage list in place.
-        if prefix_blocks and isinstance(inputs, list):
-            refreshed = []
+        # Rebuild inputs for the entire window before publishing the new grids.
+        if prefix_blocks:
+            refreshed = {index + 1: [] for index, _ in prefix_blocks}
             with torch.no_grad():
-                for index in range(len(inputs)):
-                    source_index = index if index < len(start_inputs) else 0
+                for index, source in enumerate(start_inputs):
                     values = [
                         _fresh_value(tensor).to(device=device, dtype=torch.float32)
                         if torch.is_tensor(tensor) and tensor.is_floating_point()
                         else _fresh_value(tensor)
-                        for tensor in start_inputs[source_index]
+                        for tensor in source
                     ]
                     for index_layer, block in prefix_blocks:
                         layer_state = self._recast_layer_state.get(index_layer) or {}
@@ -895,27 +869,23 @@ class ReCastProcessor(GPTQProcessor):
                                 "ReCast prefix refresh produced no output tensor."
                             )
                         values = [out]
-                    refreshed_value = values[0]
-                    original = inputs[index]
-                    if isinstance(original, (list, tuple)):
+                        destination = index_layer + 1
+                        original = self._recast_noisy_input_by_layer[destination][index]
                         template = original[0]
-                        updated = list(original)
-                        updated[0] = refreshed_value.to(
-                            device=template.device, dtype=template.dtype
-                        )
-                        refreshed.append(
-                            tuple(updated)
-                            if isinstance(original, tuple)
-                            else updated
-                        )
-                    else:
-                        refreshed.append(
-                            refreshed_value.to(
-                                device=original.device, dtype=original.dtype
-                            )
-                        )
-            inputs[:] = refreshed
-            self._recast_noisy_input_by_layer[layer_index] = list(inputs)
+                        updated = [
+                            out.to(device=template.device, dtype=template.dtype),
+                            *original[1:],
+                        ]
+                        refreshed[destination].append(updated)
+
+                for packed, result, new_scales, new_zeros in prefix_updates:
+                    packed.recast_scales.copy_(new_scales)
+                    result.scales = new_scales.cpu()
+                    if new_zeros is not None:
+                        packed.recast_zeros.copy_(new_zeros)
+                        result.zeros = new_zeros.cpu()
+            inputs[:] = refreshed[layer_index]
+            self._recast_noisy_input_by_layer.update(refreshed)
 
     # ------------------------------------------------------------------ process
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
@@ -954,7 +924,8 @@ class ReCastProcessor(GPTQProcessor):
             zeros = shaped["zeros"].to(device=device_weight, dtype=torch.float32)
         else:
             if hessian is not None and hessian.ndim == 2:
-                h = torch.diagonal(hessian).detach().to(device=device_weight, dtype=torch.float32) / float(nsamples)
+                # GPTQ's Hessian is twice the mean input Gram matrix.
+                h = torch.diagonal(hessian).detach().to(device=device_weight, dtype=torch.float32) * 0.5
             else:
                 h = torch.ones(
                     weight.shape[1], dtype=torch.float32, device=device_weight
@@ -984,7 +955,7 @@ class ReCastProcessor(GPTQProcessor):
         result = finalize_recast_quantization(
             work_weight,
             scales,
-            zeros if mode == "asymmetric" else zeros,
+            zeros,
             bits=bits,
             group_size=group_size,
             mode=mode,
@@ -1067,29 +1038,19 @@ class ReCastProcessor(GPTQProcessor):
         )
         model.quantize_config.method = METHOD.RECAST
         model.quantize_config.format = FORMAT.RECAST
-        self._recast_model = None
         # Skip GPTQProcessor.finalize, which rewrites the method to GPTQ.
         super(GPTQProcessor, self).finalize(model=model, **kwargs)
 
-    def clear_cache_data(self):
-        # Preserve the prefix window state across the layer replay boundary.
-        super().clear_cache_data()
-
-    def release_run_workspace(self):
+    def _release_run_data(self):
         with self._recast_lock:
-            self._recast_shaped.clear()
-            self._recast_noisy_input_by_layer.clear()
-        super().release_run_workspace()
-
-    def release_failed_run(self):
-        with self._recast_lock:
+            self._recast_clean_inputs = None
             self._recast_shaped.clear()
             self._recast_pristine.clear()
             self._recast_layer_state.clear()
             self._recast_results_by_layer.clear()
             self._recast_noisy_input_by_layer.clear()
             self._recast_model = None
-        super().release_failed_run()
+        super()._release_run_data()
 
     def has_captured_input_ids(self, name: str) -> bool:
         task = self.tasks.get(name)

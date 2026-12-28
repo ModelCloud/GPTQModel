@@ -104,25 +104,22 @@ def test_clip_ratio_grid_from_config():
         recast.recast_clip_ratios(0.9, 0.4, 0.1)
 
 
-def test_collect_input_energies_averages_all_tokens():
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_collect_input_energies_averages_all_tokens(dtype):
     block = torch.nn.Sequential(
-        torch.nn.Linear(4, 3, bias=False),
-        torch.nn.Linear(3, 2, bias=False),
+        torch.nn.Linear(4, 3, bias=False, dtype=dtype),
+        torch.nn.Linear(3, 2, bias=False, dtype=dtype),
     )
     with torch.no_grad():
         block[0].weight.fill_(1.0)
         block[1].weight.fill_(1.0)
     batches = [
-        [torch.tensor([[1.0, 2.0, 3.0, 4.0]])],
-        [torch.tensor([[1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0]])],
-    ]
-    targets = [
-        ("0", "linear0"),
-        ("1", "linear1"),
+        [torch.tensor([[1.0, 2.0, 3.0, 4.0]], dtype=dtype)],
+        [torch.tensor([[1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0]], dtype=dtype)],
     ]
     energies = ReCastProcessor._collect_input_energies(
         block,
-        targets,
+        ["0", "1"],
         batches,
         [{} for _ in batches],
         [None for _ in batches],

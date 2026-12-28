@@ -27,6 +27,8 @@ from . import recast_codec as codec
 RECAST_MODES: Tuple[str, ...] = ("signed", "asymmetric", "ternary")
 RECAST_SUPPORTED_BITS: Tuple[int, ...] = (2, 3, 4)
 RECAST_LAYOUT_ID = getattr(codec, "LAYOUT_ID", "recast-uniform-v1")
+RECAST_MIN_SCALE = 2.0 ** -24  # Smallest positive FP16 subnormal.
+RECAST_MAX_SCALE = torch.finfo(torch.float16).max
 
 
 def _clip_ratios() -> Tuple[float, ...]:
@@ -286,6 +288,7 @@ def initialize_recast_grid(
                     & (scale > 0)
                     & (~all_zero)
                 )
+                scale = scale.clamp(min=RECAST_MIN_SCALE, max=RECAST_MAX_SCALE)
                 safe_scale = torch.where(valid, scale, torch.ones_like(scale))
                 quotient = group_weight / safe_scale.unsqueeze(1) + zero
                 candidate_codes = torch.round(quotient).clamp(0, max_code).to(

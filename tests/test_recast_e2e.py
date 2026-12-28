@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -313,6 +314,84 @@ def test_recast_prefix_rescaling_updates_packed_prefix_scales(tmp_path):
         not torch.equal(without_prefix[name], with_prefix[name])
         for name in without_prefix
     )
+
+
+@pytest.mark.parametrize("steps", [0, 2])
+def test_recast_dynamic_bits_quantize_and_reload(tmp_path, steps):
+    source_dir = _tiny_model_dir(tmp_path)
+    override = "model.layers.0.self_attn.out"
+    qcfg = ReCastConfig(
+        bits=2,
+        group_size=8,
+        dynamic={r"^model\.layers\.0\.self_attn\.out$": {"bits": 3}},
+        quantizer="rtn",
+        steps=steps,
+        prefix_width=0,
+        offload_to_disk=False,
+        device="cpu",
+    )
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model.quantize(CalibrationConfig(dataset=_calibration(), min_length=1))
+    output_dir = tmp_path / "quantized"
+    model.save(str(output_dir))
+    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+
+    input_ids = torch.tensor([[1, 3, 5, 7]])
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            reloaded.model(input_ids).logits, model.model(input_ids).logits, rtol=0, atol=0
+        )
+    for wrapper in (model, reloaded):
+        linears = {name: child for name, child in wrapper.model.named_modules() if isinstance(child, ReCastLinear)}
+        assert linears[override].bits == 3
+        assert linears[override].recast_codes.shape[-1] == 12
+        assert {child.bits for name, child in linears.items() if name != override} == {2}
+
+
+def test_recast_refreshes_intermediate_prefix_input(tmp_path, monkeypatch):
+    from gptqmodel.looper.recast_processor import ReCastProcessor
+
+    original_shape = ReCastProcessor._shape_layer
+    observed = []
+
+    def inspect_refresh(self, layer_index):
+        if layer_index != 2:
+            return original_shape(self, layer_index)
+        anchor = self._recast_noisy_input_by_layer[0][0][0]
+        stale = self._recast_noisy_input_by_layer[1][0][0].clone()
+        state = self._recast_layer_state[0]
+        original_shape(self, layer_index)
+        layer = copy.deepcopy(self._recast_model.model.get_submodule("model.layers.0"))
+        kwargs = self._replay_kwargs(
+            block=layer,
+            captured=state["kwargs"][0],
+            position_ids=state["position_ids"][0],
+            attention_mask=state["attention_masks"][0],
+            device=anchor.device,
+        )
+        with torch.inference_mode():
+            expected = layer(anchor, **kwargs)
+        refreshed = self._recast_noisy_input_by_layer[1][0][0]
+        observed.append((stale, refreshed, expected))
+
+    monkeypatch.setattr(ReCastProcessor, "_shape_layer", inspect_refresh)
+    source_dir = _tiny_model_dir(tmp_path, layers=3)
+    qcfg = ReCastConfig(
+        bits=2,
+        group_size=8,
+        quantizer="rtn",
+        steps=2,
+        prefix_width=2,
+        learning_rate=1e-2,
+        offload_to_disk=False,
+        device="cpu",
+    )
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model.quantize(CalibrationConfig(dataset=_calibration(), min_length=1))
+
+    [(stale, refreshed, expected)] = observed
+    assert not torch.allclose(stale, expected)
+    torch.testing.assert_close(refreshed, expected)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")

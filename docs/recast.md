@@ -13,17 +13,34 @@ official implementation was available, so no code was copied.
    the quantized prefix stream.
 2. For every linear layer, Eq. 12-13 enumerates clipping ratios and zero-point
    candidates and picks the grid minimizing the second-moment-weighted rounding
-   error. Signed, asymmetric and ternary grids are supported.
+   error. The search and shaping constrain scale magnitudes to the positive
+   FP16 range. Signed, asymmetric and ternary grids are supported.
 3. The block is shaped with Adam for `steps` iterations. The objective combines
    the squared per-token output error against the pristine block output with a
    grid-attraction penalty on the current block. Earlier blocks in the prefix
    window only update their scale/zero parameters while their codes stay fixed.
-4. After shaping, prefix grids are rounded to FP16, the prefix output is
-   replayed to refresh the current block input, and every layer is encoded with
-   the selected fixed-grid plugin: `gptq` (sequential error feedback on the
-   damped calibration Hessian) or `rtn`.
+4. After shaping, prefix grids are rounded to FP16. Replay refreshes every
+   downstream cached input in the active prefix window, including the current
+   block input. The current block uses fixed-grid `gptq` (sequential error
+   feedback on the damped calibration Hessian) or `rtn` to assign codes.
 5. Codes are packed into `recast-uniform-v1`, scales and asymmetric zero points
    are stored as FP16, and the module decodes output-row tiles on the fly.
+
+```mermaid
+flowchart TD
+    A[GPTQModel.quantize] --> B[ReCastProcessor captures clean targets and quantized inputs]
+    B --> C[Initialize grids using each projection's resolved bit width]
+    C --> D[ReCastBlockOptimizer shapes weights and rescales fixed-code prefix]
+    D --> E[Round prefix grids and replay each block in the window]
+    E --> F[Publish rounded grids and refresh downstream inputs]
+    F --> G[Capture projection inputs and assign fixed-grid codes]
+    G --> H[ReCastLinear.pack]
+    H --> I[Save and load packed safetensors]
+    I --> J[ReCastLinear.forward decodes output-row tiles]
+```
+
+The prefix begins at the current decoder branch and covers a contiguous run of
+packed blocks within `prefix_width`. A fully excluded block ends that run.
 
 ## Storage and decode
 
@@ -51,6 +68,13 @@ The kernel keeps only the packed buffers and canonical linear bias. Inference
 decodes bounded output-row tiles in wide precision, runs the reduction in FP32,
 adds the bias once in the wide accumulator, and casts back to the input dtype.
 Graph capture, compilation and training are not supported.
+
+| Kernel contract | `ReCastLinear` |
+| --- | --- |
+| Dispatch | `METHOD.RECAST` and `FORMAT.RECAST` select `BACKEND.RECAST_TORCH` through `AUTO` or explicit selection. The portable Torch path declares CPU, CUDA and ROCm. |
+| Shapes | Decode and prefill share the same path. Positive input and output widths may have tails. Group size is positive or `-1` for one group per row. Signed and asymmetric modes support 2, 3 and 4 bits. Ternary uses `bits=2`. |
+| Arithmetic | FP16, BF16 or FP32 activation input and matching output dtype. Decode `(code - zero) * scale` and reduce in FP32, then add the FP32 bias before output rounding. The first eager forward fixes the activation dtype. |
+| Storage | Row-major `uint8` codes, FP16 group grids and optional FP32 bias. Output-row tiles decode on demand on the current Torch stream. The module retains the packed payload between calls. |
 
 ## Configuration
 
