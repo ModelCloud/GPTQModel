@@ -48,6 +48,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
 | DeepSeek V2 / V3 / V3.2 / V4 / V4.1 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2`, `deepseek_v41` |
+| [DeepSeek-VL Hybrid 7B](#deepseek-vl-hybrid) | `deepseek_vl_hybrid` |
 | DiffLlama | `diffllama` |
 | DiffusionGemma | `diffusion_gemma` |
 | Doge | `doge` |
@@ -739,6 +740,31 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### DeepSeek-VL Hybrid
+
+The [typed DeepSeek-VL 7B chat release](https://huggingface.co/deepseek-community/deepseek-vl-7b-chat/tree/4d6f7f4aad464b5426a5321d176a11da6191ba60)
+combines a 384-pixel SigLIP view and a 1024-pixel SAM view into 576 visual tokens
+per image. Tokenicer handles the published tokenizer and chat template. GPTQ and
+AWQ quantize the 210 Llama decoder projections. The two vision towers and the
+image aligner use their dense weights.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("deepseek-community/deepseek-vl-7b-chat", device="cuda:0")
+conversation = [{"role": "user", "content": [
+    {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
+    {"type": "text", "text": "What is shown in this image?"},
+]}]
+inputs = model.processor.apply_chat_template(
+    conversation, add_generation_prompt=True, tokenize=True,
+    return_dict=True, return_tensors="pt",
+).to("cuda:0")
+output = model.generate(**inputs, max_new_tokens=64, do_sample=False)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)[0])
+```
 
 ### FastVLM 0.5B
 

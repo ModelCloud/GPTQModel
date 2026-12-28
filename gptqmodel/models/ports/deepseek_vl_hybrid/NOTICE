@@ -1,0 +1,8 @@
+DeepSeek-VL Hybrid is an independent implementation in GPT-QModel.
+
+Behavioral reference: Hugging Face Transformers v5.26.0, `deepseek_vl_hybrid`,
+`sam`, `siglip`, and `llama` model configurations and runtime outputs.
+
+Checkpoint inventory: deepseek-community/deepseek-vl-7b-chat,
+revision 4d6f7f4aad464b5426a5321d176a11da6191ba60. Weights remain under the
+checkpoint publisher's DeepSeek license.

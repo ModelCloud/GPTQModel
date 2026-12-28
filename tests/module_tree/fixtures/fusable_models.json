@@ -553,6 +553,10 @@
         }
       ]
     },
+    "deepseek_vl_hybrid": {
+      "definition": "DeepSeekVLHybridQModel",
+      "reason": "Projection fusion has not been qualified on the decoder path receiving dual-resolution visual tokens."
+    },
     "deepseek_vl_v2": {
       "definition": "DeepSeekVLV2QModel",
       "reason": "Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled."
