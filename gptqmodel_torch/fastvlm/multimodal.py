@@ -94,12 +94,12 @@ class LlavaMultimodalMixin:
         return merged
 
     def prepare_inputs_labels_for_multimodal(self, input_ids, position_ids, attention_mask,
-                                             past_key_values, labels, images, image_sizes=None):
-        cached = past_key_values is not None and past_key_values.get_seq_length() > 0
+                                             cache, labels, images, image_sizes=None):
+        cached = cache is not None and cache.get_seq_length() > 0
         if images is None or self.get_vision_tower() is None or cached:
             if input_ids is not None and (input_ids == IMAGE_TOKEN_INDEX).any():
                 raise ValueError("Image placeholders require uncached images and a vision tower")
-            return input_ids, position_ids, attention_mask, past_key_values, None, labels
+            return input_ids, position_ids, attention_mask, cache, None, labels
         if input_ids is None or input_ids.ndim != 2:
             raise ValueError("Images require two-dimensional input_ids")
         if self.multimodal_config.tune_mm_mlp_adapter and self.multimodal_config.mm_use_im_start_end:
@@ -152,4 +152,4 @@ class LlavaMultimodalMixin:
             new_labels[index, section] = target
             new_mask[index, section] = True
             positions[index, section] = torch.arange(n, device=positions.device)
-        return None, positions, new_mask, past_key_values, padded, None if labels is None else new_labels
+        return None, positions, new_mask, cache, padded, None if labels is None else new_labels

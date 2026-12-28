@@ -63,14 +63,17 @@ def _write_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     backend = Tokenizer(WordLevel({"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3,
                                    **{str(i): i for i in range(4, 48)}}, unk_token="<unk>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>",
-                                       eos_token="<eos>", unk_token="<unk>")
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>", unk_token="<unk>",
+    )
     tokenizer.chat_template = "{% for m in messages %}{{m['role'] + ': ' + m['content'] + '\\n'}}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
-    tokenizer.save_pretrained(path)
+    tokenizer.save(dst=path)
     return tokenizer
 
 
@@ -213,10 +216,10 @@ def test_image_cache_generation_and_safetensors_round_trip(tmp_path, tower, impl
     with torch.inference_mode():
         full = model(ids, images=images)
         prefix = model(ids[:, :3], images=images)
-        old_length = prefix.past_key_values.get_seq_length()
-        continued = model(ids[:, 3:], images=images, past_key_values=prefix.past_key_values)
+        old_length = prefix.cache.get_seq_length()
+        continued = model(ids[:, 3:], images=images, cache=prefix.cache)
         torch.testing.assert_close(continued.logits, full.logits[:, -1:], atol=tolerance, rtol=tolerance)
-        assert continued.past_key_values.get_seq_length() == old_length + 1
+        assert continued.cache.get_seq_length() == old_length + 1
         for beams in (1, 3):
             kwargs = {"max_new_tokens": 3, "num_beams": beams, "eos_token_id": None, "do_sample": False}
             cached = model.generate(ids[:, :3], images=images, **kwargs)
@@ -291,7 +294,7 @@ def test_bad_images_fail_before_cache_and_allow_corrected_retry():
         model(ids, images=images, attention_mask=torch.ones(1, 2))
     with torch.inference_mode():
         actual = model(ids, images=images)
-        assert actual.past_key_values.get_seq_length() == 6
+        assert actual.cache.get_seq_length() == 6
         assert torch.isfinite(actual.logits).all()
 
 
