@@ -347,6 +347,7 @@
     "seed_oss": "LlamaQModel",
     "sensenova_loop": "SenseNovaLoopQModel",
     "smollm3": "LlamaQModel",
+    "idefics": "IdeficsQModel",
     "idefics2": "Idefics2QModel",
     "idefics3": "Idefics3QModel",
     "smolvlm": "SmolVLMQModel",
@@ -2441,6 +2442,23 @@
     "LlamaQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "IdeficsQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        [
+          "gated_cross_attn:!", "gated_cross_attn.input_layernorm:!", "gated_cross_attn.post_attention_layernorm:!",
+          "gated_cross_attn.cross_attn.q:!", "gated_cross_attn.cross_attn.k:!", "gated_cross_attn.cross_attn.v:!",
+          "gated_cross_attn.cross_attn.out:!", "gated_cross_attn.cross_attn.q_norm:!", "gated_cross_attn.cross_attn.k_norm:!",
+          "gated_cross_attn.mlp.gate:!", "gated_cross_attn.mlp.up:!", "gated_cross_attn.mlp.down:!"
+        ],
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],

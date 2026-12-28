@@ -471,6 +471,7 @@ _FACTORY_CONTRACT = {
     "QuantEaseConfig": (METHOD.QUANTEASE, None, (), None),
     "SignRoundConfig": (METHOD.SIGNROUND, None, (), None),
     "TSGOConfig": (METHOD.TSGO, None, (), None),
+    "VQRoundConfig": (METHOD.VQROUND, None, (), None),
     "AWQConfig": (METHOD.AWQ, None, (), None),
     "CPTCConfig": (METHOD.CPTC, None, (), None),
     "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
@@ -541,6 +542,7 @@ _DECLARED_CONTRACT = {
     "QuantEaseConfig": (METHOD.QUANTEASE, _GPTQ_FORMATS, False, False, False),
     "SignRoundConfig": (METHOD.SIGNROUND, _GPTQ_FORMATS, False, False, False),
     "TSGOConfig": (METHOD.TSGO, _GPTQ_FORMATS, False, False, False),
+    "VQRoundConfig": (METHOD.VQROUND, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
     "AWQConfig": (
         METHOD.AWQ,
@@ -646,6 +648,7 @@ _RESOLUTION_ORDER = (
     ("quantease", None, "QuantEaseConfig"),
     ("signround", None, "SignRoundConfig"),
     ("tsgo", None, "TSGOConfig"),
+    ("vqround", None, "VQRoundConfig"),
     ("awq", None, "AWQConfig"),
 )
 # Every earlier row's format paired with every later row's method.
@@ -666,6 +669,7 @@ _RESOLUTION_CASES = [
         ({"method": "quantease", "format": "gptq"}, "QuantEaseConfig"),
         ({"method": "signround", "format": "gptq"}, "SignRoundConfig"),
         ({"method": "tsgo", "format": "gemm"}, "TSGOConfig"),
+        ({"method": "vqround", "format": "gemm"}, "VQRoundConfig"),
         ({"method": "awq", "format": "gptq"}, "AWQConfig"),
         ({"method": "gptq", "format": "gemv"}, "AWQConfig"),
         ({"method": "macaq", "format": "exl3"}, "MacaqConfig"),

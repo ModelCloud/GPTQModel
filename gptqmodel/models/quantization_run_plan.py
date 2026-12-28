@@ -50,6 +50,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.QUANTEASE: ProcessorStep.GPTQ,
     # SignRound likewise reuses GPTQ capture, packing and checkpoint layout.
     METHOD.SIGNROUND: ProcessorStep.GPTQ,
+    METHOD.VQROUND: ProcessorStep.GPTQ,
     # OSTQuant fuses its transformations before the GPTQ calibration loop and
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
@@ -243,7 +244,7 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
-        if self.method in (METHOD.OSTQUANT, METHOD.TSGO):
+        if self.method in (METHOD.OSTQUANT, METHOD.TSGO, METHOD.VQROUND):
             # Layer checkpoints omit OSTQuant's model-wide fusion and
             # TSGO's solver state.
             return False

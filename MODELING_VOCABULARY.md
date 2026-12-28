@@ -683,7 +683,13 @@ buffer, scaling, or phase plumbing.
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |
 | `speech_tokens` | Token IDs for the talker's codec prompt and stopping rules. |
 | `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |
-| `context_layernorm`, `activation_layernorm` | Kosmos-2 normalizes the concatenated attention heads before the output projection and the expanded feed-forward activations before the down projection. |
+| `context_layernorm`, `activation_layernorm` | Normalize cross-attention context or feed-forward activations. Kosmos-2 normalizes concatenated heads before the output projection and expanded activations before the down projection. IDEFICS normalizes vision tokens before constructing Perceiver keys and values. |
+| `perceiver_config`, `perceiver_resampler`, `latents` | In IDEFICS, the configuration, module and learned query table for reducing each vision sequence to a fixed number of tokens. |
+| `latents_layernorm` | Normalize the learned latent queries before projecting them for Perceiver attention. |
+| `gated_cross_attn`, `attention_gate`, `mlp_gate` | IDEFICS attaches gated visual attention to a decoder layer at each `cross_layer_interval`. The two learned gates scale the attention and feed-forward residual updates independently. |
+| `image_attention_mask`, `image_query_mask` | IDEFICS receives a visibility mask over image slots for each text position. Expand it over visual tokens for cross-attention and reduce it over image slots to detect queries with no visible images. |
+| `image_encoder_embeddings`, `perceiver_embeddings`, `image_states` | IDEFICS accepts vision encoder tokens or resampled latents. Pack each sample's image slots into one key/value sequence for cross-attention. |
+| `additional_vocab`, `additional_embedding`, `additional_output` | IDEFICS stores text and added token weights separately. The added vocabulary counts the extra embedding and output rows appended after the base vocabulary. |
 | `image_embeds_position_mask` | A per-token keep mask marking the Kosmos-2 prompt slots whose ordinary token embeddings are replaced by image latents. |
 | `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
 | `video_tower` | A separate vision encoder for the video frames, as in Video-LLaVA. The image tower uses the `vision_tower` module path. |

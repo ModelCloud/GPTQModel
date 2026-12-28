@@ -1557,6 +1557,16 @@
       }
     }
   },
+  "idefics": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/idefics/9b_instruct_config.json"},
+      "layers": {
+        "model.layers": [
+          {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "idefics2": {
     "default": {
       "layers": {
