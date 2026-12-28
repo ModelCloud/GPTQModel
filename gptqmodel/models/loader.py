@@ -744,6 +744,8 @@ def configure_native_floatx_source_quantization(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
+        METHOD.VQROUND,
         METHOD.TSGO,
         METHOD.AWQ,
     ):

@@ -86,10 +86,10 @@ def test_forward_cache_generation_and_safetensors_roundtrip(tmp_path, variant, b
     with torch.no_grad():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         first = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        assert first.past_key_values.get_seq_length() == 3
-        continued = model(ids[:, 3:], attention_mask=mask, past_key_values=first.past_key_values)
-        assert continued.past_key_values is first.past_key_values
-        assert continued.past_key_values.get_seq_length() == 5
+        assert first.cache.get_seq_length() == 3
+        continued = model(ids[:, 3:], attention_mask=mask, cache=first.cache)
+        assert continued.cache is first.cache
+        assert continued.cache.get_seq_length() == 5
         torch.testing.assert_close(continued.logits, full[:, 3:], rtol=3e-5, atol=3e-6)
         assert torch.isfinite(full).all() and full.std() > 0.01
         generated = model.generate(ids[:1], max_new_tokens=3, do_sample=False, eos_token_id=None)
@@ -173,11 +173,11 @@ def test_output_capture_and_cache_failure_retry():
         assert len(out.attentions) == 2
         assert len(out.router_logits) == 1
         assert torch.isfinite(out.loss) and torch.isfinite(out.aux_loss)
-        assert out.past_key_values.get_seq_length() == 3
+        assert out.cache.get_seq_length() == 3
         # An independent request must start a new cache after the warm request.
         fresh = model(ids[:, :1])
-        assert fresh.past_key_values.get_seq_length() == 1
-        assert fresh.past_key_values is not out.past_key_values
+        assert fresh.cache.get_seq_length() == 1
+        assert fresh.cache is not out.cache
 
 
 def _reference_logits(model, ids, position_ids):
@@ -315,7 +315,7 @@ def test_low_precision_cache_and_checkpoint_dtype(tmp_path, dtype, variant):
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
         cached = model(ids[:, :2], use_cache=True)
-        actual = model(ids[:, 2:], past_key_values=cached.past_key_values).logits
+        actual = model(ids[:, 2:], cache=cached.cache).logits
         assert expected.dtype is dtype
         torch.testing.assert_close(actual, expected[:, 2:], rtol=0.02, atol=0.002)
     model.save(tmp_path)

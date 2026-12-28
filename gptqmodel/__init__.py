@@ -503,6 +503,7 @@ from .quantization import (
     ReCastConfig,
     ResCompConfig,
     RTNConfig,
+    SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
     TelemetryConfig,
@@ -511,6 +512,7 @@ from .quantization import (
     TTBlockfloatConfig,
     TWLAConfig,
     VPTQConfig,
+    VQRoundConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard

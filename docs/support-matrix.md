@@ -11,7 +11,9 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [SignRound](signround.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [VQRound](vqround.md)      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -50,7 +52,7 @@ reference inventories, not a promise that every combination works on every devic
 
 † GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
 
-ADMM-Q and QuantEase export ordinary GPTQ checkpoints (`quant_method: gptq`)
+ADMM-Q, QuantEase, and SignRound export ordinary GPTQ checkpoints (`quant_method: gptq`)
 with their internal method recorded for provenance, so external runtimes consume
 them as GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
@@ -66,6 +68,11 @@ TSGO also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 `method: tsgo` and the solver settings recorded under `meta`, so external
 runtimes consume it as GPTQ. It supports 2–8 bits; see
 [two-stage grid optimization](tsgo.md).
+
+VQRound exports an ordinary GPTQ checkpoint with `quant_method: gptq` and
+`method: vqround`. Its solver settings are stored under `meta`. External runtimes
+consume it as GPTQ. See [VQRound weight quantization](vqround.md) for the
+supported 2–8 bit settings.
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves

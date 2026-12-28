@@ -45,7 +45,7 @@ def test_inkling_topk_router_casts_routing_and_shared_weights_to_activation_dtyp
 
     x = torch.randn(2, 4, cfg.hidden_size, device=device, dtype=dtype)
     with torch.inference_mode():
-        _, topk_weights, _, shared_weights = moe.gate(x)
+        _, topk_weights, _, shared_weights = moe.router(x)
         assert topk_weights.dtype == dtype
         assert shared_weights.dtype == dtype
         out = moe(x)

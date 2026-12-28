@@ -133,14 +133,14 @@ flowchart TD
     class X fail
 ```
 
-VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant and ReCast declare `_OUTPUT_FIELDS`; Paro, ADMM-Q
-and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
+VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant and ReCast declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
+VQRound and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
 (`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
 
 `_lift_serialized_meta_fields` reads `_SERIALIZED_META_FIELD_NAMES`, which
-includes `_PARO_OPT_FIELDS`, `_ADMMQ_SOLVER_FIELDS`, and `_TSGO_META_KEYS`. A
-name added to any of these tuples is therefore written to `meta` and lifted
-back by both
+includes `_PARO_OPT_FIELDS`, `_ADMMQ_SOLVER_FIELDS`, `_VQROUND_META_KEYS`, and
+`_TSGO_META_KEYS`. A name added to any of these tuples is therefore written to
+`meta` and lifted back by both
 `from_quant_config` and `QuantizeConfig(**config.to_dict())`.
 
 ## EXL3 normalisation

@@ -629,6 +629,8 @@ def _gptq_explicit_quantized_modules(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
+        METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
     ):
@@ -718,6 +720,8 @@ def _gptq_block_name_to_quantize(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
+        METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
     ):
