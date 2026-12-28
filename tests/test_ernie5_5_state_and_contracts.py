@@ -617,16 +617,25 @@ def test_checkpoint_ingress_rejections(tmp_path):
         )
 
 
-def test_save_quantized_requires_quantization(tmp_path, loaded_model):
-    wrapper = GPTQModel.load(str(FIXTURES / "2"), device="cpu", backend="torch")
-    with pytest.raises(ValueError):
-        wrapper.save(str(tmp_path / "quantized"))
+def test_saved_checkpoint_resumes_cached_decoding(tmp_path):
+    source = GPTQModel.load(src=FIXTURES / "2", device="cpu", backend="torch")
+    prompt = torch.tensor([[4, 7, 8, 9, 11, 12]])
+    expected = source.model(input_ids=prompt, use_cache=False).logits[:, -1:]
+    dst = tmp_path / "saved"
+    source.save(dst=dst)
+    restored = GPTQModel.load(src=dst, device="cpu", backend="torch")
+    prefix = restored.model(input_ids=prompt[:, :-1], use_cache=True)
+    assert prefix.cache is not None
+    resumed = restored.model(input_ids=prompt[:, -1:], cache=prefix.cache, use_cache=True)
+    torch.testing.assert_close(resumed.logits, expected)
 
+
+def test_save_rejects_occupied_destination(tmp_path, loaded_model):
     destination = tmp_path / "occupied"
     destination.mkdir()
     (destination / "existing.txt").write_text("occupied", encoding="utf-8")
     with pytest.raises(ValueError):
-        loaded_model.save(str(destination))
+        loaded_model.save(dst=destination)
 
 
 def test_forward_masks_suffix_and_embeddings(loaded_model):

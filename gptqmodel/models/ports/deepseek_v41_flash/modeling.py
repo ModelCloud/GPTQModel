@@ -21,7 +21,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
 )
 
 from ..model_entry import TypedModelBase
-from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple, deprecate_kwarg
+from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple
 from .configuration import DeepSeekV41FlashConfig
 
 
@@ -76,7 +76,6 @@ class DeepSeekV41FlashForCausalLM(V41Backbone, TypedModelBase, GenerationMixin):
 
     @can_return_tuple
     @torch.no_grad()
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

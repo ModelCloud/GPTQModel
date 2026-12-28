@@ -285,11 +285,11 @@ def test_v41_attention_variants_and_chunked_cache(model):
 
     tokens = torch.tensor([[4, 7, 9, 13, 16, 5, 6], [6, 5, 16, 13, 9, 7, 4]])
     full = model(tokens, use_cache=False).logits
-    cache = model(tokens[:, :1]).past_key_values
+    cache = model(tokens[:, :1]).cache
     assert cache.layers[1].compressed.length == 0
     assert cache.layers[1].pool_tail.size(1) == 1
-    second = model(tokens[:, 1:5], past_key_values=cache)
-    assert second.past_key_values is cache
+    second = model(tokens[:, 1:5], cache=cache)
+    assert second.cache is cache
     assert cache.get_seq_length() == 5
     assert cache.layers[1].compressed.length == 2
     assert cache.layers[3].index_keys.length == 5
@@ -299,12 +299,12 @@ def test_v41_attention_variants_and_chunked_cache(model):
     assert estimate.kv_bytes_per_token == 384
     # Peak across chunk sizes: four groups followed by one grow to eight slots.
     assert estimate.kv_bytes_for(5) == 6 * 3 * 32 * 2 + (2 + 8) * 64 * 2 + 2 * 32 * 4
-    split_cache = model(tokens[:, :4]).past_key_values
-    model(tokens[:, 4:5], past_key_values=split_cache)
+    split_cache = model(tokens[:, :4]).cache
+    model(tokens[:, 4:5], cache=split_cache)
     assert split_cache.layers[3].compressed.storage.size(1) == 8
     assert split_cache.layers[3].index_keys.storage.size(1) == 8
-    final = model(tokens[:, 5:], past_key_values=cache)
-    assert final.past_key_values.get_seq_length() == 7
+    final = model(tokens[:, 5:], cache=cache)
+    assert final.cache.get_seq_length() == 7
     assert torch.isfinite(full).all()
     torch.testing.assert_close(second.logits, full[:, 1:5], atol=0.012, rtol=0.015)
     torch.testing.assert_close(final.logits, full[:, 5:], atol=0.012, rtol=0.015)
@@ -350,7 +350,7 @@ def test_v41_engram_hash_uses_request_history_and_stops_at_images(model):
 
     tokens = torch.tensor([[4, 7, 9]])
     result = net(tokens)
-    tail = result.past_key_values.engram_tail
+    tail = result.cache.engram_tail
     assert tail.tolist() == [[7, 9]]
     assert not list(engram.embed.parameters()) and not list(engram.embed.buffers())
     torch.testing.assert_close(
@@ -364,13 +364,13 @@ def test_v41_mtp_forward_is_explicit_and_disabled_during_calibration(model):
     next_token = torch.tensor([[11]])
     plain = net(prefix)
     assert plain.mtp_features is None
-    assert plain.past_key_values.draft_windows == ()
+    assert plain.cache.draft_windows == ()
     prompt = net(prefix, output_mtp_features=True)
-    cache = prompt.past_key_values
+    cache = prompt.cache
     assert prompt.mtp_features.shape == (1, 3, 64)
     assert net.forward_spec(next_token[:, 0], prompt.mtp_features, cache=cache) is None
     assert cache.draft_length == 3 and len(cache.draft_windows) == len(net.mtp)
-    continuation = net(next_token, past_key_values=cache, output_mtp_features=True)
+    continuation = net(next_token, cache=cache, output_mtp_features=True)
     with net.calibration():
         assert net(prefix, output_mtp_features=True).mtp_features is None
         with pytest.raises(RuntimeError, match="draft execution is disabled"):
@@ -435,7 +435,7 @@ def test_v41_load_reports_missing_source_projection(v41_checkpoint):
 
 def test_v41_partial_forward_does_not_advance_cache(model):
     tokens = torch.tensor([[4, 7, 9, 13, 16, 5]])
-    cache = model(tokens[:, :3]).past_key_values
+    cache = model(tokens[:, :3]).cache
     tail = cache.engram_tail.clone()
 
     def fail(*args):
@@ -444,7 +444,7 @@ def test_v41_partial_forward_does_not_advance_cache(model):
     handle = model.model.layers[4].register_forward_pre_hook(fail)
     try:
         with pytest.raises(RuntimeError, match="after compression"):
-            model(tokens[:, 3:], past_key_values=cache)
+            model(tokens[:, 3:], cache=cache)
     finally:
         handle.remove()
     assert cache.get_seq_length() == 3
@@ -453,9 +453,9 @@ def test_v41_partial_forward_does_not_advance_cache(model):
     assert cache.layers[3].compressed.length == 3
     torch.testing.assert_close(cache.engram_tail, tail)
 
-    retried = model(tokens[:, 3:], past_key_values=cache).logits
-    fresh_cache = model(tokens[:, :3]).past_key_values
-    expected = model(tokens[:, 3:], past_key_values=fresh_cache).logits
+    retried = model(tokens[:, 3:], cache=cache).logits
+    fresh_cache = model(tokens[:, :3]).cache
+    expected = model(tokens[:, 3:], cache=fresh_cache).logits
     torch.testing.assert_close(retried, expected, rtol=0, atol=0)
 
 

@@ -9,10 +9,6 @@ import torch
 
 
 class _CachedOutput(Mapping):
-    @property
-    def past_key_values(self):
-        return self.cache
-
     def __iter__(self):
         yield self.tensor_name
         if self.cache is not None:
