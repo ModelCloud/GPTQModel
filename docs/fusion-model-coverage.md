@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **379 registered model types**: **75 qualified** and **304 not
+accounts for all **381 registered model types**: **75 qualified** and **306 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -415,6 +415,7 @@ layout alone does not authorize it.
 | `phi3small` | `Phi3SmallQModel` | Per-KV-group QKV layout and interleaved gate/up activation are not qualified for the projection fusion executor. |
 | `phi4_multimodal` | `Phi4MultimodalQModel` | Definition does not opt this model type into projection fusion. |
 | `phi4mm` | `Phi4MMGPTQ` | Package-owned legacy Phi-4 multimodal LoRA/vision/audio binding with packed QKV and gate-up; fusion executor has not been qualified. |
+| `pix2struct` | `Pix2StructQModel` | The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory. |
 | `plamo3` | `Plamo3QModel` | Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified. |
 | `plbart` | `PLBartQModel` | Definition does not opt this model type into projection fusion. |
 | `prophetnet` | `ProphetNetQModel` | Definition does not opt this model type into projection fusion. |
@@ -446,6 +447,7 @@ layout alone does not authorize it.
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |
+| `seamless_m4t` | `SeamlessM4TQModel` | SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path. |
 | `sensenova_loop` | `SenseNovaLoopQModel` | Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification. |
 | `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |
@@ -458,7 +460,6 @@ layout alone does not authorize it.
 | `step5_vl` | `Step5VLQModel` | Step-5 multimodal sparse-indexed MoE decoder has not been qualified for projection fusion. |
 | `step_robotics` | `StepRoboticsQModel` | Step3-VL-10B multimodal decoder has not been qualified for projection fusion. |
 | `t5` | `T5QModel` | T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory. |
-| `pix2struct` | `Pix2StructQModel` | The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory. |
 | `telechat` | `TeleChat2QModel` | Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified. |
 | `trocr` | `TrOCRQModel` | Definition does not opt this model type into projection fusion. |
 | `umt5` | `UMT5QModel` | UMT5 uses split T5 attention projections with independently learned relative bias in every self-attention layer. |

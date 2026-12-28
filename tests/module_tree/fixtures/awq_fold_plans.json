@@ -2808,6 +2808,15 @@
       }
     }
   },
+  "seamless_m4t": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "speech_to_text": {
     "default": {
       "layers": {

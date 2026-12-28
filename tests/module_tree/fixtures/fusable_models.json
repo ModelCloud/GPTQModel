@@ -3421,6 +3421,10 @@
       "definition": "Wav2Vec2ConformerCTCQModel",
       "reason": "Wav2Vec2-Conformer CTC keeps its attention and Macaron projections split."
     },
+    "seamless_m4t": {
+      "definition": "SeamlessM4TQModel",
+      "reason": "SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path."
+    },
     "speech_to_text": {
       "definition": "Speech2TextQModel",
       "reason": "Projection fusion has not been qualified for the Speech2Text cross-attention decoder."
