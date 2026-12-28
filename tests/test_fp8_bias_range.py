@@ -366,23 +366,7 @@ def test_fp8_bias_free_cuda_out_of_range_weights_stay_wide(monkeypatch):
     assert torch.isfinite(output).all()
 
 
-@pytest.mark.parametrize("device,compiled", [
-    pytest.param("cpu", False, id="cpu-eager"),
-    pytest.param("cpu", True, id="cpu-compiled"),
-    pytest.param("cuda", False, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required"), id="gpu"),
-])
-@pytest.mark.parametrize("semantics", ["multiplier", "inverse"])
-@pytest.mark.parametrize("method", ["tensor", "row"])
-@pytest.mark.parametrize("exp,bias_sign", [(123, -1.0), (123, 1.0), (120, -1.0)])
-def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, compiled, semantics, method, exp, bias_sign):
-    """Scaled FP32 product overflowing before bias cancellation keeps BF16 finite."""
-    if device == "cuda" and (
-        not torch.cuda.is_bf16_supported()
-        or not fp8_module._native_fp8_cast_supported(torch.device("cuda"), torch.float8_e4m3fn, torch.bfloat16)
-    ):
-        pytest.skip("Lean BF16 FP8 GEMM unavailable on this device")
-    k = n = 64
-    scale_val = 2.0**exp if semantics == "multiplier" else 2.0**(-exp)
+def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign):
     module = TorchFP8Linear(
         bits=8,
         group_size=-1,
@@ -394,19 +378,31 @@ def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, compiled, semant
         format="float8_e4m3fn",
         weight_scale_method=method,
         weight_scale_semantics=semantics,
-        register_buffers=False,
     )
-    weight = torch.zeros((n, k), dtype=torch.float32)
-    weight[:, 0] = 16.0 if bias_sign < 0 else -16.0
-    shape = () if method == "tensor" else (n,)
+    module.weight.zero_()
+    module.weight[:, 0] = 16.0 if bias_sign < 0 else -16.0
+    module.weight_scale_inv.fill_(2.0**exp if semantics == "multiplier" else 2.0**(-exp))
+    module.bias.fill_(bias_sign * 2.0 ** (exp + 4))
+    return module.eval()
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+@pytest.mark.parametrize("semantics", ["multiplier", "inverse"])
+@pytest.mark.parametrize("method", ["tensor", "row"])
+@pytest.mark.parametrize("exp,bias_sign", [(123, -1.0), (123, 1.0), (120, -1.0)])
+def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, method, exp, bias_sign):
+    """Scaled FP32 product overflowing before bias cancellation keeps BF16 finite."""
+    if device == "cuda" and (
+        not torch.cuda.is_bf16_supported()
+        or not fp8_module._native_fp8_cast_supported(torch.device("cuda"), torch.float8_e4m3fn, torch.bfloat16)
+    ):
+        pytest.skip("Lean BF16 FP8 GEMM unavailable on this device")
+    k = n = 64
     bias_mag = 2.0 ** (exp + 4)
-    module.register_buffer("weight", weight.to(torch.float8_e4m3fn))
-    module.register_buffer("weight_scale_inv", torch.full(shape, scale_val, dtype=torch.float32))
-    module.register_buffer("bias", torch.full((n,), bias_sign * bias_mag, dtype=torch.float32))
-    module._invalidate_compiled()
-    module = module.to(device).eval()
-    if compiled:
-        module.optimize(backend="eager", fullgraph=True)
+    module = _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign).to(device)
 
     x = torch.zeros((1, k), device=device, dtype=torch.bfloat16)
     x[0, 0] = 2.0
@@ -416,11 +412,21 @@ def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, compiled, semant
         assert module._lean_epilogue_eligible(x) == (device == "cuda")
         output = module(x)
 
-    if compiled:
-        assert module._compiled_forward is not None
     assert output.dtype == torch.bfloat16
     assert torch.isfinite(output).all()
     assert torch.equal(output, expected)
+
+
+def test_fp8_cpu_inductor_recovers_nonfinite_epilogue():
+    module = _fp8_bias_cancellation_module(64, 32, "row", "inverse", 123, -1.0)
+    module.optimize(fullgraph=True)
+    x = torch.zeros((2, 64), dtype=torch.bfloat16)
+    with torch.inference_mode():
+        for activation, expected in ((1.0, 0.0), (2.0, 2.0**127)):
+            x[:, 0] = activation
+            result = module(x)
+            assert module._compiled_forward is not None
+            assert torch.equal(result, torch.full((2, 32), expected, dtype=torch.bfloat16))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")

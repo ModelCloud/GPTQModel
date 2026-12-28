@@ -150,14 +150,24 @@ def cast_fp64_to_dtype(value: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
 
 def recover_nonfinite_cpu_linear(
     out: torch.Tensor, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None,
+    *, weight_transposed: bool = False,
 ) -> torch.Tensor:
-    """Retry an overflowing CPU FP32 reduction on operation-local FP64 operands."""
+    """Retry an overflowing CPU FP32 reduction on operation-local FP64 operands.
+
+    A caller with contiguous [in, out] storage passes a flattened view to
+    the conditional so its layout is independent of the GEMM's strides.
+    """
 
     finite = torch.isfinite(out).all()
+    if weight_transposed:
+        weight = weight.flatten()
 
     def retry(out, x, weight, bias):
         bias = None if bias is None else bias.double()
-        return torch.nn.functional.linear(x.double(), weight.double(), bias).to(out.dtype)
+        weight = weight.double()
+        if weight_transposed:
+            weight = weight.view(x.shape[-1], out.shape[-1]).t()
+        return torch.nn.functional.linear(x.double(), weight, bias).to(out.dtype)
 
     if dynamo_is_compiling():
         return torch.cond(

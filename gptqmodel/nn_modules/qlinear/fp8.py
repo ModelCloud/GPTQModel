@@ -1521,7 +1521,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     output = output + bias
                 output = output.to(x_flat.dtype)
                 if bias is not None and x_flat.device.type == "cpu" and x_flat.dtype == torch.bfloat16:
-                    return recover_nonfinite_cpu_linear(output, x_flat, weight.t(), bias)
+                    return recover_nonfinite_cpu_linear(output, x_flat, weight, bias, weight_transposed=True)
                 return output
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
