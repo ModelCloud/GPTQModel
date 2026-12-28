@@ -23,6 +23,8 @@ official implementation was available, so no code was copied.
    downstream cached input in the active prefix window, including the current
    block input. The current block uses fixed-grid `gptq` (sequential error
    feedback on the damped calibration Hessian) or `rtn` to assign codes.
+   If the mean Hessian diagonal is nonpositive or factorization fails numerically, the solver
+   falls back to `rtn`. Backend errors such as out-of-memory failures propagate.
 5. Codes are packed into `recast-uniform-v1`, scales and asymmetric zero points
    are stored as FP16, and the module decodes output-row tiles on the fly.
 

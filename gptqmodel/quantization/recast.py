@@ -649,7 +649,7 @@ def fixed_grid_gptq(
             raise torch._C._LinAlgError("non-finite inverse Cholesky factor")
         if bool((torch.diagonal(factor) <= 0).any()):
             raise torch._C._LinAlgError("non-positive inverse Cholesky diagonal")
-    except (RuntimeError, torch._C._LinAlgError):
+    except torch.linalg.LinAlgError:
         return _encode_fixed_grid(
             w_work, s_work, z_work, bits=bits, group_size=group_size, mode=mode
         )

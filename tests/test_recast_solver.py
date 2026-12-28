@@ -509,9 +509,12 @@ def test_gptq_fixed_grid_matches_independent_schur_oracle(device):
         assert actual.cpu().tolist() == expected.cpu().tolist()
 
 
-def test_gptq_fixed_grid_zero_hessian_falls_back_to_rtn():
+@pytest.mark.parametrize("singular", [False, True])
+def test_gptq_fixed_grid_degenerate_hessian_falls_back_to_rtn(singular):
     weight = torch.tensor([[0.2, 1.4, -0.3, 2.6]], dtype=torch.float64)
     h = torch.zeros((4, 4), dtype=torch.float64)
+    if singular:
+        h.fill_(1.0)
     scales = torch.tensor([[0.5, 0.75]], dtype=torch.float64)
     actual = recast.fixed_grid_gptq(
         weight,
@@ -521,10 +524,23 @@ def test_gptq_fixed_grid_zero_hessian_falls_back_to_rtn():
         bits=2,
         group_size=2,
         mode="signed",
-        damping=0.01,
+        damping=0.0,
         work_dtype=torch.float64,
     )
     expected = codec.encode_recast_codes(
         weight, scales, None, group_size=2, bits=2, mode="signed"
     )
     assert actual.tolist() == expected.tolist()
+
+
+@pytest.mark.parametrize("error", [RuntimeError, torch.OutOfMemoryError])
+def test_gptq_fixed_grid_propagates_backend_errors(monkeypatch, error):
+    def fail_factorization(matrix):
+        raise error("factorization backend failed")
+
+    monkeypatch.setattr(recast, "cholesky_upper", fail_factorization)
+    with pytest.raises(error, match="factorization backend failed"):
+        recast.fixed_grid_gptq(
+            torch.ones(1, 2), torch.eye(2), torch.ones(1, 1), None,
+            bits=2, group_size=2, mode="signed", damping=0.01,
+        )
