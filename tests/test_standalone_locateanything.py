@@ -153,7 +153,7 @@ def test_locateanything_dependency_blocked_packed_dispatch(tmp_path, format, dev
     actual = load_file(tmp_path / "standalone.safetensors")
     prefill = oracle(input_ids=prompt, **media, use_cache=True)
     token = prefill.logits[:, -1:].argmax(-1)
-    continued = oracle(input_ids=token, cache=prefill.past_key_values, use_cache=True).logits
+    continued = oracle(input_ids=token, cache=prefill.cache, use_cache=True).logits
     features = oracle.mlp1(torch.cat(oracle.extract_feature(*media.values())))
     for name, values in (("prefill", prefill.logits), ("continuation", continued), ("projected", features)):
         torch.testing.assert_close(actual[name], values.cpu(), atol=1e-5, rtol=1e-5)

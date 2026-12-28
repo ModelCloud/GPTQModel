@@ -40,17 +40,19 @@
 - **WavLM CTC** adds native speech recognition and GPTQ and AWQ quantization for the Base and Base Plus checkpoints. [WavLM CTC](docs/supported-models.md#wavlm-ctc)
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
+- **UDOP** adds native document question answering for the Large and Large-512 releases, with Tokenicer word-to-box alignment and GPTQ and AWQ decoder quantization. [UDOP](docs/supported-models.md#udop)
 - **Florence-2 Base and Base FT** add native image captioning, OCR and object detection with GPTQ and AWQ quantization of the BART decoder. [Florence-2](docs/supported-models.md#florence-2)
 - **BLIP-2 OPT** adds native image captioning and image question answering for the 2.7B and COCO checkpoints with GPTQ and AWQ decoder quantization. [BLIP-2 OPT](docs/supported-models.md#blip-2-opt)
 - **InstructBLIP FLAN-T5 XL** adds instruction-conditioned image question answering and captioning with native GPTQ and AWQ decoder quantization. [InstructBLIP](docs/supported-models.md#instructblip-flan-t5-xl)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **PP-FormulaNet L and Plus L** add native image-to-LaTeX recognition with GPTQ and AWQ decoder quantization. [PP-FormulaNet](docs/supported-models.md#pp-formulanet)
 - **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
 - **Nougat** adds native scientific document OCR for the Small and Base releases with GPTQ and AWQ decoder quantization. [Nougat](docs/supported-models.md#nougat)
 - **SeamlessM4T v1 speech-to-text** adds speech recognition and translation with GPTQ and AWQ decoder quantization for the Medium and Large releases. [SeamlessM4T v1](docs/supported-models.md#seamlessm4t-v1-speech-to-text)
 - **SeamlessM4T v2 speech-to-text** adds speech recognition and translation with GPTQ and AWQ decoder quantization for the Large safetensors release. [SeamlessM4T v2](docs/supported-models.md#seamlessm4t-v2-speech-to-text)
-- **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview, T5, FLAN-T5, mT5, UMT5, LongT5, M2M100, dense NLLB, Marian OPUS-MT, and mBART translation including mBART-50. New multimodal ports include dots.ocr, Idefics2, Idefics3, Kimi-VL A3B-Instruct, LightOnOCR 1 and 2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, Video-LLaVA, ViP-LLaVA, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Granite Speech and Speech Plus, Moonshine Tiny and Base, Moonshine Streaming Tiny, Small, and Medium, Speech2Text, full Whisper audio-to-text, Wav2Vec2, HuBERT, Data2Vec Audio, UniSpeech, and UniSpeech-SAT CTC, Parakeet CTC, RNN-T, and TDT, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
+- **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview, T5, FLAN-T5, mT5, UMT5, LongT5, M2M100, dense NLLB, Marian OPUS-MT, and mBART translation including mBART-50. New multimodal ports include dots.ocr, Idefics2, Idefics3, Kimi-VL A3B-Instruct, LightOnOCR 1 and 2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, Video-LLaVA, ViP-LLaVA, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Granite Speech and Speech Plus, Moonshine Tiny and Base, Moonshine Streaming Tiny, Small, and Medium, Speech2Text, NVIDIA Canary 1B v2, full Whisper audio-to-text, Wav2Vec2, HuBERT, Data2Vec Audio, UniSpeech, and UniSpeech-SAT CTC, Parakeet CTC, RNN-T, and TDT, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
 - **Model and checkpoint compatibility** standardizes runtime module paths, including split attention projections under `self_attn.q`, `self_attn.k`, and `self_attn.v`. Loaders translate supported legacy checkpoint names at the boundary. Dense export restores published names and layouts for older decoder families, including GPT-2 Conv1D orientation and fused Phi-3 and Mixtral projections. [Modeling vocabulary](MODELING_VOCABULARY.md) · [Checkpoint export](docs/native-checkpoint-export.md)
 - **Checkpoint loading** preserves saved values on partial loads, restores constructor-owned buffers and shared views on eager and lazy loads, and keeps distinct saved output heads separate even when the config declares a tie. FTQ reloads refresh variable-rate row layouts and reject non-finite or negative row scales. `GPTQModel.load(..., auto_bin_to_safetensor=True)` converts supported legacy PyTorch ZIP weights once through DataShoal. [Weight loader](docs/weight-loader.md) · [FTQ](docs/ftq.md)
 - **KV caches** gain a calibration script that compares retained dense, TurboQuant, and SealKV storage across context lengths. It reports dense logical payload separately from backing storage. Sliding-window caches handle zero retained tokens, and DeepSeek V2 and EXAONE can roll back supported caller caches after a failed forward. [Calibration script](scripts/calibrate_kv_cache.py) · [Cache rollback](docs/runtime-cache-rollback.md)
@@ -160,6 +162,7 @@ compatible deployment engine.
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
 | **[MagR](docs/magr.md)** | Calibration-Hessian magnitude preprocessing for GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels; opt-in through `GPTQConfig(magr=MagRConfig(...))`. |
 | **[QEP and LPCD](docs/onecompression-ptq.md)** | Sequential GPTQ refinements for input drift, affine residuals, and alternating Q/K, V/O, and up/down projections across compatible dense, MoE, and hybrid decoders. |
+| **[ResComp](docs/rescomp.md)** | GPTQ refinement that corrects for input drift and weight changes during compensation. Keeps the GPTQ checkpoint layout. Enable with `GPTQConfig(rescomp=True)`. |
 | **[MDBF](docs/onecompression-ptq.md#mdbf)** | Model-independent affine weight packing with double-binary factors, FP16 envelopes, a per-projection bit budget, native CUDA/HIP kernels for RTX 4090, RTX 5090, and R9700, and Triton CUDA/ROCm fallback inference. |
 | **[AWQ](https://github.com/ModelCloud/GPTQModel/wiki/AWQ)** | Activation-aware weight quantization, including dense and MoE workflows. |
 | **[MoEQuant](docs/moequant.md)** | Expert-Balanced Self-Sampling (EBSS) and Affinity-Guided Quantization (AGQ) for GPTQ/AWQ MoE calibration. It is not a checkpoint format. |
@@ -361,6 +364,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [BLIP image captioning](docs/supported-models.md#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](docs/supported-models.md#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](docs/supported-models.md#florence-2) | `florence2` |
+| [UDOP](docs/supported-models.md#udop) | `udop` |
 | [Kosmos-2.5 OCR and Markdown](docs/supported-models.md#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](docs/supported-models.md#blip-2-opt) and [FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](docs/supported-models.md#instructblip-flan-t5-xl) | `instructblip` |
@@ -480,6 +484,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
+| [NVIDIA Canary 1B v2](docs/supported-models.md#nvidia-canary-1b-v2) | `canary` |
 | [SeamlessM4T v1 speech-to-text](docs/supported-models.md#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](docs/supported-models.md#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc) | `wav2vec2`, `hubert` |
@@ -541,6 +546,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
+| [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
@@ -854,6 +860,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [G²PTQ](docs/g2ptq.md) | Ruikang Liu et al. | [Paper](https://arxiv.org/abs/2609.31009) |
 | [GAR](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#group-aware-reordering-gar) | T. Gafni, A. Karnieli, and Y. Hanani, Intel | [Paper](https://arxiv.org/abs/2505.14638) |
 | [FOEM](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction) | Xingyu Zheng et al. | [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123) |
+| [ResComp](docs/rescomp.md) | Shuaiting Li, Juncan Deng, Kedong Xu, Rongtao Deng, Hong Gu, Minghan Jiang, Haibin Shen, and Kejie Huang | [Paper](https://arxiv.org/abs/2604.07955) · [Code](https://github.com/list0830/ResComp) |
 | [MoEQuant](docs/moequant.md) | Zhixuan Chen, Xing Hu, Dawei Yang, Zukang Xu, Xu Chen, Zhihang Yuan, Sifan Zhou, Jiangyong Yu | [Paper](https://arxiv.org/abs/2505.03804) · [PMLR](https://proceedings.mlr.press/v267/chen25aa.html) · [Code](https://github.com/chenzx921020/MoEQuant) |
 | [Norm Tweaking](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#post-quantization-norm-tuning) | Liang Li, Qingyuan Li, Bo Zhang, and Xiangxiang Chu | [Paper](https://arxiv.org/abs/2309.02784) |
 | [Fast Hadamard Transform](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#hadamard-dimensions-and-implementation-selection) | Tri Dao, Dao-AILab | [Code](https://github.com/Dao-AILab/fast-hadamard-transform) |

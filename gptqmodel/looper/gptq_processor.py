@@ -32,7 +32,7 @@ from ..models.module_plan import _model_module_plan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, QuantEase, SignRound
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, QuantEase, ResComp, SignRound
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -56,6 +56,7 @@ from ..quantization.config import (
     _normalize_gptaq,
     _normalize_jointq,
     _normalize_magr,
+    _normalize_rescomp,
     apply_scalar_module_overrides,
     normalize_gsq_config,
     propagation_config_for_module,
@@ -159,12 +160,15 @@ def clone_gptq_config_for_module(
                 raise ValueError("QuantizeConfig: dynamic `hessian` must be a HessianConfig or dict.")
         gptaq_override = resolved_cfg.get("gptaq", None)
         foem_override = resolved_cfg.get("foem", None)
+        rescomp_override = resolved_cfg.get("rescomp", None)
         g2ptq_override = resolved_cfg.get("g2ptq", None)
         qcfg_clone.gsq = normalize_gsq_config(resolved_cfg.get("gsq", qcfg_clone.gsq))
         if gptaq_override is not None:
             qcfg_clone.gptaq = _normalize_gptaq(gptaq_override)
         if foem_override is not None:
             qcfg_clone.foem = _normalize_foem(foem_override)
+        if rescomp_override is not None:
+            qcfg_clone.rescomp = _normalize_rescomp(rescomp_override)
         if g2ptq_override is not None:
             qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
@@ -176,6 +180,7 @@ def clone_gptq_config_for_module(
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
+        qcfg_clone.validate_rescomp()
         if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
             qcfg_clone.validate_propagation()
 
@@ -389,6 +394,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if qcfg_clone is None:
             return
         bind_resolved_module_config(module, resolved_cfg)
+        routed = module.state.get("is_routed_expert", False)
+        if qcfg_clone.rescomp is not None and (
+            not qcfg_clone.rescomp.active or routed or isinstance(module.module, torch.nn.Embedding)
+        ):
+            qcfg_clone.rescomp = None
         moe_affinity = getattr(self, "_moe_affinity", None)
         if moe_affinity is not None and module.state.get("is_routed_expert"):
             container = module.state.get("moe_container")
@@ -407,7 +417,6 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         residual_path = module.state.get(RESIDUAL_PATH_STATE_KEY)
         qep, lpcd = propagation_config_for_module(qcfg_clone, module.full_name, residual_path=residual_path)
-        routed = module.state.get("is_routed_expert", False)
         paired_expert = routed and bool(module.state.get(NATIVE_INPUTS_STATE_KEY))
         if (qep is not None or lpcd is not None) and (
             (not routed or paired_expert) and not isinstance(module.module, torch.nn.Embedding)
@@ -423,6 +432,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = G2PTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.foem is not None:
             tmp = FOEM(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.rescomp is not None:
+            tmp = ResComp(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.ADMMQ:
             tmp = ADMMQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.QUANTEASE:
@@ -599,6 +610,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return ("gptaq", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
         if type(task) is FOEM:
             return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
+        if type(task) is ResComp:
+            return ("rescomp", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
         if type(task) is JointQ:
             # JointQ accumulates the same ``X^T X`` as GPTQ, but it keeps the
             # finalized Hessian across its warm start and refinement. Give it
@@ -1428,6 +1441,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "gptaq"
         if qcfg.foem is not None:
             return "foem"
+        if qcfg.rescomp is not None:
+            return "rescomp"
         if qcfg.method == METHOD.ADMMQ:
             return "admmq"
         if qcfg.method == METHOD.QUANTEASE:

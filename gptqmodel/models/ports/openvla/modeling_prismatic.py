@@ -28,7 +28,7 @@ from gptqmodel_torch.openvla_ops import (
 from ....utils.dependency import require_timm_version
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
-from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin, deprecate_kwarg
+from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
 
@@ -167,7 +167,6 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     _cached_mask = staticmethod(cached_visual_mask)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, pixel_values=None, labels=None,
                 inputs_embeds=None, cache=None, use_cache=None, output_attentions=None,
                 output_hidden_states=None, output_projector_features=None, return_dict=None,
@@ -193,10 +192,10 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
             output_attentions=output_attentions, output_hidden_states=output_hidden_states, return_dict=True,
             **kwargs,
         )
-        if features is not None and result.past_key_values is not None:
-            result.past_key_values.prismatic_patch_count = features.shape[1]
+        if features is not None and result.cache is not None:
+            result.cache.prismatic_patch_count = features.shape[1]
         output = PrismaticCausalLMOutputWithPast(
-            loss=result.loss, logits=result.logits, past_key_values=result.past_key_values,
+            loss=result.loss, logits=result.logits, cache=result.cache,
             hidden_states=result.hidden_states, attentions=result.attentions,
             projector_features=features if output_projector_features else None,
         )
@@ -204,7 +203,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     @torch.no_grad()
     def generate(self, input_ids=None, pixel_values=None, attention_mask=None, inputs_embeds=None, **kwargs):
-        past = kwargs.get("past_key_values")
+        past = kwargs.get("cache")
         patches = getattr(past, "prismatic_patch_count", 0)
         if past is not None and not isinstance(past, DynamicCache):
             raise ValueError("OpenVLA currently supports native DynamicCache only")
@@ -227,7 +226,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
             input_ids=input_ids, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
             generation_config=generation_config, **kwargs,
         )
-        cache = getattr(result, "past_key_values", past)
+        cache = getattr(result, "cache", past)
         if cache is not None and patches:
             cache.prismatic_patch_count = patches
         return result
