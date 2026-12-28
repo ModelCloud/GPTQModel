@@ -29,7 +29,7 @@ import torch.nn as nn
 
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
-from .config import QuantEaseConfig
+from .config import FallbackStrategy, QuantEaseConfig
 from .gptq import GPTQ
 from .quantizer import _replace_zero_scale
 
@@ -99,12 +99,11 @@ def _column_tensors(
         value = value.to(device=device, dtype=dtype)
         if value.numel() == 1:
             return value.reshape(1).expand(rows)
-        if value.dim() == 2:
-            return value.reshape(rows)
         return value.reshape(rows)
 
     scale = rows_of(grid.scale)
     zero = rows_of(grid.zero, torch.zeros(rows, device=device, dtype=dtype))
+    scale, zero = _replace_zero_scale(scale, zero)
     lo = rows_of(grid.code_lo, torch.zeros(rows, device=device, dtype=dtype))
     hi = rows_of(grid.code_hi, torch.full((rows,), float(grid.maxq), device=device, dtype=dtype))
     return scale, zero, lo, hi
@@ -119,10 +118,9 @@ def _project_column(
 ) -> torch.Tensor:
     """Project one column onto its affine grid with round-to-even codes."""
 
-    safe_scale, safe_zero = _replace_zero_scale(scale, zero)
-    codes = torch.round(values / safe_scale) + safe_zero
+    codes = torch.round(values / scale) + zero
     codes = torch.clamp(codes, min=lo, max=hi)
-    return safe_scale * (codes - safe_zero)
+    return scale * (codes - zero)
 
 
 def quantease_solve(
@@ -138,7 +136,7 @@ def quantease_solve(
 
     ``weight`` is ``[out_features, in_features]`` and ``hessian`` is
     ``X^T X``. All columns must be covered by exactly one grid. The sweep
-    maintains ``B H`` with a rank-one update after each column change, so it
+    maintains ``(B - W) H`` with a rank-one update after each column change, so it
     performs one matrix-vector-sized outer product per column rather than
     recomputing the full product.
     """
@@ -177,11 +175,14 @@ def quantease_solve(
     sigma = hessian.to(dtype=work_dtype, device=device)
     b = w.clone()
 
-    diagonal = sigma.diagonal().clone()
+    diagonal = sigma.diagonal()
     if dead_columns is None:
         dead = (diagonal <= 0) | ~torch.isfinite(diagonal)
     else:
         dead = dead_columns.to(device=device, dtype=torch.bool)
+    # Shift the mask to the host once so the sweep can enqueue column updates
+    # without a device synchronization for each scalar branch.
+    dead_by_column = dead.tolist()
 
     params = [None] * columns
     for grid in ordered:
@@ -189,26 +190,24 @@ def quantease_solve(
         for column in range(grid.start, grid.end):
             params[column] = (scale, zero, lo, hi)
 
-    # B H and W H. B starts at W, so the first sweep needs only one product.
-    b_sigma = b @ sigma
-    w_sigma = b_sigma.clone()
+    # B starts at W, so the residual product starts at zero. Accumulating
+    # it directly preserves corrections that would disappear in B H - W H.
+    residual_product = torch.zeros_like(b)
 
     for round_index in range(rounds):
         skip = quantease_skips_projection(round_index, rounds, bool(relax_projection))
         for column in range(columns):
             scale, zero, lo, hi = params[column]
-            if bool(dead[column]):
+            if dead_by_column[column]:
                 # A calibration-dead column carries no signal; take its own
                 # RTN projection rather than dividing by a zero curvature.
-                target = w[:, column]
+                new_column = _project_column(w[:, column], scale, zero, lo, hi)
             else:
-                gradient = b_sigma[:, column] - w_sigma[:, column]
-                target = b[:, column] - gradient / diagonal[column]
-            new_column = target if skip else _project_column(target, scale, zero, lo, hi)
+                target = b[:, column] - residual_product[:, column] / diagonal[column]
+                new_column = target if skip else _project_column(target, scale, zero, lo, hi)
             delta = new_column - b[:, column]
             b[:, column] = new_column
-            # B H <- (B + delta e_j^T) H = B H + delta * H[j, :].
-            b_sigma.addr_(delta, sigma[column])
+            residual_product.addr_(delta, sigma[column])
 
     return b
 
@@ -258,12 +257,6 @@ class QuantEase(GPTQ):
             )
         return grids
 
-    def _fallback_result(self, blocksize: int):
-        """Run the inherited GPTQ/RTN fallback when calibration is insufficient."""
-
-        self.H = None
-        return self._rtn_fallback_after_hessian_failure(blocksize)
-
     @torch.inference_mode()
     def _quantize_impl(self, blocksize: int = 128):
         if isinstance(self.module, nn.Embedding):
@@ -286,7 +279,9 @@ class QuantEase(GPTQ):
 
         module_copy = self.module_copy
         self.module_copy = None
-        try:
+        damping = float(self.qcfg.damp_percent)
+
+        def solve():
             hessian = self.H
             weight = (
                 self.clone_module(device=hessian.device)
@@ -306,10 +301,10 @@ class QuantEase(GPTQ):
                 hessian = hessian[permutation[:, None], permutation]
                 dead_columns = dead_columns[permutation]
 
-            damping = float(self.qcfg.damp_percent)
             if damping > 0.0:
-                mean_diagonal = original_diagonal.mean()
-                hessian.diagonal().add_(damping * mean_diagonal)
+                if permutation is None:
+                    hessian = hessian.clone()
+                hessian.diagonal().add_(damping * original_diagonal.mean())
 
             grids = self._fit_grids(weight)
 
@@ -318,34 +313,38 @@ class QuantEase(GPTQ):
                 if torch.amp.is_autocast_available(hessian.device.type)
                 else contextlib.nullcontext()
             )
-            try:
-                with autocast_ctx:
-                    quantized = quantease_solve(
-                        weight,
-                        hessian,
-                        grids,
-                        rounds=int(self.qcfg.rounds),
-                        relax_projection=bool(self.qcfg.relax_projection),
-                        dead_columns=dead_columns,
-                    )
-                    loss = quantease_objective(weight, quantized, hessian) / max(
-                        1, self.nsamples
-                    )
-            except (RuntimeError, ValueError) as exc:
-                log.warn(
-                    "QuantEase: module `%s` -> solver failed (%s); using GPTQ RTN fallback.",
-                    self.name,
-                    exc,
+            with autocast_ctx:
+                quantized = quantease_solve(
+                    weight,
+                    hessian,
+                    grids,
+                    rounds=self.qcfg.rounds,
+                    relax_projection=self.qcfg.relax_projection,
+                    dead_columns=dead_columns,
                 )
-                return self._fallback_result(blocksize)
+                # GPTQ capture scales the Gram by 2 / nsamples already.
+                loss = quantease_objective(weight, quantized, hessian)
+            return quantized, grids, permutation, float(loss.item())
 
-            avg_loss = float(loss.item())
+        def prepare_cpu(device):
+            self.H = safe_move_to(self.H, device)
+
+        try:
+            (quantized, grids, permutation, avg_loss), _ = self._run_with_accelerator_oom_cpu_fallback(
+                solve, source_device=self.H.device, stage="QuantEase solve", prepare_cpu=prepare_cpu
+            )
             if not math.isfinite(avg_loss) or not bool(torch.isfinite(quantized).all()):
                 log.warn(
                     "QuantEase: module `%s` -> non-finite reconstruction; using GPTQ RTN fallback.",
                     self.name,
                 )
-                return self._fallback_result(blocksize)
+                del quantized, grids
+                self.H = None
+                result = self._fallback_quantize(FallbackStrategy.RTN, blocksize)
+                if not bool(torch.isfinite(result[0]).all()):
+                    self.release_replay_pack()
+                    raise ValueError(f"QuantEase: module `{self.name}` produced non-finite RTN weights.")
+                return result
 
             if permutation is not None:
                 inverse = torch.argsort(permutation, stable=True)
@@ -382,7 +381,7 @@ class QuantEase(GPTQ):
                 g_idx,
                 duration,
                 avg_loss,
-                float(self.qcfg.damp_percent),
+                damping,
                 self.nsamples,
             )
         finally:

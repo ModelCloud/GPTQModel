@@ -805,7 +805,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | GPT-QModel | ModelCloud.ai and contributors | [Project](https://github.com/ModelCloud/GPTQModel) |
 | [GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ) | Elias Frantar et al., IST-DASLab | [Paper](https://arxiv.org/abs/2210.17323) |
 | [ADMM-Q](docs/admmq.md) | Ryan Lucas et al., MIT | [Paper](https://arxiv.org/abs/2605.11222) · [Code](https://github.com/mazumder-lab/admm-q) |
-| [QuantEase](docs/quantease.md) | Sangmin Kim et al. | [Paper](https://arxiv.org/abs/2309.01885) · [Code](https://github.com/linkedin/QuantEase) |
+| [QuantEase](docs/quantease.md) | Kayhan Behdin et al. | [Paper](https://arxiv.org/abs/2309.01885v2) · [Code](https://github.com/linkedin/QuantEase) |
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |

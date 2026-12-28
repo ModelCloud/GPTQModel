@@ -13,6 +13,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.quantization import quantease
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
@@ -450,6 +451,28 @@ def test_quantease_fixed_grid_scalar_rtn_control():
     assert float(result.item()) == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_quantease_retains_small_residual_next_to_large_exact_weight(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    # The first column is exactly representable, but its large Gram product
+    # can hide the correction from rounding column 1 down in the same sweep.
+    x = torch.ones(1, 3)
+    weight = torch.tensor([[2.0**26, 0.3, 0.4]])
+    sigma = x.T @ x
+    grids = [
+        _grid(0, 1, scale=torch.tensor([[2.0**26]]), zero=torch.zeros(1, 1), maxq=1),
+        _grid(1, 3, scale=torch.ones(1, 1), zero=torch.zeros(1, 1), maxq=1),
+    ]
+    expected = _oracle_solve(weight, sigma, grids, rounds=1, relax_projection=False)
+    assert expected[0, 2] == 1
+    actual = quantease_solve(
+        weight.to(device), sigma.to(device), grids, rounds=1, relax_projection=False
+    )
+    torch.testing.assert_close(actual.cpu().double(), expected, rtol=0, atol=0)
+
+
 # ---------------------------------------------------------------------------
 # Quantizer integration
 # ---------------------------------------------------------------------------
@@ -504,6 +527,52 @@ def test_quantease_quantizer_output_and_rtn_bound(device):
     assert float(quantease_objective(weight, quantized, hessian)) <= float(
         quantease_objective(weight, rtn, hessian)
     ) + 1e-5
+    token_error = x.double() @ (weight.double() - quantized.double()).T
+    assert avg_loss == pytest.approx(token_error.square().sum().item() / nsamples, rel=1e-6)
+
+
+@pytest.mark.parametrize("oom", [False, True])
+def test_quantease_retries_only_allocation_failures(monkeypatch, oom):
+    if oom and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    torch.manual_seed(79)
+    weight = torch.randn(3, 8)
+    x = torch.randn(16, 8)
+    qcfg = QuantEaseConfig(
+        group_size=4, rounds=3, desc_act=True, damp_percent=0.1, offload_to_disk=False,
+    )
+    _, expected = _run_quantease(weight, x, qcfg)
+    device = "cuda" if oom else "cpu"
+    layer = _make_layer(weight.to(device))
+    solver = QuantEase(layer, qcfg=qcfg)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x.to(device), None)
+
+    calls = []
+    solve = quantease.quantease_solve
+
+    def fail_once(weight, *args, **kwargs):
+        calls.append(weight.device.type)
+        if len(calls) == 1:
+            if oom:
+                raise torch.OutOfMemoryError("injected allocation failure")
+            raise RuntimeError("injected solver error")
+        return solve(weight, *args, **kwargs)
+
+    monkeypatch.setattr(quantease, "quantease_solve", fail_once)
+    if oom:
+        actual = solver.quantize()
+        assert calls == ["cuda", "cpu"]
+        assert actual[0].device == layer.weight.device
+        for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+            torch.testing.assert_close(actual_tensor.cpu(), expected_tensor, rtol=1e-6, atol=1e-6)
+        assert actual[5] == pytest.approx(expected[5], rel=1e-6)
+    else:
+        with pytest.raises(RuntimeError, match="injected solver error"):
+            solver.quantize()
+        assert calls == ["cpu"]
+    assert solver.H is None
 
 
 def test_quantease_grouped_columns_map_to_group_grids():
@@ -538,12 +607,23 @@ def test_quantease_grouped_columns_map_to_group_grids():
         )
 
 
-def test_quantease_desc_act_restores_g_idx_and_columns():
+@pytest.mark.parametrize(("device", "tied"), [("cpu", False), ("cpu", True), ("cuda", True)])
+def test_quantease_desc_act_restores_g_idx_and_columns(device, tied):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
     torch.manual_seed(53)
     weight = torch.randn(4, 8) * 0.5
-    x = torch.randn(24, 8)
-    x[:, 0] *= 8.0
-    x[:, 5] *= 4.0
+    if tied:
+        x = torch.diag(torch.tensor([1.0, 2.0] * 4))
+        expected_g_idx = torch.tensor([1, 0] * 4, dtype=torch.int32)
+    else:
+        x = torch.randn(24, 8)
+        x[:, 0] *= 8.0
+        x[:, 5] *= 4.0
+        column_order = sorted(range(x.shape[1]), key=lambda col: -x[:, col].square().sum().item())
+        expected_g_idx = torch.empty(8, dtype=torch.int32)
+        expected_g_idx[column_order] = torch.arange(8, dtype=torch.int32) // 4
     qcfg = QuantEaseConfig(
         bits=4,
         group_size=4,
@@ -554,17 +634,12 @@ def test_quantease_desc_act_restores_g_idx_and_columns():
         offload_to_disk=False,
         mse=0.0,
     )
-    _, result = _run_quantease(weight, x, qcfg)
+    _, result = _run_quantease(weight.to(device), x.to(device), qcfg)
     quantized, scale, zero, g_idx = result[:4]
 
-    hessian = 2.0 * (x.t() @ x) / x.shape[0]
-    perm = torch.argsort(torch.diag(hessian), descending=True, stable=True)
-    invperm = torch.argsort(perm, stable=True)
-    expected_g_idx = (torch.arange(8) // 4)[invperm]
-    assert torch.equal(g_idx, expected_g_idx.to(torch.int32))
+    assert torch.equal(g_idx.cpu(), expected_g_idx)
 
-    for column in range(8):
-        group = int(g_idx[column].item())
+    for column, group in enumerate(expected_g_idx.tolist()):
         col_scale = scale[:, group : group + 1]
         col_zero = zero[:, group : group + 1]
         col_weight = quantized[:, column : column + 1]

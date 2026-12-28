@@ -6,16 +6,17 @@ GPTQ's single greedy column sweep with cyclic coordinate descent that can revisi
 every column for several rounds.
 
 - Paper: [QuantEase: Optimization-based Quantization for Language Models](https://arxiv.org/abs/2309.01885v2)
-- Reference implementation: [linkedin/QuantEase](https://github.com/linkedin/QuantEase)
+- Reference implementation: [linkedin/QuantEase](https://github.com/linkedin/QuantEase/blob/e8c7d715c915e907ef9d57e477927bccee6be9ea/method/quantease.py)
 - GPT-QModel implementation: `gptqmodel/quantization/quantease.py` (clean-room
   implementation from the paper; no reference code is copied)
 
 ## Objective and update
 
-For one linear layer with weight `W` and calibration inputs `X`, the objective is
+For one linear layer with weight `W` shaped `[out, in]` and calibration rows
+`X` shaped `[tokens, in]`, the objective is
 
 ```
-minimize ||(W - Wq) X||_F^2
+minimize ||X (W - Wq)^T||_F^2
 subject to Wq[i, j] on the fitted affine grid for its group.
 ```
 
@@ -26,13 +27,15 @@ the other columns stay fixed is
 u = B[:, j] - ((B - W) H)[:, j] / H[j, j]
 ```
 
-and the column is replaced by the nearest grid point of `u` (round-to-even in
-code space). Columns are visited in order and each update is applied before the
-next column. The solver maintains `B H` with a rank-one update per column.
+and the column is replaced by the nearest grid point of `u` (round-to-even
+before adding the zero point). Each update is applied before the
+next column. The solver starts with `B = W` and maintains the residual product
+`(B - W) H` with a rank-one update per column. This keeps small residual updates
+representable even when `B H` and `W H` are large.
 
-`QuantEaseConfig` defaults to 25 rounds and enables the paper's relaxation
+`QuantEaseConfig` defaults to 25 rounds and enables the reference implementation's relaxation
 schedule: on zero-based rounds `1 mod 3` up to round 25, except the final round,
-the column is updated continuously without projection. The final round always
+live columns are updated continuously without projection. The final round always
 projects, so the returned weights lie on the grid. Set `relax_projection=False`
 for strict projected coordinate descent.
 
@@ -58,6 +61,43 @@ Damping defaults to zero, the unregularized paper objective. A positive
 `damp_auto_increment` is rejected because QuantEase does not run GPTQ's
 incremental damp-recovery grid. Activation-stream quantization and nested GPTQ
 refiners (`gptaq`, `foem`, `g2ptq`, `gsq`, `jointq`) are not supported.
+
+The shared capture supplies `H = 2 X^T X / tokens`. The loss reported by
+QuantEase is `0.5 * tr((Wq - W) H (Wq - W)^T)`, with the optional damping
+included in `H`. With zero damping this equals squared output error per
+captured token, using the rows that entered the Gram calculation.
+
+## Solver and fallback flow
+
+| Stage | GPTQ | QuantEase |
+| --- | --- | --- |
+| Calibration | Capture the input Gram in `GPTQProcessor` | Reuse the same capture and normalization |
+| Solve | Factor the damped Hessian and quantize in a greedy sweep | Fit grids once and revisit columns with `quantease_solve` |
+| Save | Pack the solver's output with the selected GPTQ packer | Pack with the same layout and persist solver settings in metadata |
+
+```mermaid
+flowchart TD
+    Capture["GPTQProcessor captures the input Gram"] --> Task["QuantEase._quantize_impl"]
+    Task --> Eligible{"Enough calibration for the sweep?"}
+    Eligible -->|No| GPTQ["GPTQ handles the configured fallback"]
+    Eligible -->|Yes| Solve["Fit grids and run quantease_solve"]
+    Solve -->|Accelerator allocation fails| Retry["Repeat the solve on CPU"]
+    Solve -->|Completed| Result{"Finite result?"}
+    Retry -->|Completed| Result
+    Result -->|Yes| Replay["Restore column order and finalize_replay_pack"]
+    Result -->|No| RTN["Quantize with the GPTQ RTN fallback"]
+    GPTQ --> Pack["GPTQ packer"]
+    Replay --> Pack
+    RTN -->|Finite weights| Pack
+    RTN -->|Non-finite weights| Error["Report failure"]
+    Solve -->|Other exception| Error
+    Retry -->|Exception| Error
+```
+
+The implementation uses an eager rank-one sweep. The paper also describes a
+partial-update acceleration. Its plain experiments use per-row grids, while
+GPT-QModel supports GPTQ group grids and emits GPTQ checkpoints. Format and
+bit-width combinations depend on the selected packer.
 
 ## Outlier-aware variant
 

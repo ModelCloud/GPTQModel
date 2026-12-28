@@ -15,6 +15,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import METHOD, QuantEaseConfig
+from gptqmodel.weight_loader import safe_open
 
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -119,6 +120,18 @@ def test_tiny_llama_quantease_roundtrip(tmp_path, desc_act, dynamic):
     assert "quantease_diagnostics" not in meta
 
     model.save(str(saved))
+    packed_bytes = 0
+    for shard in saved.glob("*.safetensors"):
+        with safe_open(shard) as checkpoint:
+            for key in checkpoint.keys():
+                if key.rsplit(".", 1)[-1] in ("qweight", "qzeros", "scales", "g_idx"):
+                    tensor = checkpoint.get_tensor(key)
+                    packed_bytes += tensor.numel() * tensor.element_size()
+    # Two layers, each with four 128 x 128 and three 128 x 256 projections.
+    source_weights = 2 * (4 * 128 * 128 + 3 * 128 * 256)
+    assert packed_bytes == 197_632
+    assert 8 * packed_bytes / source_weights == pytest.approx(4.825)
+
     loaded = GPTQModel.load(
         str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=DTYPE
     )
