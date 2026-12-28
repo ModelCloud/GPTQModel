@@ -135,10 +135,23 @@ def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     model = GPTQModel.load(source, dtype=torch.bfloat16, quant=quant, backend=BACKEND.TORCH)
+    assert "text_model.segment_embedding" in model.calibration_device_module_paths()
     if method is GPTQConfig:
         assert model.checkpoint_source.resolve_tensor_source("text_model.segment_embedding", "weight")[0] == "text_model.model.segment_emb.weight"
-    rows = [model.processor(images=image, text=prompt) for image, prompt in zip(images(), ("<ocr>", "<md>"), strict=True)]
-    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    batch = model.processor(images=images(), text=["<ocr>", "<md> <bbox>"], padding=True, padding_side="left")
+    assert batch.attention_mask[0, 0] == 0
+    observed_segments = []
+
+    def capture_segments(module, args):
+        assert args[0].device == module.weight.device
+        observed_segments.append(args[0].detach().cpu())
+
+    hook = model.model.text_model.segment_embedding.register_forward_pre_hook(capture_segments)
+    try:
+        model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    finally:
+        hook.remove()
+    torch.testing.assert_close(observed_segments[0], batch.image_embeds_position_mask.ne(0).long())
     output = tmp_path / "packed"
     model.save(output)
     packed = GPTQModel.load(output, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)

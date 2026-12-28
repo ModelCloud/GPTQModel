@@ -19,6 +19,7 @@ class Kosmos25QModel(Kosmos2QModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    calibration_device_modules = (*Kosmos2QModel.calibration_device_modules, "text_model.segment_embedding")
     module_tree = ["text_model", "layers", "#", {
         "input_layernorm:!": (),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
