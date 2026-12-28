@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint geometry for the Pegasus-X encoder and attention blocks."""
 
-from ..configuration import ModelingConfig
-from ..speech_to_text.configuration import FairseqStackConfig
+from ..speech_to_text.configuration import FairseqEncoderDecoderConfig, FairseqStackConfig
 
 
-class PegasusXConfig(ModelingConfig):
+class PegasusXConfig(FairseqEncoderDecoderConfig):
     model_type = "pegasus_x"
     attribute_map = {
         "d_model": "hidden_size",
@@ -52,24 +51,5 @@ class PegasusXConfig(ModelingConfig):
         if self.global_tokens <= 0 or self.block_size <= 0 or (self.stagger_local_blocks and self.block_size % 2):
             raise ValueError("Pegasus-X requires global tokens and a positive block size, even when staggering")
 
-        common = {
-            "hidden_size": self.hidden_size, "vocab_size": self.vocab, "scale_embedding": self.scale_embedding,
-            "max_position_embeddings": self.max_position_embeddings, "pad_token_id": self.pad_token_id,
-            "init_std": self.init_std, "dropout": self.dropout, "attention_dropout": self.attention_dropout,
-            "activation_dropout": self.activation_dropout, "activation_function": self.activation_function,
-            "use_cache": self.use_cache, "attn_implementation": self._attn_implementation,
-        }
-        self.encoder = FairseqStackConfig(
-            **common, num_hidden_layers=self.layers_hidden, num_attention_heads=self.attention_heads,
-            intermediate_size=self.encoder_ffn_dim, layerdrop=self.encoder_layerdrop,
-        )
-        self.decoder = FairseqStackConfig(
-            **common, num_hidden_layers=self.decoder_layers, num_attention_heads=self.decoder_attention_heads,
-            intermediate_size=self.decoder_ffn_dim, layerdrop=self.decoder_layerdrop, is_causal=True,
-        )
-
-    def to_dict(self):
-        config = super().to_dict()
-        config.pop("encoder", None)
-        config.pop("decoder", None)
-        return config
+        self.encoder = FairseqStackConfig.from_parent(self, attn_implementation=self._attn_implementation)
+        self.decoder = FairseqStackConfig.from_parent(self, decoder=True, attn_implementation=self._attn_implementation)
