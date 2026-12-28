@@ -624,11 +624,8 @@ class SinqLinear(TorchLinear):
             # the full-layer weight, which the wide reduction would only read
             # once.
             return self._forward_tiled(x, out_shape)
-        # SINQ checkpoints carry no online rotation; skip the identity
-        # Hadamard transform and the eager-path indirection.
-        if self._streaming_enabled and self._should_use_streaming(x):
-            return self._forward_streaming(x, out_shape)
-        return self._forward_eager(x, out_shape)
+        # SINQ checkpoints carry no online rotation.
+        return self._forward_dispatch(x, out_shape)
 
     def _decode_tile_cols(self) -> int:
         """Output columns decoded into one transient weight tile.

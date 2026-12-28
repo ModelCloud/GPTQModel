@@ -183,7 +183,7 @@ class LFM3QModel(BaseQModel):
                 config=text_config,
                 inputs_embeds=hidden_states,
                 attention_mask=raw_mask,
-                past_key_values=None,
+                cache=None,
                 position_ids=position_ids,
             )
 
@@ -199,7 +199,7 @@ class LFM3QModel(BaseQModel):
             "config": text_config,
             "inputs_embeds": hidden_states,
             "attention_mask": raw_mask,
-            "past_key_values": None,
+            "cache": None,
             "position_ids": position_ids,
         }
         if layer_type in layer_types:

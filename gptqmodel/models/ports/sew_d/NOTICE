@@ -1,0 +1,9 @@
+SEW-D uses the published Squeezed and Efficient Wav2vec architecture with
+disentangled relative attention (arXiv:2109.06870).
+
+Behavior and checkpoint layout were validated against Transformers 5.26.0
+and the ASAPP releases sew-d-tiny-100k-ft-ls100h (1966cdcfbd2123ee90b003c2aa6ec6fe204cc4d8)
+and sew-d-mid-k127-400k-ft-ls100h (4a0ee8aff5e3f1d06fda2907264eda6821a0f5ff).
+
+GPT-QModel reuses its waveform encoder, squeezed-frame processing and CTC
+head. The relative attention logic is implemented in this package.

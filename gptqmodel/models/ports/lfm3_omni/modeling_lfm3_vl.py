@@ -321,12 +321,12 @@ class Lfm3VlModelBase(TypedModelBase):
         config: ConfigBase,
         inputs_embeds: torch.Tensor,
         attention_mask: torch.Tensor | None,
-        past_key_values: Cache | None,
+        cache: Cache | None,
         position_ids: torch.Tensor | None = None,
         **kwargs,
     ) -> dict:
         # the static-cache masks of the text model are sized by layer type, not by the generic first attention layer
-        return create_masks_by_layer_type(config, inputs_embeds, attention_mask, past_key_values, position_ids)
+        return create_masks_by_layer_type(config, inputs_embeds, attention_mask, cache, position_ids)
 
 
 def get_vision_frame_shapes(grid_thw: torch.Tensor) -> list[list[int]]:

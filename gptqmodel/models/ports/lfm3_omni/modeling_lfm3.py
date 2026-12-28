@@ -43,7 +43,6 @@ from ..runtime import (
     create_causal_mask,
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     force_module_hooks,
     is_tracing,
     merge_with_config_defaults,
@@ -174,7 +173,7 @@ class Lfm3Attention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         input_shape = hidden_states.shape[:-1]
@@ -187,8 +186,8 @@ class Lfm3Attention(nn.Module):
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -296,7 +295,7 @@ class Lfm3ShortConv(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         attention_mask: torch.Tensor | None = None,
         seq_idx: torch.IntTensor | None = None,
     ):
@@ -310,17 +309,17 @@ class Lfm3ShortConv(nn.Module):
             # with `conv_bias` the projection makes the padded positions non-zero again
             hidden_states = hidden_states * attention_mask[:, None, :].to(hidden_states.dtype)
 
-        use_precomputed_states = past_key_values is not None and past_key_values.has_previous_state(self.layer_idx)
+        use_precomputed_states = cache is not None and cache.has_previous_state(self.layer_idx)
         use_kernels = 2 <= self.conv_kernel_size <= 4
 
         # Request-owned pages gather a temporary batch of convolution states.
         # Update those states through the cache API so each row is written back.
         inplace_decode = use_precomputed_states and seq_len == 1 and not getattr(
-            past_key_values, "is_paged_dispatch_cache", False
+            cache, "is_paged_dispatch_cache", False
         )
-        if inplace_decode and not past_key_values.layers[self.layer_idx].record_past:
-            past_key_values.increase_count(self.layer_idx, state_idx=0)
-            conv_state = past_key_values.layers[self.layer_idx].conv_states[0]
+        if inplace_decode and not cache.layers[self.layer_idx].record_past:
+            cache.increase_count(self.layer_idx, state_idx=0)
+            conv_state = cache.layers[self.layer_idx].conv_states[0]
             if use_kernels:
                 hidden_states = causal_conv1d_update(
                     hidden_states, conv_state, self.conv.weight.squeeze(1), self.conv.bias
@@ -330,15 +329,15 @@ class Lfm3ShortConv(nn.Module):
                 conv_state.copy_(hidden_states[:, :, -conv_state.shape[-1] :])
                 hidden_states = self._conv(hidden_states)[:, :, -seq_len:]
         else:
-            if past_key_values is not None and seq_idx is not None:
+            if cache is not None and seq_idx is not None:
                 # `seq_idx` is only set on an empty cache, and the decode steps read the cached window without it:
                 # only the last document (after any positional left padding) may enter the window
                 last_document = (seq_idx == seq_idx[:, -1:])[:, None].to(hidden_states.dtype)
-                past_key_values.update_conv_state(
+                cache.update_conv_state(
                     hidden_states * last_document, self.layer_idx, conv_kernel_size=self.conv_kernel_size
                 )
-            elif past_key_values is not None:
-                hidden_states = past_key_values.update_conv_state(
+            elif cache is not None:
+                hidden_states = cache.update_conv_state(
                     hidden_states, self.layer_idx, conv_kernel_size=self.conv_kernel_size
                 )
 
@@ -350,7 +349,7 @@ class Lfm3ShortConv(nn.Module):
                 hidden_states = self._conv(hidden_states)
 
             # Drop the additional previous states
-            if past_key_values is not None:
+            if cache is not None:
                 hidden_states = hidden_states[:, :, -seq_len:]
 
         y = C * hidden_states
@@ -399,7 +398,7 @@ class Lfm3DecoderLayer(GradientCheckpointingLayer):
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         seq_idx: torch.IntTensor | None = None,
         **kwargs,
     ) -> torch.Tensor:
@@ -410,13 +409,13 @@ class Lfm3DecoderLayer(GradientCheckpointingLayer):
                 position_embeddings=position_embeddings,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 **kwargs,
             )
         else:
             hidden_states = self.conv(
                 hidden_states=self.operator_norm(hidden_states),
-                past_key_values=past_key_values,
+                cache=cache,
                 attention_mask=attention_mask,
                 seq_idx=seq_idx,
             )
@@ -436,7 +435,7 @@ def create_masks_by_layer_type(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
-    past_key_values: Cache | None,
+    cache: Cache | None,
     position_ids: torch.Tensor | None = None,
 ) -> dict:
     """The cache sizes each mask from the layer it is asked about, and the generic mask utilities ask about the first
@@ -447,7 +446,7 @@ def create_masks_by_layer_type(
         "config": config,
         "inputs_embeds": inputs_embeds,
         "attention_mask": attention_mask,
-        "past_key_values": past_key_values,
+        "cache": cache,
         "position_ids": position_ids,
     }
     layer_types, causal_mask_mapping = config.layer_types, {}
@@ -494,11 +493,11 @@ class Lfm3ModelBase(TypedModelBase):
         config: ConfigBase,
         inputs_embeds: torch.Tensor,
         attention_mask: torch.Tensor | None,
-        past_key_values: Cache | None,
+        cache: Cache | None,
         position_ids: torch.Tensor | None = None,
         **kwargs,
     ) -> dict:
-        return create_masks_by_layer_type(config, inputs_embeds, attention_mask, past_key_values, position_ids)
+        return create_masks_by_layer_type(config, inputs_embeds, attention_mask, cache, position_ids)
 
 
 def packed_under_padding(position_ids: torch.Tensor, padding_mask: torch.Tensor, filled) -> torch.Tensor:
@@ -540,7 +539,6 @@ class Lfm3Model(Lfm3ModelBase):
     @merge_with_config_defaults
     @capture_outputs
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -651,7 +649,7 @@ class Lfm3Model(Lfm3ModelBase):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
             }
             # The mask utilities only isolate packed documents without a cache, and an empty cache adds nothing.
@@ -669,7 +667,7 @@ class Lfm3Model(Lfm3ModelBase):
                             "use a `DynamicCache` for packed documents",
                         )
                     else:
-                        mask_kwargs["past_key_values"] = None
+                        mask_kwargs["cache"] = None
             causal_mask_mapping = create_masks_by_layer_type(**mask_kwargs)
 
         hidden_states = inputs_embeds
@@ -685,7 +683,7 @@ class Lfm3Model(Lfm3ModelBase):
                 attention_mask=causal_mask_mapping[layer_type],
                 position_embeddings=position_embeddings.get(layer_type),
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 seq_idx=seq_idx,
                 **kwargs,
             )
@@ -694,7 +692,7 @@ class Lfm3Model(Lfm3ModelBase):
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache,
+            cache=cache,
         )
 
 

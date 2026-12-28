@@ -18,9 +18,11 @@ from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.moe_lifecycle import is_all_token_expert_replay
 from ..quantization.config import (
+    METHOD,
     CalibrationConfig,
     QEPConfig,
     QuantizeConfig,
+    ResCompConfig,
     native_correction_config_for_module,
     native_correction_requested,
 )
@@ -238,6 +240,8 @@ class NativeProcessor(LoopProcessor):
         consumer, device = native_correction_config_for_module(
             self.qcfg, module.full_name, residual_path=path,
         )
+        if isinstance(consumer, ResCompConfig) and isinstance(module.module, torch.nn.Embedding):
+            consumer, device = None, None
         routed = module.state.get("is_routed_expert", False)
         paired_expert = routed and isinstance(consumer, QEPConfig) and self.qcfg.moe_routing_bypass()
         if paired_expert:
@@ -293,8 +297,14 @@ class NativeProcessor(LoopProcessor):
 
             if self.qcfg.gptaq is not None:
                 gptaq_device = self.qcfg.gptaq.device
+            elif self.qcfg.qronos is not None:
+                gptaq_device = self.qcfg.qronos.device
             elif self.qcfg.foem is not None:
                 gptaq_device = self.qcfg.foem.device
+            elif getattr(self.qcfg, "rescomp", None) is not None:
+                gptaq_device = self.qcfg.rescomp.device
+            elif getattr(self.qcfg, "method", None) == METHOD.TSGO:
+                gptaq_device = getattr(self.qcfg, "drift_device", "cpu")
             else:
                 gptaq_device = "auto"
             gptaq_device = self._native_devices.get(name, gptaq_device)

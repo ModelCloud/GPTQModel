@@ -394,7 +394,7 @@ def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign, code)
 @pytest.mark.parametrize("method", ["tensor", "row"])
 @pytest.mark.parametrize("code", [16, 32])
 @pytest.mark.parametrize("exp,bias_sign", [(123, -1.0), (123, 1.0), (120, -1.0)])
-def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, method, exp, bias_sign, code):
+def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, method, exp, bias_sign, code, monkeypatch):
     """Scaled FP32 product overflowing before bias cancellation keeps BF16 finite."""
     if device == "cuda" and (
         not torch.cuda.is_bf16_supported()
@@ -416,6 +416,12 @@ def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, metho
     assert output.dtype == torch.bfloat16
     assert torch.isfinite(output).all()
     assert torch.equal(output, expected)
+
+    if device == "cuda":
+        # Exercise the Torch fallback even when Triton handles the first call.
+        monkeypatch.setattr(fp8_module, "fp8_lean_epilogue_supported", lambda *_: False)
+        with torch.inference_mode():
+            assert torch.equal(module(x), expected)
 
 
 @pytest.mark.parametrize("code", [16, 32])

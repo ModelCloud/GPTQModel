@@ -83,6 +83,25 @@ def test_bidirectional_mask():
     _compare("create_bidirectional_mask", config, EMBEDS, None, encoder)
 
 
+@pytest.mark.parametrize("attn", ["eager", "sdpa"])
+@pytest.mark.parametrize("cross_attention", [False, True])
+def test_bidirectional_padding_mask_broadcasts_over_queries(attn, cross_attention):
+    config = _Config(attn)
+    memory = torch.randn(2, 7, 8) if cross_attention else None
+    keys = memory.size(1) if memory is not None else EMBEDS.size(1)
+    padding = torch.arange(keys) < torch.tensor([[3], [0]])
+    expected = framework.create_bidirectional_mask(config, EMBEDS, padding, memory)
+    actual = package.create_bidirectional_padding_mask(config, EMBEDS, padding, memory)
+    assert actual.shape == (2, 1, 1, keys)
+    torch.testing.assert_close(actual.expand_as(expected), expected, atol=0, rtol=0)
+    assert actual.untyped_storage().nbytes() == actual.numel() * actual.element_size()
+
+    # Prebuilt, query-dependent masks keep their layout.
+    prepared = expected.clone()
+    prepared[:, :, 0, :] = True if prepared.dtype == torch.bool else 0
+    assert package.create_bidirectional_padding_mask(config, EMBEDS, prepared, memory) is prepared
+
+
 def test_chunked_mask():
     config = _Config("eager")
     config.attention_chunk_size = 2

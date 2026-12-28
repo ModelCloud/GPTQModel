@@ -21,7 +21,11 @@ from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
 from ..models.ports.runtime import config_format_version
-from ..quantization.config import METHOD, resolve_model_rotation
+from ..quantization.config import (
+    METHOD,
+    _rescomp_active_from_override,
+    resolve_model_rotation,
+)
 from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
@@ -30,8 +34,10 @@ from ..utils.checkpoint_paths import (
 )
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.host import to_cpu
+from ..utils.linalg_warmup import await_torch_linear_prewarm
 from ..utils.model import set_module
 from ..utils.offload import _materialize_meta_nonpersistent_buffers
+from ..utils.rocm import IS_ROCM
 from ..utils.tensor import tensor_bytes
 from ..weight_loader import CheckpointSession, safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
@@ -292,6 +298,16 @@ def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_ca
         if size is not None
     }
     with CheckpointExtension(config, QuantizationCheckpointAdapter(), **checkpoint_options) as extension:
+        if IS_ROCM:
+            from .. import _DEVICE_THREAD_POOL
+
+            # COMGR can save and restore process signal dispositions while a
+            # HIP kernel first loads. Drain load-time work before taking over
+            # the signals so that work cannot restore the previous handlers.
+            await_torch_linear_prewarm("cuda", timeout=None)
+            if _DEVICE_THREAD_POOL is not None:
+                _DEVICE_THREAD_POOL.wait()
+
         attempt = tempfile.mkdtemp(prefix="attempt-", dir=extension.store.root)
         # Checkpointed quantization deliberately uses the same disk-offload
         # mechanism as ordinary quantization, but each attempt gets a private
@@ -338,14 +354,36 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             "OSTQuant does not support `checkpoint` resume; the transform "
             "stage runs on the full model before the first layer is packed."
         )
+    if config.method == METHOD.TSGO:
+        raise NotImplementedError(
+            "TSGO does not support `checkpoint` resume because its "
+            "solver state is not resumable across layer boundaries."
+        )
+    if config.method == METHOD.VQROUND:
+        raise NotImplementedError(
+            "VQRound does not support `checkpoint` resume because its "
+            "vector-quantized rounding state is not resumable across layer boundaries."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential
         or getattr(config, "gptaq", None) is not None
+        or getattr(config, "qronos", None) is not None
         or getattr(config, "foem", None) is not None
+        or _rescomp_active_from_override(getattr(config, "rescomp", None))
         or getattr(config, "jointq", None) is not None
         or any(
-            isinstance(rule, Mapping) and rule.get("jointq") not in (None, False)
+            isinstance(rule, Mapping)
+            and (
+                rule.get("jointq") not in (None, False)
+                or rule.get("qronos") not in (None, False)
+            )
+            for pattern, rule in (config.dynamic or {}).items()
+            if not pattern.startswith("-")
+        )
+        or any(
+            isinstance(rule, Mapping)
+            and _rescomp_active_from_override(rule.get("rescomp"))
             for pattern, rule in (config.dynamic or {}).items()
             if not pattern.startswith("-")
         )
@@ -356,7 +394,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ "
+            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp/Qronos "
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type

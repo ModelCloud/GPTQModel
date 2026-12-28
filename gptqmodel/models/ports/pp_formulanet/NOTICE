@@ -1,0 +1,10 @@
+PP-FormulaNet native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+GPT-QModel independently implements PaddlePaddle's PP-FormulaNet image-to-LaTeX
+architecture. Checkpoint geometry and behavioral references:
+
+- PaddlePaddle/PP-FormulaNet-L_safetensors at 69869f2891cc61347d230ef234bcc8b8d297c43a
+- PaddlePaddle/PP-FormulaNet_plus-L_safetensors at 6cc004a8e91ea3f3819b05317f40b290cbe99c2b
+- Transformers 5.26.0 PPFormulaNetConfig, PPFormulaNetImageProcessor,
+  PPFormulaNetForConditionalGeneration and PPFormulaNetProcessor at
+  https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/pp_formulanet

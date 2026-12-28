@@ -718,8 +718,10 @@ def test_saved_config_drops_auto_map_when_remote_code_is_not_copied(tmp_path):
 
     import json
 
-    from transformers import AutoConfig, LlamaConfig, LlamaForCausalLM
+    from transformers import AutoConfig
 
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.models.writer import _save_model_configs_without_weights
 
     config = LlamaConfig(

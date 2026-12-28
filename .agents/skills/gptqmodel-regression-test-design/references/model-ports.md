@@ -203,6 +203,9 @@ supported half dtype. Assert the live slot is FP32 and equals the checkpoint
 exactly, and that an ordinary projection has the requested dtype. This catches
 both a narrow-then-widen copy and an overbroad FP32 exemption. For an affected
 offload path, check the value after first materialization and after save/reload.
+Put a large integer sentinel in any counter under the same FP32 declaration
+and assert its original dtype and exact value through the eager load and
+packed reload.
 See the [Falcon-H1 load](../../../../tests/test_awq_falcon_h1_parallel_branch_4741.py)
 and [router buffer round trip](../../../../tests/test_offload_fp32_router_bias_5203.py).
 

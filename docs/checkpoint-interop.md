@@ -418,6 +418,65 @@ and float32. Only a checkpoint that declares none of them falls back to
 bfloat16. An fp16 GPTQ checkpoint therefore dequantizes to `dtype=float16` with F16
 tensors instead of being rewritten as bf16 (#4455).
 
+### GPTQ and SINQ decode memory
+
+Dense export keeps a contiguous CPU output tensor for each decoded weight in
+the current shard. The output uses the requested export dtype and the
+published layout. The memory used on the decode device for packed tensors
+depends on the current module, while unpacking and affine math use tiles.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Resolve packed tensors | Load every module's packed tensors before decoding the first | Collect local field names, then read one owner's tensors, including indexed companions |
+| Decode | Unpack all codes and gather full-sized zero and scale tensors | Unpack, gather, and apply scales within aligned tiles |
+| Fold online Hadamard | Transform the full dense projection | Use column tiles spanning all input rows |
+| Store | Cast and move the full decoded weight to CPU | Copy each tile into the CPU output and release the packed module before reading the next |
+
+```mermaid
+flowchart TD
+    A["convert_gptq_file collects packed field names"] --> B{"Required fields available locally or in index?"}
+    B -- no --> X["Raise KeyError"]
+    B -- yes --> C{"Shard owns qweight?"}
+    C -- no --> D["Continue to the next module"]
+    C -- yes --> E["Read the module's packed tensors"]
+    E --> F["_decode_gptq_module allocates CPU output"]
+    F --> G{"Online rotation hook?"}
+    G -- yes --> H["Decode full-input column tiles and fold rotation"]
+    G -- no --> I["Decode row and column tiles"]
+    H --> J["Cast and copy each tile into the CPU output"]
+    I --> J
+    J --> K["Release packed tensors and retain CPU output for the shard writer"]
+    style X fill:#f8d7da,stroke:#b02a37
+```
+
+### Quantized GPTQ token embeddings
+
+GPT-QModel saves packed embedding prefixes in
+`quantization_config.meta.embedding_modules`. Each prefix names the owner of
+a saved `.qweight` tensor. An empty list declares that the checkpoint has no
+packed embeddings. Module replacement saves preserve the prefixes of input
+tables in copied shards. Quantized reload resolves runtime and published
+owners before it builds the packed embedding slots.
+
+See the [embedding resolution proposal](gptq-embedding-resolution.md) for structural lookup in legacy checkpoints.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Identify packed embeddings | All packed GPTQ modules used the linear layout | Use saved prefixes and fall back to decoder paths and known embedding names for older checkpoints |
+| Decode the table | Linear transpose produced `[hidden, vocab]` or failed on packed padding | Trim padding with `g_idx` and `scales` and publish `[vocab, hidden]` |
+| Resume a dense export | A completed shard could retain the old layout | Rebuild shards written by an older layout version or with different embedding metadata |
+
+```mermaid
+flowchart TD
+    A["dequantize_model"] --> B{"_declared_gptq_embedding_prefixes"}
+    B -- declared --> D{"convert_gptq_file matches prefix"}
+    B -- absent --> C["_resolve_legacy_dense_export_embedding_fn"]
+    B -- malformed --> F["Raise ValueError"]
+    C --> D
+    D -- embedding --> E["Trim padding and write vocab by hidden"]
+    D -- linear --> G["Apply linear export orientation"]
+```
+
 ### Fused MLP and expert projections
 
 Defuser splits a Transformers 5.26 fused `gate_up_proj` or 3-D expert bank

@@ -2036,11 +2036,11 @@ def resolve_dequantize_dtype(
     loaded with. Deriving the dense dtype from ``scales.dtype`` therefore
     turned a BF16 model into FP16 dense layers whose forward mixed dtypes.
 
-    Prefer an explicit request, then the dtype of the surrounding non-quantized
-    parameters/persistent buffers (embeddings, norms, lm_head), which describe
-    the model's compute dtype. Only when the model owns no such tensors (a bare
-    quantized layer) fall back to the layer's bias/scales storage dtype.
+    Prefer an explicit request, then the quantized embedding's output dtype.
+    Otherwise infer from surrounding dense parameters and persistent buffers,
+    falling back to the layer's bias/scales storage dtype.
     """
+    from .torch import TorchQuantEmbeddings
 
     if dtype is not None:
         return dtype
@@ -2053,6 +2053,10 @@ def resolve_dequantize_dtype(
     }
     candidates = []
     for candidate in model.modules():
+        if isinstance(candidate, TorchQuantEmbeddings):
+            # The lookup supplies activations directly. An earlier auxiliary
+            # buffer can have a different storage dtype even in a single-dtype model.
+            return candidate.embedding_output_dtype()
         if id(candidate) in quantized_subtree:
             continue
         candidate_dtype = _own_float_dtype(candidate)

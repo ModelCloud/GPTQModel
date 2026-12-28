@@ -42,9 +42,12 @@ scale-before-multiply path, and keep the residual in the wide epilogue.
 
 Test a row containing both large and small activations with an output that
 selects the small term. A power-of-two shift can push that term into the
-subnormal range or to zero. Also test a finite bias that cancels a product
-outside the accumulator's range. Keep enough range through magnitude
-restoration, weight scaling, and bias addition to round only the final result.
+subnormal range or to zero. In the same dot, place a small term between two
+equal and opposite large terms and require that the small term survives. Even
+an FP64 accumulator can lose it before the large terms cancel. Also test a
+finite bias that cancels a product outside the accumulator's range. Keep enough
+range through magnitude restoration, weight scaling, and bias addition to round
+only the final result.
 
 ## Kernel scale operands
 

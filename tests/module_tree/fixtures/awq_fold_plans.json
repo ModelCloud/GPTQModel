@@ -246,6 +246,42 @@
       }
     }
   },
+  "fast_vlm": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_chart2table": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_formulanet": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
+  "florence2": {
+    "default": {
+      "layers": {
+        "model.language_model.decoder.layers": [
+          {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "kosmos-2.5": {
     "default": {
       "layers": {
@@ -322,6 +358,15 @@
       "layers": {
         "roberta.encoder.layer": [
         {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "canary": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
         ]
       }
     }
@@ -1332,6 +1377,15 @@
       }
     }
   },
+  "granite_speech5_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-15", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_speech_plus": {
     "default": {
       "layers": {
@@ -1530,6 +1584,16 @@
       }
     }
   },
+  "idefics": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/idefics/9b_instruct_config.json"},
+      "layers": {
+        "model.layers": [
+          {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "idefics2": {
     "default": {
       "layers": {
@@ -1613,6 +1677,26 @@
       "layers": {
         "model.layers": [
         {"layers": "0-31", "groups": [{"source": "pre_attention_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"source": "pre_feedforward_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "instructblip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "instructblipvideo": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json", "overrides": {"model_type": "instructblipvideo", "architectures": ["InstructBlipVideoForConditionalGeneration"]}},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }
@@ -2000,6 +2084,15 @@
       }
     }
   },
+  "lasr_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-16", "groups": []}
+        ]
+      }
+    }
+  },
   "lfm2": {
     "default": {
       "layers": {
@@ -2249,6 +2342,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-25", "groups": []}
+        ]
+      }
+    }
+  },
+  "led": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/led/base_16384_ms2_config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
         ]
       }
     }
@@ -3149,6 +3252,16 @@
       }
     }
   },
+  "pegasus_x": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pegasus_x/base_config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "phi": {
     "default": {
       "layers": {
@@ -3970,6 +4083,24 @@
       }
     }
   },
+  "trocr_vision": {
+    "default": {
+      "layers": {
+        "decoder.model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "udop": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "umt5": {
     "default": {
       "layers": {
@@ -4073,6 +4204,24 @@
       "spec": {"overrides": {"position_embeddings_type": "rotary"}},
       "layers": {
         "wav2vec2_conformer.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "sew": {
+    "default": {
+      "layers": {
+        "sew.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "sew-d": {
+    "default": {
+      "layers": {
+        "sew_d.encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }

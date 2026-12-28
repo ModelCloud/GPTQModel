@@ -20,10 +20,13 @@ returning ``NaN`` or ``inf``.
 """
 
 import math
+from operator import index
 from typing import Iterator, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
+
+from ..utils.deterministic_order import deterministic_topk
 
 
 __all__ = [
@@ -127,8 +130,10 @@ def mean_negative_log_likelihood(
     so a target shared as context by a later window is not counted twice.
 
     The FP32 work runs in row tiles, so a long sequence or a large batch cannot
-    allocate a full-vocabulary copy of every logit at once. Per-tile sums and
-    valid-token counts accumulate on the logits' device and are copied back once.
+    allocate a full-vocabulary copy of every logit at once. Per-tile sums,
+    counts and target validation stay on the logits' device until all tiles
+    have been processed. Scored targets must be integer token IDs in the
+    vocabulary. A target equal to ``ignore_index`` is excluded from scoring.
     """
 
     shifted_logits, targets = _shifted(logits, input_ids)
@@ -142,8 +147,26 @@ def mean_negative_log_likelihood(
             f"score_mask {tuple(score_mask.shape)} does not match "
             f"input_ids {tuple(input_ids.shape)}"
         )
+    if input_ids.dtype not in (
+        torch.int8, torch.int16, torch.int32, torch.int64,
+        torch.uint8, torch.uint16, torch.uint32, torch.uint64,
+    ):
+        raise ValueError(f"input_ids must have an integer dtype, got {input_ids.dtype}")
 
     batch, sequence, vocab = shifted_logits.shape
+    if vocab == 0:
+        raise ValueError("mean_negative_log_likelihood needs a non-empty vocabulary")
+
+    ignore_target = None
+    if ignore_index is not None:
+        ignore_index = index(ignore_index)
+        limits = torch.iinfo(input_ids.dtype)
+        if limits.min <= ignore_index <= limits.max:
+            ignore_target = ignore_index
+            if ignore_target > torch.iinfo(torch.long).max:
+                # Match the signed representation of a uint64 ID after casting.
+                ignore_target -= 1 << 64
+
     row_budget = _nll_tile_rows(vocab)
     # Split the row budget across the batch so one tile never exceeds it.
     batch_step = min(batch, row_budget)
@@ -151,6 +174,7 @@ def mean_negative_log_likelihood(
 
     total = torch.zeros((), dtype=torch.float32, device=shifted_logits.device)
     count = torch.zeros((), dtype=torch.long, device=shifted_logits.device)
+    invalid_target = torch.zeros((), dtype=torch.bool, device=shifted_logits.device)
 
     for batch_start in range(0, batch, batch_step):
         batch_end = min(batch_start + batch_step, batch)
@@ -160,10 +184,12 @@ def mean_negative_log_likelihood(
                 batch_start:batch_end, sequence_start:sequence_end, :
             ].float()
             tile_targets = targets[batch_start:batch_end, sequence_start:sequence_end]
+            if tile_targets.dtype != torch.long:
+                tile_targets = tile_targets.to(dtype=torch.long)
 
             keep = torch.ones_like(tile_targets, dtype=torch.bool)
-            if ignore_index is not None:
-                keep &= tile_targets != ignore_index
+            if ignore_target is not None:
+                keep &= tile_targets != ignore_target
             if attention_mask is not None:
                 # A transition is scored only when both its source and its target
                 # are real tokens. Checking the target alone still scores the
@@ -181,39 +207,48 @@ def mean_negative_log_likelihood(
                     batch_start:batch_end, 1 + sequence_start:1 + sequence_end
                 ].bool()
 
-            # `cross_entropy` takes classes from dim 1, so flatten the tile's
-            # batch and sequence rows. Ignored and padded positions share one
-            # sentinel and contribute neither a loss nor a count.
-            sentinel = ignore_index if ignore_index is not None else -1
+            # Quarantine invalid targets before cross-entropy and check the
+            # accumulated flag after the loop to avoid synchronizing per tile.
+            out_of_range = (tile_targets < 0) | (tile_targets >= vocab)
+            invalid_target |= (keep & out_of_range).any()
+            keep &= ~out_of_range
+
+            # Flatten the batch and sequence rows for cross-entropy. Every
+            # excluded target is outside the reduction and the token count.
             total += F.cross_entropy(
                 tile_logits.reshape(-1, vocab),
-                tile_targets.masked_fill(~keep, sentinel).reshape(-1),
+                tile_targets.masked_fill(~keep, -1).reshape(-1),
                 reduction="sum",
-                ignore_index=sentinel,
+                ignore_index=-1,
             )
             count += keep.sum()
 
-    if count == 0:
+    if invalid_target:
+        raise ValueError(f"target token ids must be in [0, {vocab}) for unmasked positions")
+    tokens = int(count)
+    if tokens == 0:
         return 0.0, 0
-    return float(total), int(count)
+    return float(total), tokens
 
 
-def _kl_per_position(
+# Eight simultaneous FP32 temporaries per KL tile cover the log-softmax pair,
+# probabilities, differences, masks and selected terms. Bounding the tile keeps
+# the full-vocabulary workspace independent of the batch and sequence lengths.
+_KL_FP32_TILE_BYTES = 32 * 1024 * 1024
+
+
+def _kl_tile_rows(vocab: int) -> int:
+    """Rows per KL tile, bounded by the FP32 temporaries it creates."""
+
+    return max(1, _KL_FP32_TILE_BYTES // (8 * max(1, vocab) * 4))
+
+
+def _kl_tile_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
     *,
     temperature: float,
 ) -> torch.Tensor:
-    _require_logits(reference_logits, "reference_logits")
-    _require_logits(candidate_logits, "candidate_logits")
-    if reference_logits.shape != candidate_logits.shape:
-        raise ValueError(
-            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
-            f"{tuple(candidate_logits.shape)}"
-        )
-    if temperature <= 0:
-        raise ValueError(f"temperature must be positive, got {temperature}")
-
     reference = F.log_softmax(reference_logits.float() / temperature, dim=-1)
     candidate = F.log_softmax(candidate_logits.float() / temperature, dim=-1)
 
@@ -236,6 +271,47 @@ def _kl_per_position(
     # invalid distribution does not disappear.
     terms = torch.where(reference == -torch.inf, torch.zeros_like(terms), terms)
     return terms.sum(dim=-1)
+
+
+# Both callers return Python scalars. Keep autograd from retaining earlier
+# tiles when logits come from a forward with gradients enabled.
+@torch.no_grad()
+def _kl_per_position(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    temperature: float,
+) -> torch.Tensor:
+    _require_logits(reference_logits, "reference_logits")
+    _require_logits(candidate_logits, "candidate_logits")
+    if reference_logits.shape != candidate_logits.shape:
+        raise ValueError(
+            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
+            f"{tuple(candidate_logits.shape)}"
+        )
+    if temperature <= 0:
+        raise ValueError(f"temperature must be positive, got {temperature}")
+
+    batch, sequence, vocab = reference_logits.shape
+    row_budget = _kl_tile_rows(vocab)
+    batch_step = min(batch, row_budget)
+    sequence_step = max(1, row_budget // batch_step)
+
+    per_position = torch.empty(
+        (batch, sequence), dtype=torch.float32, device=reference_logits.device
+    )
+    for batch_start in range(0, batch, batch_step):
+        batch_end = min(batch_start + batch_step, batch)
+        for sequence_start in range(0, sequence, sequence_step):
+            sequence_end = min(sequence_start + sequence_step, sequence)
+            per_position[
+                batch_start:batch_end, sequence_start:sequence_end
+            ] = _kl_tile_per_position(
+                reference_logits[batch_start:batch_end, sequence_start:sequence_end],
+                candidate_logits[batch_start:batch_end, sequence_start:sequence_end],
+                temperature=temperature,
+            )
+    return per_position
 
 
 def kl_divergence(
@@ -280,8 +356,10 @@ def topk_overlap(
     """Mean ``|topk(reference) ∩ topk(candidate)| / k`` over positions.
 
     Set overlap rather than ordered equality: near-tied logits flip ordering
-    under a rounding change that does not move the model, and for ``k=1`` this
-    is exactly top-1 accuracy.
+    under a rounding change that does not move the model. Equal logits are
+    ranked by ascending vocabulary index, so ``k=1`` is exactly top-1
+    accuracy and a tie crossing the ``k``-th boundary selects the same set on
+    every device.
     """
 
     _require_logits(reference_logits, "reference_logits")
@@ -300,21 +378,66 @@ def topk_overlap(
     return float(_topk_overlap_per_position(reference_logits, candidate_logits, k=k).mean())
 
 
+def _topk_indices(logits: torch.Tensor, k: int) -> torch.Tensor:
+    """Top-``k`` vocabulary indices with ties resolved by lower index."""
+
+    if logits.is_floating_point() and logits.element_size() <= 4:
+        _, indices = deterministic_topk(logits, k, dim=-1)
+        return indices
+    # deterministic_topk only accepts float32 and narrower. Wider floats and
+    # integer logits still need a device-independent tie rule.
+    return torch.sort(logits, dim=-1, descending=True, stable=True).indices[..., :k]
+
+
+# Bound the number of logits examined by any one selection. Boundary ties can
+# require an int64 key per logit, and the stable-sort fallback uses int64 indices.
+_TOPK_TILE_ELEMENTS = 1 << 20
+
+
 def _topk_overlap_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
     *,
     k: int,
 ) -> torch.Tensor:
-    reference_top = reference_logits.topk(k, dim=-1).indices
-    candidate_top = candidate_logits.topk(k, dim=-1).indices
+    if k == 1:
+        # max(dim) returns the first maximum and only emits one index per row.
+        reference_top = reference_logits.max(dim=-1).indices
+        candidate_top = candidate_logits.max(dim=-1).indices
+        return (reference_top == candidate_top).to(torch.float32)
+
+    batch, sequence, vocab = reference_logits.shape
+    row_budget = max(1, _TOPK_TILE_ELEMENTS // vocab)
+    if batch * sequence <= row_budget:
+        return _topk_overlap_tile(reference_logits, candidate_logits, k=k)
+
+    # Slice before flattening the leading dimensions so strided inputs do not
+    # need a contiguous copy of the whole sample.
+    sequence_step = min(sequence, row_budget)
+    batch_step = row_budget // sequence_step
+    overlaps = torch.empty((batch, sequence), dtype=torch.float32, device=reference_logits.device)
+    for batch_start in range(0, batch, batch_step):
+        for sequence_start in range(0, sequence, sequence_step):
+            rows = (
+                slice(batch_start, batch_start + batch_step),
+                slice(sequence_start, sequence_start + sequence_step),
+            )
+            overlaps[rows] = _topk_overlap_tile(reference_logits[rows], candidate_logits[rows], k=k)
+    return overlaps
+
+
+def _topk_overlap_tile(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    k: int,
+) -> torch.Tensor:
+    reference_top = _topk_indices(reference_logits, k)
+    candidate_top = _topk_indices(candidate_logits, k)
     vocab = reference_logits.shape[-1]
     # For small k a k x k pairwise comparison is cheaper than a full
-    # vocabulary membership mask. The default k=1 (top-1 accuracy) is just an
-    # index equality, so it never allocates a [..., vocab] tensor (#7893).
-    if k == 1:
-        matches = reference_top == candidate_top
-    elif k * k <= vocab:
+    # vocabulary membership mask.
+    if k * k <= vocab:
         matches = (reference_top.unsqueeze(-1) == candidate_top.unsqueeze(-2)).any(-1)
     else:
         # Membership mask instead of a positions x k x k broadcast (#7815): the

@@ -13,7 +13,6 @@ from transformers import (
     AutoConfig,
     AutoProcessor,
     AutoTokenizer,
-    GotOcr2ImageProcessor,
     Qwen3Config,
     Qwen3MoeConfig,
 )
@@ -27,6 +26,7 @@ from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditi
 from gptqmodel.models.ports.interns1.processing_interns1 import InternS1Processor
 from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer, bytes_to_unicode
 from gptqmodel.models.ports.interns1.video_processing_interns1 import InternS1VideoProcessor
+from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2 import GotOcr2ImageProcessor
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -185,11 +185,11 @@ def test_native_text_logits_cache_generation_and_safetensors(tmp_path, moe, dtyp
                 hasattr(layer.mlp, "experts") for layer in model.model.language_model.layers
             )
         cached = model(ids[:, -1:], attention_mask=torch.cat((mask, torch.ones(2, 1, dtype=mask.dtype)), 1),
-                       past_key_values=output.past_key_values, use_cache=True)
+                       cache=output.cache, use_cache=True)
         whole = model(torch.cat((ids, ids[:, -1:]), 1),
                       attention_mask=torch.cat((mask, torch.ones(2, 1, dtype=mask.dtype)), 1), use_cache=False)
         torch.testing.assert_close(cached.logits[:, -1], whole.logits[:, -1], atol=tolerance, rtol=tolerance)
-        assert cached.past_key_values.get_seq_length() == 6
+        assert cached.cache.get_seq_length() == 6
         generated = model.generate(ids[1:], max_new_tokens=3, do_sample=False)
         uncached = model.generate(ids[1:], max_new_tokens=3, do_sample=False, use_cache=False)
         torch.testing.assert_close(generated, uncached)
@@ -302,7 +302,7 @@ def tokenizer_assets(tmp_path):
                                                         "video_token": "<video>"})
     tokenizer.save(tmp_path)
     GotOcr2ImageProcessor(size={"height": 8, "width": 8}, crop_to_patches=True, min_patches=1,
-                         max_patches=2, image_mean=[.485, .456, .406], image_std=[.229, .224, .225]).save_pretrained(tmp_path)
+                         max_patches=2, image_mean=[.485, .456, .406], image_std=[.229, .224, .225]).save(tmp_path)
     InternS1VideoProcessor(size={"height": 8, "width": 8}, do_sample_frames=False).save(tmp_path)
     config = tiny_config()
     config.image_token_id = tokenizer.context_image_token_id
