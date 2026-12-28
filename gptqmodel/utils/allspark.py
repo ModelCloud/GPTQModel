@@ -205,26 +205,32 @@ def allspark_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
     group over all of K), ``k`` (the equivalent normalized spelling), or a
     multiple of 32 dividing K.
     """
-    from ..quantization.awq.utils.packing_utils import (
-        reverse_awq_order,
-        unpack_awq,
-    )
-
     group_size = _validate_group_size(group_size, k)
     groups = k // group_size
-    iweights, izeros = unpack_awq(qweight, qzeros, 8, n)
-    iweights, izeros = reverse_awq_order(iweights, izeros, 8)
-    codes = (iweights.to(torch.int64) & 0xFF).to(torch.uint8).contiguous()
-    zeros = (izeros.to(torch.int64) & 0xFF).reshape(-1, n)
+    if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
+        raise ValueError("AWQ AllSpark qweight and qzeros must be int32")
+    # Eight-bit AWQ packs four little-endian code bytes per int32, so viewing
+    # the checkpoint words as bytes exposes the codes without widening them to
+    # int64 scratch (which cost 8 bytes per weight and doubled again when
+    # masked). The view is a no-op for the contiguous checkpoint buffers.
+    codes = qweight.contiguous().view(torch.uint8)
+    zeros = qzeros.contiguous().view(torch.uint8).reshape(-1, n)
     scales_2d = scales.reshape(-1, n)
     if zeros.shape[0] != groups or scales_2d.shape[0] != groups:
         raise ValueError(
             f"AWQ AllSpark needs {groups} scale/zero row(s) for group_size={group_size}, "
             f"got {scales_2d.shape[0]} scale rows and {zeros.shape[0]} zero rows"
         )
+    if codes.shape != (k, n):
+        raise ValueError(
+            f"AWQ AllSpark qweight must have shape ({k}, {n // 4}), got {tuple(qweight.shape)}"
+        )
     # The CUDA kernel subtracts the zero AFTER its bias-128 dequant, so it wants
     # zero_awq - 128 rather than the raw code.
-    zero_adjusted = (zeros.to(torch.float32) - 128.0).to(scales.dtype)
+    # Every uint8 code (0..255) and the subtraction result (-128..127) are
+    # exactly representable in the supported FP16/BF16 scale dtypes, so no
+    # wider FP32 scratch is needed.
+    zero_adjusted = zeros.to(scales.dtype) - 128.0
     return allspark_repack(
         codes, scales_2d, n, k, zeros=zero_adjusted, group_size=group_size
     )
