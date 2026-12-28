@@ -19,6 +19,9 @@ Start with the layer as inference sees it. State tensor orientation, input and o
   spectral damping estimate scales with the Gram matrix across exact powers
   of two, including where squaring an unnormalized iterate would overflow or
   underflow.
+  For deterministic power iteration, test a rank-one Gram matrix whose range
+  is orthogonal to the seed. Check its estimate against the squared norm of
+  the calibration row and keep a zero matrix as the control.
 - For shared calibration, run sibling projections in both orders against fresh controls with matched random state. Vary one of scales, permutation, damping, or fallback at a time. Confirm same-policy reuse and changed-policy recomputation. Check the factor, actual decoded outputs and diagnostic metadata. Where concurrency exists, exercise cold private workers and shared captures separately.
 - Enumerate methods from the current public registry, then trace optional solvers, weight-only paths and platform-specific implementations. For a weight-only codec, check dead/outlier blocks, stored scales and decoded forward error. For an activation-aware method include the capture and solver. Identify native hardware exercised and distinguish code inspection, controlled interventions and measured regressions.
 

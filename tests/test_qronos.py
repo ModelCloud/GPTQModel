@@ -303,6 +303,16 @@ def test_spectral_norm_preserves_hessian_scale(scale):
     assert estimate_spectral_norm(hessian) / expected == pytest.approx(1.0, rel=1e-6)
 
 
+def test_spectral_norm_restarts_for_null_initial_direction():
+    # A single calibration row orthogonal to the deterministic initial vector.
+    seed = torch.sin(torch.arange(1, 3, dtype=torch.float64) * 12.9898 + 78.233)
+    seed /= seed.norm()
+    row = torch.stack((seed[1], -seed[0]))
+    hessian = torch.outer(row, row)
+    assert estimate_spectral_norm(hessian) == pytest.approx(row.square().sum().item())
+    assert estimate_spectral_norm(torch.zeros_like(hessian)) == 0.0
+
+
 def test_qronos_solver_rejects_invalid_inputs():
     w = torch.zeros((2, 3), dtype=torch.float64)
     h = torch.eye(3, dtype=torch.float64)

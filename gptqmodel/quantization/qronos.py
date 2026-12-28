@@ -59,6 +59,12 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
         product = matrix @ vector
         # Scale before squaring so FP32 can normalize large or tiny products.
         magnitude = float(product.abs().amax().item())
+        if magnitude == 0.0:
+            # The seed can lie in the null space of a nonzero Gram matrix.
+            # Restart with H @ e_j for the strongest observed channel.
+            channel = int(matrix.diagonal().argmax().item())
+            product = matrix[:, channel]
+            magnitude = float(product.abs().amax().item())
         if not math.isfinite(magnitude) or magnitude == 0.0:
             return 0.0
         product = product / magnitude
