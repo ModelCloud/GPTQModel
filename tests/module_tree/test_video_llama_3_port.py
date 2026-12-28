@@ -13,9 +13,10 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQMod
 from gptqmodel.models.definitions.video_llama_3 import VideoLlama3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.models.ports.video_llama_3.checkpoint import checkpoint_key
-from gptqmodel.models.ports.video_llama_3.configuration import VideoLlama3Config
+from gptqmodel.models.ports.video_llama_3.checkpoint import checkpoint_key, vision_checkpoint_key
+from gptqmodel.models.ports.video_llama_3.configuration import VideoLlama3Config, VideoLlama3VisionConfig
 from gptqmodel.models.ports.video_llama_3.modeling import VideoLlama3ForConditionalGeneration
+from gptqmodel.models.ports.video_llama_3.vision import VideoLlama3VisionModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -58,6 +59,37 @@ def test_released_tensor_inventory_and_plan():
         assert all(plan.find(name).quantize for name in _PROJECTIONS)
         assert all(not plan.find(name).quantize for name in dense)
     assert VideoLlama3QModel.awq_fold_declarations(None, model.model.language_model.layers[0]) == []
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("override", ["position_ids", "cu_seqlens"])
+def test_precomputed_vision_geometry_and_optional_frame_weights(override):
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(tiny_options()["vision_config"], attn_implementation="eager")
+    with torch.random.fork_rng():
+        torch.manual_seed(81)
+        oracle = reference.VideoLlama3VisionModel(reference.VideoLlama3VisionConfig(**options)).eval()
+        pixels = torch.randn(16, 48)
+    local = VideoLlama3VisionModel(VideoLlama3VisionConfig(**options)).eval()
+    local.load_state_dict({vision_checkpoint_key(k): v for k, v in oracle.state_dict().items()})
+    args = pixels, torch.tensor([[2, 2, 4]]), torch.tensor([2])
+    overrides = {
+        "position_ids": torch.cartesian_prod(torch.arange(4), torch.arange(2)).repeat(2, 1),
+        "cu_seqlens": torch.tensor([0, 4, 12, 16], dtype=torch.int32),
+    }
+    kwargs = {override: overrides[override]}
+    expected = oracle(*args, **kwargs, output_attentions=True)
+    assert not torch.allclose(expected.last_hidden_state, oracle(*args).last_hidden_state)
+    recorded = local(*args, **kwargs, output_attentions=True)
+    torch.testing.assert_close(recorded.last_hidden_state, expected.last_hidden_state)
+    assert len(recorded.attentions) == len(expected.attentions) == 2
+    for frames, expected_frames in zip(recorded.attentions, expected.attentions, strict=True):
+        torch.testing.assert_close(frames, tuple(expected_frames))
+    plain = local(*args, **kwargs, output_attentions=False)
+    assert plain.attentions is None
+    torch.testing.assert_close(plain.last_hidden_state, recorded.last_hidden_state)
+    with pytest.raises(ValueError, match=override):
+        local(*args, **{override: overrides[override][1:]})
 
 
 @torch.inference_mode()
