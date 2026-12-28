@@ -1,6 +1,6 @@
 PP-OCRv5 mobile recognition native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
 
-Architecture and behavior verified using these references:
+The references cover the checkpoint architecture and behavior.
 
 - PaddlePaddle/PP-OCRv5_mobile_rec_safetensors at 485a9a9781535ad477de3b1eea5f96a2e7300d8d
 - PaddleOCR SVTR documentation at https://www.paddleocr.ai/v2.10.0/en/algorithm/text_recognition/algorithm_rec_svtr.html

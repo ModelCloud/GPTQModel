@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
+from safetensors import safe_open
 
-from gptqmodel import GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -136,3 +137,40 @@ def test_nested_checkpoint_uses_its_own_character_assets(tmp_path):
     assert len(actual.hidden_states) == 6
     assert len(actual.head_hidden_states) == 2
     torch.testing.assert_close(wrapper(pixel_values=pixels).last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("quant_config", [GPTQConfig, AWQConfig])
+def test_pixel_calibration_packs_only_svtr_and_saves_character_assets(tmp_path, quant_config):
+    source = tmp_path / "source"
+    dense = _fixture(source, _CHARACTERS)
+    quant = quant_config(bits=4, group_size=-1, device="cpu", fallback=None, offload_to_disk=True)
+    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "local_files_only": True}
+    working = GPTQModel.load(source, quant=quant, **options)
+    geometry = {"height": 48, "width": 96}
+    rows = []
+    for text in ("Ship 14", "Street", "A B 19"):
+        image = Image.new("RGB", (41, 17), "white")
+        ImageDraw.Draw(image).text((1, 2), text, fill="black")
+        rows.append(working.processor(image, size=geometry, pad_size=geometry))
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+
+    destination = tmp_path / "packed"
+    working.save(destination)
+    with safe_open(destination / "model.safetensors", framework="pt") as checkpoint:
+        assert {key for key in checkpoint.keys() if key.endswith(".qweight")} == {
+            f"encoder.layers.0.{name}.qweight" for name in _PROJECTIONS
+        }
+        for key in (
+            "feature_extractor.stem.conv.weight", "encoder.conv_block.0.conv.weight",
+            "encoder.layers.0.input_layernorm.weight", "encoder.layers.0.pre_mlp_layernorm.bias", "ctc_head.weight",
+        ):
+            saved = checkpoint.get_tensor(key)
+            torch.testing.assert_close(saved, dense.state_dict()[key].to(saved), atol=0, rtol=0)
+    packed = GPTQModel.load(destination, device="cpu", **options)
+    assert packed.processor.image_processor.character_list == _CHARACTERS
+    assert packed.tokenizer is None
+    with torch.inference_mode():
+        before = working(**rows[0]).last_hidden_state
+        after = packed(**rows[0]).last_hidden_state
+    torch.testing.assert_close(after, before, atol=0, rtol=0)
+    assert torch.isfinite(after).all()
