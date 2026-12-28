@@ -20,6 +20,7 @@ from gptqmodel.quantization.config import (
     GPTQConfig,
     ParoConfig,
     QQQConfig,
+    QuantEaseConfig,
     QuantizeConfig,
     RTNConfig,
     VPTQConfig,
@@ -31,6 +32,7 @@ SUPPORTED_BITS = {
     GPTQConfig: (2, 3, 4, 5, 6, 7, 8),
     RTNConfig: (2, 3, 4, 5, 6, 7, 8),
     ADMMQConfig: (3, 4, 5, 6, 7, 8),
+    QuantEaseConfig: (2, 3, 4, 5, 6, 7, 8),
     AWQConfig: (2, 3, 4, 8),
     QQQConfig: (4,),
     ParoConfig: (4,),
@@ -78,6 +80,7 @@ def test_bits_outside_method_support_is_rejected(config_cls, supported, bits):
     [
         (GPTQConfig, 4.0),
         (RTNConfig, 4.0),
+        (QuantEaseConfig, 4.0),
         (AWQConfig, 4.0),
         (QQQConfig, 4.0),
         (ParoConfig, 4.0),

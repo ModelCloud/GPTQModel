@@ -11,6 +11,7 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
 | Paro                 | ✅          | x | x | x | ✅             |
@@ -44,9 +45,9 @@ reference inventories, not a promise that every combination works on every devic
 
 † GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
 
-ADMM-Q exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
-`method: admmq` recorded for provenance, so external runtimes consume it as
-GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
+ADMM-Q and QuantEase export ordinary GPTQ checkpoints (`quant_method: gptq`)
+with their internal method recorded for provenance, so external runtimes consume
+them as GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
 See [ADMM-Q weight quantization](admmq.md).
 

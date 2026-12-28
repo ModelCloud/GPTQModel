@@ -313,6 +313,7 @@ def test_calibration_config_is_untouched():
 SMOOTHER_MATRIX = {
     "GPTQConfig": (True, False),
     "ADMMQConfig": (True, False),
+    "QuantEaseConfig": (True, False),
     "QQQConfig": (True, False),
     "AWQConfig": (True, True),
     "ParoConfig": (True, True),

@@ -24,6 +24,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [QuantEase weight quantization](quantease.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [TWLA ternary weights with low-bit activations](twla.md)
 - [AWQ affine range and packed decode](awq-affine-range.md)

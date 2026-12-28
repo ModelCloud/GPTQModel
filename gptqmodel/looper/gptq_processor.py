@@ -32,7 +32,7 @@ from ..models.module_plan import _model_module_plan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, QuantEase
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -420,6 +420,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = FOEM(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.ADMMQ:
             tmp = ADMMQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.QUANTEASE:
+            tmp = QuantEase(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.jointq is not None:
             tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         else:
@@ -576,7 +578,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         the activations before both ``H`` and ``dXXT`` (#5855).
         """
 
-        if type(task) in (GPTQ, ADMMQ):
+        if type(task) in (GPTQ, ADMMQ, QuantEase):
             return ("gptq", task.columns, *self._hessian_accumulation_settings(task))
         if isinstance(task, QEP) and task.lpcd is None:
             return (type(task), task.columns, task._paired_expert, task.sink_row_cap_median_multiple())
@@ -1338,7 +1340,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # checkpoint restore the solver settings it recorded in `meta`.
         # OSTQuant is also its own method that exports the GPTQ layout; keep
         # it so the checkpoint records the fused transformation provenance.
-        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TWLA):
+        if model.quantize_config.method not in (
+            METHOD.ADMMQ,
+            METHOD.QUANTEASE,
+            METHOD.OSTQUANT,
+            METHOD.TWLA,
+        ):
             model.quantize_config.method = METHOD.GPTQ
 
         super().finalize(model=model, **kwargs)
@@ -1393,6 +1400,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "foem"
         if qcfg.method == METHOD.ADMMQ:
             return "admmq"
+        if qcfg.method == METHOD.QUANTEASE:
+            return "quantease"
         if qcfg.method == METHOD.OSTQUANT:
             return "ostquant"
         if qcfg.jointq is not None:

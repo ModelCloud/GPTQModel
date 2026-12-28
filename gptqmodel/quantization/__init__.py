@@ -55,6 +55,7 @@ from .config import (
                      PreProcessorCode,
                      PreProcessorConfig,
                      QQQConfig,
+                     QuantEaseConfig,
                      QuantBits,
                      QuantizeConfig,
                      QuantizeEmbed,
@@ -89,6 +90,7 @@ from .config import (
                      GSQConfig as GSQConfig,
 )
 from .admmq import ADMMQ
+from .quantease import QuantEase
 from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ

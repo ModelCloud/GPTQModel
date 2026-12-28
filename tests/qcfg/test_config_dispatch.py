@@ -468,6 +468,7 @@ def test_canonical_format_wins_legacy_version_regardless_of_key_order(
 _FACTORY_CONTRACT = {
     "GPTQConfig": (METHOD.GPTQ, None, (), None),
     "ADMMQConfig": (METHOD.ADMMQ, None, (), None),
+    "QuantEaseConfig": (METHOD.QUANTEASE, None, (), None),
     "AWQConfig": (METHOD.AWQ, None, (), None),
     "CPTCConfig": (METHOD.CPTC, None, (), None),
     "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
@@ -533,6 +534,7 @@ _GPTQ_FORMATS = (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.MARLIN, FORM
 _DECLARED_CONTRACT = {
     "GPTQConfig": (METHOD.GPTQ, _GPTQ_FORMATS, False, False, False),
     "ADMMQConfig": (METHOD.ADMMQ, _GPTQ_FORMATS, False, False, False),
+    "QuantEaseConfig": (METHOD.QUANTEASE, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
     "AWQConfig": (
         METHOD.AWQ,
@@ -547,6 +549,7 @@ _DECLARED_CONTRACT = {
     "LLVQConfig": (METHOD.LLVQ, (FORMAT.LLVQ,), False, False, False),
     "FITQConfig": (METHOD.FITQ, (FORMAT.FITQ,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
+    "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
     "NVFP4Config": (METHOD.NVFP4, (FORMAT.NVFP4,), False, False, False),
     "FP8Config": (METHOD.FP8, (FORMAT.FP8,), False, True, True),
@@ -631,6 +634,7 @@ _RESOLUTION_ORDER = (
     ("tt-blockfloat", "tt_blockfloat", "TTBlockfloatConfig"),
     ("qqq", "qqq", "QQQConfig"),
     ("admmq", None, "ADMMQConfig"),
+    ("quantease", None, "QuantEaseConfig"),
     ("awq", None, "AWQConfig"),
 )
 # Every earlier row's format paired with every later row's method.
@@ -647,6 +651,8 @@ _RESOLUTION_CASES = [
     _RESOLUTION_CASES
     + [
         ({"method": "admmq", "format": "gemm"}, "ADMMQConfig"),
+        ({"method": "quantease", "format": "gemm"}, "QuantEaseConfig"),
+        ({"method": "quantease", "format": "gptq"}, "QuantEaseConfig"),
         ({"method": "awq", "format": "gptq"}, "AWQConfig"),
         ({"method": "gptq", "format": "gemv"}, "AWQConfig"),
         ({"method": "macaq", "format": "exl3"}, "MacaqConfig"),

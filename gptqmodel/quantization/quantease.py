@@ -1,0 +1,398 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""QuantEase cyclic coordinate-descent weight quantizer.
+
+Clean-room implementation of the plain solver in "QuantEase: Optimization-based
+Quantization for Language Models" (arXiv:2309.01885v2, §3). The layer objective
+is ``||(W - Wq) X||_F^2``; each input column is updated in order by replacing it
+with its exact one-dimensional grid minimizer while all other columns stay
+fixed. The solver starts from the unquantized weight and reuses GPTQ's fitted
+affine grids and packed checkpoint layout.
+
+The outlier-aware variant needs a residual sparse payload and a matching
+inference decoder, so this module intentionally implements only the plain
+solver. No reference implementation code is copied.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import math
+import time
+from dataclasses import dataclass
+from typing import List, Optional, Sequence, Tuple
+
+import torch
+import torch.nn as nn
+
+from ..utils.logger import setup_logger
+from ..utils.p2p import safe_move_to
+from .config import QuantEaseConfig
+from .gptq import GPTQ
+from .quantizer import _replace_zero_scale
+
+
+log = setup_logger()
+
+#: The reference implementation skips projection every third iteration during
+#: its first 26 iterations, but always projects on the final iteration. Keeping
+#: this as a named helper makes the schedule independently testable.
+_RELAXED_MODULO = 3
+_RELAXED_FIRST_REMAINDER = 1
+_RELAXED_MAX_ROUND = 25
+
+
+@dataclass(frozen=True)
+class QuantEaseGrid:
+    """One input-column group's affine grid for the coordinate sweep."""
+
+    start: int
+    end: int
+    scale: torch.Tensor
+    zero: torch.Tensor
+    maxq: int
+    code_lo: Optional[torch.Tensor] = None
+    code_hi: Optional[torch.Tensor] = None
+
+
+def quantease_skips_projection(round_index: int, rounds: int, relax_projection: bool) -> bool:
+    """Return whether ``round_index`` uses the relaxed continuous update.
+
+    The reference implementation omits quantization on zero-based iterations
+    ``1 mod 3`` up to and including iteration 25, except for the last round.
+    The final round therefore always lands on the grid.
+    """
+
+    if not relax_projection or rounds <= 0:
+        return False
+    return (
+        round_index % _RELAXED_MODULO == _RELAXED_FIRST_REMAINDER
+        and round_index <= _RELAXED_MAX_ROUND
+        and round_index != rounds - 1
+    )
+
+
+def quantease_objective(
+    weight: torch.Tensor,
+    quantized: torch.Tensor,
+    hessian: torch.Tensor,
+) -> torch.Tensor:
+    """Return the half-scaled Hessian-weighted reconstruction error."""
+
+    delta = weight - quantized
+    return 0.5 * (delta * (delta @ hessian)).sum()
+
+
+def _column_tensors(
+    grid: QuantEaseGrid,
+    rows: int,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Broadcast one group's grid tensors onto the solver's working axis."""
+
+    def rows_of(value: Optional[torch.Tensor], fallback: Optional[torch.Tensor] = None) -> torch.Tensor:
+        if value is None:
+            return fallback.to(device=device, dtype=dtype)
+        value = value.to(device=device, dtype=dtype)
+        if value.numel() == 1:
+            return value.reshape(1).expand(rows)
+        if value.dim() == 2:
+            return value.reshape(rows)
+        return value.reshape(rows)
+
+    scale = rows_of(grid.scale)
+    zero = rows_of(grid.zero, torch.zeros(rows, device=device, dtype=dtype))
+    lo = rows_of(grid.code_lo, torch.zeros(rows, device=device, dtype=dtype))
+    hi = rows_of(grid.code_hi, torch.full((rows,), float(grid.maxq), device=device, dtype=dtype))
+    return scale, zero, lo, hi
+
+
+def _project_column(
+    values: torch.Tensor,
+    scale: torch.Tensor,
+    zero: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+) -> torch.Tensor:
+    """Project one column onto its affine grid with round-to-even codes."""
+
+    safe_scale, safe_zero = _replace_zero_scale(scale, zero)
+    codes = torch.round(values / safe_scale) + safe_zero
+    codes = torch.clamp(codes, min=lo, max=hi)
+    return safe_scale * (codes - safe_zero)
+
+
+def quantease_solve(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    grids: Sequence[QuantEaseGrid],
+    *,
+    rounds: int,
+    relax_projection: bool,
+    dead_columns: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Run the cyclic coordinate-descent sweep and return the decoded weights.
+
+    ``weight`` is ``[out_features, in_features]`` and ``hessian`` is
+    ``X^T X``. All columns must be covered by exactly one grid. The sweep
+    maintains ``B H`` with a rank-one update after each column change, so it
+    performs one matrix-vector-sized outer product per column rather than
+    recomputing the full product.
+    """
+
+    if rounds < 1:
+        raise ValueError("QuantEase rounds must be positive")
+    if weight.dim() != 2 or hessian.dim() != 2:
+        raise ValueError("QuantEase requires 2-D weight and Hessian tensors")
+    rows, columns = weight.shape
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"QuantEase Hessian shape {tuple(hessian.shape)} does not match "
+            f"weight columns {columns}"
+        )
+    if not grids:
+        raise ValueError("QuantEase requires at least one quantization grid")
+
+    ordered = sorted(grids, key=lambda grid: grid.start)
+    cursor = 0
+    for grid in ordered:
+        if grid.start != cursor or grid.end <= grid.start or grid.end > columns:
+            raise ValueError(
+                "QuantEase grids must cover every input column exactly once in order"
+            )
+        cursor = grid.end
+    if cursor != columns:
+        raise ValueError("QuantEase grids do not cover the full input width")
+
+    work_dtype = (
+        torch.float64
+        if weight.dtype is torch.float64 or hessian.dtype is torch.float64
+        else torch.float32
+    )
+    device = weight.device
+    w = weight.to(dtype=work_dtype, device=device)
+    sigma = hessian.to(dtype=work_dtype, device=device)
+    b = w.clone()
+
+    diagonal = sigma.diagonal().clone()
+    if dead_columns is None:
+        dead = (diagonal <= 0) | ~torch.isfinite(diagonal)
+    else:
+        dead = dead_columns.to(device=device, dtype=torch.bool)
+
+    params = [None] * columns
+    for grid in ordered:
+        scale, zero, lo, hi = _column_tensors(grid, rows, device, work_dtype)
+        for column in range(grid.start, grid.end):
+            params[column] = (scale, zero, lo, hi)
+
+    # B H and W H. B starts at W, so the first sweep needs only one product.
+    b_sigma = b @ sigma
+    w_sigma = b_sigma.clone()
+
+    for round_index in range(rounds):
+        skip = quantease_skips_projection(round_index, rounds, bool(relax_projection))
+        for column in range(columns):
+            scale, zero, lo, hi = params[column]
+            if bool(dead[column]):
+                # A calibration-dead column carries no signal; take its own
+                # RTN projection rather than dividing by a zero curvature.
+                target = w[:, column]
+            else:
+                gradient = b_sigma[:, column] - w_sigma[:, column]
+                target = b[:, column] - gradient / diagonal[column]
+            new_column = target if skip else _project_column(target, scale, zero, lo, hi)
+            delta = new_column - b[:, column]
+            b[:, column] = new_column
+            # B H <- (B + delta e_j^T) H = B H + delta * H[j, :].
+            b_sigma.addr_(delta, sigma[column])
+
+    return b
+
+
+class QuantEase(GPTQ):
+    """GPTQ-family layer solver using the QuantEase coordinate sweep."""
+
+    def __init__(self, module: nn.Module, qcfg: Optional[QuantEaseConfig] = None, region_timer=None):
+        if qcfg is None:
+            qcfg = QuantEaseConfig()
+        if not isinstance(qcfg, QuantEaseConfig):
+            raise ValueError(
+                "QuantEase requires a QuantEaseConfig; "
+                f"got `{type(qcfg).__name__}`. Use `QuantizeConfig(method='quantease', ...)`."
+            )
+        super().__init__(module, qcfg=qcfg, region_timer=region_timer)
+        self.quantease_diagnostics = None
+
+    def _group_ranges(self) -> List[Tuple[int, int]]:
+        group_size = self.qcfg.group_size
+        if group_size is None or int(group_size) <= 0:
+            return [(0, self.columns)]
+        return [
+            (start, min(start + int(group_size), self.columns))
+            for start in range(0, self.columns, int(group_size))
+        ]
+
+    def _fit_grids(self, weight: torch.Tensor) -> List[QuantEaseGrid]:
+        """Fit the per-group affine grids on the working weight."""
+
+        probe = copy.deepcopy(self.quantizer)
+        if int(getattr(probe, "_maxq_value", 0)) <= 0:
+            probe.configure(perchannel=True)
+        grids: List[QuantEaseGrid] = []
+        for start, end in self._group_ranges():
+            self._fit_weight_params(weight[:, start:end], probe)
+            grids.append(
+                QuantEaseGrid(
+                    start=start,
+                    end=end,
+                    scale=probe.scale.detach().clone(),
+                    zero=probe.zero.detach().clone(),
+                    maxq=int(probe._maxq_value),
+                    code_lo=None if probe.code_lo is None else probe.code_lo.detach().clone(),
+                    code_hi=None if probe.code_hi is None else probe.code_hi.detach().clone(),
+                )
+            )
+        return grids
+
+    def _fallback_result(self, blocksize: int):
+        """Run the inherited GPTQ/RTN fallback when calibration is insufficient."""
+
+        self.H = None
+        return self._rtn_fallback_after_hessian_failure(blocksize)
+
+    @torch.inference_mode()
+    def _quantize_impl(self, blocksize: int = 128):
+        if isinstance(self.module, nn.Embedding):
+            return super()._quantize_impl(blocksize=blocksize)
+
+        from ..utils.fallback import should_use_fallback
+
+        if self.nsamples == 0 or should_use_fallback(
+            self.fallback, float(self.nsamples), self.expected_nsamples
+        ):
+            return super()._quantize_impl(blocksize=blocksize)
+
+        start_time = time.time()
+        target_device = getattr(self.module, "target_device", None)
+        result_device = torch.device(self.module.weight.data.device)
+        self.finalize_hessian(target_device=target_device)
+        self._release_deferred_hessian_sources()
+        if self.H is None:
+            raise RuntimeError(f"QuantEase: module `{self.name}` has no captured Hessian.")
+
+        module_copy = self.module_copy
+        self.module_copy = None
+        try:
+            hessian = self.H
+            weight = (
+                self.clone_module(device=hessian.device)
+                if module_copy is None
+                else safe_move_to(module_copy, hessian.device)
+            )
+
+            original_diagonal = hessian.diagonal().clone()
+            dead_columns = (original_diagonal <= 0) | ~torch.isfinite(original_diagonal)
+
+            permutation = None
+            if self.qcfg.desc_act:
+                # The deterministic ordering contract applies to every
+                # quantization permutation, including activation ordering.
+                permutation = torch.argsort(original_diagonal, descending=True, stable=True)
+                weight = weight[:, permutation]
+                hessian = hessian[permutation[:, None], permutation]
+                dead_columns = dead_columns[permutation]
+
+            damping = float(self.qcfg.damp_percent)
+            if damping > 0.0:
+                mean_diagonal = original_diagonal.mean()
+                hessian.diagonal().add_(damping * mean_diagonal)
+
+            grids = self._fit_grids(weight)
+
+            autocast_ctx = (
+                torch.autocast(device_type=hessian.device.type, enabled=False)
+                if torch.amp.is_autocast_available(hessian.device.type)
+                else contextlib.nullcontext()
+            )
+            try:
+                with autocast_ctx:
+                    quantized = quantease_solve(
+                        weight,
+                        hessian,
+                        grids,
+                        rounds=int(self.qcfg.rounds),
+                        relax_projection=bool(self.qcfg.relax_projection),
+                        dead_columns=dead_columns,
+                    )
+                    loss = quantease_objective(weight, quantized, hessian) / max(
+                        1, self.nsamples
+                    )
+            except (RuntimeError, ValueError) as exc:
+                log.warn(
+                    "QuantEase: module `%s` -> solver failed (%s); using GPTQ RTN fallback.",
+                    self.name,
+                    exc,
+                )
+                return self._fallback_result(blocksize)
+
+            avg_loss = float(loss.item())
+            if not math.isfinite(avg_loss) or not bool(torch.isfinite(quantized).all()):
+                log.warn(
+                    "QuantEase: module `%s` -> non-finite reconstruction; using GPTQ RTN fallback.",
+                    self.name,
+                )
+                return self._fallback_result(blocksize)
+
+            if permutation is not None:
+                inverse = torch.argsort(permutation, stable=True)
+                quantized = quantized[:, inverse]
+
+            group_size = (
+                self.columns
+                if self.qcfg.group_size is None or int(self.qcfg.group_size) <= 0
+                else int(self.qcfg.group_size)
+            )
+            g_idx = torch.arange(self.columns, dtype=torch.int32, device=quantized.device) // group_size
+            if permutation is not None:
+                g_idx = g_idx[inverse]
+
+            scale = torch.cat([grid.scale for grid in grids], dim=1)
+            zero = torch.cat([grid.zero for grid in grids], dim=1)
+
+            if self._tp_pad_cols:
+                valid_columns = self._original_columns
+                quantized = quantized[:, :valid_columns]
+                g_idx = g_idx[:valid_columns]
+                scale = self.truncate_last_dim(scale, valid_columns)
+                zero = self.truncate_last_dim(zero, valid_columns)
+
+            quantized = self._narrow_reconstruction(quantized)
+            scale, zero = self._sanitize_scale_and_log(scale, zero)
+            quantized = safe_move_to(quantized, result_device)
+
+            duration = time.time() - start_time
+            return (
+                quantized,
+                scale,
+                zero,
+                g_idx,
+                duration,
+                avg_loss,
+                float(self.qcfg.damp_percent),
+                self.nsamples,
+            )
+        finally:
+            self.H = None
+
+
+__all__ = [
+    "QuantEase",
+    "QuantEaseGrid",
+    "quantease_objective",
+    "quantease_skips_projection",
+    "quantease_solve",
+]
