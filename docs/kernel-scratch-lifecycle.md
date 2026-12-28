@@ -731,6 +731,67 @@ Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta):
 Inference kernels are unchanged.
 [Tests](../tests/kernels/test_cptc_fitq_scratch.py)
 
+## FP8 W8A8 activation quantization scratch
+
+`TorchFP8Linear._quantize_input_for_scaled_mm` turns each activation row into
+one E4M3 code and one FP32 inverse scale. The old eager path cast the whole
+batch to FP32 and then allocated full-size absolute-value, product and clamp
+temporaries before the final FP8 cast, so peak scratch grew with the prefill
+token count. Rows are independent, so the eager path now works inside a bounded
+FP32 row buffer and reuses it across chunks. The traced/compiled expression is
+left unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: whole-batch FP32 temporaries"]
+        O1["x_flat.to float32"] --> O2["abs().amax row scale"]
+        O2 --> O3["x_work * scale_inv"]
+        O3 --> O4["clamp to FP8 range"]
+        O4 --> O5["cast to FP8 codes"]
+    end
+    subgraph NEW["After: bounded eager row chunks"]
+        N1["_quantize_input_for_scaled_mm"] --> N2{"compiling?"}
+        N2 -- "yes" --> N3["keep original traced expression"]
+        N2 -- "no" --> N4{"elements <= 4M?"}
+        N4 -- "yes" --> N5["copy to FP32 and apply in place"]
+        N4 -- "no" --> N6["size chunk_rows from 32 MiB budget"]
+        N6 --> N7{"rows <= chunk_rows?"}
+        N7 -- "yes" --> N8["single FP32 chunk, amax/amin, in-place scale"]
+        N7 -- "no" --> N9["allocate FP8 codes, scales and one FP32 chunk"]
+        N9 --> N10["copy rows into chunk, amax/amin, in-place scale"]
+        N10 --> N11["copy chunk into FP8 codes and scale slots"]
+        N11 --> N12{"more rows?"}
+        N12 -- "yes" --> N10
+        N12 -- "no" --> N13["return codes and scales"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Small batch (`rows * cols <= 4 Mi elements`) | FP32 copy plus full-size abs, product and clamp temporaries | FP32 copy scaled and clamped in place; one abs-max pass |
+| Long prefill | Full-size FP32 copy, abs, product and clamp temporaries for every row | One reusable FP32 row buffer capped at 32 MiB; one FP8 output and one FP32 scale vector |
+| `torch.compile` / `torch.export` trace | Original expression | Original expression, unchanged |
+
+The row max uses `max(amax, -amin)` instead of materializing `abs()` for the
+chunked path, which is identical for finite, infinite, signed-zero and NaN
+rows. Each chunk writes its own disjoint output rows, so codes and scales stay
+bit-identical to the unchunked call.
+
+Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta around the
+call; alternating A/B timing, 3.0% noise floor):
+
+| Workload | Before | After |
+| --- | --- | --- |
+| `_quantize_input_for_scaled_mm`, 4096 x 4096 BF16 | 192.0 MiB / 621 us | 48.1 MiB / 224 us |
+| `_quantize_input_for_scaled_mm`, 8192 x 4096 BF16 | 384.0 MiB / 1394 us | 64.1 MiB / 444 us |
+| `TorchFP8Linear` forward, 4096 x 4096 x 4096 BF16 | 192.0 MiB / 2236 us | 48.2 MiB / 1859 us |
+| Four-layer 4096 x 4096 stack, 2048 tokens BF16 | 112.0 MiB / 3833 us | 56.0 MiB / 3712 us |
+
+On an RTX 5090 (SM 12.0), the 4096 x 4096 quantizer peak drops from 192.0 MiB to
+48.1 MiB (266.7 us to 185.8 us) and the full 4096 x 4096 forward drops from
+192.0 MiB to 48.1 MiB (644.4 us to 592.2 us). Inference outputs are bit-identical.
+[Tests](../tests/kernels/test_fp8_w8a8_quantize_scratch.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -757,3 +818,5 @@ Inference kernels are unchanged.
   cached under its own key, so it is never handed to the half-rate encoder,
   which still requires `int16` histories.
 - FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.
+- FP8 W8A8 activation quantization keeps at most one bounded FP32 row chunk in
+  eager execution; no per-call scratch survives the forward.

@@ -68,6 +68,14 @@ _LEAN_UNSCALED_HEADROOM = 0.25
 #: Keep even a BF16 subnormal times the smallest FP8 code normal in FP32.
 _LEAN_SMALL_ACTIVATION_BOOST = 2.0**32
 
+#: Per-token W8A8 activation quantization works on an FP32 copy of the
+#: activation rows. Rows are independent, so bound that working copy instead
+#: of letting a long prefill allocate several full-size FP32 temporaries.
+#: Below the direct element budget the single-pass path is faster than
+#: chunking; above it, row chunks are capped at the scratch budget.
+_FP8_QUANTIZE_DIRECT_ELEMENTS = 4 * 1024 * 1024
+_FP8_QUANTIZE_SCRATCH_BYTES = 32 * 1024 * 1024
+
 
 #: ``(hip?, device index, output dtype) -> bool`` answers for the row-wise
 #: ``torch._scaled_mm`` contract, measured once per process.
@@ -872,13 +880,52 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
     def _quantize_input_for_scaled_mm(self, x_flat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         fp8_max = torch.finfo(self.fp8_dtype).max
-        x_work = x_flat.to(torch.float32)
         # W8A8 always uses one activation scale per token. A per-tensor amax
         # would couple every row's output to the largest activation in the
         # batch, so it is never used here.
-        scale_inv = _compute_scale_inv(x_work.abs().amax(dim=1, keepdim=True), fp8_max)
-        x_q = torch.clamp(x_work * scale_inv, min=-fp8_max, max=fp8_max).to(self.fp8_dtype)
-        return x_q, torch.reciprocal(scale_inv).to(torch.float32)
+        if _is_compiling():
+            # Keep the traced graph identical; the bounded eager path below
+            # loops over row chunks.
+            x_work = x_flat.to(torch.float32)
+            scale_inv = _compute_scale_inv(x_work.abs().amax(dim=1, keepdim=True), fp8_max)
+            x_q = torch.clamp(x_work * scale_inv, min=-fp8_max, max=fp8_max).to(self.fp8_dtype)
+            return x_q, torch.reciprocal(scale_inv).to(torch.float32)
+
+        rows, cols = x_flat.shape
+        if rows * cols <= _FP8_QUANTIZE_DIRECT_ELEMENTS:
+            x_work = x_flat.to(torch.float32, copy=True)
+            scale_inv = _compute_scale_inv(x_work.abs().amax(dim=1, keepdim=True), fp8_max)
+            x_work.mul_(scale_inv)
+            x_work.clamp_(min=-fp8_max, max=fp8_max)
+            return x_work.to(self.fp8_dtype), torch.reciprocal(scale_inv).to(torch.float32)
+
+        chunk_rows = max(1, _FP8_QUANTIZE_SCRATCH_BYTES // max(1, cols * 4))
+        if rows <= chunk_rows:
+            x_work = x_flat.to(torch.float32, copy=True)
+            abs_max = torch.maximum(
+                x_work.amax(dim=1, keepdim=True), -x_work.amin(dim=1, keepdim=True)
+            )
+            scale_inv = _compute_scale_inv(abs_max, fp8_max)
+            x_work.mul_(scale_inv)
+            x_work.clamp_(min=-fp8_max, max=fp8_max)
+            return x_work.to(self.fp8_dtype), torch.reciprocal(scale_inv).to(torch.float32)
+
+        x_q = torch.empty((rows, cols), dtype=self.fp8_dtype, device=x_flat.device)
+        scale_a = torch.empty((rows, 1), dtype=torch.float32, device=x_flat.device)
+        x_work = torch.empty((min(rows, chunk_rows), cols), dtype=torch.float32, device=x_flat.device)
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            chunk = x_work[: stop - start]
+            chunk.copy_(x_flat[start:stop])
+            abs_max = torch.maximum(
+                chunk.amax(dim=1, keepdim=True), -chunk.amin(dim=1, keepdim=True)
+            )
+            scale_inv = _compute_scale_inv(abs_max, fp8_max)
+            chunk.mul_(scale_inv)
+            chunk.clamp_(min=-fp8_max, max=fp8_max)
+            x_q[start:stop].copy_(chunk)
+            scale_a[start:stop].copy_(torch.reciprocal(scale_inv))
+        return x_q, scale_a
 
     def _uses_per_token_activations(self, x_flat: torch.Tensor) -> bool:
         return self.activation_quant_method == "per_token" and not (
