@@ -427,6 +427,8 @@ packed embeddings. Module replacement saves preserve the prefixes of input
 tables in copied shards. Quantized reload resolves runtime and published
 owners before it builds the packed embedding slots.
 
+See the [embedding resolution proposal](gptq-embedding-resolution.md) for structural lookup in legacy checkpoints.
+
 | Stage | Before | After |
 | --- | --- | --- |
 | Identify packed embeddings | All packed GPTQ modules used the linear layout | Use saved prefixes and fall back to decoder paths and known embedding names for older checkpoints |
