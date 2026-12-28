@@ -858,8 +858,8 @@ print(model.processor.batch_decode(ids, skip_special_tokens=True))
 ```
 
 GPTQ and plain AWQ pack ten text decoder linears per block. The Conformer
-speech encoder and its downsampling adapter retain their checkpoint
-precision. For calibration, use one processed waveform per row and set
+speech encoder and its downsampling adapter stay in floating point. For
+calibration, use one processed waveform per row and set
 `decoder_input_ids` from `model.processor.tokenizer(text_target=translation,
 tgt_lang="fra", return_tensors="pt").input_ids`. The target language must
 match the translation in each row. The packed checkpoint contains the
