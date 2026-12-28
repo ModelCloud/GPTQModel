@@ -100,6 +100,10 @@
       "definition": "BlipQModel",
       "reason": "BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified."
     },
+    "kosmos-2": {
+      "definition": "Kosmos2QModel",
+      "reason": "Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization."
+    },
     "bloom": {
       "definition": "BloomQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."

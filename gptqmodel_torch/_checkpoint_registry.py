@@ -82,6 +82,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.biogpt.BioGptConfig": [
         "biogpt"
     ],
+    "gptqmodel.models.ports.kosmos2.configuration.Kosmos2Config": [
+        "kosmos-2"
+    ],
     "gptqmodel.models.ports.blip.configuration.BlipConfig": [
         "blip"
     ],

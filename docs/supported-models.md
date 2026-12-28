@@ -25,6 +25,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
+| [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -564,6 +565,41 @@ Use `return_format="transcription_only"` to remove the language prefix.
 For GPTQ or AWQ, use processor batches with representative speech and
 decoder prompts. GPT-QModel quantizes the Qwen3 decoder projections and
 keeps the audio tower in floating point.
+
+### Kosmos-2 grounded captioning
+
+Load the released 224-pixel Kosmos-2 checkpoint with `GPTQModel.load`.
+Supply one image per prompt and start the prompt with `<grounding>` to ask
+for phrase-level image grounding. Keep the vocabulary's grounding tags in
+the decoded text until the processor extracts character spans and normalized
+boxes. [Microsoft checkpoint](https://huggingface.co/microsoft/kosmos-2-patch14-224)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/kosmos-2-patch14-224")
+inputs = model.processor(images=image, text="<grounding>An image of", return_tensors="pt")
+ids = model.generate(**inputs.to(model.model.device), max_new_tokens=48)
+text = model.processor.batch_decode(ids, skip_special_tokens=True)[0]
+caption, regions = model.processor.post_process_generation(text)
+```
+
+GPTQ and plain AWQ pack six text decoder linears per block, including both
+feed-forward projections. The CLIP weights, image projector and layer norms
+stay in floating point. Supply one processor batch per calibration row.
+
+```mermaid
+flowchart LR
+    I[Image] --> P["Kosmos2Processor"]
+    T[Text and optional boxes] --> P
+    P --> V["CLIPVisionModel"]
+    V --> Q["Kosmos2ImageProjection"]
+    P --> S["Tokenicer IDs and image slot mask"]
+    Q --> M["Kosmos2TextModel image conditioning"]
+    S --> M
+    M --> H["Text decoder and cache"]
+    H --> O["Kosmos2Processor post_process_generation"]
+```
 
 ### BLIP image captioning
 

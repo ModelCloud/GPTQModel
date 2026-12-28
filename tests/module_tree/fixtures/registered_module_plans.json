@@ -1,6 +1,7 @@
 {
   "models": {
     "blip": "BlipQModel",
+    "kosmos-2": "Kosmos2QModel",
     "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
     "blt": "BltQModel",
     "xlnet": "XLNetDecoderQModel",
@@ -383,6 +384,18 @@
     "step_robotics": "StepRoboticsQModel"
   },
   "cases": {
+    "Kosmos2QModel/gptq": {
+      "layers": ["text_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.context_layernorm:!"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.activation_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "BlipQModel/gptq": {
       "layers": [
         "text_decoder.layers"

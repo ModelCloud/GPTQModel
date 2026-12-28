@@ -111,6 +111,9 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "kosmos-2": "kosmos2.configuration.Kosmos2Config",
+    "kosmos_2_text_model": "kosmos2.configuration.Kosmos2TextConfig",
+    "kosmos_2_vision_model": "kosmos2.configuration.Kosmos2VisionConfig",
     "idefics3": "idefics3.configuration.Idefics3Config",
     "idefics3_vision": "idefics3.configuration.Idefics3VisionConfig",
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
@@ -288,6 +291,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "blip": "blip.modeling.BlipForConditionalGeneration",
+    "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
@@ -327,6 +331,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "blip": "blip.processing.BlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
@@ -368,7 +373,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "seamless_m4t", "speech_to_text", "video_llava",
+    "kosmos-2", "seamless_m4t", "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -386,6 +391,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
