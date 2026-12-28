@@ -658,6 +658,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.paligemma.modeling.PaliGemmaConfig": [
         "paligemma"
     ],
+    "gptqmodel.models.ports.pix2struct.configuration.Pix2StructConfig": [
+        "pix2struct"
+    ],
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],

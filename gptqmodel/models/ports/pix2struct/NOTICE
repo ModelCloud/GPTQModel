@@ -1,0 +1,12 @@
+GPT-QModel independently implements Google Pix2Struct.
+
+Architecture and image representation:
+  Pix2Struct: Screenshot Parsing as Pretraining for Visual Language Understanding
+  https://arxiv.org/abs/2210.03347
+
+Released checkpoint inventory and processor settings:
+  google/pix2struct-textcaps-base at 61bee0d7e2378e601b68f853ceee4f7cf99f1b88
+  google/pix2struct-docvqa-base at 63f6b3de436e39f75c7a486881a9c2c14a7f4e89
+
+Behavioral comparison: Hugging Face Transformers 5.26.0, Pix2Struct image
+processor, vision encoder and conditional generation model.

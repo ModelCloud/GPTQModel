@@ -266,6 +266,7 @@
     "wav2vec2": "Wav2Vec2CTCQModel",
     "wav2vec2-conformer": "Wav2Vec2ConformerCTCQModel",
     "paligemma": "PaliGemmaQModel",
+    "pix2struct": "Pix2StructQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
     "parakeet_tdt": "ParakeetTDTQModel",
@@ -1437,6 +1438,21 @@
       ]
     },
     "MT5QModel/gptq": {
+      "layers": ["decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Pix2StructQModel/gptq": {
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

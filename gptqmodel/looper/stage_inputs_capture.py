@@ -39,7 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for typing only
     from .module_looper import ModuleLooper
 
 
-_VISION_INPUT_KEYS = frozenset(("pixel_values", "images"))
+_VISION_INPUT_KEYS = frozenset(("pixel_values", "images", "flattened_patches"))
 
 
 def _has_vision_inputs(example: Dict[str, Any]) -> bool:

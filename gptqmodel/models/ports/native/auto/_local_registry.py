@@ -122,6 +122,7 @@ CONFIG = vendored.CONFIG | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
+    "pix2struct": "pix2struct.configuration.Pix2StructConfig",
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
@@ -286,6 +287,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "blip": "blip.modeling.BlipForConditionalGeneration",
+    "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
@@ -333,6 +335,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "unispeech": "unispeech.processing.UniSpeechProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
+    "pix2struct": "pix2struct.processing.Pix2StructProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
@@ -361,7 +364,8 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
-    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "speech_to_text", "video_llava",
+    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
+    "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -380,6 +384,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "blip": "blip.processing.BlipImageProcessor",
+    "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
     "aria": "aria.processing.AriaImageProcessor",
     "git": "native.clip.image_processing_clip.CLIPImageProcessor",

@@ -113,11 +113,12 @@ class TestCalibrationDataDeviceConfig(unittest.TestCase):
 # ============================================================================
 
 
-def test_stage_inputs_capture_detects_deepseek_images_key():
+def test_stage_inputs_capture_detects_vision_input_keys():
     from gptqmodel.looper.stage_inputs_capture import _has_vision_inputs
 
     assert _has_vision_inputs({"pixel_values": torch.zeros(1)})
     assert _has_vision_inputs({"images": torch.zeros(1)})
+    assert _has_vision_inputs({"flattened_patches": torch.zeros(1)})
     assert not _has_vision_inputs({"input_ids": torch.zeros(1)})
 
 

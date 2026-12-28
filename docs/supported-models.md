@@ -160,6 +160,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PaddleOCR-VL | `paddleocr_vl` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
+| [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -585,6 +586,42 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### Pix2Struct
+
+Use `GPTQModel.load` for the complete Pix2Struct captioning or document
+question-answering checkpoint. Pass an image to the processor, with `text`
+for a DocVQA question or an optional TextCaps decoder prefix. DocVQA renders
+its question into the image. The reference `Arial.TTF` downloads to the Hub
+cache on first use. For offline processing, reuse that cached file or pass
+`font_path` or `font_bytes` to the processor.
+[TextCaps Base](https://huggingface.co/google/pix2struct-textcaps-base) · [DocVQA Base](https://huggingface.co/google/pix2struct-docvqa-base) · [Reference font](https://huggingface.co/ybelkada/fonts)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/pix2struct-docvqa-base")
+inputs = model.processor(Image.open("invoice.png"), text="What is the invoice number?")
+ids = model.generate(**inputs.to(model.model.device), max_new_tokens=32)
+print(model.processor.decode(ids[0], skip_special_tokens=True))
+```
+
+For GPTQ or plain AWQ calibration, pass processor batches with
+`flattened_patches`, `attention_mask`, and representative `labels` or
+`decoder_input_ids`. Tokenize labels with `model.tokenizer`. Quantization
+covers the 11 linear projections per decoder block. The image encoder,
+relative-position table, token embedding, and output head retain their
+loaded precision.
+
+```mermaid
+flowchart LR
+    I[Image and optional question] --> P[Pix2StructProcessor]
+    P --> E[Pix2StructVisionEncoder]
+    T[Decoder tokens or labels] --> D[Pix2StructDecoder]
+    E --> D
+    D --> H[Language modeling head]
+```
 
 ### PaliGemma and PaliGemma 2
 

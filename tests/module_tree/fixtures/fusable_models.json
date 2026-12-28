@@ -3369,6 +3369,10 @@
       "definition": "PaliGemmaQModel",
       "reason": "Image-prefix decoder. Fused projection execution has not been qualified."
     },
+    "pix2struct": {
+      "definition": "Pix2StructQModel",
+      "reason": "The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory."
+    },
     "parakeet_ctc": {
       "definition": "ParakeetCTCQModel",
       "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
