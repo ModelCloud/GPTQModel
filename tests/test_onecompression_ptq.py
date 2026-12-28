@@ -32,6 +32,33 @@ def test_propagation_matches_augmented_least_squares(beta):
     torch.testing.assert_close(estimate, expected, rtol=1e-10, atol=1e-10)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("outputs", [7, 37])
+@torch.inference_mode()
+def test_propagation_reuses_gram_and_preserves_inputs_under_autocast(device, outputs):
+    generator = torch.Generator().manual_seed(320)
+    replay = torch.randn(48, 16, generator=generator)
+    replay[:, -1] = replay[:, 0]
+    delta = torch.randn(48, 16, generator=generator)
+    residual = torch.randn(48, outputs, generator=generator)
+    weight = torch.randn(outputs, 16, generator=generator)
+    inputs = (weight, replay.T @ replay, delta.T @ replay, replay.T @ residual)
+    local = tuple(t.to(device, copy=True) for t in inputs)
+    # The following GPTQ projection consumes the original, undamped Gram.
+    for beta in (0.7, 0.0):
+        with torch.autocast(device, dtype=torch.bfloat16):
+            actual = corrected_weight(*local, alpha=0.5, beta=beta, damp=0.03)
+        torch.testing.assert_close(tuple(t.cpu() for t in local), inputs, rtol=0, atol=0)
+        root = (0.03 * replay.double().square().sum(0).mean()).sqrt()
+        design = torch.cat((replay.double(), root * torch.eye(16, dtype=torch.float64)))
+        target = 0.5 * delta.double() @ weight.double().T + beta * residual.double()
+        response = torch.cat((target, torch.zeros_like(weight.T)))
+        expected = weight.double() + torch.linalg.lstsq(design, response).solution.T
+        torch.testing.assert_close(actual.cpu().double(), expected, atol=3e-5, rtol=3e-5)
+
+
 def test_propagation_config_round_trip():
     original = GPTQConfig(qep=QEPConfig(perccorr=0.37, exclude_layer_keywords=["mlp.down"]),
                           lpcd=LPCDConfig(percdamp=0.02), offload_to_disk=False)
