@@ -19,6 +19,7 @@ from gptqmodel.quantization.config import (
     AutoModuleDecoderConfig,
     AWQConfig,
     BitsAndBytesConfig,
+    CDQuantConfig,
     EXL3Config,
     FP8Config,
     GGUFConfig,
@@ -53,6 +54,7 @@ CONFIG_CLASSES = (
     EXL3Config,
     RTNConfig,
     GGUFConfig,
+    CDQuantConfig,
 )
 
 

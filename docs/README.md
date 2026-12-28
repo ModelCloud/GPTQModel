@@ -106,6 +106,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [LLVQ shell-indexed shape–gain quantization](llvq.md)
 - [Tetra 2-bit block quantization](tetra.md)
 - [FITQ trellis quantization](fitq.md)
+- [CDQuant affine group-grid quantization](cdquant.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)
