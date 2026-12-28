@@ -31,6 +31,7 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
 )
+from ...utils.fp8_lean_triton import fp8_lean_epilogue, fp8_lean_epilogue_supported
 from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
@@ -56,7 +57,7 @@ _FUSED_DECODE_MAX_ROWS_WIDE = 192
 _FUSED_DECODE_WIDE_OUT_FEATURES = 2048
 
 #: Fraction of the FP32 maximum a row's unscaled FP8 reduction may reach
-#: before the lean epilogue rescales that row's activations by a power of two.
+#: before the Torch fallback rescales that row's activations by a power of two.
 #: The unscaled codes carry the inverse weight scale, so a large inverse scale
 #: (or a small multiplier) makes the reduction much larger than the
 #: decoded-weight result; a BF16 activation near its maximum can then overflow
@@ -1391,6 +1392,11 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         The cast, and the in-place block scaling, exist only for this call. No
         decoded weight is stored on the module, so a repeated forward re-reads
         the packed payload (and observes any mutation of it).
+
+        For BF16 row/tensor scales, an ordinary single-GEMM path applies the
+        scale in a Triton epilogue that repairs only nonfinite elements in
+        FP64. The Torch prescale split stays the fallback for compilation,
+        CPU, and devices without the Triton epilogue.
         """
 
         device = x_flat.device
@@ -1423,20 +1429,45 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 blocks.div_(scale[:, None, :, None])
             return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
 
-        activations, restore = self._prescale_lean_activations(x_flat)
-        output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
-        if restore is not None:
-            output, small_output = output.chunk(2, dim=0)
         scale = self.weight_scale_inv
         if scale.device != device or scale.dtype != torch.float32:
             scale = scale.to(device=device, dtype=torch.float32)
         if self.weight_scale_method == "row":
             scale = scale.view(-1)
-        scale_output = torch.mul if self.weight_scale_semantics == "multiplier" else torch.div
+        inverse = self.weight_scale_semantics != "multiplier"
+        bias_fp32 = None
+        if bias is not None:
+            bias_fp32 = bias.to(device=device, dtype=torch.float32)
+
+        # Ordinary BF16 ranges take one M-row GEMM; the Triton epilogue applies
+        # the scale and bias and recomputes only nonfinite elements in FP64.
+        # During a torch.compile trace the opaque kernel is not traceable, so
+        # the Torch prescale path below keeps the full graph.
+        if (
+            x_flat.dtype == torch.bfloat16
+            and x_flat.numel() > 0
+            and not _is_compiling()
+            and fp8_lean_epilogue_supported(device)
+            and (bias is None or bias.dim() <= 1)
+        ):
+            product = torch.mm(x_flat, codes.t(), out_dtype=torch.float32)
+            return fp8_lean_epilogue(
+                product,
+                x_flat,
+                codes,
+                scale,
+                bias_fp32,
+                inverse=inverse,
+            )
+
+        activations, restore = self._prescale_lean_activations(x_flat)
+        output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+        if restore is not None:
+            output, small_output = output.chunk(2, dim=0)
+        scale_output = torch.mul if not inverse else torch.div
         scaled = scale_output(output, scale)
         if bias is not None:
-            bias = bias.to(device=device, dtype=torch.float32)
-            scaled = scaled + bias
+            scaled = scaled + bias_fp32
         if restore is None:
             return scaled.to(x_flat.dtype)
 
@@ -1445,16 +1476,17 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
         restored = scale_output(restored, scale)
         if bias is not None:
-            restored = restored + bias
+            restored = restored + bias_fp32
         return torch.where(restore > 1, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
 
     def _prescale_lean_activations(
         self, x_flat: torch.Tensor
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
-        """Prepare two BF16 operands whose contributions are restored separately.
+        """Traceable Torch fallback for extreme BF16 rows.
 
-        Feed both parts to one GEMM so no device value controls launch or
-        allocation. The second part keeps small activations from vanishing
+        Used on CPU, when Triton is unavailable, and inside torch.compile
+        traces. Feed both parts to one GEMM so no device value controls launch
+        or allocation. The second part keeps small activations from vanishing
         when an outlier in the same row forces the first part to shrink.
         """
         if x_flat.dtype != torch.bfloat16 or x_flat.numel() == 0:
