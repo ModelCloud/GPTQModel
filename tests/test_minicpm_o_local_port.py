@@ -373,6 +373,46 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
 
 
 @torch.no_grad()
+@pytest.mark.parametrize("version", ["2.6", "4.5"])
+@pytest.mark.parametrize("attn", ["eager", "sdpa"])
+@pytest.mark.parametrize("chunk_length", [-1, 0.25])
+@torch.no_grad()
+def test_audio_embeddings_ignore_padded_mel_frames(version, attn, chunk_length):
+    model = tiny_model(version=version, attn=attn)
+    features = torch.linspace(-1, 1, 2 * 8 * 40).reshape(2, 8, 40)
+    features[0, :, 12:] = 0
+    changed = features.clone()
+    # Change padded frames beyond the convolution's receptive field.
+    changed[0, :, 16:] = torch.linspace(-5, 5, 8 * 24).reshape(8, 24)
+    lengths = [torch.tensor([12]), [], torch.tensor([40])]
+    seen = []
+
+    def capture_mask(_module, _args, kwargs, output):
+        seen.append((kwargs["attention_mask"], output.cache))
+
+    handle = model.apm.register_forward_hook(capture_mask, with_kwargs=True)
+    try:
+        original = model.get_audio_embedding(
+            {"audio_features": features, "audio_feature_lens": lengths}, chunk_length,
+        )
+        result = model.get_audio_embedding(
+            {"audio_features": changed, "audio_feature_lens": lengths}, chunk_length,
+        )
+    finally:
+        handle.remove()
+
+    for mask, cache in seen:
+        torch.testing.assert_close(mask[0, 0, 0, :6], torch.zeros(6))
+        assert torch.isneginf(mask[0, 0, 0, 6:]).all()
+        if chunk_length < 0:
+            assert mask.size(-2) == 1
+        assert cache is None
+    assert original[0][0].size(0) > 0
+    assert original[1] == result[1] == []
+    for expected, actual in zip(original, result, strict=True):
+        torch.testing.assert_close(expected, actual)
+
+
 def test_vision_padding_mask_matches_unpadded_images():
     vpm = tiny_model().vpm
     torch.manual_seed(5)
