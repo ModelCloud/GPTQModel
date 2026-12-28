@@ -27,11 +27,17 @@ def corrected_weight(weight, gram, input_delta, residual_delta, *, alpha, beta, 
             raise ValueError("QEP/LPCD requires a finite calibration Gram matrix.")
         damped = gram.clone()
         damped.diagonal().add_(energy * damp)
+        # Factor before allocating the projection-sized RHS. The undamped Gram
+        # is reused by GPTQ, but its private damped copy is dead after Cholesky.
+        factor = torch.linalg.cholesky(damped)
+        del damped
         rhs = (input_delta.T @ weight.T).mul_(alpha)
         if residual_delta is not None:
             rhs.add_(residual_delta, alpha=beta)
-        factor = torch.linalg.cholesky(damped)
-        result = weight + torch.cholesky_solve(rhs, factor).T
+        correction = torch.cholesky_solve(rhs, factor).T
+        del rhs, factor
+        result = weight + correction
+        del correction
         if not bool(torch.isfinite(result).all()):
             raise ValueError("QEP/LPCD produced non-finite corrected weights.")
         return result
