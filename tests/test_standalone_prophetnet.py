@@ -146,12 +146,16 @@ def test_packed_external_oracle(packed):
     from transformers import ProphetNetForCausalLM
 
     from gptqmodel_torch import load_checkpoint
+    from tests.test_standalone_llama import released_key_map
 
     model = load_checkpoint(packed, dtype=torch.float32)
     oracle = ProphetNetForCausalLM.from_pretrained(packed.parent / "dense", dtype=torch.float32).eval()
-    for name, module in model.named_modules():
-        if hasattr(module, "qweight"):
-            oracle.get_submodule(name).weight.copy_(module(torch.eye(module.in_features)).T - module.bias[:, None])
+    projections = {f"{name}.weight": module for name, module in model.named_modules() if hasattr(module, "qweight")}
+    names = released_key_map(oracle, projections)
+    assert projections and set(names.values()) == set(projections)
+    for target, source in names.items():
+        module = projections[source]
+        oracle.get_parameter(target).copy_(module(torch.eye(module.in_features)).T - module.bias[:, None])
     ids = torch.tensor([[4, 5, 0], [7, 6, 2]])
     args = {
         "attention_mask": ids.ne(0).long(),
