@@ -95,12 +95,14 @@ def _admm_update(matrix, fixed, current, config, generator):
         rho = gram.new_tensor(config.admm_reg)
     gram.diagonal().add_(rho)
     cholesky = torch.linalg.cholesky(gram)
+    del gram
     cross = matrix @ fixed
     dual = torch.zeros_like(current)
     for _ in range(config.admm_inner_iters):
         relaxed = torch.cholesky_solve((cross + rho * (current - dual)).T, cholesky).T
         current, parts = _project(relaxed + dual, config.envelope_rank, generator)
         dual.add_(relaxed - current)
+        del relaxed
     return current, parts
 
 
@@ -128,12 +130,15 @@ def _fit_path(residual, rank, config, generator):
             u, parts_u = _admm_update(target, v, u, config, generator)
             v, parts_v = _admm_update(target.T, u, v, config, generator)
         encoded_u, encoded_v = _encode_factor(parts_u, envelope_scale), _encode_factor(parts_v, envelope_scale)
-        left, right = decode_factor(*encoded_u), decode_factor(*encoded_v)
-        reconstruction = left @ right.T
-        loss = float(torch.linalg.vector_norm(target - reconstruction / scale))
+        del parts_u, parts_v
+        # Score the stored envelopes, but keep only the packed winner between
+        # iterations. Reuse the dense product as scratch for the error norm.
+        error = decode_factor(*encoded_u) @ decode_factor(*encoded_v).T
+        loss = float(torch.linalg.vector_norm(error.div_(scale).sub_(target)))
+        del error
         if loss < best_loss:
             best_loss = loss
-            best = encoded_u, encoded_v, reconstruction
+            best = encoded_u, encoded_v
     if not math.isfinite(best_loss):
         raise ValueError("MDBF did not produce a finite candidate.")
     return best
@@ -142,15 +147,16 @@ def _fit_path(residual, rank, config, generator):
 @torch.no_grad()
 def encode_mdbf(weight, rank, config):
     """Fit residual paths and return only the six packed checkpoint tensors."""
-    residual = weight.detach().float().clone()
+    residual = weight.detach().to(dtype=torch.float32, copy=True)
     if not bool(torch.isfinite(residual).all()):
         raise ValueError("MDBF requires finite source weights.")
     generator = torch.Generator(device=residual.device).manual_seed(config.seed)
     paths = []
     with torch.autocast(device_type=residual.device.type, enabled=False):
-        for _ in range(config.paths):
-            u, v, reconstruction = _fit_path(residual, rank, config, generator)
+        for path in range(config.paths):
+            u, v = _fit_path(residual, rank, config, generator)
             paths.append((u[0], v[0], u[1], u[2], v[1], v[2]))
-            residual.sub_(reconstruction)
+            if path + 1 < config.paths:
+                residual.sub_(decode_factor(*u) @ decode_factor(*v).T)
     layout = mdbf_shapes(*weight.shape, rank, config.envelope_rank, config.paths)
     return {name: torch.stack(parts).cpu() for name, parts in zip(layout, zip(*paths, strict=True), strict=True)}

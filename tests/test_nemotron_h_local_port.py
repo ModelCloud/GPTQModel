@@ -8,13 +8,13 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.nemotron_h import NemotronHQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.nemotron_h import NemotronHConfig, NemotronHForCausalLM
+from gptqmodel.models.ports.runtime import DynamicCache
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +63,8 @@ def wrapper(model):
 
 def checkpoint(path, bias_scale=1, mtp=False, **overrides):
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     model = native(**overrides)
     # Nonzero correction values expose low-precision buffer narrowing.
@@ -83,8 +84,9 @@ def checkpoint(path, bias_scale=1, mtp=False, **overrides):
     save_file(state, path / "model.safetensors", metadata={"format": "pt"})
     tokenizer = Tokenizer(models.WordLevel({f"t{i}": i for i in range(64)}, unk_token="t0"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="t0", pad_token="t0",
-                           bos_token="t1", eos_token="t2").save_pretrained(path)
+    TokenizersBackend(
+        tokenizer_object=tokenizer, unk_token="t0", pad_token="t0", bos_token="t1", eos_token="t2",
+    ).save(dst=path)
     marker = path / "EXECUTED"
     (path / "hostile.py").write_text(
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python executed')\n"
@@ -418,9 +420,9 @@ def test_native_dtype_cache_one_and_multi_token_continuation_and_generation(patt
         past = None
         start = 0
         for length in [2, 1, 3, 1]:
-            out = model(ids[:, start:start+length], past_key_values=past, use_cache=True)
+            out = model(ids[:, start:start+length], cache=past, use_cache=True)
             torch.testing.assert_close(out.logits, expected[:, start:start+length], atol=tolerance, rtol=tolerance)
-            past = out.past_key_values
+            past = out.cache
             start += length
         # A separate request must not reuse a previous request's SSM state.
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, atol=0, rtol=0)

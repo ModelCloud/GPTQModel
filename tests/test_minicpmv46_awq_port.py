@@ -162,7 +162,7 @@ def test_exact_source_four_consumers_and_neutral_full_layer(heads, head_dim):
 
     def continuation():
         prefix = case.model(case.ids, attention_mask=case.mask, use_cache=True)
-        return case.model(torch.tensor([[11], [12], [13]]), past_key_values=prefix.past_key_values,
+        return case.model(torch.tensor([[11], [12], [13]]), cache=prefix.cache,
                           attention_mask=torch.cat((case.mask, torch.ones(3, 1, dtype=torch.long)), -1)).logits
 
     continued = continuation()
@@ -429,10 +429,10 @@ def test_unsupported_replay_rejects_stale_masks_and_mutable_cache(invalid):
         kwargs["attention_mask"] = torch.ones(3, 1, 7, 7)
     else:
         prefix = case.model(case.ids, attention_mask=case.mask, use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         conv = cache.get_conv_state(0).clone()
         recurrent = cache.get_recurrent_state(0).clone()
-        kwargs["cache_params"] = cache
+        kwargs["cache"] = cache
     with pytest.raises(_AWQScaleGroupError, match="unsupported replay"):
         _processor(case)._module_forward(x, group["module2inspect"], kwargs)
     if invalid == "cache":

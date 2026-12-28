@@ -9,12 +9,12 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
 from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig, NemotronHPuzzleForCausalLM
 from gptqmodel.models.ports.nemotron_h_puzzle.modeling_nemotron_h_puzzle import NemotronHPuzzleCache
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import AWQConfig
 from gptqmodel.utils.hf import load_model_config
 
@@ -87,9 +87,10 @@ def save_tokenizer(path):
                                             "the": 4, "quick": 5, "brown": 6, "fox": 7,
                                             "jumps": 8, "over": 9, "lazy": 10, "dog": 11}, unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    fast = PreTrainedTokenizerFast(tokenizer_object=tokenizer, bos_token="<s>", eos_token="</s>",
-                                  pad_token="<pad>", unk_token="<unk>")
-    fast.save_pretrained(path)
+    fast = TokenizersBackend(
+        tokenizer_object=tokenizer, bos_token="<s>", eos_token="</s>", pad_token="<pad>", unk_token="<unk>",
+    )
+    fast.save(dst=path)
     return fast
 
 
@@ -243,9 +244,9 @@ def test_dtype_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, impl
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
         prefix = model(ids[:, :1], use_cache=True)
-        chunk = model(ids[:, 1:5], use_cache=True, past_key_values=prefix.past_key_values)
-        final = model(ids[:, 5:], use_cache=True, past_key_values=chunk.past_key_values)
-        assert final.past_key_values.get_seq_length() == 6
+        chunk = model(ids[:, 1:5], use_cache=True, cache=prefix.cache)
+        final = model(ids[:, 5:], use_cache=True, cache=chunk.cache)
+        assert final.cache.get_seq_length() == 6
         tolerance = {torch.float32: 2e-6, torch.float16: 0.003, torch.bfloat16: 0.03}[dtype]
         torch.testing.assert_close(chunk.logits, expected[:, 1:5], atol=tolerance, rtol=tolerance)
         torch.testing.assert_close(final.logits, expected[:, 5:], atol=tolerance, rtol=tolerance)
@@ -302,12 +303,12 @@ def test_left_padding_causality_replay_and_cache_reset():
         torch.testing.assert_close(model(changed, use_cache=False).logits[:, :-1],
                                    model(TOKENS, use_cache=False).logits[:, :-1], atol=2e-6, rtol=2e-5)
         prefix = model(TOKENS[:, :4], attention_mask=mask[:, :4], use_cache=True)
-        cache = prefix.past_key_values
-        suffix = model(TOKENS[:, 4:], attention_mask=mask, use_cache=True, past_key_values=cache)
+        cache = prefix.cache
+        suffix = model(TOKENS[:, 4:], attention_mask=mask, use_cache=True, cache=cache)
         torch.testing.assert_close(suffix.logits, actual[:, 4:], atol=2e-6, rtol=2e-5)
         cache.reset()
         assert cache.get_seq_length() == 0
-        torch.testing.assert_close(model(TOKENS, use_cache=True, past_key_values=cache).logits,
+        torch.testing.assert_close(model(TOKENS, use_cache=True, cache=cache).logits,
                                    model(TOKENS, use_cache=False).logits, atol=2e-6, rtol=2e-5)
         hidden = model.model.embeddings(TOKENS)
         for layer in model.model.layers:
@@ -348,8 +349,8 @@ def test_repeated_state_assignment_preserves_geometry_and_values(assign):
 def test_unsupported_cache_masks_and_output_modes_fail_before_reuse():
     model = varied_model()
     with pytest.raises(ValueError, match="own dynamic"):
-        from transformers.cache_utils import DynamicCache
-        model(TOKENS, past_key_values=DynamicCache(config=model.config))
+        from gptqmodel.models.ports.runtime import DynamicCache
+        model(TOKENS, cache=DynamicCache(config=model.config))
     with pytest.raises(ValueError, match="padding mask"):
         model(TOKENS, attention_mask=torch.ones(2, 4))
     with pytest.raises(ValueError, match="attention weights"):
@@ -379,9 +380,9 @@ def test_embeddings_hidden_states_loss_and_invalid_mask_retry():
         for bad in (torch.ones(2, 1, 7, 7, dtype=torch.bool), torch.ones(3, 1, 7, 7), {"linear_attention": None}):
             cache = NemotronHPuzzleCache(model.config)
             with pytest.raises(ValueError, match="mask"):
-                model(TOKENS, attention_mask=bad, past_key_values=cache)
+                model(TOKENS, attention_mask=bad, cache=cache)
             assert cache.get_seq_length() == 0
-            torch.testing.assert_close(model(TOKENS, past_key_values=cache).logits, native.logits, atol=0, rtol=0)
+            torch.testing.assert_close(model(TOKENS, cache=cache).logits, native.logits, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("kv_heads,latent,bias,offload", [(1, None, False, False), (2, 32, False, True),
