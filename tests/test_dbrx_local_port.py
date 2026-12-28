@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native DBRX qualification; no checkpoint Python or trained weights."""
 
+import json
+
 import pytest
 import torch
 from torch.nn import functional as F
@@ -37,6 +39,22 @@ def make_model(attn_implementation=None, **overrides):
     return model
 
 
+@pytest.mark.parametrize("override", [None, 250000.0])
+def test_dbrx_checkpoint_rotary_frequencies(tmp_path, override):
+    from gptqmodel.models.ports.native.auto import NativeConfig
+    from gptqmodel.models.ports.native.dbrx.modeling_dbrx import DbrxRotaryEmbedding
+
+    payload = tiny_payload(d_model=6144, n_heads=48)
+    if override is not None:
+        payload["rope_parameters"] = {"rope_type": "default", "rope_theta": override}
+    (tmp_path / "config.json").write_text(json.dumps(payload))
+    config = NativeConfig.load(tmp_path)
+    # The released DBRX attention uses a 128-wide head and a base of 500000.
+    theta = 500000 if override is None else override
+    expected = torch.tensor([theta ** (-i / 128) for i in range(0, 128, 2)])
+    torch.testing.assert_close(DbrxRotaryEmbedding(config).inv_freq, expected, atol=0, rtol=1e-6)
+
+
 @pytest.mark.parametrize("method", ["gptq", "awq"])
 def test_public_quantization_and_packed_reload(tmp_path, method):
     from safetensors.torch import save_file
@@ -67,7 +85,10 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
     wrapped = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     ids = torch.tensor([[1, 3, 7, 11]])
     with torch.inference_mode():
-        expected = model.half()(ids, use_cache=False).logits
+        # Match the loader's FP16 weights while retaining FP32 rotary frequencies.
+        for parameter in model.parameters():
+            parameter.data = parameter.data.half()
+        expected = model(ids, use_cache=False).logits
         torch.testing.assert_close(wrapped.model(ids, use_cache=False).logits, expected, rtol=0, atol=0)
     calibration = [{"input_ids": torch.tensor([[1, 3, 7, 11, 19, 23, 29, 37]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

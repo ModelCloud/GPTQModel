@@ -42,6 +42,7 @@ class DbrxAttentionConfig(ModelingConfig):
     attn_pdrop: float | int = 0.0
     clip_qkv: int | float | None = None
     kv_n_heads: int = 1
+    rope_theta: int | float = 10000.0
 
 
 @strict
@@ -153,6 +154,8 @@ class DbrxConfig(ModelingConfig):
         # The experts read/write hidden states, so `ffn_config.hidden_size` must mirror the model's `hidden_size`.
         self.ffn_config.hidden_size = self.d_model
         self.num_key_value_heads = self.attn_config.kv_n_heads
+        # Original DBRX stores the rotary base inside attn_config.
+        kwargs.setdefault("rope_theta", self.attn_config.rope_theta)
         super().__post_init__(**kwargs)
 
     def validate_architecture(self):
