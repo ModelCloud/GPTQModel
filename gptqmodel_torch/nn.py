@@ -192,13 +192,11 @@ def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     return weights.to(logits.dtype), indices
 
 
-def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
+def dbrx_topk(probabilities, top_k, norm_order):
     """Select DBRX expert weights and apply the configured p-norm."""
     weights, indices = probabilities.topk(top_k, dim=-1)
     if norm_order:
         weights = weights / weights.norm(p=norm_order, dim=-1, keepdim=True)
-    if uniform:
-        indices = (torch.arange(indices.numel(), device=indices.device) % probabilities.shape[-1]).reshape_as(indices)
     return weights, indices
 
 

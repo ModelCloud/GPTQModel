@@ -913,7 +913,6 @@ _DECODERS = {
     "cohere_compass": (".cohere_compass_vl", "StandaloneCohereCompass"),
     "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
     "dbrx": (".dbrx", "StandaloneDbrx"),
-    "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
     "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
     "ernie": (".bert", "StandaloneBert"),
     "exaone": (".exaone", "StandaloneExaone"),

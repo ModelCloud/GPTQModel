@@ -409,24 +409,16 @@ def _dbrx_experts_forward(
     top_k_index: torch.Tensor,
     top_k_weights: torch.Tensor,
 ) -> torch.Tensor:
-    batch_size = hidden_states.shape[0]
-    hidden_states = hidden_states.reshape(-1, self.ffn_hidden_size)
-    next_states = torch.zeros_like(hidden_states, dtype=hidden_states.dtype, device=hidden_states.device)
-
-    with torch.no_grad():
-        expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.num_experts).permute(2, 1, 0)
-        expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero().flatten()
-
-    for expert_idx in expert_hit.tolist():
-        idx, token_idx = torch.where(expert_mask[expert_idx])
-        expert = getattr(self, str(expert_idx))
-        current_state = hidden_states[token_idx]
-        current_hidden_states = self.act_fn(expert.gate(current_state)) * expert.up(current_state)
-        current_hidden_states = expert.down(current_hidden_states)
-        current_hidden_states = current_hidden_states.view(-1, self.ffn_hidden_size) * top_k_weights[token_idx, idx, None]
-        next_states.index_add_(0, token_idx, current_hidden_states)
-
-    return next_states.view(batch_size, -1, self.ffn_hidden_size)
+    tokens = hidden_states.reshape(-1, self.hidden_size)
+    output = torch.zeros_like(tokens)
+    for index in range(self.num_experts):
+        slot, row = torch.where(top_k_index.T == index)
+        if row.numel():
+            expert = getattr(self, str(index))
+            x = tokens[row]
+            update = expert.down(self.act_fn(expert.gate(x)) * expert.up(x))
+            output.index_add_(0, row, (update * top_k_weights[row, slot, None]).to(tokens.dtype))
+    return output.reshape_as(hidden_states)
 
 
 def patch_dbrx_experts(module: nn.Module) -> bool:
@@ -444,30 +436,12 @@ def patch_dbrx_experts(module: nn.Module) -> bool:
 
     for expert_idx in range(module.num_experts):
         container = _ExpertContainer()
-        container.add_module(
-            "gate",
-            _make_linear(
-                in_features=module.ffn_hidden_size,
-                out_features=module.hidden_size,
-                weight=w1[expert_idx].t().contiguous(),
-            ),
-        )
-        container.add_module(
-            "up",
-            _make_linear(
-                in_features=module.ffn_hidden_size,
-                out_features=module.hidden_size,
-                weight=v1[expert_idx].t().contiguous(),
-            ),
-        )
-        container.add_module(
-            "down",
-            _make_linear(
-                in_features=module.hidden_size,
-                out_features=module.ffn_hidden_size,
-                weight=w2[expert_idx].contiguous(),
-            ),
-        )
+        # All three banks store [expert, intermediate, hidden]. Only the
+        # down projection is multiplied on the right in the original GLU.
+        for name, weight in (("gate", w1[expert_idx]), ("up", v1[expert_idx]), ("down", w2[expert_idx].T)):
+            container.add_module(name, _make_linear(
+                in_features=weight.shape[1], out_features=weight.shape[0], weight=weight.contiguous(),
+            ))
         module.add_module(str(expert_idx), container)
 
     module.act_fn = mlp.activation_fn

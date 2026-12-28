@@ -105,7 +105,6 @@ from .definitions.clover_moe import CloverMoeQModel  # noqa: E402
 from .definitions.cohere2_moe import Cohere2MoeQModel  # noqa: E402
 from .definitions.cohere_compass import CohereCompassQModel  # noqa: E402
 from .definitions.dbrx import DbrxQModel  # noqa: E402
-from .definitions.dbrx_converted import DbrxConvertedQModel  # noqa: E402
 from .definitions.dots3_note import Dots3NoteQModel  # noqa: E402
 from .definitions.decilm import DeciLMQModel  # noqa: E402
 from .definitions.decision_transformer import DecisionTransformerQModel  # noqa: E402
@@ -736,7 +735,6 @@ MODEL_MAP = {
     "qwen4moe": Qwen4MoeQModel,
     "qwen4dense": Qwen4QModel,
     "dbrx": DbrxQModel,
-    "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
     "deepseek_v3": DeepSeekV3QModel,
     "deepseek_v32": DeepSeekV32QModel,
