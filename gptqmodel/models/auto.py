@@ -376,6 +376,7 @@ from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
+from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
@@ -390,6 +391,7 @@ from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
+from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
 from .definitions.hubert import HubertCTCQModel  # noqa: E402
@@ -497,6 +499,7 @@ MODEL_MAP = {
     "git": GitQModel,
     "blip": BlipQModel,
     "kosmos-2": Kosmos2QModel,
+    "kosmos-2.5": Kosmos25QModel,
     "blip-2": Blip2QModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
@@ -524,6 +527,7 @@ MODEL_MAP = {
     "moonshine_streaming": MoonshineStreamingQModel,
     "speech_to_text": Speech2TextQModel,
     "seamless_m4t": SeamlessM4TQModel,
+    "seamless_m4t_v2": SeamlessM4Tv2QModel,
     "data2vec-audio": Data2VecAudioCTCQModel,
     "unispeech-sat": UniSpeechSatCTCQModel,
     "hubert": HubertCTCQModel,

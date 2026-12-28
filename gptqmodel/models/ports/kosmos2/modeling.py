@@ -50,13 +50,17 @@ class Kosmos2MLP(nn.Module):
 
 
 class Kosmos2TextLayer(GradientCheckpointingLayer):
+    @staticmethod
+    def context_layer_norm_eps(config):
+        return config.layer_norm_eps
+
     def __init__(self, config, index):
         super().__init__()
         width, eps = config.hidden_size, config.layer_norm_eps
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.self_attn = BartAttention(
             width, config.attention_heads, config.attention_dropout, is_causal=True, is_decoder=True,
-            config=config, layer_idx=index, context_layer_norm_eps=eps,
+            config=config, layer_idx=index, context_layer_norm_eps=self.context_layer_norm_eps(config),
         )
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = Kosmos2MLP(config)
@@ -71,6 +75,7 @@ class Kosmos2TextLayer(GradientCheckpointingLayer):
 class Kosmos2TextModel(TypedModelBase):
     config_class = Kosmos2TextConfig
     _supports_sdpa = True
+    layer_class = Kosmos2TextLayer
     _can_record_outputs = {
         "hidden_states": Kosmos2TextLayer,
         "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
@@ -78,13 +83,19 @@ class Kosmos2TextModel(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
-        self.position_embedding = TokenPositions(config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(Kosmos2TextLayer(config, index) for index in range(config.layers_hidden))
+        self._init_embeddings(config)
+        self.layers = nn.ModuleList(self.layer_class(config, index) for index in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.embedding_scale = config.hidden_size**0.5 if config.scale_embedding else 1.0
         self.dropout = nn.Dropout(config.dropout)
         self.post_init()
+
+    def _init_embeddings(self, config):
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
+        self.position_embedding = TokenPositions(config.hidden_size, config.pad_token_id)
+
+    def _embedding_output(self, hidden, positions, image_embeds_position_mask):
+        return hidden * self.embedding_scale + positions.to(hidden)
 
     def _image_conditioning(self, hidden, image_embeds, image_embeds_position_mask):
         if image_embeds_position_mask is None or image_embeds_position_mask.ndim != 2:
@@ -121,7 +132,7 @@ class Kosmos2TextModel(TypedModelBase):
             positions = self.position_embedding(input_ids, seen)
         else:
             positions = self.position_embedding.from_embeddings(hidden, seen)
-        hidden = self.dropout(hidden * self.embedding_scale + positions.to(hidden))
+        hidden = self.dropout(self._embedding_output(hidden, positions, image_embeds_position_mask))
         mask = create_causal_mask(self.config, hidden, attention_mask, cache)
         for layer in self.layers:
             if self.training and self.config.layerdrop and torch.rand((), device=hidden.device) < self.config.layerdrop:

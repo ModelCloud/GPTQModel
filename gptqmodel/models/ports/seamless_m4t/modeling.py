@@ -78,20 +78,29 @@ class SeamlessM4TSubsampler(nn.Module):
 
 
 class SeamlessM4TConformer(nn.Module):
+    layer_class = Wav2Vec2ConformerEncoderLayer
+
     def __init__(self, config):
         super().__init__()
         self.config = config
         self.layers = nn.ModuleList(
-            Wav2Vec2ConformerEncoderLayer(config, index) for index in range(config.layers_hidden)
+            self.layer_class(config, index) for index in range(config.layers_hidden)
         )
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.positions = Wav2Vec2ConformerRelativePositions()
+        self.positions = self._make_positions(config)
         self.dropout = nn.Dropout(config.dropout)
+
+    @staticmethod
+    def _make_positions(config):
+        return Wav2Vec2ConformerRelativePositions()
+
+    def _attention_mask(self, state, attention_mask):
+        return create_bidirectional_mask(self.config, state, attention_mask)
 
     def forward(self, state, attention_mask=None):
         if attention_mask is not None:
             state = state.masked_fill(~attention_mask[:, :, None].bool(), 0)
-        mask = create_bidirectional_mask(self.config, state, attention_mask)
+        mask = self._attention_mask(state, attention_mask)
         state = self.dropout(state)
         positions = self.positions(state)
         for layer in self.layers:
@@ -114,6 +123,7 @@ class SeamlessM4TFeatureProjection(nn.Module):
 
 class SeamlessM4TSpeechEncoder(TypedModelBase):
     config_class = SeamlessM4TEncoderConfig
+    encoder_class = SeamlessM4TConformer
     main_input_name = "input_features"
     _can_record_outputs = {
         "hidden_states": Wav2Vec2ConformerEncoderLayer,
@@ -123,15 +133,19 @@ class SeamlessM4TSpeechEncoder(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.feature_projection = SeamlessM4TFeatureProjection(config)
-        self.encoder = SeamlessM4TConformer(config)
+        self.encoder = self.encoder_class(config)
         self.mlp = Speech2TextMLP(config, activation_function="relu")
-        self.subsampler = SeamlessM4TSubsampler(config)
+        self.subsampler = self._make_subsampler(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
+    @staticmethod
+    def _make_subsampler(config):
+        return SeamlessM4TSubsampler(config)
+
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, Wav2Vec2ConformerAttention):
+        if self.config.position_mode == "relative" and isinstance(module, Wav2Vec2ConformerAttention):
             init.xavier_uniform_(module.bias_u)
             init.xavier_uniform_(module.bias_v)
 
@@ -148,21 +162,24 @@ class SeamlessM4TSpeechEncoder(TypedModelBase):
 
 
 class SeamlessM4TModel(nn.Module):
+    speech_encoder_class = SeamlessM4TSpeechEncoder
+
     def __init__(self, config):
         super().__init__()
         config.decoder._attn_implementation = config._attn_implementation
-        self.encoder = SeamlessM4TSpeechEncoder(config.encoder)
+        self.encoder = self.speech_encoder_class(config.encoder)
         self.decoder = M2M100Decoder(config.decoder)
 
 
 class SeamlessM4TForSpeechToText(Speech2TextForConditionalGeneration):
     config_class = SeamlessM4TConfig
+    model_class = SeamlessM4TModel
     _no_split_modules = ["Wav2Vec2ConformerEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]
     _keys_to_ignore_on_load_unexpected = [r"^(?:text_encoder|t2u_model|vocoder)\."]
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)
-        self.model = SeamlessM4TModel(config)
+        self.model = self.model_class(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

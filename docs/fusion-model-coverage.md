@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **385 registered model types**: **75 qualified** and **310 not
+accounts for all **387 registered model types**: **75 qualified** and **312 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -209,7 +209,7 @@ layout alone does not authorize it.
 | `blenderbot` | `BlenderbotQModel` | Definition does not opt this model type into projection fusion. |
 | `blenderbot-small` | `BlenderbotSmallQModel` | Definition does not opt this model type into projection fusion. |
 | `blip` | `BlipQModel` | BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified. |
-| `blip-2` | `Blip2QModel` | BLIP-2 OPT decoder fusion with image-conditioned input remains unqualified. |
+| `blip-2` | `Blip2QModel` | BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified. |
 | `bloom` | `BloomQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `blt` | `BltQModel` | Definition does not opt this model type into projection fusion. |
 | `brumby` | `BrumbyQModel` | Package-owned power-retention implementation; fusion executor and retention replay remain unqualified. |
@@ -329,6 +329,7 @@ layout alone does not authorize it.
 | `kolibri1` | `Kolibri1QModel` | Definition does not opt this model type into projection fusion. |
 | `kolibri1_1` | `Kolibri1_1QModel` | Definition does not opt this model type into projection fusion. |
 | `kosmos-2` | `Kosmos2QModel` | Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization. |
+| `kosmos-2.5` | `Kosmos25QModel` | Kosmos-2.5 keeps split decoder projections around its normalized expanded activations. |
 | `laguna` | `LagunaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `lara_mini` | `LaraMiniQModel` | Definition does not opt this model type into projection fusion. |
 | `lfm2_moe` | `LFM2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
@@ -451,6 +452,7 @@ layout alone does not authorize it.
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |
 | `seamless_m4t` | `SeamlessM4TQModel` | SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path. |
+| `seamless_m4t_v2` | `SeamlessM4Tv2QModel` | SeamlessM4T v2 keeps separate decoder projections for speech cross-attention. |
 | `sensenova_loop` | `SenseNovaLoopQModel` | Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification. |
 | `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |

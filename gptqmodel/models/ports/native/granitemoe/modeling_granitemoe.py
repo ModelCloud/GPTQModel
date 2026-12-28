@@ -9,6 +9,7 @@ from ...runtime import initialization as init
 from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
     GradientCheckpointingLayer,
@@ -152,23 +153,6 @@ class GraniteMoeModel(GraniteModel, GraniteMoeModelBase):
     norm_class = GraniteMoeRMSNorm
     rotary_class = GraniteMoeRotaryEmbedding
     output_class = MoeModelOutputWithPast
-
-
-def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
-    if not isinstance(gate_logits, tuple):
-        return 0
-    device = gate_logits[0].device
-    probabilities = torch.cat([layer.to(device) for layer in gate_logits]).softmax(-1)
-    experts = probabilities.topk(top_k, dim=-1).indices
-    choices = F.one_hot(experts, num_classes=num_experts).float()
-    if attention_mask is None:
-        frequency = choices.mean(0)
-        mass = probabilities.mean(0)
-    else:
-        valid = attention_mask.reshape(-1).to(device).repeat(len(gate_logits)).unsqueeze(-1)
-        frequency = (choices * valid.unsqueeze(-1)).sum(0) / valid.sum()
-        mass = (probabilities * valid).sum(0) / valid.sum()
-    return (frequency * mass).sum() * num_experts
 
 
 class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):

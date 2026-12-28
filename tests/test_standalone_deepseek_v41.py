@@ -47,9 +47,9 @@ def _run_model(model, device, standalone):
     for chunk in ids.split([3, 1, 4], dim=1):
         result = model(chunk, cache=cache, use_cache=True)
         parts.append(result.logits.float().cpu())
-        cache = result.past_key_values
+        cache = result.cache
     seed = model(ids[:, :3], use_cache=True, output_mtp_features=True)
-    draft_cache = seed.past_key_values
+    draft_cache = seed.cache
     assert model.forward_spec(ids[:, 3], seed.mtp_features, cache=draft_cache) is None
     accepted = model(ids[:, 3:4], cache=draft_cache, use_cache=True, output_mtp_features=True)
     draft = model.forward_spec(ids[:, 3], accepted.mtp_features, start_pos=3, cache=draft_cache)

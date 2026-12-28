@@ -115,12 +115,14 @@ _DECODERS = {
 
 CONFIG = vendored.CONFIG | _entries({
     "kosmos-2": "kosmos2.configuration.Kosmos2Config",
+    "kosmos-2.5": "kosmos25.configuration.Kosmos25Config",
     "kosmos_2_text_model": "kosmos2.configuration.Kosmos2TextConfig",
     "kosmos_2_vision_model": "kosmos2.configuration.Kosmos2VisionConfig",
     "idefics3": "idefics3.configuration.Idefics3Config",
     "idefics3_vision": "idefics3.configuration.Idefics3VisionConfig",
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "seamless_m4t": "seamless_m4t.configuration.SeamlessM4TConfig",
+    "seamless_m4t_v2": "seamless_m4t_v2.configuration.SeamlessM4Tv2Config",
     "data2vec-audio": "data2vec_audio.configuration.Data2VecAudioConfig",
     "unispeech-sat": "unispeech_sat.configuration.UniSpeechSatConfig",
     "hubert": "hubert.configuration.HubertConfig",
@@ -297,6 +299,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 _CONDITIONAL = _entries({
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
+    "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "donut": "donut.modeling.DonutForConditionalGeneration",
@@ -318,6 +321,7 @@ SPEECH_SEQ2SEQ = _entries({
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
     "seamless_m4t": "seamless_m4t.modeling.SeamlessM4TForSpeechToText",
+    "seamless_m4t_v2": "seamless_m4t_v2.modeling.SeamlessM4Tv2ForSpeechToText",
 })
 MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
     "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
@@ -340,12 +344,14 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
+    "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
     "seamless_m4t": "seamless_m4t.processing.SeamlessM4TProcessor",
+    "seamless_m4t_v2": "seamless_m4t_v2.processing.SeamlessM4Tv2Processor",
     "data2vec-audio": "data2vec_audio.processing.Data2VecAudioProcessor",
     "unispeech-sat": "unispeech_sat.processing.UniSpeechSatProcessor",
     "hubert": "hubert.processing.HubertProcessor",
@@ -382,9 +388,9 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
+    "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "kosmos-2", "seamless_m4t", "speech_to_text", "video_llava",
+    "kosmos-2", "kosmos-2.5", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -403,6 +409,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
+    "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
@@ -423,6 +430,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
     "seamless_m4t": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
+    "seamless_m4t_v2": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "data2vec-audio": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "unispeech-sat": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",

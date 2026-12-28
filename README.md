@@ -41,9 +41,12 @@
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
 - **BLIP-2 OPT** adds native image captioning and image question answering for the 2.7B and COCO checkpoints with GPTQ and AWQ decoder quantization. [BLIP-2 OPT](docs/supported-models.md#blip-2-opt)
+- **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
+- **Nougat** adds native scientific document OCR for the Small and Base releases with GPTQ and AWQ decoder quantization. [Nougat](docs/supported-models.md#nougat)
 - **SeamlessM4T v1 speech-to-text** adds speech recognition and translation with GPTQ and AWQ decoder quantization for the Medium and Large releases. [SeamlessM4T v1](docs/supported-models.md#seamlessm4t-v1-speech-to-text)
+- **SeamlessM4T v2 speech-to-text** adds speech recognition and translation with GPTQ and AWQ decoder quantization for the Large safetensors release. [SeamlessM4T v2](docs/supported-models.md#seamlessm4t-v2-speech-to-text)
 - **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview, T5, FLAN-T5, mT5, UMT5, LongT5, M2M100, dense NLLB, Marian OPUS-MT, and mBART translation including mBART-50. New multimodal ports include dots.ocr, Idefics2, Idefics3, Kimi-VL A3B-Instruct, LightOnOCR 1 and 2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, Video-LLaVA, ViP-LLaVA, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Granite Speech and Speech Plus, Moonshine Tiny and Base, Moonshine Streaming Tiny, Small, and Medium, Speech2Text, full Whisper audio-to-text, Wav2Vec2, HuBERT, Data2Vec Audio, UniSpeech, and UniSpeech-SAT CTC, Parakeet CTC, RNN-T, and TDT, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
 - **Model and checkpoint compatibility** standardizes runtime module paths, including split attention projections under `self_attn.q`, `self_attn.k`, and `self_attn.v`. Loaders translate supported legacy checkpoint names at the boundary. Dense export restores published names and layouts for older decoder families, including GPT-2 Conv1D orientation and fused Phi-3 and Mixtral projections. [Modeling vocabulary](MODELING_VOCABULARY.md) · [Checkpoint export](docs/native-checkpoint-export.md)
 - **Checkpoint loading** preserves saved values on partial loads, restores constructor-owned buffers and shared views on eager and lazy loads, and keeps distinct saved output heads separate even when the config declares a tie. FTQ reloads refresh variable-rate row layouts and reject non-finite or negative row scales. `GPTQModel.load(..., auto_bin_to_safetensor=True)` converts supported legacy PyTorch ZIP weights once through DataShoal. [Weight loader](docs/weight-loader.md) · [FTQ](docs/ftq.md)
@@ -349,7 +352,8 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](docs/supported-models.md#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](docs/supported-models.md#kosmos-2-grounded-captioning) | `kosmos-2` |
-| [BLIP-2 OPT](docs/supported-models.md#blip-2-opt) | `blip-2` |
+| [Kosmos-2.5 OCR and Markdown](docs/supported-models.md#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
+| BLIP-2 [OPT](docs/supported-models.md#blip-2-opt) and [FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl) | `blip-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -465,6 +469,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | [SeamlessM4T v1 speech-to-text](docs/supported-models.md#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
+| [SeamlessM4T v2 speech-to-text](docs/supported-models.md#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc) | `wav2vec2`, `hubert` |
 | [Wav2Vec2-BERT CTC](docs/supported-models.md#wav2vec2-bert-ctc) | `wav2vec2-bert` |
 | [Wav2Vec2-Conformer CTC](docs/supported-models.md#wav2vec2-conformer-ctc) | `wav2vec2-conformer` |
@@ -489,7 +494,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | PaddleOCR-VL | `paddleocr_vl` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](docs/supported-models.md#pix2struct) | `pix2struct` |
-| [Donut CORD and DocVQA](docs/supported-models.md#donut) | `donut` |
+| [Donut CORD and DocVQA](docs/supported-models.md#donut), [Nougat Small and Base](docs/supported-models.md#nougat) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |

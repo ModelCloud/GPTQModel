@@ -10,7 +10,6 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
@@ -20,6 +19,7 @@ from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, MODEL_FOR_CAUSAL_LM_MAPPING
 from gptqmodel.models.ports.native.deepseek_v4.configuration_deepseek_v4 import DeepseekV4Config
 from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import DeepseekV4ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
@@ -60,13 +60,13 @@ def native_model(attention="sliding_attention", mlp="moe", **overrides):
 
 
 def save_tokenizer(path):
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(
             {"[PAD]": 0, "[EOS]": 1, "[BOS]": 2, "[UNK]": 3}, unk_token="[UNK]",
         )),
         pad_token="[PAD]", eos_token="[EOS]", bos_token="[BOS]", unk_token="[UNK]",
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(dst=path)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -250,11 +250,11 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
         assert expected.std() > 0.01
         prefill = reference(ids[:, :3], use_cache=True)
         outputs = []
-        cache = prefill.past_key_values
+        cache = prefill.cache
         for index in range(3, ids.shape[1]):
-            result = reference(ids[:, index:index + 1], past_key_values=cache, use_cache=True)
+            result = reference(ids[:, index:index + 1], cache=cache, use_cache=True)
             outputs.append(result.logits)
-            cache = result.past_key_values
+            cache = result.cache
         assert cache.get_seq_length() == ids.shape[1]
         torch.testing.assert_close(torch.cat(outputs, dim=1), expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = reference.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=True, eos_token_id=None)
@@ -368,10 +368,10 @@ def test_mixed_native_layers_and_grouped_head_variant(tmp_path, dtype):
         assert torch.isfinite(expected).all() and expected.std() > 0.01
         prefill = model(ids[:, :3], use_cache=True)
         logits = []
-        cache = prefill.past_key_values
+        cache = prefill.cache
         for index in range(3, ids.shape[1]):
-            step = model(ids[:, index:index + 1], use_cache=True, past_key_values=cache)
-            cache = step.past_key_values
+            step = model(ids[:, index:index + 1], use_cache=True, cache=cache)
+            cache = step.cache
             logits.append(step.logits)
         torch.testing.assert_close(torch.cat(logits, dim=1), expected[:, 3:], **tolerance)
         _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)

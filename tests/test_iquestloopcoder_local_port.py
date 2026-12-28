@@ -32,7 +32,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "cleanroom" / "iquestloopcoder"
 def _write_tokenizer(path: Path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     backend = Tokenizer(
         WordLevel(
@@ -40,9 +41,9 @@ def _write_tokenizer(path: Path):
             unk_token="[UNK]",
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]"
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def _tiny_model():

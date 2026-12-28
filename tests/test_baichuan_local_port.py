@@ -162,15 +162,15 @@ def test_generation_cache_continuation_padding_and_beam_reorder(position, normal
         before_head = model.lm_head.weight.detach().clone()
         # Invalid input must not poison the already-populated cache; retry it.
         with pytest.raises(ValueError, match="attention_mask"):
-            model(ids[:, 3:], attention_mask=mask[:, :2], past_key_values=pre.past_key_values)
-        assert pre.past_key_values.get_seq_length() == 3
-        continued = model(ids[:, 3:], attention_mask=mask, position_ids=positions[:, 3:], past_key_values=pre.past_key_values)
+            model(ids[:, 3:], attention_mask=mask[:, :2], cache=pre.cache)
+        assert pre.cache.get_seq_length() == 3
+        continued = model(ids[:, 3:], attention_mask=mask, position_ids=positions[:, 3:], cache=pre.cache)
         torch.testing.assert_close(continued.logits, full[:, 3:], rtol=2e-5, atol=2e-6)
-        assert continued.past_key_values.get_seq_length() == 6
-        continued.past_key_values.reorder_cache(torch.tensor([1, 0]))
+        assert continued.cache.get_seq_length() == 6
+        continued.cache.reorder_cache(torch.tensor([1, 0]))
         tail = torch.tensor([[12], [13]])
         continued = model(tail, attention_mask=torch.cat((mask.flip(0), torch.ones(2, 1, dtype=mask.dtype)), -1),
-                          position_ids=mask.flip(0).sum(-1, keepdim=True), past_key_values=continued.past_key_values)
+                          position_ids=mask.flip(0).sum(-1, keepdim=True), cache=continued.cache)
         full_tail = model(torch.cat((ids.flip(0), tail), -1),
                           attention_mask=torch.cat((mask.flip(0), torch.ones(2, 1, dtype=mask.dtype)), -1),
                           position_ids=torch.cat((positions.flip(0), mask.flip(0).sum(-1, keepdim=True)), -1)).logits[:, -1:]
@@ -273,9 +273,9 @@ def test_unsupported_layouts_fail_explicitly():
         BaichuanConfig(position_embedding_type="llama")
     model = tiny_model()
     with pytest.raises(TypeError, match="legacy tuple"):
-        model(torch.tensor([[1]]), past_key_values=())
+        model(torch.tensor([[1]]), cache=())
     with pytest.raises(TypeError, match="DynamicCache only"):
-        model(torch.tensor([[1]]), past_key_values=StaticCache(config=model.config, max_cache_len=8))
+        model(torch.tensor([[1]]), cache=StaticCache(config=model.config, max_cache_len=8))
 
 
 @pytest.mark.parametrize("position,normalized", VARIANTS)

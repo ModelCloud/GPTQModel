@@ -20,6 +20,10 @@ SPDX-License-Identifier: Apache-2.0 -->
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- For [nested assets](../../gptqmodel-regression-test-design/references/model-ports.md#nested-checkpoint-assets),
+  trace the selection through each native loader and Hub read. Check whether
+  consuming options for one child changes a sibling's lookup and whether a
+  valid root asset would hide a lost subfolder.
 - For [tied heads](../../gptqmodel-regression-test-design/references/checkpoint-layout.md#tied-embeddings-and-independent-heads),
   trace storage and the resolved snapshot through the split, rollback,
   looper and writer. Check whether casting before comparison can erase a
@@ -36,7 +40,9 @@ SPDX-License-Identifier: Apache-2.0 -->
   the restored template holding real CPU storage.
 - For [re-saves](../../gptqmodel-regression-test-design/references/checkpoint-layout.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
-  layout field reaches validation on the same-format path.
+  layout field reaches validation on the same-format path. For
+  [mixed GPTQ widths](../../gptqmodel-regression-test-design/references/checkpoint-layout.md#mixed-gptq-zero-points),
+  check the intermediate words before an inverse conversion can mask the error.
 - For a [checkpoint rename](../../gptqmodel-regression-test-design/references/model-ports.md#released-checkpoint-names-and-config-fields),
   follow one packed projection and one excluded neighbor through the shards,
   module selection metadata and receiving loader. Check whether the expected

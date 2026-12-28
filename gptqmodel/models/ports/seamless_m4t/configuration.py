@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint geometry for the speech to text path of SeamlessM4T v1."""
 
+from typing import ClassVar
+
 from ..configuration import ModelingConfig
 from ..m2m100.configuration import M2M100StackConfig
 
@@ -32,6 +34,7 @@ class SeamlessM4TEncoderConfig(ModelingConfig):
 
 class SeamlessM4TConfig(ModelingConfig):
     model_type = "seamless_m4t"
+    encoder_config_class: ClassVar[type[SeamlessM4TEncoderConfig]] = SeamlessM4TEncoderConfig
     is_encoder_decoder: bool = True
     tie_word_embeddings: bool = True
     use_cache: bool = True
@@ -70,22 +73,12 @@ class SeamlessM4TConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.position_embeddings_type != "relative":
-            raise ValueError("SeamlessM4T v1 speech-to-text requires relative speech positions")
+        position_mode = self.encoder_config_class.position_mode
+        if self.position_embeddings_type != position_mode:
+            raise ValueError(f"{self.model_type} speech-to-text requires {position_mode} speech positions")
         if self.hidden_size < 4 or self.hidden_size % 2 or self.conv_depthwise_kernel_size % 2 != 1:
             raise ValueError("Invalid SeamlessM4T Conformer width or depthwise kernel")
-        self.encoder = SeamlessM4TEncoderConfig(
-            hidden_size=self.hidden_size, intermediate_size=self.speech_encoder_intermediate_size,
-            num_attention_heads=self.speech_encoder_attention_heads, num_hidden_layers=self.speech_encoder_layers,
-            dropout=self.speech_encoder_dropout, attention_dropout=self.speech_encoder_dropout,
-            activation_dropout=self.speech_encoder_dropout, conformer_conv_dropout=self.speech_encoder_dropout,
-            layer_norm_eps=self.layer_norm_eps, layerdrop=self.speech_encoder_layerdrop,
-            activation_function=self.speech_encoder_hidden_act, position_mode=self.position_embeddings_type,
-            conformer_kernel=self.conv_depthwise_kernel_size, input_features=self.feature_projection_input_dim,
-            adapter_layers=self.num_adapter_layers if self.add_adapter else 0, adapter_kernel=self.adaptor_kernel_size,
-            adapter_stride=self.adaptor_stride, adapter_dropout=self.adaptor_dropout,
-            adapter_activation=self.activation_function,
-        )
+        self.encoder = self.encoder_config_class(**self._encoder_options())
         self.decoder = M2M100StackConfig(
             hidden_size=self.hidden_size, vocab_size=self.vocab, intermediate_size=self.decoder_ffn_dim,
             num_hidden_layers=self.decoder_layers, num_attention_heads=self.decoder_attention_heads,
@@ -94,6 +87,20 @@ class SeamlessM4TConfig(ModelingConfig):
             scale_embedding=self.scale_embedding, pad_token_id=self.pad_token_id, use_cache=self.use_cache,
             max_position_embeddings=self.max_position_embeddings, is_causal=True, layer_norm_eps=self.layer_norm_eps,
         )
+
+    def _encoder_options(self):
+        return {
+            "hidden_size": self.hidden_size, "intermediate_size": self.speech_encoder_intermediate_size,
+            "num_attention_heads": self.speech_encoder_attention_heads, "num_hidden_layers": self.speech_encoder_layers,
+            "dropout": self.speech_encoder_dropout, "attention_dropout": self.speech_encoder_dropout,
+            "activation_dropout": self.speech_encoder_dropout, "conformer_conv_dropout": self.speech_encoder_dropout,
+            "layer_norm_eps": self.layer_norm_eps, "layerdrop": self.speech_encoder_layerdrop,
+            "activation_function": self.speech_encoder_hidden_act, "position_mode": self.position_embeddings_type,
+            "conformer_kernel": self.conv_depthwise_kernel_size, "input_features": self.feature_projection_input_dim,
+            "adapter_layers": self.num_adapter_layers if self.add_adapter else 0,
+            "adapter_kernel": self.adaptor_kernel_size, "adapter_stride": self.adaptor_stride,
+            "adapter_dropout": self.adaptor_dropout, "adapter_activation": self.activation_function,
+        }
 
     def to_dict(self):
         result = super().to_dict()

@@ -37,9 +37,22 @@ class DonutImageProcessor(TorchvisionBackend):
     image_mean = [0.5, 0.5, 0.5]
     image_std = [0.5, 0.5, 0.5]
     size = {"height": 2560, "width": 1920}
+    _thumbnail_resample = None
 
     def __init__(self, *, size=None, **kwargs):
         super().__init__(size=_image_size(size), **kwargs)
+
+    @classmethod
+    def from_dict(cls, image_processor_dict, **kwargs):
+        image_type = image_processor_dict.get("image_processor_type")
+        if cls is DonutImageProcessor and (
+            image_type == "NougatImageProcessor"
+            or (image_type is None and image_processor_dict.get("processor_class") == "NougatProcessor")
+        ):
+            from ..nougat.processing import NougatImageProcessor
+
+            return NougatImageProcessor.from_dict(image_processor_dict, **kwargs)
+        return super().from_dict(image_processor_dict, **kwargs)
 
     def preprocess(self, images, *, size=None, return_tensors="pt", **kwargs):
         if size is not None:
@@ -62,7 +75,8 @@ class DonutImageProcessor(TorchvisionBackend):
                 target_w = max(int(width * target_h / height), 1)
             elif width > height:
                 target_h = max(int(height * target_w / width), 1)
-            image = self.resize(image, SizeDict(height=target_h, width=target_w), resample)
+            thumbnail_resample = resample if self._thumbnail_resample is None else self._thumbnail_resample
+            image = self.resize(image, SizeDict(height=target_h, width=target_w), thumbnail_resample)
         if pad:
             extra_h, extra_w = canvas_h - image.size(-2), canvas_w - image.size(-1)
             top, left = extra_h // 2, extra_w // 2
@@ -130,12 +144,16 @@ class DonutProcessor(ProcessorMixin):
     @classmethod
     def load(cls, src, config=None, tokenizer=None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
+        from ..nougat.processing import NougatImageProcessor, NougatProcessor
 
         if tokenizer is None:
             if config is None:
                 config = DonutConfig.load(src, **kwargs)
             tokenizer = load_hf_tokenizer(src, model_config=config, **kwargs)
-        return cls(DonutImageProcessor.load(src, **kwargs), tokenizer)
+        image_processor = DonutImageProcessor.load(src, **kwargs)
+        if cls is DonutProcessor and isinstance(image_processor, NougatImageProcessor):
+            return NougatProcessor(image_processor, tokenizer)
+        return cls(image_processor, tokenizer)
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)

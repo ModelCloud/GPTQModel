@@ -99,6 +99,7 @@ _STEP5_VL_OVERRIDES = {
     "projector_bias": False, "vision_select_layer": -1,
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    "blip-2": {"flan-t5-xl": _released("blip2/flan_t5_xl_config.json")},
     "wav2vec2-bert": {"adapter": {"overrides": {"add_adapter": True}}},
     "wav2vec2-conformer": {"rotary": {"overrides": {"position_embeddings_type": "rotary"}}},
     "t5": {"gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}}},

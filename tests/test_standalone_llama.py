@@ -360,7 +360,7 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
             result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
             offset += chunk.size(1)
             if mode == "standalone":
-                assert result["cache"] is result[1] is result.past_key_values
+                assert result["cache"] is result[1] is result.cache
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)

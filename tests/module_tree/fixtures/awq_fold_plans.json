@@ -246,6 +246,15 @@
       }
     }
   },
+  "kosmos-2.5": {
+    "default": {
+      "layers": {
+        "text_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "blip": {
     "default": {
       "layers": {
@@ -260,6 +269,14 @@
       "layers": {
         "language_model.model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    },
+    "flan-t5-xl": {
+      "spec": {"fixture": "fixtures/ports/blip2/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }
@@ -2831,6 +2848,15 @@
       "layers": {
         "model.decoder.layers": [
           {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
+  "seamless_m4t_v2": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }

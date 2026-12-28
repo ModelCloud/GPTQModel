@@ -42,10 +42,16 @@ class Pix2StructPatchEmbedding(nn.Module):
 
 
 class Pix2StructVisionLayer(GradientCheckpointingLayer):
+    @staticmethod
+    def attention_scaling(config):
+        return 1.0
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attn = T5Attention(config, layer_idx, attention_dropout=config.attention_dropout)
+        self.self_attn = T5Attention(
+            config, layer_idx, attention_dropout=config.attention_dropout, scaling=self.attention_scaling(config),
+        )
         self.pre_mlp_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = T5MLP(config)
 
@@ -60,6 +66,7 @@ class Pix2StructVisionEncoder(TypedModelBase):
     main_input_name = "flattened_patches"
     input_modalities = ("image",)
     _supports_sdpa = True
+    layer_class = Pix2StructVisionLayer
     _can_record_outputs = {
         "hidden_states": Pix2StructVisionLayer,
         "attentions": OutputRecorder(T5Attention, index=1, layer_name="self_attn"),
@@ -68,7 +75,7 @@ class Pix2StructVisionEncoder(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.patch_embedding = Pix2StructPatchEmbedding(config)
-        self.layers = nn.ModuleList(Pix2StructVisionLayer(config, index) for index in range(config.layers_hidden))
+        self.layers = nn.ModuleList(self.layer_class(config, index) for index in range(config.layers_hidden))
         self.norm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.post_init()
 

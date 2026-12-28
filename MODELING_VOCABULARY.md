@@ -701,12 +701,14 @@ buffer, scaling, or phase plumbing.
 | --- | --- |
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
+| `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
 | `position_mode`, `conformer_kernel` | The Conformer positional encoding and depthwise convolution kernel in acoustic frames. |
 | `relative_key_embedding`, `relative_left`, `relative_right` | Wav2Vec2-BERT attention's learned table and its signed distance limits in acoustic frames. Keys beyond the limits share the corresponding boundary row. |
+| `chunk_size`, `left_chunks` | SeamlessM4T v2 uses this many acoustic frames per attention chunk and this many preceding chunks as left context. A negative `left_chunks` allows all preceding chunks. |
 | `depth_layernorm` | Wav2Vec2-BERT applies this channel normalization after the causal depthwise convolution. |
 | `pre_subsampler_mlp` | Add the optional half-step feed-forward residual before the Wav2Vec2-BERT subsampling adapter. |
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |

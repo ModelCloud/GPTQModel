@@ -26,7 +26,8 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
-| [BLIP-2 OPT](#blip-2-opt) | `blip-2` |
+| [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
+| BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -142,6 +143,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
+| [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -165,7 +167,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
-| [Donut CORD and DocVQA](#donut) | `donut` |
+| [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -604,6 +606,35 @@ flowchart LR
     H --> O["Kosmos2Processor post_process_generation"]
 ```
 
+### Kosmos-2.5 OCR and Markdown
+
+Load the official sharded safetensors checkpoint with `GPTQModel.load`. Use
+`<ocr>` for text blocks with bounding coordinates and `<md>` for Markdown.
+The processor returns the resized `width` and `height` for interpreting OCR
+coordinates in the patch grid. [Microsoft Kosmos-2.5 checkpoint](https://huggingface.co/microsoft/kosmos-2.5/tree/ec3c8051b697166514a31d646cfa36d6ef4c93d7)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/kosmos-2.5")
+batch = model.processor(images=image, text="<ocr>", return_tensors="pt").to(model.model.device)
+sequences = model.generate(**batch, max_new_tokens=256)
+print(model.processor.batch_decode(sequences[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Document image] --> B[Positioned image patches]
+    B --> C[Vision encoder and latent resampler]
+    C --> D[Image slots in the task prompt]
+    D --> E[Cached decoder]
+    E --> F[Tokenicer OCR or Markdown text]
+```
+
+GPTQ and plain AWQ quantize six projections per decoder block. The vision
+encoder, image resampler, segment embeddings, and tied token weights stay
+dense. For calibration, provide processor output for each image and task prompt.
+
 ### BLIP image captioning
 
 Load either Salesforce captioning checkpoint with `GPTQModel.load`. The
@@ -662,6 +693,43 @@ flowchart LR
     T[Tokenicer task token IDs] --> D[MBartDecoder]
     E --> D
     D --> H[Language modeling head]
+```
+
+### Nougat
+
+Load either released safetensors checkpoint with `GPTQModel.load`. Nougat
+reads a rasterized scientific document page and generates Markdown and LaTeX
+from the decoder's beginning-of-sequence token. The checkpoint uses the `donut`
+registry entry for its Donut-Swin encoder and mBART decoder. The processor
+metadata selects margin cropping, page resizing and normalization for Nougat.
+[Small](https://huggingface.co/facebook/nougat-small) · [Base](https://huggingface.co/facebook/nougat-base)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/nougat-small")
+with Image.open("paper-page.png") as image:
+    inputs = model.processor(images=image).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=512)
+pages = model.processor.batch_decode(ids, skip_special_tokens=True)
+print(pages[0])
+```
+
+For optional Markdown cleanup, call `model.processor.post_process_generation(pages)`.
+Tokenicer provides this method with the optional `nltk` and `Levenshtein`
+packages. Calibrate GPTQ or AWQ with `pixel_values` and `decoder_input_ids`
+from representative pages and their text. Quantization covers 40 decoder
+projections on Small and 100 on Base, keeping the Swin encoder and untied
+output head dense.
+
+```mermaid
+flowchart LR
+    C[Donut-Swin and mBART config] --> D[DonutQModel]
+    D --> P[DonutImageProcessor.from_dict]
+    P -->|Nougat processor metadata| N[NougatImageProcessor]
+    P -->|Donut processor metadata| I[DonutImageProcessor]
+    N --> S[NougatProcessor and Tokenicer]
 ```
 
 ### Pix2Struct
@@ -732,6 +800,41 @@ flowchart LR
     D --> F
     F -->|"Explicit placeholder replacement"| G["OPTForCausalLM"]
     F -->|"Legacy embedding prefix"| G
+```
+
+### BLIP-2 FLAN-T5 XL
+
+Load `Salesforce/blip2-flan-t5-xl` with `GPTQModel.load` for image captioning
+and image question answering. Pass the image and optional question through
+`model.processor`, then generate and decode the answer with that processor.
+[FLAN-T5 XL checkpoint](https://huggingface.co/Salesforce/blip2-flan-t5-xl)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip2-flan-t5-xl", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    batch = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
+tokens = model.generate(**batch.to("cuda:0"), max_new_tokens=24)
+answer = model.processor.batch_decode(tokens, skip_special_tokens=True)[0]
+```
+
+For calibration, add `decoder_input_ids` or target `labels` to each
+processor-prepared image and prompt row. With labels, the native T5 model
+shifts targets to prepare decoder inputs. GPTQ and plain AWQ quantize the
+T5 decoder's self-attention, cross-attention, and gated feed-forward
+projections. The vision tower, Q-Former, T5 encoder, and independent output
+head remain dense.
+
+```mermaid
+flowchart LR
+    V["BLIP-2 projected image queries"] --> P["_image_conditioned_inputs"]
+    T["Tokenicer T5 prompt"] --> P
+    P --> E["T5Encoder"]
+    E --> D["T5Decoder"]
+    Y["Decoder input IDs or shifted labels"] --> D
+    D --> H["Independent T5 language modeling head"]
 ```
 
 ### PaliGemma and PaliGemma 2
@@ -974,6 +1077,42 @@ calibration, use one processed waveform per row and set
 tgt_lang="fra", return_tensors="pt").input_ids`. The target language must
 match the translation in each row. The packed checkpoint contains the
 speech-to-text path.
+
+### SeamlessM4T v2 speech-to-text
+
+The Large release supports 16 kHz mono speech recognition and
+speech-to-text translation. It ships two safetensors shards under CC BY-NC 4.0.
+Target the spoken language for recognition or another supported language for
+translation. [Large checkpoint](https://huggingface.co/facebook/seamless-m4t-v2-large)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/seamless-m4t-v2-large")
+inputs = model.processor(waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, tgt_lang="fra", max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    Waveform["16 kHz waveform"] --> Features["Stacked log-mel features"]
+    Features --> Acoustic["Chunked Conformer"] --> Adapter["Downsampling adapter"]
+    Adapter --> Decoder["Text decoder"] --> Text["Tokenicer text"]
+```
+
+GPTQ and plain AWQ pack 240 linears across the 24 text decoder blocks.
+The acoustic encoder and downsampling adapter run in floating point. Supply
+one processed waveform per calibration row and set `decoder_input_ids` from
+`model.processor.tokenizer(text_target=translation, tgt_lang="fra", return_tensors="pt").input_ids`.
+The packed checkpoint contains the speech encoder and the text decoder with its
+tied output embedding. The original release also contains 386 text encoder,
+210 text-to-unit, and 207 vocoder tensors for its other tasks.
+
+Acoustic attention permits valid frames in the current chunk and configured
+preceding chunks. This matches the default SDPA path in Transformers 5.26.
+Its eager backend adds the Boolean mask to attention logits, so padded or
+multi-chunk input can produce different tokens there.
 
 <a id="wav2vec2-ctc"></a>
 

@@ -104,9 +104,13 @@
       "definition": "Kosmos2QModel",
       "reason": "Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization."
     },
+    "kosmos-2.5": {
+      "definition": "Kosmos25QModel",
+      "reason": "Kosmos-2.5 keeps split decoder projections around its normalized expanded activations."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
-      "reason": "BLIP-2 OPT decoder fusion with image-conditioned input remains unqualified."
+      "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."
     },
     "bloom": {
       "definition": "BloomQModel",
@@ -3440,6 +3444,10 @@
     "seamless_m4t": {
       "definition": "SeamlessM4TQModel",
       "reason": "SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path."
+    },
+    "seamless_m4t_v2": {
+      "definition": "SeamlessM4Tv2QModel",
+      "reason": "SeamlessM4T v2 keeps separate decoder projections for speech cross-attention."
     },
     "speech_to_text": {
       "definition": "Speech2TextQModel",
