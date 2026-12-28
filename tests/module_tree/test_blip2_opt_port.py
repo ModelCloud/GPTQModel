@@ -218,3 +218,36 @@ def test_quantization_selects_opt_and_preserves_image_queries(checkpoint, tmp_pa
     assert torch.isfinite(logits).all()
     expected_prefix = [image_id] * count + [2]
     assert caption[0, :len(expected_prefix)].tolist() == expected_prefix
+
+
+@torch.no_grad()
+def test_query_mask_uses_query_length_and_broadcasts_image_padding():
+    model = Blip2ForConditionalGeneration(Blip2Config(**settings(attn_implementation="sdpa"))).eval()
+    qformer = model.qformer
+    features = torch.randn(2, 7, 32)
+    image_mask = torch.tensor([[1, 1, 1, 1, 1, 0, 0], [1, 1, 1, 1, 1, 1, 0]])
+    query_mask = torch.tensor([[1, 1, 0], [1, 1, 1]])
+    seen = []
+    layer = qformer.layers[0]
+    hook = layer.register_forward_pre_hook(lambda module, args: seen.append((args[2].shape, args[3].shape)))
+    try:
+        padded = qformer(features, attention_mask=query_mask, encoder_attention_mask=image_mask).last_hidden_state
+    finally:
+        hook.remove()
+    assert seen == [((2, 1, 1, 3), (2, 1, 1, 7))]
+    for row, length in enumerate((5, 6)):
+        trimmed = qformer(features[row:row + 1, :length], attention_mask=query_mask[row:row + 1]).last_hidden_state
+        torch.testing.assert_close(padded[row], trimmed[0])
+
+
+@torch.no_grad()
+def test_image_visibility_is_independent_of_language_causality():
+    options = settings(attn_implementation="sdpa")
+    options["vision_config"]["initializer_range"] = 0.1
+    model = Blip2ForConditionalGeneration(Blip2Config(**options)).eval()
+    model.qformer.query_tokens.normal_()
+    pixels = torch.randn(2, 3, 16, 16)
+    full = model.get_image_features(pixels)
+    causal = model.get_image_features(pixels, is_causal=True)
+    torch.testing.assert_close(causal.vision_outputs.last_hidden_state, full.vision_outputs.last_hidden_state)
+    torch.testing.assert_close(causal.qformer_outputs.last_hidden_state, full.qformer_outputs.last_hidden_state)

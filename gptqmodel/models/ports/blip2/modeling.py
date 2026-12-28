@@ -7,22 +7,18 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.llama_layers import TwoProjectionMLP
-
-from ..blip.modeling import BlipVisionModel
+from ..blip.modeling import BlipMultimodalLayer, BlipVisionModel
 from ..model_entry import TypedModelBase
 from ..native.opt.modeling_opt import OPTForCausalLM
-from ..native.roberta.modeling_roberta import RobertaAttention, RobertaCrossAttention, RobertaSelfAttention
+from ..native.roberta.modeling_roberta import RobertaCrossAttention, RobertaSelfAttention
 from ..runtime import (
     BaseModelOutputWithPooling,
     BaseModelOutputWithPoolingAndCrossAttentions,
     GenerationMixin,
-    GradientCheckpointingLayer,
     ModelOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -34,29 +30,13 @@ class Blip2VisionModel(BlipVisionModel):
     config_class = Blip2VisionConfig
 
 
-class Blip2QFormerLayer(GradientCheckpointingLayer):
+class Blip2QFormerLayer(BlipMultimodalLayer):
     def __init__(self, config, layer_index):
-        super().__init__()
-        self.self_attn = RobertaAttention(config)
-        self.cross_attn = None
-        if layer_index % config.cross_attention_frequency == 0:
-            self.cross_attn = RobertaAttention(config, is_cross_attention=True, source_width=config.encoder_hidden_size)
-        self.mlp = TwoProjectionMLP(config.hidden_size, config.intermediate_size, bias=True, linear=nn.Linear)
-        self.mlp.act_fn = ACT2FN[config.hidden_act]
-        self.dropout = nn.Dropout(config.hidden_dropout_prob)
-        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        super().__init__(config, is_causal=False, cross_attention=layer_index % config.cross_attention_frequency == 0)
 
     def forward(self, hidden_states, image_states, attention_mask=None, image_attention_mask=None, **kwargs):
         hidden_states = self.self_attn(hidden_states, attention_mask=attention_mask, **kwargs)
         return self._update_queries(hidden_states, image_states, image_attention_mask, **kwargs)
-
-    def _update_queries(self, hidden_states, image_states, image_attention_mask, **kwargs):
-        if self.cross_attn is not None:
-            hidden_states = self.cross_attn(
-                hidden_states, encoder_hidden_states=image_states, encoder_attention_mask=image_attention_mask,
-                **kwargs,
-            )
-        return self.final_layernorm(hidden_states + self.dropout(self.mlp(hidden_states)))
 
 
 class Blip2QFormerModel(TypedModelBase):
@@ -91,9 +71,10 @@ class Blip2QFormerModel(TypedModelBase):
         return self._encode(hidden_states, encoder_hidden_states, attention_mask, encoder_attention_mask, **kwargs)
 
     def _encode(self, hidden_states, encoder_hidden_states, attention_mask, encoder_attention_mask, **kwargs):
+        kwargs["is_causal"] = False
         image_states = encoder_hidden_states.to(hidden_states)
-        mask = create_bidirectional_mask(self.config, hidden_states, attention_mask)
-        image_mask = create_bidirectional_mask(
+        mask = create_bidirectional_padding_mask(self.config, hidden_states, attention_mask)
+        image_mask = create_bidirectional_padding_mask(
             self.config, hidden_states, encoder_attention_mask, encoder_hidden_states=image_states,
         )
         for layer in self.layers:
