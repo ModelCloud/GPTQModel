@@ -20,6 +20,7 @@ returning ``NaN`` or ``inf``.
 """
 
 import math
+from operator import index
 from typing import Iterator, Optional, Tuple
 
 import torch
@@ -127,8 +128,10 @@ def mean_negative_log_likelihood(
     so a target shared as context by a later window is not counted twice.
 
     The FP32 work runs in row tiles, so a long sequence or a large batch cannot
-    allocate a full-vocabulary copy of every logit at once. Per-tile sums and
-    valid-token counts accumulate on the logits' device and are copied back once.
+    allocate a full-vocabulary copy of every logit at once. Per-tile sums,
+    counts and target validation stay on the logits' device until all tiles
+    have been processed. Scored targets must be integer token IDs in the
+    vocabulary. A target equal to ``ignore_index`` is excluded from scoring.
     """
 
     shifted_logits, targets = _shifted(logits, input_ids)
@@ -142,14 +145,26 @@ def mean_negative_log_likelihood(
             f"score_mask {tuple(score_mask.shape)} does not match "
             f"input_ids {tuple(input_ids.shape)}"
         )
-    if (
-        input_ids.is_floating_point()
-        or input_ids.is_complex()
-        or input_ids.dtype == torch.bool
+    if input_ids.dtype not in (
+        torch.int8, torch.int16, torch.int32, torch.int64,
+        torch.uint8, torch.uint16, torch.uint32, torch.uint64,
     ):
         raise ValueError(f"input_ids must have an integer dtype, got {input_ids.dtype}")
 
     batch, sequence, vocab = shifted_logits.shape
+    if vocab == 0:
+        raise ValueError("mean_negative_log_likelihood needs a non-empty vocabulary")
+
+    ignore_target = None
+    if ignore_index is not None:
+        ignore_index = index(ignore_index)
+        limits = torch.iinfo(input_ids.dtype)
+        if limits.min <= ignore_index <= limits.max:
+            ignore_target = ignore_index
+            if ignore_target > torch.iinfo(torch.long).max:
+                # Match the signed representation of a uint64 ID after casting.
+                ignore_target -= 1 << 64
+
     row_budget = _nll_tile_rows(vocab)
     # Split the row budget across the batch so one tile never exceeds it.
     batch_step = min(batch, row_budget)
@@ -157,6 +172,7 @@ def mean_negative_log_likelihood(
 
     total = torch.zeros((), dtype=torch.float32, device=shifted_logits.device)
     count = torch.zeros((), dtype=torch.long, device=shifted_logits.device)
+    invalid_target = torch.zeros((), dtype=torch.bool, device=shifted_logits.device)
 
     for batch_start in range(0, batch, batch_step):
         batch_end = min(batch_start + batch_step, batch)
@@ -170,8 +186,8 @@ def mean_negative_log_likelihood(
                 tile_targets = tile_targets.to(dtype=torch.long)
 
             keep = torch.ones_like(tile_targets, dtype=torch.bool)
-            if ignore_index is not None:
-                keep &= tile_targets != ignore_index
+            if ignore_target is not None:
+                keep &= tile_targets != ignore_target
             if attention_mask is not None:
                 # A transition is scored only when both its source and its target
                 # are real tokens. Checking the target alone still scores the
@@ -189,26 +205,28 @@ def mean_negative_log_likelihood(
                     batch_start:batch_end, 1 + sequence_start:1 + sequence_end
                 ].bool()
 
-            if (keep & ((tile_targets < 0) | (tile_targets >= vocab))).any():
-                raise ValueError(
-                    f"target token ids must be in [0, {vocab}) for unmasked positions"
-                )
+            # Quarantine invalid targets before cross-entropy and check the
+            # accumulated flag after the loop to avoid synchronizing per tile.
+            out_of_range = (tile_targets < 0) | (tile_targets >= vocab)
+            invalid_target |= (keep & out_of_range).any()
+            keep &= ~out_of_range
 
-            # `cross_entropy` takes classes from dim 1, so flatten the tile's
-            # batch and sequence rows. Ignored and padded positions share one
-            # sentinel and contribute neither a loss nor a count.
-            sentinel = ignore_index if ignore_index is not None else -1
+            # Flatten the batch and sequence rows for cross-entropy. Every
+            # excluded target is outside the reduction and the token count.
             total += F.cross_entropy(
                 tile_logits.reshape(-1, vocab),
-                tile_targets.masked_fill(~keep, sentinel).reshape(-1),
+                tile_targets.masked_fill(~keep, -1).reshape(-1),
                 reduction="sum",
-                ignore_index=sentinel,
+                ignore_index=-1,
             )
             count += keep.sum()
 
-    if count == 0:
+    if invalid_target:
+        raise ValueError(f"target token ids must be in [0, {vocab}) for unmasked positions")
+    tokens = int(count)
+    if tokens == 0:
         return 0.0, 0
-    return float(total), int(count)
+    return float(total), tokens
 
 
 def _kl_per_position(
