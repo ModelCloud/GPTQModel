@@ -2,6 +2,7 @@
   "models": {
     "blip": "BlipQModel",
     "kosmos-2": "Kosmos2QModel",
+    "blip-2": "Blip2QModel",
     "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
     "blt": "BltQModel",
     "xlnet": "XLNetDecoderQModel",
@@ -396,6 +397,19 @@
         ["mlp.activation_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "Blip2QModel/gptq": {
+      "layers": [
+        "language_model.model.decoder.layers"
+      ],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["up"],
+        ["down"]
       ]
     },
     "BlipQModel/gptq": {

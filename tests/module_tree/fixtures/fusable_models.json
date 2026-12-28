@@ -104,6 +104,10 @@
       "definition": "Kosmos2QModel",
       "reason": "Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization."
     },
+    "blip-2": {
+      "definition": "Blip2QModel",
+      "reason": "BLIP-2 OPT decoder fusion with image-conditioned input remains unqualified."
+    },
     "bloom": {
       "definition": "BloomQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."

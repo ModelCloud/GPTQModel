@@ -66,8 +66,9 @@ class BlipVisionAttention(nn.Module):
         self.heads = config.attention_heads
         self.head_dim = config.hidden_size // self.heads
         self.scaling = self.head_dim**-0.5
+        self.is_causal = False
         self.dropout = config.attention_dropout
-        self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
+        self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.qkv_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):

@@ -427,6 +427,7 @@ canonical term.
 | `fused_qkv.weight` | `qkv.weight`, `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
 | `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
 | `vision_model.encoder.layers.N.self_attn.out.weight` | BLIP vision attention's released `projection.weight` after fused QKV attention |
+| `qformer.query_tokens` | BLIP-2's released root `query_tokens` learned table with shape `[1, num_query_tokens, qformer_hidden_size]` |
 | `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, `w1`, `w3`, and `w2` when the family uses SwiGLU semantics, or layer-direct `fc1` / `fc2` |
 | `self_attn.gate.weight` | `self_attn.gate_proj.weight` and `self_attn.g_proj.weight` when the projection gates the attention output |
 | `fused_gate_up.weight` | `gate_up.weight`, `gate_up_proj.weight`, and equivalent fused gate/up paths with a declared layout |

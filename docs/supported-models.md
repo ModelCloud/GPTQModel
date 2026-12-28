@@ -26,6 +26,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
+| [BLIP-2 OPT](#blip-2-opt) | `blip-2` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -697,6 +698,40 @@ flowchart LR
     T[Decoder tokens or labels] --> D[Pix2StructDecoder]
     E --> D
     D --> H[Language modeling head]
+```
+
+### BLIP-2 OPT
+
+Load the Salesforce 2.7B or 2.7B COCO checkpoint for captioning and image
+questions. The first uses a 224-pixel vision input with explicit image IDs.
+The COCO release uses 364-pixel images and an embedding prefix.
+[2.7B checkpoint](https://huggingface.co/Salesforce/blip2-opt-2.7b) · [COCO checkpoint](https://huggingface.co/Salesforce/blip2-opt-2.7b-coco)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip2-opt-2.7b", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    inputs = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
+tokens = model.generate(**inputs.to("cuda:0"), max_new_tokens=24)
+caption = model.processor.batch_decode(tokens, skip_special_tokens=True)[0]
+```
+
+Omit the text to generate a caption from the image. Pass processor-prepared
+image and text batches as calibration rows. GPTQ and plain AWQ quantize the
+OPT decoder's attention and feed-forward projections. The vision tower,
+Q-Former, image projection, and output head remain dense.
+
+```mermaid
+flowchart LR
+    A["Blip2Processor image"] --> B["Blip2VisionModel"]
+    B --> C["Blip2QFormerModel learned queries"]
+    C --> D["language_projection"]
+    E["Tokenicer OPT prompt"] --> F["_image_conditioned_inputs"]
+    D --> F
+    F -->|"Explicit placeholder replacement"| G["OPTForCausalLM"]
+    F -->|"Legacy embedding prefix"| G
 ```
 
 ### PaliGemma and PaliGemma 2
