@@ -349,6 +349,21 @@ def test_kmeans_centroids_matches_bruteforce_fixed_point():
     assert centers.shape == (2, 2) and labels.shape == (4,)
 
 
+def test_nearest_centroid_labels_do_not_save_distance_tiles_for_backward():
+    vectors = torch.tensor([[0.0, 1.0], [3.0, 2.0], [1.0, 1.0]], requires_grad=True)
+    centers = torch.tensor([[0.0, 1.0], [2.0, 1.0]], requires_grad=True)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tensor.shape)
+        return tensor.detach()
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        labels = nearest_centroid_labels(vectors, centers, chunk_elements=4)
+    assert labels.tolist() == [0, 1, 0]
+    assert not saved_shapes
+
+
 def test_kmeans_centroids_labels_match_returned_centers_after_one_step():
     vectors = torch.tensor([[0.0, 0.0], [0.0, 10.0], [1.0, 0.0]])
     centers, labels = kmeans_centroids(vectors, codebook_size=2, iters=1)

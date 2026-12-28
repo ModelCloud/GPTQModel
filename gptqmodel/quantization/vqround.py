@@ -234,6 +234,7 @@ def _validate_kmeans_inputs(
     return length, dim
 
 
+@torch.no_grad()
 def nearest_centroid_labels(
     vectors: torch.Tensor,
     centers: torch.Tensor,
@@ -277,8 +278,11 @@ def nearest_centroid_labels(
         for component in range(1, dim):
             difference = block[:, component : component + 1] - work_centers[:, component]
             distances.addcmul_(difference, difference)
+            # Free the tile before allocating the next component's differences.
+            del difference
         # argmin returns the first index for equal distances.
         labels[start:end] = distances.argmin(dim=1)
+        del distances
     return labels
 
 
