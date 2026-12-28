@@ -208,6 +208,12 @@ stream.  Nothing is retained per device, per stream, or per module, so no
 cleanup step is needed; `LinearEXL3.unload()` no longer has a shared buffer to
 drop.
 
+The grouped EXL3 routed-expert kernels also store their rounded down-projection
+rows in BF16 rather than FP32 (`ypair` in decode, `yslot` in prefill).  The
+reference projection rounds those rows to BF16 before the routed sum, so the
+BF16 staging tensor carries the same values in half the VRAM; the operator
+probe still requests unrounded FP32 rows.
+
 Measured on RTX 4090 (SM89) with torch 2.16.0.dev+cu130, two to four threads
 each forwarding on its own stream, 2000 calls per thread, compared bitwise with
 the serial output:
