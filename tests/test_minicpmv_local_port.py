@@ -87,7 +87,7 @@ def test_real_images_cache_generate_and_safetensors(tmp_path, version, implement
         full = model(**inputs, use_cache=False).logits
         prefix = model(**inputs, use_cache=True)
         token = torch.tensor([[11]])
-        continued = model(input_ids=token, past_key_values=prefix.past_key_values).logits
+        continued = model(input_ids=token, cache=prefix.cache).logits
         extended = dict(inputs)
         extended["input_ids"] = torch.cat((inputs["input_ids"], token), -1)
         extended["attention_mask"] = torch.cat((inputs["attention_mask"], torch.ones_like(token)), -1)

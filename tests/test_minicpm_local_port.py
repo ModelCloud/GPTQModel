@@ -12,11 +12,12 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, decoders, normalizers
 from tokenizers.models import BPE, WordLevel
 from torch.nn import functional as F
-from transformers import AutoTokenizer, PreTrainedTokenizerFast
+from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.minicpm import MiniCPMGPTQ
 from gptqmodel.models.ports.minicpm import MiniCPMConfig, MiniCPMForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import DynamicCache, StaticCache
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, ExpertsRoutingOverride, MoEConfig, QuantizeConfig
@@ -56,13 +57,13 @@ def _checkpoint(path, **kwargs):
     path.mkdir(exist_ok=True)
     model = _model(**kwargs)
     model.save(path)
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(
             {"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3, "a": 4, "b": 5, "c": 6, "d": 7},
             unk_token="[UNK]")),
         pad_token="[PAD]", unk_token="[UNK]", bos_token="[BOS]", eos_token="[EOS]",
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     marker = path / "EXECUTED"
     (path / "hostile.py").write_text(
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint code executed')\n"
@@ -303,8 +304,8 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     backend.normalizer = normalizers.Sequence([normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")])
     backend.decoder = decoders.Sequence([decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(),
                                          decoders.Strip(" ", 1, 0)])
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>", bos_token="<s>", eos_token="</s>")
-    tokenizer.save_pretrained(tmp_path)
+    tokenizer = TokenizersBackend(tokenizer_object=backend, unk_token="<unk>", bos_token="<s>", eos_token="</s>")
+    tokenizer.save(tmp_path)
     metadata = json.loads((tmp_path / "tokenizer_config.json").read_text())
     metadata.update(tokenizer_class="LlamaTokenizer", legacy=True)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(metadata))
@@ -385,8 +386,8 @@ def test_modern_cache_generation_causality_and_safetensors_roundtrip(tmp_path, m
         for start, end in ((0, 1), (1, 5), (5, 6)):
             expected, oracle_cache = _oracle(model.state_dict(), model.config, ids[:, start:end],
                                              torch.arange(start, end)[None], past=oracle_cache, sdpa=implementation == "sdpa")
-            output = model(ids[:, start:end], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = model(ids[:, start:end], cache=cache, use_cache=True)
+            cache = output.cache
             assert isinstance(cache, DynamicCache)
             assert cache.get_seq_length() == end
             torch.testing.assert_close(output.logits, expected, atol=tolerance, rtol=tolerance)
@@ -425,8 +426,8 @@ def test_dynamic_ntk_crossing_context_matches_rotated_key_source_and_resets(dtyp
         for start, end in ((0, 3), (3, 5), (5, 7)):
             expected, reference = _oracle(model.state_dict(), model.config, ids[:, start:end],
                                           torch.arange(start, end)[None], past=reference)
-            output = model(ids[:, start:end], past_key_values=cache)
-            cache = output.past_key_values
+            output = model(ids[:, start:end], cache=cache)
+            cache = output.cache
             torch.testing.assert_close(output.logits, expected, atol=tolerance, rtol=tolerance)
         expected, _ = _oracle(model.state_dict(), model.config, ids[:, :3], torch.arange(3)[None])
         torch.testing.assert_close(model(ids[:, :3]).logits, expected, atol=tolerance, rtol=tolerance)
@@ -467,7 +468,7 @@ def test_minicpm4_longrope_short_long_factors_and_crossing_cache(implementation,
             model.state_dict(), model.config, ids[:, 6:], torch.arange(6, 10)[None], past=past,
             sdpa=implementation == "sdpa",
         )
-        rest = model(ids[:, 6:], past_key_values=first.past_key_values, use_cache=True)
+        rest = model(ids[:, 6:], cache=first.cache, use_cache=True)
         torch.testing.assert_close(rest.logits, expected, atol=tolerance, rtol=tolerance)
 
 
@@ -530,7 +531,7 @@ def test_eager_fp32_rotary_trig_reaches_first_layer_cache_without_narrowing(dtyp
     ids = torch.tensor([[2, 4, 7, 5, 6, 8, 9]])
     with torch.no_grad():
         _, expected_cache = _oracle(model.state_dict(), model.config, ids, torch.arange(7)[None])
-        actual = model(ids).past_key_values.layers[0]
+        actual = model(ids).cache.layers[0]
     torch.testing.assert_close(actual.keys, expected_cache[0][0], atol=0, rtol=0)
     torch.testing.assert_close(actual.values, expected_cache[0][1], atol=0, rtol=0)
 
@@ -585,17 +586,17 @@ def test_invalid_cache_rejection_leaves_live_cache_usable():
     ids = torch.tensor([[2, 4, 5]])
     with torch.no_grad():
         first = model(ids[:, :2])
-        cache = first.past_key_values
+        cache = first.cache
         before = [layer.keys.clone() for layer in cache.layers]
         with pytest.raises(ValueError, match="use_cache"):
-            model(ids[:, 2:], past_key_values=cache, use_cache=False)
+            model(ids[:, 2:], cache=cache, use_cache=False)
         for i, tensor in enumerate(before):
             torch.testing.assert_close(cache.layers[i].keys, tensor, atol=0, rtol=0)
         with pytest.raises(ValueError, match="DynamicCache"):
-            model(ids, past_key_values=StaticCache(config=model.config, max_cache_len=8))
+            model(ids, cache=StaticCache(config=model.config, max_cache_len=8))
         with pytest.raises(ValueError, match="DynamicCache"):
-            model(ids, past_key_values=())
-        continued = model(ids[:, 2:], past_key_values=cache)
+            model(ids, cache=())
+        continued = model(ids[:, 2:], cache=cache)
         torch.testing.assert_close(continued.logits, model(ids).logits[:, 2:], atol=2e-7, rtol=1e-5)
 
 
