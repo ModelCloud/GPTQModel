@@ -802,7 +802,7 @@ The in-tree tokenizer and expert defusing implementations build on work by the M
 
 GPT-QModel builds on the research and open-source projects below. Please cite
 GPT-QModel and the methods you use; full author lists, BibTeX, and attribution
-details are available in the [citation reference](https://github.com/ModelCloud/GPTQModel/blob/main/docs/citations.md).
+details are available in the [citation reference](docs/citations.md).
 
 <details>
 <summary>Cite GPT-QModel (BibTeX)</summary>
@@ -826,7 +826,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [QuantEase](docs/quantease.md) | Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder | [Paper](https://arxiv.org/abs/2309.01885v2) · [Code](https://github.com/linkedin/QuantEase) |
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
 | [TSGO](docs/tsgo.md) | Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, Yongkweon Jeon | [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) |
-| [VQRound](docs/vqround.md) | Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, Yawei Li | [Paper](https://arxiv.org/abs/2602.02151v1) · [Code](https://github.com/zhoustan/VQRound) |
+| [VQRound](docs/vqround.md) | Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li | [Paper](https://arxiv.org/abs/2602.02151v1) · [Code](https://github.com/zhoustan/VQRound) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [MagR](docs/magr.md) | Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin | [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Code](https://github.com/AozhongZhang/MagR) |
 | [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |
