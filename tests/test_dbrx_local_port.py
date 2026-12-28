@@ -39,6 +39,45 @@ def make_model(attn_implementation=None, **overrides):
     return model
 
 
+@pytest.mark.parametrize("approximate", ["none", "tanh"])
+@torch.no_grad()
+def test_dbrx_activation_options_survive_defusion(approximate):
+    from gptqmodel.models.ports.native.dbrx.configuration_dbrx import DbrxConfig
+    from gptqmodel.models.ports.native.dbrx.modeling_dbrx import DbrxExperts
+    from gptqmodel_torch.dbrx import _Expert
+    from gptqmodel_torch.defusing.modeling.runtime_defusion import patch_dbrx_experts
+
+    activation = {"name": "gelu", "approximate": approximate}
+    ffn = {"ffn_hidden_size": 1, "moe_num_experts": 1, "ffn_act_fn": activation}
+    config = DbrxConfig(d_model=1, n_heads=1, ffn_config=ffn)
+    experts = DbrxExperts(config.ffn_config)
+    standalone = _Expert({"d_model": 1, "ffn_config": ffn}, group=None)
+    for layer in (experts, standalone):
+        for parameter in layer.parameters():
+            parameter.fill_(1)
+
+    x = torch.tensor([[[-2.5], [2.5]]])
+    ids = torch.zeros(2, 1, dtype=torch.long)
+    weights = torch.ones(2, 1)
+    expected = F.gelu(x, approximate=approximate) * x
+    torch.testing.assert_close(standalone(x), expected)
+    torch.testing.assert_close(experts(x, ids, weights), expected)
+    assert patch_dbrx_experts(experts)
+    torch.testing.assert_close(experts(x, ids, weights), expected)
+    assert activation == {"name": "gelu", "approximate": approximate}
+
+
+def test_dbrx_activation_options_keep_runtime_limits():
+    from gptqmodel_torch.activations import dbrx_activation
+
+    spec = {"name": "leaky_relu", "negative_slope": 0.25}
+    assert dbrx_activation(spec)(torch.tensor(-4.0)).item() == -1
+    with pytest.raises(ValueError, match="Unsupported DBRX expert activation"):
+        dbrx_activation(spec, standalone=True)
+    with pytest.raises(ValueError, match="Unsupported DBRX activation options"):
+        dbrx_activation({"name": "prelu", "num_parameters": 3})
+
+
 @pytest.mark.parametrize("override", [None, 250000.0])
 def test_dbrx_checkpoint_rotary_frequencies(tmp_path, override):
     from gptqmodel.models.ports.native.auto import NativeConfig

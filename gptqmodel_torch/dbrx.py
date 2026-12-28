@@ -8,8 +8,8 @@ from dataclasses import replace
 import pcre
 import torch
 from torch import nn
-from torch.nn import functional as F
 
+from .activations import dbrx_activation
 from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _Attention, _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .mixtral import apply_experts
@@ -50,15 +50,10 @@ class _Expert(nn.Module):
         self.gate = packed_linear(config, width, inner, group, False)
         self.up = packed_linear(config, width, inner, group, False)
         self.down = packed_linear(config, inner, width, group, False)
-        options = dict(ffn.get("ffn_act_fn") or {"name": "silu"})
-        name = options.pop("name", None)
-        if name not in {"silu", "gelu", "relu"}:
-            raise ValueError(f"Unsupported DBRX expert activation {name!r}")
-        self.activation = getattr(F, name)
-        self.options = options
+        self.activation = dbrx_activation(ffn.get("ffn_act_fn"), standalone=True)
 
     def forward(self, x):
-        return self.down(self.activation(self.gate(x), **self.options) * self.up(x))
+        return self.down(self.activation(self.gate(x)) * self.up(x))
 
 
 class _Block(nn.Module):
