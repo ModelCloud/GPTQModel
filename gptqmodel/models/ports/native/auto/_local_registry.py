@@ -168,6 +168,8 @@ CONFIG = vendored.CONFIG | _entries({
     "led": "led.configuration.LEDConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
+    "video_llama_3": "video_llama_3.configuration.VideoLlama3Config",
+    "video_llama_3_vision": "video_llama_3.configuration.VideoLlama3VisionConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",
     **{key: path + "Config" for key, path in _DECODERS.items()},
@@ -246,6 +248,8 @@ MODEL = vendored.MODEL | _entries({
     "idefics3": "idefics3.modeling.Idefics3Model",
     "idefics3_vision": "idefics3.modeling.Idefics3VisionTransformer",
     "video_llava": "video_llava.modeling.VideoLlavaModel",
+    "video_llama_3": "video_llama_3.modeling.VideoLlama3Model",
+    "video_llama_3_vision": "video_llama_3.vision.VideoLlama3VisionModel",
     "vipllava": "vipllava.modeling.VipLlavaModel",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrModel",
     **{key: path + "Model" for key, path in _DECODERS.items()},
@@ -352,6 +356,7 @@ _CONDITIONAL = _entries({
     "idefics": "idefics.modeling.IdeficsForVisionText2Text",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
+    "video_llama_3": "video_llama_3.modeling.VideoLlama3ForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrForConditionalGeneration",
     "aria": "aria.AriaForConditionalGeneration",
@@ -435,6 +440,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "sew-d": "sew_d.processing.SEWDProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
+    "video_llama_3": "video_llama_3.processing.VideoLlama3Processor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
     "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeProcessor",
@@ -463,12 +469,14 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text",
+    "trocr_vision", "udop", "video_llava", "video_llama_3",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "instructblip": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "instructblipvideo": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
+    "video_llama_3": "video_llama_3.processing.VideoLlama3VideoProcessor",
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLVideoProcessor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
     "molmo3": "molmo3.video_processing_molmo3.Molmo3VideoProcessor",
@@ -483,6 +491,8 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "video_llama_3": "video_llama_3.processing.VideoLlama3ImageProcessor",
+    "video_llama_3_vision": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRImageProcessor",
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",

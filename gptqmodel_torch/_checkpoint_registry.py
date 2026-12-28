@@ -882,6 +882,9 @@ CONFIG_FAMILIES = {
         "unlimited-ocr",
         "unlimited_ocr"
     ],
+    "gptqmodel.models.ports.video_llama_3.configuration.VideoLlama3Config": [
+        "video_llama_3"
+    ],
     "gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig": [
         "video_llava"
     ],

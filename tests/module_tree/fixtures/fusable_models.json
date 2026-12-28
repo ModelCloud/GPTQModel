@@ -2659,6 +2659,10 @@
       "definition": "LlavaNextVideoQModel",
       "reason": "Projection fusion has not been qualified for the LLaVA-NeXT-Video decoder."
     },
+    "video_llama_3": {
+      "definition": "VideoLlama3QModel",
+      "reason": "Projection fusion has not been qualified for the VideoLLaMA3 decoder."
+    },
     "video_llava": {
       "definition": "VideoLlavaQModel",
       "reason": "Projection fusion has not been qualified for the Video-LLaVA decoder."
