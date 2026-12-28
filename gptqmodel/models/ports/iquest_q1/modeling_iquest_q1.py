@@ -13,6 +13,7 @@ from gptqmodel_torch.iquest_q1_attention import (
     attention_context,
     attention_visibility,
     prepare_attention_mask,
+    validate_attention_mask,
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
@@ -895,14 +896,9 @@ class IQuestQ1Model(NativeModelBase):
             cache = IQuestQ1Cache()
 
         past_length = int(cache.get_seq_length(0)) if cache is not None else 0
-        if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
-            expected = past_length + seq_len
-            if attention_mask.shape != (batch_size, expected):
-                raise ValueError(
-                    "2-D `attention_mask` must have shape "
-                    f"[{batch_size}, {expected}], got "
-                    f"{tuple(attention_mask.shape)}"
-                )
+        validate_attention_mask(
+            attention_mask, batch_size, self.config.attention_heads, seq_len, past_length + seq_len
+        )
 
         if position_ids is None:
             position_ids = (

@@ -193,6 +193,22 @@ def test_standalone_config_rejects_invalid_values():
             iquest_q1_config({**base, **patch})
 
 
+def test_invalid_mask_preserves_cache(port, standalone):
+    ids = torch.tensor([[3, 4]])
+    for model in (port, standalone):
+        with torch.inference_mode():
+            cache = model(input_ids=ids, use_cache=True).cache
+            with pytest.raises(ValueError, match="attention_mask"):
+                model(
+                    input_ids=ids, attention_mask=torch.ones(1, 3, 2, 4),
+                    cache=cache, use_cache=True,
+                )
+            assert cache.get_seq_length() == 2
+            expected = model(input_ids=ids.repeat(1, 2), use_cache=False).logits[:, -2:]
+            actual = model(input_ids=ids, cache=cache, use_cache=True).logits
+        torch.testing.assert_close(actual, expected, atol=0.03125, rtol=0.02)
+
+
 def test_dense_export_hooks_restore_released_names_and_expert_banks():
     from gptqmodel.models.definitions.iquest_q1 import IQuestQ1QModel
 

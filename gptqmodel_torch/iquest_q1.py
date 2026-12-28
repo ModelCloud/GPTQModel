@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
 from .dimensions import model_dimensions
-from .iquest_q1_attention import attention_context
+from .iquest_q1_attention import attention_context, validate_attention_mask
 from .llama import _MLP, _StandaloneDecoder, packed_linear
 from .llama_layers import Float32GainRMSNorm
 from .model_config import _positive_float, _positive_int, attention_head_dim, normalize_iquest_q1_router_dtype
@@ -565,11 +565,7 @@ class StandaloneIQuestQ1(_StandaloneDecoder):
         offset = cache.get_seq_length() if cache is not None else 0
         length = hidden.shape[1]
         batch = hidden.shape[0]
-        if attention_mask is not None and attention_mask.ndim == 2:
-            if attention_mask.shape != (batch, offset + length):
-                raise ValueError(
-                    "2-D attention_mask must cover the current and all cached tokens"
-                )
+        validate_attention_mask(attention_mask, batch, self.config["attention_heads"], length, offset + length)
         if position_ids is None:
             position_ids = (
                 torch.arange(offset, offset + length, device=hidden.device)[None, :]

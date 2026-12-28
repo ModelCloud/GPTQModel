@@ -8,23 +8,32 @@ import torch
 _SCORE_TILE_ELEMENTS = 1 << 22
 
 
-def prepare_attention_mask(mask, batch, heads, queries, keys, device):
+def validate_attention_mask(mask, batch, heads, queries, keys):
     if mask is None:
-        return None
+        return
     if not isinstance(mask, torch.Tensor):
         raise ValueError("attention_mask must be a 2-D padding mask or a 4-D attention mask")
     if mask.ndim == 2 and mask.shape == (batch, keys):
-        return mask.to(device=device, dtype=torch.bool)[:, None, None, :]
+        return
     if mask.ndim == 4 and all(
         actual in (1, expected)
         for actual, expected in zip(mask.shape, (batch, heads, queries, keys), strict=True)
     ):
-        mask = mask.to(device=device)
-        return mask if mask.dtype == torch.bool else mask == 0
+        return
     raise ValueError(
         f"attention_mask must match [{batch}, {keys}] or broadcast to "
         f"[{batch}, {heads}, {queries}, {keys}]; got {tuple(mask.shape)}"
     )
+
+
+def prepare_attention_mask(mask, batch, heads, queries, keys, device):
+    validate_attention_mask(mask, batch, heads, queries, keys)
+    if mask is None:
+        return None
+    if mask.ndim == 2:
+        return mask.to(device=device, dtype=torch.bool)[:, None, None, :]
+    mask = mask.to(device=device)
+    return mask if mask.dtype == torch.bool else mask == 0
 
 
 def attention_visibility(query_positions, key_positions, window, mask):
