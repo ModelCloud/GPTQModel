@@ -175,6 +175,7 @@ compatible deployment engine.
 | **[LLVQ](docs/llvq.md)** | 2-bit Leech lattice shape–gain quantization with shell indexing and a portable Torch decoder. |
 | **[Tetra](docs/tetra.md)** | Fixed 2-bit, 24-weight block quantization over the Leech lattice: one 48-bit Golay/trellis word per block with a shared rank table, rotation, two gain levels and a GPTQ-style block pass. |
 | **[FITQ](docs/fitq.md)** | Trellis-coded 16x16 tiles at 2, 2.5, 3, 3.5, 4, 5 or 6 bits per weight in a Hadamard-rotated basis ([format](https://github.com/Morrowmake/fitq)); integer-only decode with no lookup table. GPT-QModel's encoder is a tail-biting beam search inside block LDLQ. Native CUDA/RDNA4 kernels with `backend="fitq_cuda"` and a native CPU decoder with `backend="fitq_cpu"`. |
+| **[CDQuant](docs/cdquant.md)** | Calibrated affine group-grid quantization at 2, 3, or 4 bits per weight. Optimal weight clipping selects each group's scale and offset, then greedy coordinate descent and randomized block coordinate descent refine the codes against the calibration Hessian. Packed FP16 group parameters and unsigned codes load only through `GPTQModel.load`. |
 | **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
@@ -826,6 +827,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | QTIP (trellis foundation for EXL3 and CPTC) | Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa | [Paper](https://arxiv.org/abs/2406.11235) · [Code](https://github.com/Cornell-RelaxML/qtip) |
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
+| [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala | [Paper](https://arxiv.org/abs/2406.17542) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
 | [NF28 / NF57](gptqmodel_ext/nfx/README.md) | [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |

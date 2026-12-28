@@ -39,6 +39,7 @@ from ..utils.kernel import KernelConfig, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
+from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .gsq_training_config import GSQTrainingConfig
 from .nvfp4 import _validate_half_window
@@ -180,6 +181,8 @@ class FORMAT(str, Enum):
     CPTC = "cptc"
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
     FITQ = "fitq"
+    # CDQuant greedy coordinate descent affine grid (layout cdquant-affine-v1).
+    CDQUANT = "cdquant"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -238,6 +241,8 @@ class METHOD(str, Enum):
     TETRA = "tetra"
     LLVQ = "llvq"
     FITQ = "fitq"
+    # CDQuant: greedy coordinate descent on affine group grids.
+    CDQUANT = "cdquant"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -323,6 +328,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.LLVQ: (2,),
     # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
+    # CDQuant stores 2/3/4-bit affine grids with FP16 group parameters.
+    METHOD.CDQUANT: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1494,6 +1501,8 @@ def resolve_quant_format(
         return FORMAT.MDBF
     if method == METHOD.SINQ:
         return FORMAT.SINQ
+    if method == METHOD.CDQUANT:
+        return FORMAT.CDQUANT
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -3463,6 +3472,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.FITQ: {
         FORMAT.FITQ,
     },
+    METHOD.CDQUANT: {
+        FORMAT.CDQUANT,
+    },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
@@ -3538,6 +3550,9 @@ TETRA_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.FITQ,
 )
+CDQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.CDQUANT,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -3596,6 +3611,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TETRA: METHOD.TETRA,
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
+    FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -6812,6 +6828,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.VPTQ,
         METHOD.TETRA,
         METHOD.LLVQ,
+        METHOD.CDQUANT,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -7143,6 +7160,54 @@ _UNAPPLIED_OPTION_RULES = (
         "static_groups",
         lambda value: value is True,
         "FITQ uses fixed 16x16 tiles with a per-row scale; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.CDQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "CDQuant fixes one group grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.CDQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "CDQuant has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.CDQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "CDQuant does not run the GPTAQ calibration; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.CDQUANT,
+        "foem",
+        lambda value: value is not None,
+        "CDQuant does not run the FOEM calibration; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.CDQUANT,
+        "g2ptq",
+        lambda value: value is not None,
+        "CDQuant does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.CDQUANT,
+        "jointq",
+        lambda value: value is not None,
+        "CDQuant does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.CDQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "CDQuant does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.CDQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "CDQuant does not run GSQ; remove `gsq`.",
     ),
 )
 
@@ -11038,6 +11103,176 @@ class FITQConfig(GPTQConfig):
         return {"kernel": resolve_kernel_config(self)}
 
 
+CDQUANT_VALID_BITS: Tuple[int, ...] = tuple(CDQUANT_BITS)
+CDQUANT_DAMPING_SPACES: Tuple[str, ...] = ("weight", "code")
+CDQUANT_SCALE_ROUNDINGS: Tuple[str, ...] = ("stored", "exact")
+
+
+@dataclass
+class CDQuantConfig(GPTQConfig):
+    """Configuration for CDQuant affine group-grid quantization.
+
+    CDQuant (arXiv:2406.17542v3) selects one affine scale/offset per input
+    group and optimizes the integer codes with OWC-CD followed by greedy
+    coordinate descent (CD) and randomized block coordinate descent (BCD).
+    The checkpoint layout ``cdquant-affine-v1`` stores packed unsigned codes
+    with FP16 scale and offset rows.
+    """
+
+    method: METHOD = field(default=METHOD.CDQUANT)
+    format: FORMAT = field(default=FORMAT.CDQUANT)
+    bits: int = field(default=3, metadata={"choices": list(CDQUANT_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    damping: float = field(default=0.01)
+    damping_space: str = field(default="weight", metadata={"choices": list(CDQUANT_DAMPING_SPACES)})
+    owc_cd: bool = field(default=True)
+    init_mode: str = field(default="local", metadata={"choices": ["local", "shared"]})
+    cd_steps: Optional[int] = field(default=None)
+    bcd_steps: Optional[int] = field(default=None)
+    block_size: int = field(default=2)
+    seed: int = field(default=0)
+    analytical: bool = field(default=True)
+    scale_rounding: str = field(default="stored", metadata={"choices": list(CDQUANT_SCALE_ROUNDINGS)})
+    layout_version: str = field(default=CDQUANT_LAYOUT_VERSION)
+
+    _METHOD = METHOD.CDQUANT
+    _EXPORT_FORMATS = CDQUANT_EXPORT_FORMATS
+    _FACTORY_FORMATS = CDQUANT_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "damping",
+        "damping_space",
+        "owc_cd",
+        "init_mode",
+        "cd_steps",
+        "bcd_steps",
+        "block_size",
+        "seed",
+        "analytical",
+        "scale_rounding",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"CDQuantConfig: `bits` must be one of {list(CDQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in CDQUANT_VALID_BITS:
+            raise ValueError(
+                f"CDQuantConfig: `bits` must be one of {list(CDQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("CDQuantConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("CDQuantConfig: CDQuant grids are asymmetric; `sym` must be False.")
+        if self.layout_version != CDQUANT_LAYOUT_VERSION:
+            raise ValueError(
+                f"CDQuantConfig: `layout_version` must be {CDQUANT_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if isinstance(self.damping, bool) or not isinstance(self.damping, (int, float)):
+            raise ValueError("CDQuantConfig: `damping` must be a finite non-negative number.")
+        if not math.isfinite(float(self.damping)) or float(self.damping) < 0:
+            raise ValueError("CDQuantConfig: `damping` must be a finite non-negative number.")
+        self.damping = float(self.damping)
+        if self.damping_space not in CDQUANT_DAMPING_SPACES:
+            raise ValueError(
+                f"CDQuantConfig: `damping_space` must be one of {CDQUANT_DAMPING_SPACES}, "
+                f"got {self.damping_space!r}."
+            )
+        if self.init_mode not in ("local", "shared"):
+            raise ValueError(
+                f"CDQuantConfig: `init_mode` must be 'local' or 'shared', got {self.init_mode!r}."
+            )
+        if self.scale_rounding not in CDQUANT_SCALE_ROUNDINGS:
+            raise ValueError(
+                f"CDQuantConfig: `scale_rounding` must be one of {CDQUANT_SCALE_ROUNDINGS}, "
+                f"got {self.scale_rounding!r}."
+            )
+        for name in ("cd_steps", "bcd_steps"):
+            value = getattr(self, name)
+            if value is not None:
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(
+                        f"CDQuantConfig: `{name}` must be None or a non-negative integer, got {value!r}."
+                    )
+        if isinstance(self.block_size, bool) or not isinstance(self.block_size, int):
+            raise TypeError(
+                f"CDQuantConfig: `block_size` must be an integer, got {self.block_size!r}."
+            )
+        if self.block_size < 1:
+            raise ValueError(
+                f"CDQuantConfig: `block_size` must be a positive integer, got {self.block_size!r}."
+            )
+        if self.block_size > 4:
+            raise ValueError(
+                f"CDQuantConfig: `block_size` must be at most 4, got {self.block_size!r}."
+            )
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or self.seed < 0:
+            raise ValueError(
+                "CDQuantConfig: `seed` must be a non-negative integer, "
+                f"got {self.seed!r}."
+            )
+
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return CDQUANT_VALID_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "CDQuantConfig: "
+                f"`{field}` must be one of {list(CDQUANT_VALID_BITS)}, got {bits_value!r}."
+            )
+
+        if bits_value not in CDQUANT_VALID_BITS:
+            raise ValueError(
+                "CDQuantConfig: "
+                f"`{field}` must be one of {list(CDQUANT_VALID_BITS)}, got {bits_value!r}."
+            )
+
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"CDQuantConfig: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {"kernel": resolve_kernel_config(self)}
+
+
 @dataclass
 class MacaqConfig(PreProcessorConfig):
     """Configuration for MACaQ MXFP4 (W4A4) quantization.
@@ -13012,6 +13247,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
+    (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -13117,7 +13353,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, FTQConfig, MDBFConfig, MacaqConfig,
+    NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

@@ -29,6 +29,7 @@ from .config import (
                      CodebookConfig,
                      CPTCConfig,
                      CPTCodebookConfig,
+                     CDQuantConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -125,3 +126,4 @@ from .protocol import (
 from .quantizer import Quantizer, quantize
 from .rtn import RTN
 from .sinq import SINQ
+from .cdquant import CDQuant

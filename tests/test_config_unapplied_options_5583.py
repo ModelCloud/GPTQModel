@@ -28,6 +28,7 @@ from gptqmodel.quantization.config import (
     ADMMQConfig,
     AWQConfig,
     BitsAndBytesConfig,
+    CDQuantConfig,
     FITQConfig,
     GGUFConfig,
     GPTAQConfig,
@@ -396,6 +397,8 @@ OPTION_MATRIX = [
     (TetraConfig, "static_groups", True, False),
     (LLVQConfig, "static_groups", True, False),
     (FITQConfig, "static_groups", True, False),
+    (CDQuantConfig, "static_groups", True, False),
+    (CDQuantConfig, "gptaq", {"alpha": 0.25}, None),
 ]
 
 

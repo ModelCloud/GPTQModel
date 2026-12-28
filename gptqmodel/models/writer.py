@@ -155,6 +155,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "channel_scales",
     "BH",
     "pre_scale",
+    "cdquant_codes",
+    "cdquant_scales",
+    "cdquant_offsets",
 )
 
 

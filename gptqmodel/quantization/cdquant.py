@@ -1,0 +1,1578 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""CDQuant (arXiv:2406.17542v3) clean-room Torch implementation.
+
+Each output row is an affine grid ``a * q + b`` with one scale and offset per
+input group.  Optimal Weight Clipping (OWC) chooses a clipping strength per
+group; OWC-CD greedily refines the group grids against the undamped Hessian;
+CD then optimizes one code at a time under the damped objective, and BCD
+optimizes random blocks of codes.  The persisted layout is
+``cdquant-affine-v1`` (see ``cdquant_codec``).
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+from gptqmodel_torch.conv1d import Conv1D
+
+from ..looper.named_module import NamedModule
+from ..utils.fallback import should_use_fallback
+from ..utils.logger import setup_logger
+from ..utils.p2p import safe_move_to
+from .cdquant_codec import (
+    CDQUANT_BITS,
+    CDQUANT_LAYOUT_VERSION,
+    cdquant_group_count,
+    decode_cdquant_weight,
+    pack_cdquant_codes,
+)
+from .config import CDQuantConfig
+from .device_order import device_reduction_key as _device_reduction_key
+
+
+log = setup_logger()
+
+CDQUANT_GAMMA_GRID: Tuple[float, ...] = tuple(j / 50.0 for j in range(1, 51))
+_HESSIAN_DTYPE = torch.float64
+# Upper bound on the candidate-grid elements materialized for one row chunk
+# during OWC/OWC-CD (residuals plus per-gamma codes).
+_ROW_CHUNK_ELEMENT_BUDGET = 32_000_000
+
+
+@dataclass
+class CDQuantQuantResult:
+    """Packed payload produced by :class:`CDQuant`."""
+
+    codes: torch.Tensor
+    scales: torch.Tensor
+    offsets: torch.Tensor
+    quantized_weight: Optional[torch.Tensor]
+    in_features: int
+    out_features: int
+    bits: int
+    group_size: int
+    stats: Dict[str, Any] = field(default_factory=dict)
+
+
+def _check_work_dtype(dtype: torch.dtype) -> torch.dtype:
+    if dtype not in (torch.float32, torch.float64):
+        raise ValueError(f"CDQuant work dtype must be float32 or float64, got {dtype}.")
+    return dtype
+
+
+def _check_scale_dtype(dtype: Optional[torch.dtype]) -> Optional[torch.dtype]:
+    if dtype is None or dtype in (torch.float32, torch.float64, torch.float16):
+        return dtype
+    raise ValueError(
+        f"CDQuant scale dtype must be float16/float32/float64 or None, got {dtype}."
+    )
+
+
+def _effective_group(columns: int, group_size: int) -> int:
+    if group_size == -1:
+        return columns
+    if group_size <= 0:
+        raise ValueError(f"CDQuant group_size must be -1 or positive, got {group_size}.")
+    return min(group_size, columns)
+
+
+def _group_slices(columns: int, group_size: int) -> List[Tuple[int, int]]:
+    size = _effective_group(columns, group_size)
+    return [(start, min(start + size, columns)) for start in range(0, columns, size)]
+
+
+def _expand_group_values(
+    values: torch.Tensor, columns: int, group_size: int
+) -> torch.Tensor:
+    """Broadcast ``[rows, groups]`` values onto ``[rows, columns]``."""
+
+    size = _effective_group(columns, group_size)
+    group_of_col = torch.arange(columns, device=values.device, dtype=torch.int64) // size
+    return values[:, group_of_col]
+
+
+def _min_with_index(values: torch.Tensor, dim: int = -1) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Minimum values and the smallest index attaining each minimum."""
+
+    min_value = values.amin(dim=dim, keepdim=True)
+    mask = values == min_value
+    positions = torch.arange(values.shape[dim], device=values.device, dtype=torch.int64)
+    shape = [1] * values.ndim
+    shape[dim] = values.shape[dim]
+    positions = positions.view(shape).expand_as(values)
+    big = torch.iinfo(torch.int64).max
+    candidate = torch.where(mask, positions, torch.full_like(positions, big))
+    min_index = candidate.amin(dim=dim)
+    return min_value.squeeze(dim), min_index
+
+
+def _as_2d(tensor: torch.Tensor, name: str) -> torch.Tensor:
+    if not isinstance(tensor, torch.Tensor) or tensor.ndim != 2:
+        raise ValueError(f"{name} must be a two-dimensional tensor.")
+    return tensor
+
+
+def _validate_affine(
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    rows: int,
+    groups: int,
+    name: str = "CDQuant",
+) -> None:
+    if tuple(scales.shape) != (rows, groups):
+        raise ValueError(
+            f"{name}: scales must have shape {(rows, groups)}, got {tuple(scales.shape)}."
+        )
+    if tuple(offsets.shape) != (rows, groups):
+        raise ValueError(
+            f"{name}: offsets must have shape {(rows, groups)}, got {tuple(offsets.shape)}."
+        )
+    if not bool(torch.isfinite(scales).all()):
+        raise ValueError(f"{name}: scales contain non-finite values.")
+    if not bool(torch.isfinite(offsets).all()):
+        raise ValueError(f"{name}: offsets contain non-finite values.")
+    if not bool((scales > 0).all()):
+        raise ValueError(f"{name}: scales must be strictly positive.")
+
+
+def _owc_cd_score(
+    hessian_block: torch.Tensor,
+    u_block: torch.Tensor,
+    h: torch.Tensor,
+) -> torch.Tensor:
+    """Quadratic change ``h^T H h + u^T h`` for one group update."""
+
+    if h.ndim == 1:
+        return (h @ hessian_block @ h) + (u_block @ h)
+    quadratic = torch.einsum("...i,ij,...j->...", h, hessian_block, h)
+    linear = (h * u_block).sum(dim=-1)
+    return quadratic + linear
+
+
+def cdquant_gradient(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    *,
+    group_size: int,
+    damping: float = 0.0,
+    damping_space: str = "weight",
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return ``(objective, code-space gradient, curvature diagonal)``."""
+
+    weight = _as_2d(weight, "weight")
+    hessian = _as_2d(hessian, "hessian")
+    codes = _as_2d(codes, "codes")
+    rows, columns = weight.shape
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}."
+        )
+    if codes.shape != (rows, columns):
+        raise ValueError(
+            f"codes must have shape {(rows, columns)}, got {tuple(codes.shape)}."
+        )
+    groups = cdquant_group_count(columns, group_size)
+    _validate_affine(scales, offsets, rows, groups)
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("CDQuant: weight contains non-finite values.")
+    if not bool(torch.isfinite(hessian).all()):
+        raise ValueError("CDQuant: Hessian contains non-finite values.")
+    if damping_space not in ("weight", "code"):
+        raise ValueError(
+            f"damping_space must be 'weight' or 'code', got {damping_space!r}."
+        )
+    dtype = torch.float64 if torch.float64 in (weight.dtype, hessian.dtype) else torch.float32
+    if weight.dtype != dtype:
+        weight = weight.to(dtype)
+    if hessian.dtype != dtype:
+        hessian = hessian.to(dtype)
+    scales_w = scales.to(dtype)
+    offsets_w = offsets.to(dtype)
+    codes_w = codes.to(dtype)
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("CDQuant: weight overflows the solver precision.")
+    if not bool(torch.isfinite(hessian).all()):
+        raise ValueError("CDQuant: Hessian overflows the solver precision.")
+    if not bool(torch.isfinite(scales_w).all()) or not bool(torch.isfinite(offsets_w).all()):
+        raise ValueError("CDQuant: scale or offset overflows the solver precision.")
+    if not bool((scales_w > 0).all()):
+        raise ValueError("CDQuant: scales must be strictly positive.")
+    if not math.isfinite(float(damping)) or float(damping) < 0:
+        raise ValueError("CDQuant damping must be finite and non-negative.")
+    a = _expand_group_values(scales_w, columns, group_size)
+    b = _expand_group_values(offsets_w, columns, group_size)
+    e = a * codes_w + b - weight
+    diag_h = torch.diagonal(hessian)
+    lam = float(damping) * float(diag_h.mean().item()) if damping else 0.0
+    if damping_space == "weight":
+        a_mat = hessian + lam * torch.eye(columns, dtype=dtype, device=hessian.device)
+        ae = e @ a_mat
+        loss = (e * ae).sum()
+        gradient = 2.0 * a * ae
+        curvature = a.square() * (diag_h + lam)
+    else:
+        he = e @ hessian
+        loss = (e * he).sum() + lam * codes_w.square().sum()
+        gradient = 2.0 * a * he + 2.0 * lam * codes_w
+        curvature = a.square() * diag_h + lam
+    return loss, gradient, curvature
+
+
+def cdquant_loss(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    *,
+    group_size: int,
+    damping: float = 0.0,
+    damping_space: str = "weight",
+) -> torch.Tensor:
+    loss, _, _ = cdquant_gradient(
+        weight,
+        hessian,
+        codes,
+        scales,
+        offsets,
+        group_size=group_size,
+        damping=damping,
+        damping_space=damping_space,
+    )
+    return loss
+
+
+def _build_owc_candidates(
+    weight: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    gamma_grid: Sequence[float],
+    scale_dtype: Optional[torch.dtype],
+    work_dtype: torch.dtype,
+):
+    rows, columns = weight.shape
+    limit = 1 << bits
+    denominator = float(limit - 1)
+    gamma = torch.tensor(tuple(gamma_grid), dtype=work_dtype, device=weight.device)
+    if gamma.ndim != 1 or gamma.numel() == 0:
+        raise ValueError("CDQuant gamma_grid must be non-empty.")
+    if bool(((gamma <= 0) | (gamma > 1)).any()):
+        raise ValueError("CDQuant gamma_grid values must lie in (0, 1].")
+    groups = []
+    for start, stop in _group_slices(columns, group_size):
+        values = weight[:, start:stop]
+        vmin = values.amin(dim=1, keepdim=True)
+        vmax = values.amax(dim=1, keepdim=True)
+        span = vmax - vmin
+        constant = span == 0
+        safe_span = torch.where(constant, torch.ones_like(span), span)
+        a = gamma.unsqueeze(0) * safe_span / denominator
+        a = torch.where(constant.expand_as(a), torch.ones_like(a), a)
+        b = vmin.expand(-1, gamma.numel()).clone()
+        if scale_dtype == torch.float16:
+            a_h = a.to(torch.float16)
+            b_h = b.to(torch.float16)
+            if not bool(torch.isfinite(a_h).all()) or not bool(torch.isfinite(b_h).all()):
+                raise ValueError(
+                    "CDQuant scale or offset is not finite after FP16 storage rounding."
+                )
+            a = a_h.to(work_dtype)
+            b = b_h.to(work_dtype)
+        if not bool(torch.isfinite(a).all()) or not bool(torch.isfinite(b).all()):
+            raise ValueError("CDQuant scale or offset is not finite.")
+        if not bool((a > 0).all()):
+            raise ValueError("CDQuant scale underflowed to zero or became non-positive.")
+        ratio = (values.unsqueeze(1) - b.unsqueeze(2)) / a.unsqueeze(2)
+        codes = torch.round(ratio).clamp(0, limit - 1).to(torch.uint8)
+        constant_rows = constant.squeeze(1)
+        if bool(constant_rows.any()):
+            codes[constant_rows] = 0
+        decoded = a.unsqueeze(2) * codes.to(work_dtype) + b.unsqueeze(2)
+        residual = values.unsqueeze(1) - decoded
+        if bool(constant_rows.any()):
+            residual[constant_rows] = 0
+        groups.append(
+            {
+                "start": start,
+                "stop": stop,
+                "a": a,
+                "b": b,
+                "codes": codes,
+                "residual": residual,
+                "constant": constant_rows,
+            }
+        )
+    return groups
+
+
+def _assemble_residual(
+    groups,
+    gamma_indices: torch.Tensor,
+    rows: int,
+    columns: int,
+    work_dtype: torch.dtype,
+    device,
+) -> torch.Tensor:
+    residual = torch.empty((rows, columns), dtype=work_dtype, device=device)
+    row_index = torch.arange(rows, device=device)
+    for group_index, group in enumerate(groups):
+        residual[:, group["start"] : group["stop"]] = group["residual"][
+            row_index, gamma_indices[:, group_index]
+        ]
+    return residual
+
+
+def _assemble_grid(
+    groups,
+    gamma_indices: torch.Tensor,
+    rows: int,
+    columns: int,
+    work_dtype: torch.dtype,
+    device,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    scales = torch.empty((rows, len(groups)), dtype=work_dtype, device=device)
+    offsets = torch.empty((rows, len(groups)), dtype=work_dtype, device=device)
+    codes = torch.empty((rows, columns), dtype=torch.int64, device=device)
+    row_index = torch.arange(rows, device=device)
+    for group_index, group in enumerate(groups):
+        selected = gamma_indices[:, group_index]
+        scales[:, group_index] = group["a"][row_index, selected]
+        offsets[:, group_index] = group["b"][row_index, selected]
+        codes[:, group["start"] : group["stop"]] = group["codes"][
+            row_index, selected
+        ]
+    return scales, offsets, codes
+
+
+def _initial_gamma_indices(
+    groups,
+    hessian: torch.Tensor,
+    init_mode: str,
+    rows: int,
+    work_dtype: torch.dtype,
+    device,
+) -> torch.Tensor:
+    group_errors = []
+    for group in groups:
+        block = hessian[group["start"] : group["stop"], group["start"] : group["stop"]]
+        residual = group["residual"]
+        product = residual @ block
+        error = (product * residual).sum(dim=-1)
+        group_errors.append(error)
+    count = len(groups)
+    if init_mode == "local":
+        indices = torch.empty((rows, count), dtype=torch.int64, device=device)
+        for group_index, error in enumerate(group_errors):
+            _, chosen = _min_with_index(error, dim=-1)
+            indices[:, group_index] = chosen
+        return indices
+    if init_mode == "shared":
+        total = torch.stack(group_errors, dim=0).sum(dim=0)
+        _, chosen = _min_with_index(total, dim=-1)
+        return chosen.unsqueeze(1).expand(rows, count).clone()
+    raise ValueError(f"CDQuant init_mode must be 'local' or 'shared', got {init_mode!r}.")
+
+
+def _refine_gamma_indices(
+    groups,
+    gamma_indices: torch.Tensor,
+    hessian: torch.Tensor,
+    rows: int,
+    columns: int,
+    work_dtype: torch.dtype,
+    device,
+) -> Tuple[torch.Tensor, int, bool]:
+    """Greedy OWC-CD refinement; returns (indices, updates, improved)."""
+
+    group_count = len(groups)
+    residual = _assemble_residual(
+        groups, gamma_indices, rows, columns, work_dtype, device
+    )
+    error = -residual
+    u = 2.0 * (error @ hessian)
+    updates = 0
+    improved = False
+    for _ in range(group_count):
+        scores = []
+        for group in groups:
+            start, stop = group["start"], group["stop"]
+            old = residual[:, start:stop].unsqueeze(1)
+            candidates = group["residual"]
+            h = old - candidates
+            block = hessian[start:stop, start:stop]
+            u_block = u[:, start:stop].unsqueeze(1)
+            quadratic = ((h @ block) * h).sum(dim=-1)
+            linear = (h * u_block).sum(dim=-1)
+            score = quadratic + linear
+            constant = group["constant"].unsqueeze(1).expand_as(score)
+            score = torch.where(constant, torch.full_like(score, float("inf")), score)
+            scores.append(score)
+        stacked = torch.stack(scores, dim=1)  # [rows, groups, P]
+        gamma_count = stacked.shape[-1]
+        ordered = stacked.transpose(1, 2).reshape(rows, gamma_count * group_count)
+        best_value, best_flat = _min_with_index(ordered, dim=-1)
+        accepted = torch.isfinite(best_value) & (best_value < 0)
+        if not bool(accepted.any()):
+            break
+        improved = True
+        updates += int(accepted.sum().item())
+        chosen_group = (best_flat % group_count).to(torch.int64)
+        chosen_gamma = (best_flat // group_count).to(torch.int64)
+        for group_index, group in enumerate(groups):
+            mask = accepted & (chosen_group == group_index)
+            if not bool(mask.any()):
+                continue
+            rows_index = mask.nonzero(as_tuple=False).flatten()
+            start, stop = group["start"], group["stop"]
+            old = residual[rows_index, start:stop].clone()
+            selected = chosen_gamma[rows_index]
+            new = group["residual"][rows_index, selected]
+            h = old - new
+            residual[rows_index, start:stop] = new
+            gamma_indices[rows_index, group_index] = selected
+            u[rows_index] += 2.0 * (h @ hessian[:, start:stop].t())
+    return gamma_indices, updates, improved
+
+
+def _objective_pair(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    *,
+    group_size: int,
+    damping: float,
+    damping_space: str,
+    work_dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    loss, _, _ = cdquant_gradient(
+        weight,
+        hessian,
+        codes,
+        scales,
+        offsets,
+        group_size=group_size,
+        damping=damping,
+        damping_space=damping_space,
+    )
+    a = _expand_group_values(scales.to(work_dtype), weight.shape[1], group_size)
+    b = _expand_group_values(offsets.to(work_dtype), weight.shape[1], group_size)
+    e = a * codes.to(work_dtype) + b - weight
+    projection = (e * (e @ hessian)).sum()
+    return loss, projection
+
+
+def _recompute_gradient(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    codes: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    lam: float,
+    damping_space: str,
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    e = a * codes.to(dtype) + b - weight
+    if damping_space == "weight":
+        a_mat = hessian + lam * torch.eye(
+            hessian.shape[0], dtype=dtype, device=hessian.device
+        )
+        gradient = 2.0 * a * (e @ a_mat)
+        return e, gradient
+    gradient = 2.0 * a * (e @ hessian) + 2.0 * lam * codes.to(dtype)
+    return e, gradient
+
+
+def _strict_decrease_mask(
+    delta: torch.Tensor,
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    codes: torch.Tensor,
+    chosen_i: torch.Tensor,
+    chosen_r: torch.Tensor,
+    *,
+    damping: float,
+    damping_space: str,
+    work_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Rows with a strict decrease; near-zero gains are rechecked in FP64."""
+
+    negative = delta < 0
+    if work_dtype == torch.float64 or not bool(negative.any()):
+        return negative
+    threshold = 1e-7 * max(1.0, float(delta.abs().max().item()))
+    near = negative & (delta.abs() <= threshold)
+    if not bool(near.any()):
+        return negative
+    rows = near.nonzero(as_tuple=False).flatten()
+    w64 = weight[rows].double()
+    h64 = hessian.double()
+    a64 = a[rows].double()
+    b64 = b[rows].double()
+    q64 = codes[rows].double()
+    i64 = chosen_i[rows]
+    r64 = chosen_r[rows].double()
+    lam64 = float(damping) * float(torch.diagonal(h64).mean().item()) if damping else 0.0
+    q_new = q64.clone()
+    q_new[torch.arange(q_new.shape[0], device=q_new.device), i64] = r64
+    e_old = a64 * q64 + b64 - w64
+    e_new = a64 * q_new + b64 - w64
+    if damping_space == "weight":
+        mat64 = h64 + lam64 * torch.eye(
+            h64.shape[0], dtype=torch.float64, device=h64.device
+        )
+        old_loss = (e_old * (e_old @ mat64)).sum(dim=1)
+        new_loss = (e_new * (e_new @ mat64)).sum(dim=1)
+    else:
+        old_loss = (e_old * (e_old @ h64)).sum(dim=1) + lam64 * q64.square().sum(dim=1)
+        new_loss = (e_new * (e_new @ h64)).sum(dim=1) + lam64 * q_new.square().sum(dim=1)
+    result = negative.clone()
+    result[rows] = (new_loss - old_loss) < 0
+    return result
+
+
+def _cd_steps(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    codes: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    bits: int,
+    damping: float,
+    damping_space: str,
+    max_steps: int,
+    analytical: bool,
+    work_dtype: torch.dtype,
+) -> Tuple[torch.Tensor, int]:
+    """Run greedy coordinate descent with a fixed grid."""
+
+    rows, columns = weight.shape
+    limit = 1 << bits
+    diag_h = torch.diagonal(hessian)
+    lam = float(damping) * float(diag_h.mean().item()) if damping else 0.0
+    if damping_space == "weight":
+        a_mat = hessian + lam * torch.eye(
+            columns, dtype=work_dtype, device=hessian.device
+        )
+    else:
+        a_mat = hessian
+    e, gradient = _recompute_gradient(
+        weight, hessian, codes, a, b, lam=lam,
+        damping_space=damping_space, dtype=work_dtype,
+    )
+    updates = 0
+    recompute_interval = 32
+    for step in range(max_steps):
+        if damping_space == "weight":
+            curvature = a.square() * (diag_h + lam)
+        else:
+            curvature = a.square() * diag_h + lam
+        if analytical:
+            safe_curvature = torch.where(
+                curvature > 0, curvature, torch.ones_like(curvature)
+            )
+            target = codes.to(work_dtype) - gradient / (2.0 * safe_curvature)
+            target = target.clamp(0.0, float(limit - 1))
+            floor_code = torch.floor(target)
+            ceil_code = torch.ceil(target)
+            delta_floor = floor_code - codes.to(work_dtype)
+            delta_ceil = ceil_code - codes.to(work_dtype)
+            change_floor = delta_floor.square() * curvature + delta_floor * gradient
+            change_ceil = delta_ceil.square() * curvature + delta_ceil * gradient
+            invalid = curvature <= 0
+            if bool(invalid.any()):
+                change_floor = torch.where(
+                    invalid, torch.full_like(change_floor, float("inf")), change_floor
+                )
+                change_ceil = torch.where(
+                    invalid, torch.full_like(change_ceil, float("inf")), change_ceil
+                )
+            choose_floor = (change_floor < change_ceil) | (
+                (change_floor == change_ceil) & (floor_code <= ceil_code)
+            )
+            best_change = torch.where(choose_floor, change_floor, change_ceil)
+            best_code = torch.where(choose_floor, floor_code, ceil_code).to(torch.int64)
+            best_delta, best_coordinate = _min_with_index(best_change, dim=-1)
+            chosen_r = best_code.gather(1, best_coordinate.unsqueeze(1)).squeeze(1)
+        else:
+            best_delta = torch.full(
+                (rows,), float("inf"), dtype=work_dtype, device=weight.device
+            )
+            best_coordinate = torch.zeros((rows,), dtype=torch.int64, device=weight.device)
+            chosen_r = torch.zeros((rows,), dtype=torch.int64, device=weight.device)
+            for r in range(limit):
+                delta_q = r - codes.to(work_dtype)
+                change = delta_q.square() * curvature + delta_q * gradient
+                invalid = curvature <= 0
+                if bool(invalid.any()):
+                    change = torch.where(
+                        invalid, torch.full_like(change, float("inf")), change
+                    )
+                row_min, row_index = _min_with_index(change, dim=-1)
+                better = (row_min < best_delta) | (
+                    (row_min == best_delta) & (row_index < best_coordinate)
+                )
+                best_delta = torch.where(better, row_min, best_delta)
+                best_coordinate = torch.where(better, row_index, best_coordinate)
+                chosen_r = torch.where(
+                    better, torch.full_like(chosen_r, r), chosen_r
+                )
+        accepted = _strict_decrease_mask(
+            best_delta,
+            weight,
+            hessian,
+            a,
+            b,
+            codes,
+            best_coordinate,
+            chosen_r,
+            damping=damping,
+            damping_space=damping_space,
+            work_dtype=work_dtype,
+        )
+        if not bool(accepted.any()):
+            break
+        rows_index = accepted.nonzero(as_tuple=False).flatten()
+        i_sel = best_coordinate[rows_index]
+        r_sel = chosen_r[rows_index]
+        q_old = codes[rows_index, i_sel]
+        delta_q = (r_sel - q_old).to(work_dtype)
+        a_sel = a[rows_index, i_sel]
+        codes[rows_index, i_sel] = r_sel
+        e[rows_index, i_sel] = e[rows_index, i_sel] + a_sel * delta_q
+        columns_a = a_mat[:, i_sel].t()
+        m_col = a[rows_index] * columns_a * a_sel.unsqueeze(1)
+        if damping_space == "code":
+            row_pos = torch.arange(rows_index.numel(), device=weight.device)
+            m_col[row_pos, i_sel] = m_col[row_pos, i_sel] + lam
+        gradient[rows_index] = gradient[rows_index] + 2.0 * delta_q.unsqueeze(1) * m_col
+        updates += int(rows_index.numel())
+        if (step + 1) % recompute_interval == 0:
+            e, gradient = _recompute_gradient(
+                weight, hessian, codes, a, b, lam=lam,
+                damping_space=damping_space, dtype=work_dtype,
+            )
+    e, gradient = _recompute_gradient(
+        weight, hessian, codes, a, b, lam=lam,
+        damping_space=damping_space, dtype=work_dtype,
+    )
+    return codes, updates
+
+
+def _code_tuple_table(limit: int, length: int, device) -> torch.Tensor:
+    tuples = list(itertools.product(range(limit), repeat=length))
+    return torch.tensor(tuples, dtype=torch.int64, device=device)
+
+
+def _strict_decrease_block_mask(
+    delta_score: torch.Tensor,
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    codes: torch.Tensor,
+    chosen_block: torch.Tensor,
+    chosen_codes: torch.Tensor,
+    blocks: List[Tuple[int, ...]],
+    *,
+    damping: float,
+    damping_space: str,
+    work_dtype: torch.dtype,
+    lam: float,
+) -> torch.Tensor:
+    negative = delta_score < 0
+    if work_dtype == torch.float64 or not bool(negative.any()):
+        return negative
+    threshold = 1e-7 * max(1.0, float(delta_score.abs().max().item()))
+    near = negative & (delta_score.abs() <= threshold)
+    if not bool(near.any()):
+        return negative
+    rows = near.nonzero(as_tuple=False).flatten()
+    w64 = weight[rows].double()
+    h64 = hessian.double()
+    a64 = a[rows].double()
+    b64 = b[rows].double()
+    q_old = codes[rows].double()
+    q_new = q_old.clone()
+    for row_pos in range(rows.numel()):
+        block = blocks[int(chosen_block[rows[row_pos]].item())]
+        for t, column in enumerate(block):
+            q_new[row_pos, column] = float(chosen_codes[rows[row_pos], t].item())
+    e_old = a64 * q_old + b64 - w64
+    e_new = a64 * q_new + b64 - w64
+    if damping_space == "weight":
+        mat64 = h64 + lam * torch.eye(
+            h64.shape[0], dtype=torch.float64, device=h64.device
+        )
+        old_loss = (e_old * (e_old @ mat64)).sum(dim=1)
+        new_loss = (e_new * (e_new @ mat64)).sum(dim=1)
+    else:
+        old_loss = (e_old * (e_old @ h64)).sum(dim=1) + lam * q_old.square().sum(dim=1)
+        new_loss = (e_new * (e_new @ h64)).sum(dim=1) + lam * q_new.square().sum(dim=1)
+    result = negative.clone()
+    result[rows] = (new_loss - old_loss) < 0
+    return result
+
+
+def _bcd_steps(
+    weight: torch.Tensor,
+    matrix: torch.Tensor,
+    hessian_original: torch.Tensor,
+    codes: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    bits: int,
+    damping: float,
+    damping_space: str,
+    max_steps: int,
+    block_size: int,
+    seed: int,
+    work_dtype: torch.dtype,
+    record_partitions: bool,
+    partitions: Optional[Sequence[Sequence[int]]] = None,
+) -> Tuple[torch.Tensor, int, List[List[int]]]:
+    rows, columns = weight.shape
+    if block_size < 1 or block_size > 4:
+        raise ValueError(f"CDQuant block_size must be between 1 and 4, got {block_size}.")
+    if block_size > columns:
+        block_size = columns
+    limit = 1 << bits
+    lam = float(damping) * float(torch.diagonal(hessian_original).mean().item()) if damping else 0.0
+    if damping_space == "weight" and lam != 0.0:
+        effective_matrix = matrix + lam * torch.eye(
+            columns, dtype=work_dtype, device=matrix.device
+        )
+    else:
+        effective_matrix = matrix
+    generator = np.random.Generator(np.random.PCG64(int(seed)))
+    replay = None
+    if partitions is not None:
+        replay = [[int(v) for v in partition] for partition in partitions]
+        if len(replay) < max_steps:
+            raise ValueError(
+                f"CDQuant needs {max_steps} saved partitions, got {len(replay)}."
+            )
+    recorded: List[List[int]] = []
+    updates = 0
+    e, gradient = _recompute_gradient(
+        weight, hessian_original, codes, a, b, lam=lam,
+        damping_space=damping_space, dtype=work_dtype,
+    )
+    tuple_cache: Dict[Tuple[int, int], torch.Tensor] = {}
+    recompute_interval = 16
+    for step in range(max_steps):
+        if replay is not None:
+            permutation = replay[step]
+            if sorted(permutation) != list(range(columns)):
+                raise ValueError(
+                    f"CDQuant saved partition {step} is not a permutation of "
+                    f"0..{columns - 1}."
+                )
+        else:
+            permutation = [int(v) for v in generator.permutation(columns)]
+        if record_partitions:
+            recorded.append(permutation)
+        blocks = [
+            tuple(sorted(permutation[start : start + block_size]))
+            for start in range(0, columns, block_size)
+        ]
+        blocks = sorted(blocks)
+        best_score = torch.full(
+            (rows,), float("inf"), dtype=work_dtype, device=weight.device
+        )
+        best_block = torch.full(
+            (rows,), -1, dtype=torch.int64, device=weight.device
+        )
+        best_codes = torch.zeros(
+            (rows, block_size), dtype=torch.int64, device=weight.device
+        )
+        for block_index, block in enumerate(blocks):
+            length = len(block)
+            key = (limit, length)
+            code_table = tuple_cache.get(key)
+            if code_table is None or code_table.device != weight.device:
+                code_table = _code_tuple_table(limit, length, weight.device)
+                tuple_cache[key] = code_table
+            idx = torch.tensor(block, dtype=torch.int64, device=weight.device)
+            q_blk = codes[:, idx]
+            a_blk = a[:, idx]
+            g_blk = gradient[:, idx]
+            sub = effective_matrix[idx][:, idx]
+            tuple_count = code_table.shape[0]
+            chunk = max(1, 2_000_000 // max(1, tuple_count * length))
+            for start_row in range(0, rows, chunk):
+                stop_row = min(rows, start_row + chunk)
+                q_chunk = q_blk[start_row:stop_row]
+                a_chunk = a_blk[start_row:stop_row]
+                g_chunk = g_blk[start_row:stop_row]
+                delta = code_table.unsqueeze(0) - q_chunk.unsqueeze(1)
+                scaled = delta * a_chunk.unsqueeze(1)
+                quadratic = torch.einsum("rti,ij,rtj->rt", scaled, sub, scaled)
+                if damping_space == "code":
+                    quadratic = quadratic + lam * delta.square().sum(dim=-1)
+                linear = (delta * g_chunk.unsqueeze(1)).sum(dim=-1)
+                score = quadratic + linear
+                row_min, row_index = _min_with_index(score, dim=-1)
+                better = row_min < best_score[start_row:stop_row]
+                if bool(better.any()):
+                    positions = better.nonzero(as_tuple=False).flatten()
+                    global_rows = start_row + positions
+                    best_score[global_rows] = row_min[positions]
+                    best_block[global_rows] = block_index
+                    best_codes[global_rows, :length] = code_table[row_index[positions]]
+        accepted = _strict_decrease_block_mask(
+            best_score,
+            weight,
+            hessian_original,
+            a,
+            b,
+            codes,
+            best_block,
+            best_codes,
+            blocks,
+            damping=damping,
+            damping_space=damping_space,
+            work_dtype=work_dtype,
+            lam=lam,
+        )
+        if not bool(accepted.any()):
+            if (step + 1) % recompute_interval == 0:
+                e, gradient = _recompute_gradient(
+                    weight, hessian_original, codes, a, b, lam=lam,
+                    damping_space=damping_space, dtype=work_dtype,
+                )
+            continue
+        accepted_rows = accepted.nonzero(as_tuple=False).flatten()
+        accepted_block = best_block[accepted_rows]
+        accepted_codes = best_codes[accepted_rows]
+        for block_index, block in enumerate(blocks):
+            mask = accepted_block == block_index
+            if not bool(mask.any()):
+                continue
+            rows_index = accepted_rows[mask]
+            length = len(block)
+            idx = torch.tensor(block, dtype=torch.int64, device=weight.device)
+            selected = accepted_codes[mask, :length]
+            old_codes = codes[rows_index.unsqueeze(1), idx.unsqueeze(0)]
+            delta_q = selected - old_codes
+            a_sel = a[rows_index.unsqueeze(1), idx.unsqueeze(0)]
+            codes[rows_index.unsqueeze(1), idx.unsqueeze(0)] = selected
+            e[rows_index.unsqueeze(1), idx.unsqueeze(0)] = (
+                e[rows_index.unsqueeze(1), idx.unsqueeze(0)] + a_sel * delta_q
+            )
+            contributions = torch.zeros(
+                (rows_index.numel(), columns), dtype=work_dtype, device=weight.device
+            )
+            for position in range(length):
+                column = block[position]
+                weight_col = a_sel[:, position] * delta_q[:, position]
+                contributions += (
+                    effective_matrix[column].unsqueeze(0) * weight_col.unsqueeze(1)
+                )
+            gradient[rows_index] = (
+                gradient[rows_index]
+                + 2.0 * a[rows_index] * contributions
+            )
+            if damping_space == "code":
+                row_sel = rows_index.unsqueeze(1)
+                col_sel = idx.unsqueeze(0)
+                gradient[row_sel, col_sel] = (
+                    gradient[row_sel, col_sel] + 2.0 * lam * delta_q
+                )
+            updates += int(rows_index.numel())
+        if (step + 1) % recompute_interval == 0:
+            e, gradient = _recompute_gradient(
+                weight, hessian_original, codes, a, b, lam=lam,
+                damping_space=damping_space, dtype=work_dtype,
+            )
+    e, gradient = _recompute_gradient(
+        weight, hessian_original, codes, a, b, lam=lam,
+        damping_space=damping_space, dtype=work_dtype,
+    )
+    return codes, updates, recorded
+
+
+def optimize_cdquant_codes(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    codes: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    damping: float = 0.0,
+    cd_steps: int = 0,
+    bcd_steps: int = 0,
+    block_size: int = 2,
+    seed: int = 0,
+    analytical: bool = True,
+    damping_space: str = "weight",
+    work_dtype: Optional[torch.dtype] = None,
+    record_partitions: bool = False,
+    partitions: Optional[Sequence[Sequence[int]]] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+    """Optimize integer codes with CD followed by randomized-block BCD.
+
+    Returns ``(codes, final_loss, stats)``.  The input code tensor is copied.
+    """
+
+    weight = _as_2d(weight, "weight")
+    hessian = _as_2d(hessian, "hessian")
+    codes = _as_2d(codes, "codes")
+    rows, columns = weight.shape
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}."
+        )
+    if codes.shape != (rows, columns):
+        raise ValueError(
+            f"codes must have shape {(rows, columns)}, got {tuple(codes.shape)}."
+        )
+    if bits not in CDQUANT_BITS:
+        raise ValueError(f"CDQuant bits must be one of {CDQUANT_BITS}, got {bits!r}.")
+    if cd_steps < 0 or bcd_steps < 0:
+        raise ValueError("CDQuant cd_steps and bcd_steps must be non-negative.")
+    if work_dtype is None:
+        work_dtype = torch.float64 if torch.float64 in (weight.dtype, hessian.dtype) else torch.float32
+    work_dtype = _check_work_dtype(work_dtype)
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("CDQuant: weight contains non-finite values.")
+    if not bool(torch.isfinite(hessian).all()):
+        raise ValueError("CDQuant: Hessian contains non-finite values.")
+    if not math.isfinite(float(damping)) or float(damping) < 0:
+        raise ValueError("CDQuant damping must be finite and non-negative.")
+    groups = cdquant_group_count(columns, group_size)
+    _validate_affine(scales, offsets, rows, groups)
+    limit = 1 << bits
+    if bool(((codes < 0) | (codes >= limit)).any()):
+        raise ValueError(f"CDQuant codes must lie in [0, {limit - 1}].")
+    work_weight = weight.to(work_dtype)
+    work_hessian = hessian.to(work_dtype)
+    work_scales = scales.to(work_dtype)
+    work_offsets = offsets.to(work_dtype)
+    if not bool(torch.isfinite(work_weight).all()):
+        raise ValueError("CDQuant: weight overflows the solver precision.")
+    if not bool(torch.isfinite(work_hessian).all()):
+        raise ValueError("CDQuant: Hessian overflows the solver precision.")
+    if not bool(torch.isfinite(work_scales).all()) or not bool(
+        torch.isfinite(work_offsets).all()
+    ):
+        raise ValueError("CDQuant: scale or offset overflows the solver precision.")
+    if not bool((work_scales > 0).all()):
+        raise ValueError("CDQuant: scales must be strictly positive.")
+    work_codes = codes.to(torch.int64).clone()
+    a = _expand_group_values(work_scales, columns, group_size)
+    b = _expand_group_values(work_offsets, columns, group_size)
+    initial_loss, _ = _objective_pair(
+        work_weight, work_hessian, work_codes, work_scales, work_offsets,
+        group_size=group_size, damping=damping, damping_space=damping_space,
+        work_dtype=work_dtype,
+    )
+    cd_updates = 0
+    bcd_updates = 0
+    recorded_partitions: List[List[int]] = []
+    if cd_steps:
+        work_codes, cd_updates = _cd_steps(
+            work_weight, work_hessian, work_codes, a, b,
+            bits=bits, damping=damping, damping_space=damping_space,
+            max_steps=cd_steps, analytical=analytical, work_dtype=work_dtype,
+        )
+    loss_after_cd, _ = _objective_pair(
+        work_weight, work_hessian, work_codes, work_scales, work_offsets,
+        group_size=group_size, damping=damping, damping_space=damping_space,
+        work_dtype=work_dtype,
+    )
+    if bcd_steps:
+        work_codes, bcd_updates, recorded_partitions = _bcd_steps(
+            work_weight, work_hessian, work_hessian, work_codes, a, b,
+            bits=bits, damping=damping, damping_space=damping_space,
+            max_steps=bcd_steps, block_size=block_size, seed=seed,
+            work_dtype=work_dtype, record_partitions=record_partitions,
+            partitions=partitions,
+        )
+    final_loss, _ = _objective_pair(
+        work_weight, work_hessian, work_codes, work_scales, work_offsets,
+        group_size=group_size, damping=damping, damping_space=damping_space,
+        work_dtype=work_dtype,
+    )
+    stats = {
+        "cd_updates": int(cd_updates),
+        "bcd_updates": int(bcd_updates),
+        "loss_initial": float(initial_loss.item()),
+        "loss_after_cd": float(loss_after_cd.item()),
+        "loss_final": float(final_loss.item()),
+    }
+    if record_partitions:
+        stats["partitions"] = recorded_partitions
+    return work_codes, final_loss, stats
+
+
+def _solve_cdquant_rows(
+    work_weight: torch.Tensor,
+    work_hessian: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    gamma_grid: Sequence[float],
+    damping: float,
+    damping_space: str,
+    owc_cd: bool,
+    init_mode: str,
+    effective_cd_steps: int,
+    effective_bcd_steps: int,
+    block_size: int,
+    seed: int,
+    analytical: bool,
+    scale_dtype: torch.dtype,
+    work_dtype: torch.dtype,
+    scale_rounding: str,
+    partitions: Optional[Sequence[Sequence[int]]],
+    no_signal: bool,
+):
+    """Solve one bounded row chunk; rows are independent under shared ``H``."""
+
+    rows, columns = work_weight.shape
+    groups = _build_owc_candidates(
+        work_weight,
+        bits=bits,
+        group_size=group_size,
+        gamma_grid=gamma_grid,
+        # The "stored" mode quantizes the grid to the storage dtype before
+        # choosing codes; "exact" keeps the grid in work precision and only
+        # rounds the final persisted parameters.
+        scale_dtype=scale_dtype if scale_rounding == "stored" else None,
+        work_dtype=work_dtype,
+    )
+    gamma_indices = _initial_gamma_indices(
+        groups, work_hessian, init_mode, rows, work_dtype, work_weight.device
+    )
+    scales, offsets, codes = _assemble_grid(
+        groups, gamma_indices, rows, columns, work_dtype, work_weight.device
+    )
+
+    def _loss_projection(scales_now, offsets_now, codes_now):
+        return _objective_pair(
+            work_weight,
+            work_hessian,
+            codes_now,
+            scales_now,
+            offsets_now,
+            group_size=group_size,
+            damping=0.0 if no_signal else damping,
+            damping_space=damping_space,
+            work_dtype=work_dtype,
+        )
+
+    initial_loss, initial_projection = _loss_projection(scales, offsets, codes)
+    owc_cd_updates = 0
+    after_owc_cd_loss = initial_loss
+    after_owc_cd_projection = initial_projection
+    if owc_cd and not no_signal:
+        gamma_indices, owc_cd_updates, _ = _refine_gamma_indices(
+            groups, gamma_indices, work_hessian, rows, columns,
+            work_dtype, work_weight.device,
+        )
+        scales, offsets, codes = _assemble_grid(
+            groups, gamma_indices, rows, columns, work_dtype, work_weight.device
+        )
+        after_owc_cd_loss, after_owc_cd_projection = _loss_projection(
+            scales, offsets, codes
+        )
+
+    scales_store = scales.to(scale_dtype)
+    offsets_store = offsets.to(scale_dtype)
+    if not bool(torch.isfinite(scales_store).all()) or not bool(
+        torch.isfinite(offsets_store).all()
+    ):
+        raise ValueError("CDQuant scale or offset overflowed storage.")
+    if not bool((scales_store > 0).all()):
+        raise ValueError("CDQuant scale underflowed storage.")
+    if scale_rounding == "stored":
+        opt_scales = scales_store.to(work_dtype)
+        opt_offsets = offsets_store.to(work_dtype)
+    else:
+        opt_scales = scales
+        opt_offsets = offsets
+
+    cd_updates = 0
+    bcd_updates = 0
+    final_loss = after_owc_cd_loss
+    after_cd_loss = after_owc_cd_loss
+    final_projection = after_owc_cd_projection
+    if not no_signal:
+        if effective_cd_steps or effective_bcd_steps:
+            opt_codes, final_loss, opt_stats = optimize_cdquant_codes(
+                work_weight,
+                work_hessian,
+                opt_scales,
+                opt_offsets,
+                codes,
+                bits=bits,
+                group_size=group_size,
+                damping=damping,
+                cd_steps=effective_cd_steps,
+                bcd_steps=effective_bcd_steps,
+                block_size=block_size,
+                seed=seed,
+                analytical=analytical,
+                damping_space=damping_space,
+                work_dtype=work_dtype,
+                partitions=partitions,
+            )
+            codes = opt_codes
+            cd_updates = opt_stats["cd_updates"]
+            bcd_updates = opt_stats["bcd_updates"]
+            after_cd_loss = torch.tensor(
+                opt_stats["loss_after_cd"], dtype=work_dtype, device=work_weight.device
+            )
+            final_loss, final_projection = _loss_projection(
+                opt_scales, opt_offsets, codes
+            )
+
+    packed = pack_cdquant_codes(codes, bits)
+    decoded = decode_cdquant_weight(
+        packed,
+        scales_store,
+        offsets_store,
+        in_features=columns,
+        group_size=group_size,
+        bits=bits,
+        out_features=rows,
+        dtype=torch.float64 if work_dtype == torch.float64 else torch.float32,
+    )
+    stats = {
+        "loss_initial": float(initial_loss.item()),
+        "loss_after_owc_cd": float(after_owc_cd_loss.item()),
+        "loss_after_cd": float(after_cd_loss.item()),
+        "loss_final": float(final_loss.item()),
+        "projection_initial": float(initial_projection.item()),
+        "projection_after_owc_cd": float(after_owc_cd_projection.item()),
+        "projection_final": float(final_projection.item()),
+        "owc_cd_updates": int(owc_cd_updates),
+        "cd_updates": int(cd_updates),
+        "bcd_updates": int(bcd_updates),
+    }
+    return packed, scales_store, offsets_store, decoded, stats
+
+
+def solve_cdquant_weight(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    gamma_grid: Optional[Sequence[float]] = None,
+    damping: float = 0.01,
+    damping_space: str = "weight",
+    owc_cd: bool = True,
+    init_mode: str = "local",
+    cd_steps: Optional[int] = None,
+    bcd_steps: Optional[int] = None,
+    block_size: int = 2,
+    seed: int = 0,
+    analytical: bool = True,
+    scale_dtype: Optional[torch.dtype] = torch.float16,
+    work_dtype: torch.dtype = torch.float32,
+    scale_rounding: str = "stored",
+    partitions: Optional[Sequence[Sequence[int]]] = None,
+) -> CDQuantQuantResult:
+    """Run OWC -> OWC-CD -> CD -> BCD and return the packed payload."""
+
+    weight = _as_2d(weight, "weight")
+    hessian = _as_2d(hessian, "hessian")
+    rows, columns = weight.shape
+    if rows <= 0 or columns <= 0:
+        raise ValueError("CDQuant requires a non-empty weight matrix.")
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}."
+        )
+    if bits not in CDQUANT_BITS:
+        raise ValueError(f"CDQuant bits must be one of {CDQUANT_BITS}, got {bits!r}.")
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("CDQuant: weight contains non-finite values.")
+    if not bool(torch.isfinite(hessian).all()):
+        raise ValueError("CDQuant: Hessian contains non-finite values.")
+    if group_size != -1 and group_size <= 0:
+        raise ValueError(f"CDQuant group_size must be -1 or positive, got {group_size!r}.")
+    if gamma_grid is None:
+        gamma_grid = CDQUANT_GAMMA_GRID
+    if not math.isfinite(float(damping)) or damping < 0:
+        raise ValueError("CDQuant damping must be finite and non-negative.")
+    if damping_space not in ("weight", "code"):
+        raise ValueError(
+            f"damping_space must be 'weight' or 'code', got {damping_space!r}."
+        )
+    work_dtype = _check_work_dtype(work_dtype)
+    scale_dtype = _check_scale_dtype(scale_dtype)
+    if scale_dtype is None:
+        scale_dtype = work_dtype
+    if scale_rounding not in ("stored", "exact"):
+        raise ValueError(
+            f"CDQuant scale_rounding must be 'stored' or 'exact', got {scale_rounding!r}."
+        )
+    work_weight = weight.to(work_dtype)
+    work_hessian = hessian.to(work_dtype)
+    if not bool(torch.isfinite(work_weight).all()):
+        raise ValueError("CDQuant: weight overflows the solver precision.")
+    if not bool(torch.isfinite(work_hessian).all()):
+        raise ValueError("CDQuant: Hessian overflows the solver precision.")
+    diag = torch.diagonal(work_hessian)
+    no_signal = bool(diag.abs().sum().item() <= 1e-12)
+    effective_cd_steps = columns if cd_steps is None else int(cd_steps)
+    effective_bcd_steps = columns if bcd_steps is None else int(bcd_steps)
+    gamma_grid = tuple(float(v) for v in gamma_grid)
+
+    elements_per_row = max(1, len(gamma_grid) * columns)
+    rows_per_chunk = max(1, _ROW_CHUNK_ELEMENT_BUDGET // elements_per_row)
+    packed_chunks = []
+    scale_chunks = []
+    offset_chunks = []
+    decoded_chunks = []
+    totals = {
+        "loss_initial": 0.0,
+        "loss_after_owc_cd": 0.0,
+        "loss_after_cd": 0.0,
+        "loss_final": 0.0,
+        "projection_initial": 0.0,
+        "projection_after_owc_cd": 0.0,
+        "projection_final": 0.0,
+        "owc_cd_updates": 0,
+        "cd_updates": 0,
+        "bcd_updates": 0,
+    }
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(rows, start + rows_per_chunk)
+        packed, scales_store, offsets_store, decoded, stats = _solve_cdquant_rows(
+            work_weight[start:stop],
+            work_hessian,
+            bits=bits,
+            group_size=group_size,
+            gamma_grid=gamma_grid,
+            damping=damping,
+            damping_space=damping_space,
+            owc_cd=owc_cd,
+            init_mode=init_mode,
+            effective_cd_steps=effective_cd_steps,
+            effective_bcd_steps=effective_bcd_steps,
+            block_size=block_size,
+            seed=seed,
+            analytical=analytical,
+            scale_dtype=scale_dtype,
+            work_dtype=work_dtype,
+            scale_rounding=scale_rounding,
+            partitions=partitions,
+            no_signal=no_signal,
+        )
+        packed_chunks.append(packed)
+        scale_chunks.append(scales_store)
+        offset_chunks.append(offsets_store)
+        decoded_chunks.append(decoded)
+        for key, value in stats.items():
+            totals[key] += value
+
+    packed = torch.cat(packed_chunks, dim=0)
+    scales_store = torch.cat(scale_chunks, dim=0)
+    offsets_store = torch.cat(offset_chunks, dim=0)
+    decoded = torch.cat(decoded_chunks, dim=0)
+    stats = {
+        **{key: float(value) for key, value in totals.items() if key.startswith(("loss", "projection"))},
+        "owc_cd_updates": int(totals["owc_cd_updates"]),
+        "cd_updates": int(totals["cd_updates"]),
+        "bcd_updates": int(totals["bcd_updates"]),
+        "no_signal": no_signal,
+        "layout_version": CDQUANT_LAYOUT_VERSION,
+        "gamma_grid": gamma_grid,
+    }
+    return CDQuantQuantResult(
+        codes=packed,
+        scales=scales_store,
+        offsets=offsets_store,
+        quantized_weight=decoded.to(weight.dtype),
+        in_features=columns,
+        out_features=rows,
+        bits=bits,
+        group_size=group_size,
+        stats=stats,
+    )
+
+
+class CDQuant:
+    """CDQuant quantizer for one ``nn.Linear`` / ``Conv1D`` layer."""
+
+    def __init__(self, module: nn.Module, qcfg: Optional[CDQuantConfig] = None):
+        self.qcfg = qcfg if qcfg is not None else CDQuantConfig()
+        if isinstance(module, NamedModule):
+            self._named_module = module
+            self.layer = module.module
+            self.name = module.name
+        else:
+            self._named_module = None
+            self.layer = module
+            self.name = getattr(module, "name", module.__class__.__name__)
+        self._validate_module(self.layer)
+        weight = self.layer.weight
+        if isinstance(self.layer, Conv1D):
+            self.rows, self.columns = weight.shape[1], weight.shape[0]
+        else:
+            self.rows, self.columns = weight.shape[0], weight.shape[1]
+        self.dev = weight.device
+        self.nsamples = 0
+        self.fwd_counter = 0
+        self.lock = threading.Lock()
+        self.H2: Optional[torch.Tensor] = None
+        self._device_hessian_partials: Dict[torch.device, torch.Tensor] = {}
+        self._device_sample_counts: Dict[torch.device, int] = {}
+        self._materialized_samples = 0
+        self.fallback = getattr(self.qcfg, "fallback", None)
+        self.fallback_used = False
+        self.expected_nsamples: Optional[float] = None
+        self.quant_result: Optional[CDQuantQuantResult] = None
+
+    @staticmethod
+    def _validate_module(module: nn.Module) -> None:
+        if not isinstance(module, (nn.Linear, Conv1D)):
+            raise ValueError(
+                "CDQuant supports only `nn.Linear` and `transformers.Conv1D` layers, got "
+                f"`{module.__class__.__name__}`."
+            )
+
+    def free(self) -> None:
+        self.H2 = None
+        self._materialized_samples = 0
+        self._device_hessian_partials.clear()
+        self._device_sample_counts.clear()
+
+    needs_module_output = False
+
+    @property
+    def module(self) -> nn.Module:
+        return self.layer
+
+    @torch.no_grad()
+    def add_batch(
+        self,
+        inp: torch.Tensor,
+        out: Optional[torch.Tensor] = None,
+        batch_index: Optional[int] = None,
+        row_weights: Optional[torch.Tensor] = None,
+    ) -> None:
+        """Accumulate the calibration Hessian ``H = X^T X`` in FP64."""
+
+        del out, batch_index
+        if inp.dim() == 0:
+            raise ValueError("CDQuant.add_batch expects an input with at least one dimension.")
+        if inp.shape[-1] != self.columns:
+            raise ValueError(
+                f"CDQuant.add_batch expected {self.columns} input features, got {inp.shape[-1]}."
+            )
+        rows = inp.reshape(-1, self.columns)
+        if row_weights is not None:
+            weights = row_weights.reshape(-1).to(device=rows.device, dtype=torch.float64)
+            if weights.numel() != rows.shape[0]:
+                raise ValueError(
+                    f"CDQuant.add_batch row_weights has {weights.numel()} entries, "
+                    f"expected {rows.shape[0]}."
+                )
+            if not bool(torch.isfinite(weights).all()) or bool((weights < 0).any()):
+                raise ValueError("CDQuant.add_batch row_weights must be finite and non-negative.")
+            rows = rows * weights.sqrt().unsqueeze(1).to(dtype=rows.dtype)
+        inp = rows.t().to(dtype=_HESSIAN_DTYPE)
+        device = inp.device
+        with self.lock:
+            self.fwd_counter += 1
+            partial = self._device_hessian_partials.get(device)
+            if partial is None:
+                partial = torch.zeros(
+                    (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=device
+                )
+                self._device_hessian_partials[device] = partial
+            partial.addmm_(inp, inp.t(), beta=1.0, alpha=1.0)
+            self._device_sample_counts[device] = (
+                self._device_sample_counts.get(device, 0) + inp.shape[1]
+            )
+            self.nsamples += inp.shape[1]
+
+    def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
+        """Merge per-device partials into one summed Hessian."""
+
+        target = torch.device(self.dev if target_device is None else target_device)
+        pending = sum(self._device_sample_counts.values())
+        total = self._materialized_samples + pending
+        if total == 0:
+            self.H2 = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            )
+            self.nsamples = 0
+            return self.H2
+        if pending == 0:
+            if self.H2 is not None:
+                self.nsamples = self._materialized_samples
+                return safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE)
+            self._materialized_samples = 0
+            self.H2 = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            )
+            self.nsamples = 0
+            return self.H2
+        if self._materialized_samples and self.H2 is not None:
+            merged = safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE)
+        else:
+            merged = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            )
+        for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            partial = self._device_hessian_partials.pop(device)
+            merged.add_(safe_move_to(partial, target, dtype=_HESSIAN_DTYPE))
+            del partial
+        self.H2 = merged
+        self.nsamples = total
+        self._materialized_samples = total
+        self._device_sample_counts.clear()
+        return self.H2
+
+    def adopt_hessian_from(self, leader: "CDQuant") -> None:
+        """Replace this task's Hessian with a private copy of ``leader``'s."""
+
+        if leader is self:
+            return
+        if leader.columns != self.columns:
+            raise ValueError(
+                f"CDQuant: cannot share a Hessian from `{leader.name}` ({leader.columns} columns) "
+                f"with `{self.name}` ({self.columns} columns)."
+            )
+        source = leader.materialize_hessian(self.dev)
+        with leader.lock:
+            nsamples = leader.nsamples
+            fwd_counter = leader.fwd_counter
+            materialized_samples = leader._materialized_samples
+            copy = safe_move_to(
+                source.detach(), self.dev, dtype=_HESSIAN_DTYPE, copy=True
+            )
+        with self.lock:
+            self.H2 = copy
+            self.nsamples = nsamples
+            self.fwd_counter = fwd_counter
+            self._materialized_samples = materialized_samples
+            self._device_hessian_partials.clear()
+            self._device_sample_counts.clear()
+
+    def _layer_weight(self) -> torch.Tensor:
+        weight = self.layer.weight.data
+        if isinstance(self.layer, Conv1D):
+            weight = weight.t()
+        return weight.float()
+
+    def _target_dtype(self) -> torch.dtype:
+        dtype = self.layer.weight.data.dtype
+        return dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
+
+    @staticmethod
+    def _hessian_is_usable(hessian: torch.Tensor) -> bool:
+        return bool(torch.isfinite(hessian).all())
+
+    @torch.no_grad()
+    def quantize(self) -> Tuple[CDQuantQuantResult, float, float]:
+        """Run CDQuant and return ``(result, duration_seconds, loss)``."""
+
+        start = time.time()
+        if self.nsamples == 0:
+            raise ValueError(
+                f"CDQuant: `{self.name}` has no calibration samples; refusing an empty solve."
+            )
+        hessian = self.materialize_hessian(self.dev)
+        weight = self._layer_weight().to(self.dev)
+        result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
+        duration = time.time() - start
+        result.stats["loss"] = loss
+        result.stats["nsamples"] = self.nsamples
+        result.stats["duration"] = duration
+        self.quant_result = result
+        return result, duration, loss
+
+    @torch.no_grad()
+    def quantize_weight(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        target_dtype: Optional[torch.dtype] = None,
+        *,
+        owns_hessian: bool = False,
+    ) -> Tuple[CDQuantQuantResult, float]:
+        """Quantize one weight matrix ``[out, in]`` with ``hessian`` ``[in, in]``."""
+
+        target_dtype = self._target_dtype() if target_dtype is None else target_dtype
+        del owns_hessian
+        device = weight.device
+        with torch.autocast(device_type=device.type, enabled=False):
+            rows, columns = weight.shape
+            qcfg = self.qcfg
+            self.fallback_used = False
+            fallback_requested = should_use_fallback(
+                self.fallback, float(self.nsamples), self.expected_nsamples
+            )
+            if fallback_requested:
+                self.fallback_used = True
+                log.warn(
+                    f"CDQuant: `{self.name}` observed {self.nsamples} calibration tokens, below the "
+                    f"configured fallback {self.fallback!r}; using an identity Hessian."
+                )
+                hessian = torch.eye(columns, dtype=torch.float64, device=device)
+            else:
+                hessian = hessian.to(device=device, dtype=torch.float64)
+                if not self._hessian_is_usable(hessian):
+                    raise ValueError(
+                        f"CDQuant: `{self.name}` has a non-finite Hessian; "
+                        "refusing to quantize with invalid calibration statistics."
+                    )
+            work_weight = weight.to(device=device, dtype=torch.float64)
+            result = solve_cdquant_weight(
+                weight.to(device=device, dtype=torch.float32),
+                hessian,
+                bits=int(qcfg.bits),
+                group_size=int(qcfg.group_size),
+                damping=float(qcfg.damping),
+                damping_space=str(qcfg.damping_space),
+                owc_cd=bool(qcfg.owc_cd) and not fallback_requested,
+                init_mode=str(qcfg.init_mode),
+                cd_steps=qcfg.cd_steps,
+                bcd_steps=qcfg.bcd_steps,
+                block_size=int(qcfg.block_size),
+                seed=int(qcfg.seed),
+                analytical=bool(qcfg.analytical),
+                scale_dtype=torch.float16,
+                work_dtype=torch.float32,
+                scale_rounding=str(qcfg.scale_rounding),
+            )
+            result.stats["fallback"] = self.fallback_used
+            result.stats["damp"] = float(qcfg.damping)
+            result.stats["layout_version"] = CDQUANT_LAYOUT_VERSION
+            energy = (work_weight * (work_weight @ hessian)).sum()
+            projection = result.stats["projection_final"]
+            if energy.item() > 0:
+                relative = projection / energy.item()
+            else:
+                relative = 0.0
+            result.quantized_weight = result.quantized_weight.to(target_dtype)
+            return result, float(relative)
