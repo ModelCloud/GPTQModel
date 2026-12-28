@@ -9,6 +9,7 @@ from ...runtime import initialization as init
 from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import topk_softmax
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
@@ -42,9 +43,9 @@ class GraniteMoeTopKRouter(nn.Module):
         self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size))
 
     def forward(self, hidden_states):
-        scores = F.linear(hidden_states, self.weight)
-        selected, indices = scores.topk(self.top_k, dim=-1)
-        return scores, selected.softmax(dim=-1, dtype=torch.float32).to(hidden_states.dtype), indices
+        scores = F.linear(hidden_states, self.weight).float()
+        weights, indices = topk_softmax(scores, self.top_k, stable=False)
+        return scores, weights.to(hidden_states.dtype), indices
 
 
 @use_experts_implementation

@@ -16,7 +16,7 @@ from .llama import (
     _StandaloneDecoder,
     packed_linear,
 )
-from .mixtral import apply_experts, normalize_expert_index
+from .mixtral import apply_experts, normalize_expert_index, select_expert_scores
 
 
 class _AfmoeAttention(_Attention):
@@ -51,11 +51,7 @@ class _AfmoeRouter(nn.Module):
     def forward(self, tokens, expert_bias):
         logits = self.gate(tokens).float()
         scores = logits.sigmoid() if self.use_sigmoid else logits.softmax(dim=-1)
-        # The balancing bias changes selection only. Gather weights from the original scores.
-        experts = (scores + expert_bias).argsort(dim=-1, descending=True, stable=True)[:, :self.top_k]
-        weights = scores.gather(-1, experts)
-        if self.normalize:
-            weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
+        weights, experts = select_expert_scores(scores, expert_bias, self.top_k, normalize=self.normalize, eps=1e-20)
         return weights * self.scale, experts
 
 
