@@ -1321,6 +1321,11 @@ class TorchLinear(PackableQuantLinear):
         total_tiles = math.ceil(self.out_features / tile)
         device = x.device
         input_scale = self._input_channel_scale()
+        tile_decode_dtype = (
+            torch.float32
+            if input_scale is not None
+            else self._forward_decode_dtype(x.dtype)
+        )
 
         out = torch.empty((x.shape[0], self.out_features), dtype=x.dtype, device=device)
         buffers = self._stream_get_workspace(device=device, dtype=x.dtype, tile=tile)
@@ -1370,6 +1375,7 @@ class TorchLinear(PackableQuantLinear):
                     end=end,
                     dtype=x.dtype,
                     input_scale=input_scale,
+                    decode_dtype=tile_decode_dtype,
                 )
 
         schedule(0, 0)
@@ -1420,7 +1426,9 @@ class TorchLinear(PackableQuantLinear):
         end: int,
         dtype: torch.dtype,
         input_scale: torch.Tensor | None = None,
+        decode_dtype: torch.dtype | None = None,
     ) -> int:
+        """Decode one output tile; contract: docs/torch-streaming-decode-dtype.md."""
         width = end - start
         qweight_tile = self.qweight.narrow(1, start, width)
         weight = _right_shift_unpack(
@@ -1435,9 +1443,18 @@ class TorchLinear(PackableQuantLinear):
         zeros_tile = zeros.narrow(1, start, width)
         scales_tile = self.scales.narrow(1, start, width)
 
-        # Keep the multiply in a dtype that holds every decoded weight; the
-        # stored half-precision scale would otherwise overflow here (#5606).
-        decode_dtype = torch.float32 if input_scale is not None else self._decode_dtype()
+        # Keep the multiply in a dtype that holds every decoded weight. For
+        # the un-scaled tile, use the same rule as the dense fallback: decode
+        # in the activation dtype when every weight fits it, so a stored
+        # half-precision scale does not add a second rounding (#10875).
+        # An input-channel scale keeps its existing FP32 fold before the
+        # single activation-dtype cast.
+        if decode_dtype is None:
+            decode_dtype = (
+                torch.float32
+                if input_scale is not None
+                else self._forward_decode_dtype(dtype)
+            )
         if decode_dtype != self.scales.dtype:
             scales_tile = scales_tile.to(decode_dtype)
             zeros_tile = zeros_tile.to(decode_dtype)
