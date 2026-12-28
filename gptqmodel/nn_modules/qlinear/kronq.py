@@ -14,6 +14,7 @@ from typing import Optional
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -477,6 +478,9 @@ class KronQLinear(WeightOnlyQuantLinear):
             dtype=torch.float32,
         )
 
+    def _linear_tile(self, x: torch.Tensor, start: int, stop: int) -> torch.Tensor:
+        return torch.nn.functional.linear(x, self._decoded_rows(start, stop))
+
     # ------------------------------------------------------------------ forward
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
@@ -495,12 +499,19 @@ class KronQLinear(WeightOnlyQuantLinear):
             work_in = flat * self.kronq_input_mul.to(torch.float32)
             if self.rotation == "hadamard":
                 work_in = matmul_hadUt(work_in)
+            needs_input_grad = torch.is_grad_enabled() and work_in.requires_grad
             chunks = []
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
-                weight = self._decoded_rows(start, stop)
-                chunks.append(torch.nn.functional.linear(work_in, weight))
-                del weight
+                if needs_input_grad:
+                    # Decode again in backward instead of saving every dense tile.
+                    tile = checkpoint(
+                        self._linear_tile, work_in, start, stop,
+                        use_reentrant=False, preserve_rng_state=False,
+                    )
+                else:
+                    tile = self._linear_tile(work_in, start, stop)
+                chunks.append(tile)
             if len(chunks) == 1:
                 out = chunks[0]
             else:

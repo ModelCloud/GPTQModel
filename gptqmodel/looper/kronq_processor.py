@@ -73,7 +73,7 @@ class KronQProcessor(GPTQProcessor):
         gradient_cov = self.kronq_gradients.pop(module.full_name, None)
         if gradient_cov is None and str(qcfg_clone.rotation) == "hadamard":
             raise RuntimeError(
-                f"KronQ: missing precomputed output-gradient Gram for `{module.full_name}`."
+                f"KronQ: missing precomputed output-gradient diagonal for `{module.full_name}`."
             )
         task = self.task_cls(
             module=module,

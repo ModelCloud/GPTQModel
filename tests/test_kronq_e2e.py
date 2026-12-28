@@ -20,7 +20,13 @@ from gptqmodel.quantization.kronq_codec import stored_bpw
 pytestmark = [pytest.mark.cpu]
 
 
-def test_kronq_tiny_model_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -54,7 +60,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path):
         fisher_samples=1,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},
         offload_to_disk=False,
-        device="cpu",
+        device=device,
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
     calibration = [
@@ -71,9 +77,10 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path):
         backend=BACKEND.KRONQ_TORCH,
     )
 
-    input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
+    model.model.to(device)
+    input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)
     with torch.inference_mode():
-        before = model.model(input_ids).logits.clone()
+        before = model.model(input_ids).logits.cpu()
 
     output_dir = tmp_path / "quantized"
     model.save(str(output_dir), meta={"layout_version": "caller-value", "description": "KronQ fixture"})
@@ -93,7 +100,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path):
     assert sidecar["format"] == "kronq"
     assert sidecar["kronq_rotation"] == "hadamard"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device=device)
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -135,14 +142,14 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path):
                 for suffix in suffixes:
                     key = f"{name}.{suffix}"
                     stored = checkpoint.get_tensor(key)
-                    assert torch.equal(getattr(module, suffix), stored)
+                    assert torch.equal(getattr(module, suffix).cpu(), stored)
                     assert torch.equal(resaved.get_tensor(key), stored)
                     payload_bytes += stored.numel() * stored.element_size()
                 if module.bias is not None:
                     key = f"{name}.bias"
                     stored = checkpoint.get_tensor(key)
                     assert stored.dtype == torch.float32
-                    assert torch.equal(module.bias, stored)
+                    assert torch.equal(module.bias.cpu(), stored)
                     assert torch.equal(resaved.get_tensor(key), stored)
                     payload_bytes += stored.numel() * stored.element_size()
                 assert "weight" not in module.state_dict()
@@ -156,12 +163,12 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path):
                 ) == pytest.approx(expected_bpw, rel=0, abs=1e-12)
 
     with torch.inference_mode():
-        after = reloaded.model(input_ids).logits.clone()
+        after = reloaded.model(input_ids).logits.cpu()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.bfloat16, device="cpu")
+    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.bfloat16, device=device)
     with torch.inference_mode():
         torch.testing.assert_close(
-            resaved_model.model(input_ids).logits, before, rtol=0, atol=0
+            resaved_model.model(input_ids).logits.cpu(), before, rtol=0, atol=0,
         )
 
 

@@ -12,7 +12,7 @@ implementation is in `gptqmodel/quantization/kronq.py`,
 
 | Stage | Existing quantizer paths | KronQ path |
 | --- | --- | --- |
-| Calibration | The run plan selects the processor for the configured method. | `KronQProcessor` reuses the native activation capture and requires a Fisher-sampled output-gradient Gram per quantized projection. |
+| Calibration | The run plan selects the processor for the configured method. | `KronQProcessor` reuses the native activation capture and consumes a Fisher-sampled output-gradient diagonal per quantized projection. |
 | Quantize | The solver consumes the input Hessian and optional drift. | `KronQ` applies BiIP scaling and randomized Hadamard transforms, then runs block feedback with asymmetric affine grids. |
 | Save and load | Each kernel declares its checkpoint tensors. | `KronQLinear` validates and stores the `kronq-v1` payload. `GPTQModel.load` resolves it through the method/format registry. |
 | Inference | The selected kernel owns decode and the linear epilogue. | `KronQLinear` decodes output-row tiles, applies the online Hadamard transform and folded multipliers, and adds FP32 bias before the output cast. |
@@ -20,7 +20,7 @@ implementation is in `gptqmodel/quantization/kronq.py`,
 ```mermaid
 flowchart TD
     A["GPTQModel.quantize"] --> B["KronQProcessor"]
-    B --> C["Collect output-gradient Gram G"]
+    B --> C["Accumulate output-gradient variances"]
     C --> D["Native input capture builds Hessian H and drift C"]
     D --> E["KronQ.quantize"]
     E --> F["BiIP: dead-channel neutralization, scaling, signed Hadamard"]
@@ -37,8 +37,10 @@ flowchart TD
 KronQ minimizes the Kronecker-factored objective
 `tr(G (E A E^T - 2 W C E^T))`, where `A` is the input activation covariance,
 `C` is the asymmetric input drift, and `G` is the output-gradient covariance.
-The implementation estimates `G` from a calibration forward/backward pass with
-seeded Fisher-sampled labels and averages the squared gradients over sequences.
+BiIP only needs `diag(G)` and the largest absolute entry of `G`. A Gram
+matrix is positive semidefinite, so its largest absolute entry lies on the
+diagonal. Calibration accumulates squared output gradients from seeded
+Fisher-sampled labels directly into a vector per projection.
 
 BiIP normalizes the input Hessian and output-gradient Gram, scales each input
 column and output row by fourth-root diagonal ratios, and applies deterministic
@@ -59,9 +61,9 @@ packing, and any rounding-induced mismatch is reported in diagnostics.
 
 The persisted layout is `kronq-v1`:
 
-* `kronq_codes`: `uint8`, one byte per `8 / bits` input positions, low-order code
-  in the low bits (`bits=2`: four codes per byte, low nibble first; `bits=4`: two
-  codes per byte, low nibble first).
+* `kronq_codes`: `uint8`, one byte per `8 / bits` input positions. The first
+  code occupies the least significant bits, followed by the other codes in
+  input-column order.
 * `kronq_scale` and `kronq_zero`: `float16`, one value per output row and group
   (`[out_features, groups]`). For `group_size=-1`, there is one group per row.
 * `kronq_input_mul` and `kronq_output_mul`: `float16` folded BiIP multipliers of
@@ -79,6 +81,14 @@ for per-row or grouped grids, plus `4 * K` bytes for the group map when
 without-bias figures are 2.015625 (2-bit, per row), 4.015625 (4-bit, per row),
 and 4.265625 (4-bit, group 128).
 
+The [paper](https://arxiv.org/abs/2607.07964v2) and [reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ/tree/c1f84d2f556a2906bd8ac8e0faebe42a9faaf10b)
+use the same BiIP and blocked feedback stages. GPT-QModel names and stores
+its own checkpoint buffers, fixes affine grids and multipliers to FP16 and
+stores bias in FP32. The per-row grids have shape `[N, 1]` here and `[N]` in
+the reference. The extra dimension costs no tensor payload bytes. The
+reference stores grids and multipliers in the model weight dtype. Published
+reference checkpoints require their own loader.
+
 The module retains only the packed payload, folded multipliers, optional group
 map, and canonical bias. During inference, bounded output-row tiles are decoded
 in FP32, the activation is transformed and multiplied in the working frame, the
@@ -93,7 +103,7 @@ accumulator before casting to the input dtype.
 | Layout | Row-major `uint8` codes with low-order codes first, FP16 scales, zeros and multipliers, optional int32 group map. `post_init` validates shapes, code values, finite parameters and padding. |
 | Numerics | FP32 decoded weights, reduction and bias addition across FP16, BF16 and FP32 activations. The FP32 epilogue disables ambient autocast. The result uses the input dtype. Torch reduction order can vary with matrix shape. |
 | Resources | Decoded weight tiles target at most 1,048,576 FP32 values, with a minimum of one output row. Decoding also uses temporary codes and affine operands. The module retains only the packed payload and bias. |
-| Runtime | Eager Torch operations use the current stream. Graph capture and training are unsupported. Device movement and offload follow the weight-only module path. |
+| Runtime | Eager Torch operations use the current stream. Input gradients recompute decoded tiles during backward. Graph capture and training the quantized weights are unsupported. Device movement and offload follow the weight-only module path. |
 
 ## Configuration
 
@@ -109,7 +119,10 @@ Hadamard rotation requires both input and output widths to be supported by the
 Hadamard transform implementation. The portable Torch kernel is the only
 backend in this release; there is no native fused kernel. The paper's
 inter-layer mixed-precision sensitivity allocation is not part of this layout.
-Gradient calibration does not run through CPU-offload dispatch hooks, and when
-`alpha > 0` the native capture stream cannot be checkpointed for mid-run resume.
+Hadamard gradient calibration requires the dense causal LM to fit on the
+calibration device. CPU-offload dispatch hooks are unsupported during this
+pass. Token exclusions require projection rows that align with the original
+token sequence. When `alpha > 0`, the native capture stream cannot be
+checkpointed for mid-run resume.
 The checkpoint format is not compatible with Transformers or vLLM runtime
 loaders; load it with `GPTQModel.load`. Dense export is not provided.

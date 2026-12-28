@@ -339,3 +339,30 @@ def test_linear_forward_dtype_lock_and_empty_rows():
     # Casting after the first forward must raise (forward dtype contract).
     with pytest.raises(Exception):
         module.to(torch.float16)
+
+
+def test_linear_input_gradient_does_not_save_decoded_tiles():
+    module = KronQLinear(bits=4, in_features=8, out_features=5, rotation="none")
+    module.DECODE_TILE_VALUES = 16
+    module.kronq_codes.copy_(torch.arange(20, dtype=torch.uint8).reshape(5, 4) + 16)
+    module.kronq_scale.fill_(0.5)
+    module.kronq_zero.fill_(3)
+    module.post_init()
+
+    x = torch.arange(24, dtype=torch.float32).reshape(3, 8).requires_grad_(True)
+    packed = module.kronq_codes.to(torch.int32)
+    codes = torch.stack((packed % 16, packed // 16), dim=-1).reshape(5, 8)
+    weight = (codes.float() - 3) * 0.5
+    upstream = torch.arange(1, 16, dtype=torch.float32).reshape(3, 5)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    torch.testing.assert_close(out, x @ weight.T)
+    torch.testing.assert_close(torch.autograd.grad(out, x, upstream)[0], upstream @ weight)
+    assert (8, 2) not in saved_shapes
+    assert (8, 1) not in saved_shapes

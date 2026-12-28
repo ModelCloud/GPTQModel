@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Fisher-sampled output-gradient Gram precomputation for KronQ."""
+"""Fisher-sampled output-gradient diagonal precomputation for KronQ."""
 
 from __future__ import annotations
 
@@ -42,12 +42,12 @@ def collect_kronq_gradients(
     fisher_samples: int = 1,
     exclude_token_ids: Optional[Iterable[int]] = None,
 ) -> Dict[str, torch.Tensor]:
-    """Collect per-projection output-gradient Grams on CPU.
+    """Collect per-projection output-gradient Gram diagonals on CPU.
 
     For every stripped calibration sequence, sample ``fisher_samples`` label
     sequences from the shifted causal-LM logits and accumulate
-    ``g^T g * 2 / kept_tokens`` per projection.  Each projection is averaged
-    over its observed backwards passes.
+    the diagonal of ``g^T g * 2 / kept_tokens`` per projection. Each
+    projection is averaged over its observed backward passes.
     """
 
     if not projections:
@@ -66,17 +66,16 @@ def collect_kronq_gradients(
 
     parameters = list(model.parameters())
     requires_grad = [parameter.requires_grad for parameter in parameters]
-    was_training = model.training
+    training_modes = [(module, module.training) for module in model.modules()]
     forward_handles = []
-    grams = {name: torch.zeros(
-        (int(module.out_features), int(module.out_features)),
+    diagonals = {name: torch.zeros(
+        int(module.out_features),
         dtype=torch.float32,
         device="cpu",
     ) for name, module in projections.items()}
     counts = dict.fromkeys(projections, 0)
     rng = torch.Generator(device=device).manual_seed(int(seed))
     sequences = 0
-    batch_list = list(batches)
 
     try:
         model.eval()
@@ -89,25 +88,24 @@ def collect_kronq_gradients(
                     return
 
                 def accumulate(gradient):
-                    tokens = hook.current_tokens
-                    keep = torch.ones(tokens.shape[0], dtype=torch.bool, device=tokens.device)
-                    if excluded_set:
-                        for token_id in excluded_set:
-                            keep &= tokens != token_id
-                    kept = int(keep.sum().item())
+                    rows = gradient.reshape(-1, gradient.shape[-1])
+                    if keep is not None:
+                        if rows.shape[0] != keep.shape[0]:
+                            raise KronQGradientError(
+                                f"KronQ cannot apply token exclusions to `{name}`: "
+                                "the projection gradient rows differ from the input tokens."
+                            )
+                        rows = rows[keep.to(rows.device)]
+                    kept = rows.shape[0]
                     if kept <= 0:
                         return
-                    rows = gradient.reshape(-1, gradient.shape[-1])
-                    rows = rows[keep.to(rows.device)].to(dtype=torch.float32)
-                    scale = math.sqrt(2.0 / kept)
-                    rows = rows * scale
-                    gram = rows.T @ rows
-                    grams[name].add_(gram.to(device="cpu", dtype=torch.float32))
+                    rows = rows.float() * math.sqrt(2.0 / kept)
+                    diagonal = rows.square().sum(dim=0)
+                    diagonals[name].add_(diagonal.to(device="cpu"))
                     counts[name] += 1
 
                 output.register_hook(accumulate)
 
-            hook.current_tokens = None
             return hook
 
         hooks = {name: make_hook(name) for name in projections}
@@ -121,7 +119,7 @@ def collect_kronq_gradients(
         )
 
         with torch.inference_mode(False), torch.enable_grad(), tf32_high_precision_guard():
-            for batch in batch_list:
+            for batch in batches:
                 ids = batch["input_ids"].to(device)
                 mask = batch.get("attention_mask")
                 if mask is not None:
@@ -143,8 +141,13 @@ def collect_kronq_gradients(
                             "KronQ gradient calibration requires at least two tokens per sequence."
                         )
                     tokens = tokens.to(device=device, dtype=torch.long)
-                    for hook in hooks.values():
-                        hook.current_tokens = tokens
+                    keep = None
+                    if excluded_set:
+                        keep = torch.ones_like(tokens, dtype=torch.bool)
+                        for token_id in excluded_set:
+                            keep &= tokens != token_id
+                        if bool(keep.all()):
+                            keep = None
                     logits = model(input_ids=tokens[None, :], use_cache=False).logits
                     if not hasattr(logits, "ndim") or logits.ndim != 3:
                         raise KronQGradientError(
@@ -176,33 +179,33 @@ def collect_kronq_gradients(
                     sequences += 1
                     if sequences % 16 == 0:
                         log.info(
-                            f"KronQ: collected output-gradient Grams for {sequences} sequences"
+                            f"KronQ: collected output-gradient diagonals for {sequences} sequences"
                         )
 
         if sequences == 0:
             raise KronQGradientError(
                 "KronQ gradient calibration requires at least one nonempty sequence."
             )
-        result: Dict[str, torch.Tensor] = {}
-        for name, gram in grams.items():
+        for name, diagonal in diagonals.items():
             count = counts[name]
             if count <= 0:
                 raise KronQGradientError(
                     f"KronQ gradient for `{name}` was never observed during calibration."
                 )
-            averaged = gram / float(count)
-            if not bool(torch.isfinite(averaged).all()):
+            diagonal.div_(count)
+            if not bool(torch.isfinite(diagonal).all()):
                 raise KronQGradientError(
-                    f"KronQ gradient Gram for `{name}` is non-finite."
+                    f"KronQ gradient diagonal for `{name}` is non-finite."
                 )
-            result[name] = averaged
-        return result
+        return diagonals
     finally:
         for handle in forward_handles:
             handle.remove()
         for parameter, old in zip(parameters, requires_grad, strict=True):
             parameter.requires_grad_(old)
-        model.train(was_training)
+        model.train(training_modes[0][1])
+        for module, was_training in training_modes:
+            module.training = was_training
 
 
 @torch.inference_mode(False)
@@ -226,7 +229,9 @@ def collect_model_kronq_gradients(
     subsets = qmodel.simple_layer_modules(model.config, config)
     layers, paths = get_layers_with_prefixes(model, qmodel.extract_layers_node())
     projections = {}
-    for path, layer in zip(paths, layers, strict=True):
+    for index, (path, layer) in enumerate(zip(paths, layers, strict=True)):
+        if not qmodel.should_quantize_layer(layer, path, index, config):
+            continue
         for subset in subsets:
             for relative in subset:
                 name = f"{path}.{relative}"

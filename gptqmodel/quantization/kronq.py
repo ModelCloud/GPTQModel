@@ -225,10 +225,10 @@ def biip_preprocess(
     if gradient_cov is not None:
         if (
             not isinstance(gradient_cov, torch.Tensor)
-            or tuple(gradient_cov.shape) != (rows, rows)
+            or gradient_cov.shape not in ((rows,), (rows, rows))
         ):
             raise KronQConfigError(
-                f"KronQ gradient covariance must have shape {(rows, rows)}."
+                f"KronQ gradient covariance must have shape {(rows,)} or {(rows, rows)}."
             )
         _validate_finite_tensor(gradient_cov, "gradient covariance")
         if gradient_cov.device != weight.device:
@@ -236,6 +236,8 @@ def biip_preprocess(
                 "KronQ gradient covariance must be on the same device as weight."
             )
         g = gradient_cov.to(dtype=work_dtype)
+        if return_gradient_cov and g.ndim != 2:
+            raise KronQConfigError("KronQ rotating the gradient covariance requires a full matrix.")
 
     dead = torch.diagonal(h) == 0
     if bool(dead.any()):
@@ -245,12 +247,6 @@ def biip_preprocess(
         h[dead, dead] = 1
         w[:, dead] = 0
         c[:, dead] = 0
-    if rotation == "hadamard" and g is not None:
-        dead_g = torch.diagonal(g) == 0
-        if bool(dead_g.any()):
-            g = g.clone()
-            g[dead_g, dead_g] = 1
-
     if rotation == "none":
         ones_in = torch.ones(columns, dtype=work_dtype, device=weight.device)
         ones_out = torch.ones(rows, dtype=work_dtype, device=weight.device)
@@ -299,8 +295,12 @@ def biip_preprocess(
     h_max = h.abs().max().clamp(min=_NORM_DENOM_FLOOR)
     h = h / h_max
     c = c / h_max
-    g_max = g.abs().max().clamp(min=_NORM_DENOM_FLOOR)
-    g = g / g_max
+    grad_diag = g if g.ndim == 1 else g.diagonal()
+    dead_g = grad_diag == 0
+    grad_diag = grad_diag.masked_fill(dead_g, 1)
+    # A Gram is positive semidefinite, so its maximum absolute entry is
+    # on the diagonal. The production solve consumes only these variances.
+    g_max = grad_diag.max().clamp(min=_NORM_DENOM_FLOOR)
 
     diag_h = torch.diagonal(h).clamp(min=_SCALE_FLOOR)
     col_sq = (w * w).sum(dim=0).clamp(min=_SCALE_FLOOR)
@@ -309,17 +309,16 @@ def biip_preprocess(
     h = h / scale_h[None, :] / scale_h[:, None]
     c = c / scale_h[None, :] / scale_h[:, None]
 
-    diag_g = torch.diagonal(g).clamp(min=_SCALE_FLOOR)
+    diag_g = (grad_diag / g_max).clamp(min=_SCALE_FLOOR)
     row_sq = (w * w).sum(dim=1).clamp(min=_SCALE_FLOOR)
     scale_g = (diag_g / row_sq).sqrt().sqrt().clamp(min=_SCALE_FLOOR)
     w = w * scale_g[:, None]
-    g = g / scale_g[None, :] / scale_g[:, None]
 
     if not (
         bool(torch.isfinite(w).all())
         and bool(torch.isfinite(h).all())
         and bool(torch.isfinite(c).all())
-        and bool(torch.isfinite(g).all())
+        and bool(torch.isfinite(scale_g).all())
     ):
         raise KronQConfigError(
             "BiIP produced non-finite working statistics."
@@ -332,6 +331,9 @@ def biip_preprocess(
     c_rot = _rht_square(c, sign_in)
     g_rot = None
     if return_gradient_cov:
+        g = g.clone()
+        g.diagonal().copy_(grad_diag)
+        g = (g / g_max) / scale_g[None, :] / scale_g[:, None]
         g_rot = _rht_square(g, sign_out)
         g_rot = (g_rot + g_rot.T) / 2
 
@@ -529,13 +531,12 @@ def kronq_quantize_working(
         raise KronQConfigError(
             "KronQ hessian factorization failed (Cholesky decomposition)."
         )
-    identity = torch.eye(columns, dtype=h.dtype, device=h.device)
-    expected_inverse = h + float(used_damp) * diag_mean * identity
-    residual = factor.T @ factor @ expected_inverse - identity
-    if float(residual.abs().max().item()) > 1e-3:
+    if damp_auto_increment == 0.0 and not torch.equal(
+        h_for_factor.diagonal(), h.diagonal()
+    ):
         raise KronQConfigError(
-            "KronQ Hessian factorization failed: the configured damping did not "
-            "produce a positive-definite inverse factor."
+            "KronQ Hessian factorization failed with the configured damping "
+            "and recovery disabled."
         )
     if not bool((torch.diagonal(factor) > 0).all()):
         raise KronQConfigError(
@@ -708,9 +709,9 @@ def solve_kronq_weight(
             raise KronQConfigError(
                 "KronQ rotation='hadamard' requires a gradient covariance matrix."
             )
-        if not isinstance(gradient_cov, torch.Tensor) or tuple(gradient_cov.shape) != (rows, rows):
+        if not isinstance(gradient_cov, torch.Tensor) or gradient_cov.shape not in ((rows,), (rows, rows)):
             raise KronQConfigError(
-                f"KronQ gradient covariance must have shape {(rows, rows)}."
+                f"KronQ gradient covariance must have shape {(rows,)} or {(rows, rows)}."
             )
         _validate_finite_tensor(gradient_cov, "gradient covariance")
     elif gradient_cov is not None and isinstance(gradient_cov, torch.Tensor):
@@ -809,6 +810,8 @@ def solve_kronq_weight(
         else torch.float32
     )
     effective = effective.to(dtype=target_dtype)
+    if not bool(torch.isfinite(effective).all()):
+        raise KronQConfigError(f"KronQ replay weight overflows `{target_dtype}`.")
 
     validate_kronq_tensors(
         packed,

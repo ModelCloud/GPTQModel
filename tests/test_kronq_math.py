@@ -450,3 +450,19 @@ def test_singular_hessian_raises():
             w, h, c, bits=4, group_size=-1, damp_percent=0.0,
             damp_auto_increment=0.0, alpha=0.25, block_size=4, desc_act=False,
         )
+
+
+def test_damping_accepts_a_factor_recovered_with_a_diagonal_floor():
+    w = torch.tensor([[0.4, -0.1, 0.2, -0.3]], dtype=torch.float64)
+    h = torch.ones((4, 4), dtype=torch.float64)
+    # An increment above the search range leaves the diagonal floor as the
+    # first recovery step. The undamped matrix has rank one.
+    result = kronq_quantize_working(
+        w, h, None, damp_percent=0.0, damp_auto_increment=1.0, alpha=0.0,
+    )
+    expected = kronq_quantize_working(
+        w, h + torch.eye(4, dtype=h.dtype) * 1e-6, None,
+        damp_percent=0.0, damp_auto_increment=0.0, alpha=0.0,
+    )
+    assert torch.equal(result.codes, expected.codes)
+    torch.testing.assert_close(result.scale, expected.scale)

@@ -70,6 +70,27 @@ def test_solve_roundtrip_and_buffer_contract():
     assert rel < 0.35
 
 
+def test_gradient_diagonal_preserves_the_packed_solution():
+    w, h, c, g = _fixture()
+    assert (g != torch.diag(g.diagonal())).any()
+    full = _solve(w, h, c, g)
+    diagonal = _solve(w, h, c, g.diagonal().contiguous())
+    for field in ("codes", "scale", "zero", "input_mul", "output_mul", "quantized_weight"):
+        assert torch.equal(getattr(full, field), getattr(diagonal, field))
+
+
+def test_fp16_replay_weight_is_checked_after_rounding_the_grid():
+    w = torch.tensor([[65504.0, 0, 0, 0]], dtype=torch.float16)
+    h = torch.eye(4)
+    # The source is finite and the 2-bit scale fits FP16, but rounding the
+    # scale gives 21840 * 3 = 65520, which rounds to infinity on FP16 replay.
+    with pytest.raises(KronQConfigError, match="replay weight"):
+        _solve(w, h, None, None, bits=2, alpha=0.0, rotation="none")
+    w[0, 0] = 65472
+    result = _solve(w, h, None, None, bits=2, alpha=0.0, rotation="none")
+    assert torch.equal(result.quantized_weight, w)
+
+
 def test_solve_is_deterministic_and_seed_or_name_sensitive():
     w, h, c, g = _fixture()
     first = _solve(w, h, c, g)

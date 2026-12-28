@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""KronQ Fisher-sampled output-gradient Gram precomputation."""
+"""KronQ Fisher-sampled output-gradient diagonal precomputation."""
 
 from types import SimpleNamespace
 
@@ -84,15 +84,14 @@ def test_collect_kronq_gradients_matches_independent_autograd():
     )
     gh, gl = _oracle_grads(model, seq)
     assert set(grads) == {"proj", "head"}
-    for name, expected in (("proj", gh), ("head", gl)):
+    for name, expected in (("proj", gh.diagonal()), ("head", gl.diagonal())):
         assert grads[name].dtype == torch.float32
         assert grads[name].device.type == "cpu"
         assert grads[name].shape == expected.shape
         torch.testing.assert_close(
             grads[name], expected.float(), rtol=1e-5, atol=1e-6
         )
-        torch.testing.assert_close(grads[name], grads[name].T, rtol=0, atol=1e-7)
-        assert bool((grads[name].diagonal() >= 0).all())
+        assert bool((grads[name] >= 0).all())
 
 
 def test_gradient_gram_is_deterministic_and_seed_sensitive():
@@ -170,7 +169,7 @@ def test_padding_is_stripped_and_excluded_tokens_are_skipped():
     rows = rows * scale
     expected = rows.T @ rows
     torch.testing.assert_close(
-        excluded["proj"], expected.float(), rtol=1e-5, atol=1e-6
+        excluded["proj"], expected.diagonal().float(), rtol=1e-5, atol=1e-6
     )
 
 
@@ -193,11 +192,13 @@ def test_fisher_samples_average_multiple_backwards():
 def test_state_restored_and_errors_reported():
     model = ToyLM()
     model.train()
+    model.proj.eval()
     for p in model.parameters():
         p.requires_grad_(True)
     projections = {"proj": model.proj}
     collect_kronq_gradients(model, projections, [_batch([1, 2, 3])], device="cpu", seed=1)
     assert model.training
+    assert not model.proj.training
     assert all(p.requires_grad for p in model.parameters())
 
     with pytest.raises(KronQGradientError):
@@ -218,6 +219,31 @@ def test_state_restored_and_errors_reported():
     with pytest.raises(KronQGradientError):
         collect_kronq_gradients(
             model, {"p": model.proj}, [bad], device="cpu"
+        )
+    assert model.training
+    assert not model.proj.training
+
+
+def test_routed_projection_uses_its_own_row_count():
+    class RoutedLM(ToyLM):
+        def forward(self, input_ids, use_cache=False):
+            hidden = self.emb(input_ids)
+            routed = self.proj(hidden[:, :2, :])
+            rest = routed.new_zeros((1, hidden.shape[1] - 2, routed.shape[-1]))
+            return SimpleNamespace(logits=self.head(torch.cat((routed, rest), dim=1)))
+
+    model = RoutedLM()
+    with torch.no_grad():
+        model.head.weight[5].fill_(1)
+        model.head.bias.zero_()
+    batches = [_batch([1, 2, 3, 4])]
+    projections = {"proj": model.proj}
+    diagonal = collect_kronq_gradients(model, projections, batches, device="cpu")["proj"]
+    assert diagonal.shape == (model.proj.out_features,)
+    assert (diagonal > 0).all()
+    with pytest.raises(KronQGradientError, match="projection gradient rows differ"):
+        collect_kronq_gradients(
+            model, projections, batches, device="cpu", exclude_token_ids=(3,),
         )
 
 
