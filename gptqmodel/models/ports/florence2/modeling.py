@@ -6,10 +6,11 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.llama_layers import TwoProjectionMLP
+from gptqmodel_torch.vision_windows import partition_vision_windows, restore_vision_windows
 
 from ..internvl_chat.modeling_intern_vit import DropPath
 from ..model_entry import TypedModelBase
@@ -21,9 +22,9 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
 from .configuration import Florence2Config
 
 
@@ -62,27 +63,11 @@ class Florence2VisionAttention(nn.Module):
         return self.out(mixed.reshape_as(tokens))
 
     def forward(self, grid):
-        batch, height, width, channels = grid.shape
-        window = self.window
-        if window is None:
+        if self.window is None:
             return self._attend(grid.flatten(1, 2), True).reshape_as(grid)
-        padded = F.pad(grid, (0, 0, 0, -width % window, 0, -height % window))
-        rows, columns = padded.size(1) // window, padded.size(2) // window
-        blocks = padded.reshape(batch, rows, window, columns, window, channels).transpose(2, 3)
-        mixed = self._attend(blocks.reshape(-1, window * window, channels), False)
-        restored = mixed.reshape(batch, rows, columns, window, window, channels).transpose(2, 3)
-        return restored.reshape_as(padded)[:, :height, :width]
-
-
-class Florence2VisionMLP(nn.Module):
-    def __init__(self, width, inner_width, activation):
-        super().__init__()
-        self.up = nn.Linear(width, inner_width)
-        self.down = nn.Linear(inner_width, width)
-        self.activation = ACT2FN[activation]
-
-    def forward(self, tokens):
-        return self.down(self.activation(self.up(tokens)))
+        windows, padded = partition_vision_windows(grid, self.window)
+        mixed = self._attend(windows.flatten(1, 2), False).reshape_as(windows)
+        return restore_vision_windows(mixed, self.window, padded, grid.shape[1:3])
 
 
 class Florence2VisionLayer(GradientCheckpointingLayer):
@@ -93,7 +78,8 @@ class Florence2VisionLayer(GradientCheckpointingLayer):
         self.self_attn = Florence2VisionAttention(width, groups, window=window, bias=config.qkv_bias)
         self.mlp_conv = nn.Conv2d(width, width, 3, padding=1, groups=width)
         self.pre_mlp_layernorm = nn.LayerNorm(width)
-        self.mlp = Florence2VisionMLP(width, int(width * config.mlp_ratio), config.activation_function)
+        self.mlp = TwoProjectionMLP(width, int(width * config.mlp_ratio), bias=True, linear=nn.Linear)
+        self.mlp.act_fn = ACT2FN[config.activation_function]
         self.drop_path = DropPath(drop_path)
 
     def forward(self, image):
@@ -194,7 +180,12 @@ class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
             ))
 
     def get_encoder(self, modality=None):
+        if modality == "image":
+            return self.model.vision_tower
         return self.model.language_model.encoder
+
+    def get_decoder(self):
+        return self.model.language_model.decoder
 
     def get_input_embeddings(self):
         return self.model.language_model.get_input_embeddings()
@@ -203,7 +194,7 @@ class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         self.model.language_model.set_input_embeddings(embeddings)
 
     def get_image_features(self, pixel_values):
-        image = self.model.vision_tower(pixel_values)
+        image = self.get_encoder("image")(pixel_values)
         features = self.model.multi_modal_projector(image)
         return BaseModelOutputWithPooling(last_hidden_state=image, pooler_output=features)
 
@@ -267,9 +258,7 @@ class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_attention_mask=decoder_attention_mask, encoder_outputs=encoder_outputs, cache=cache,
             decoder_inputs_embeds=decoder_inputs_embeds, use_cache=use_cache if labels is None else False, **kwargs,
         )
-        hidden = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep if labels is None else 0)
-        logits = self.lm_head(hidden)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, outputs.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, **{name: value for name, value in outputs.items() if name != "last_hidden_state"},
         )
