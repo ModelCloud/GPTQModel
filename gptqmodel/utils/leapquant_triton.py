@@ -150,7 +150,6 @@ if TRITON_AVAILABLE:
         alpha_ptr,
         beta_ptr,
         out_ptr,
-        upd_ptr,
         staged_key_ptr,
         staged_update_ptr,
         nstate_ptr,
@@ -260,7 +259,6 @@ if TRITON_AVAILABLE:
         output = tl.sum(qt[:, None] * next_state, axis=0)
 
         tl.store(out_ptr + bh * V + offs_v, output, mask=mv)
-        tl.store(upd_ptr + bh * V + offs_v, update, mask=mv)
 
         if BUF == 0:
             buffered_key = kt
@@ -353,7 +351,6 @@ def launch_step(
 ) -> Optional[
     tuple[
         torch.Tensor,
-        torch.Tensor,
         Optional[torch.Tensor],
         torch.Tensor,
         torch.Tensor,
@@ -407,11 +404,13 @@ def launch_step(
     # The caller owns the returned output; the other operands are internal and
     # can be reused between steps.
     output = torch.empty(batch, heads, value_dim, dtype=torch.float32, device=device)
-    update = _scratch("update", (batch, heads, value_dim), torch.float32)
     staged_key = _scratch("staged_key", (batch, heads, key_dim), buffer_dtype)
     staged_update = _scratch("staged_update", (batch, heads, value_dim), buffer_dtype)
+    # Only a window boundary materializes the next dense state. Allocate it per
+    # boundary instead of retaining a full-state FP32 buffer in ``scratch`` for
+    # the lifetime of every cache layer.
     next_state = (
-        _scratch("next_state", (batch, heads, key_dim, value_dim), torch.float32)
+        torch.empty((batch, heads, key_dim, value_dim), dtype=torch.float32, device=device)
         if boundary
         else _scratch("next_state_dummy", (1,), torch.float32)
     )
@@ -437,7 +436,6 @@ def launch_step(
                 alpha,
                 beta,
                 output,
-                update,
                 staged_key,
                 staged_update,
                 next_state,
@@ -460,7 +458,7 @@ def launch_step(
         _fallback("step", exc)
         return None
 
-    return output, update, next_state if boundary else None, bad, staged_key, staged_update
+    return output, next_state if boundary else None, bad, staged_key, staged_update
 
 
 def orthonormalize(matrix: torch.Tensor) -> Optional[torch.Tensor]:
