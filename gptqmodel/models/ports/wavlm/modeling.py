@@ -89,7 +89,7 @@ class WavLMPositionEmbedding(Wav2Vec2PositionEmbedding):
 
     def attention_bias(self, frames):
         positions = torch.arange(frames, device=self.relative_attention_bias.weight.device)
-        return self.relative_attention_bias(positions, positions)
+        return self.relative_attention_bias(positions, positions, consecutive=True)
 
 
 class WavLMEncoderLayer(Wav2Vec2EncoderLayer):

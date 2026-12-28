@@ -41,9 +41,30 @@ class T5RelativeAttentionBias(nn.Embedding):
         self.max_distance = config.relative_attention_max_distance
         self.bidirectional = not config.is_causal
 
-    def forward(self, query_indices, key_indices):
+    def forward(self, query_indices, key_indices, *, consecutive=False):
+        if consecutive:
+            buckets = self.sequence_buckets(query_indices, key_indices)
+            return self.sequence_bias(buckets, query_indices.numel(), key_indices.numel())
         distances = query_indices[:, None] - key_indices[None, :]
         return self.embed_distances(distances).permute(2, 0, 1).unsqueeze(0)
+
+    def sequence_buckets(self, query_indices, key_indices):
+        # Consecutive positions have one distance per diagonal. In increasing
+        # order these run along the first row backwards, then down column zero.
+        if not query_indices.numel() or not key_indices.numel():
+            return query_indices.new_empty((1, 0))
+        distances = torch.cat((query_indices[:1] - key_indices[1:].flip(0), query_indices - key_indices[:1]))
+        return self.bucket_indices(distances).unsqueeze(0)
+
+    def sequence_bias(self, buckets, queries, keys):
+        diagonals = self.embed_buckets(buckets).transpose(1, 2).contiguous()
+        if not queries or not keys:
+            return diagonals.reshape(*diagonals.shape[:2], queries, keys)
+        # Each overlapping window gives one row in reverse key order. Select
+        # directly from the view so SDPA gets a contiguous key dimension.
+        rows = diagonals.unfold(-1, keys, 1)
+        reverse = torch.arange(keys - 1, -1, -1, device=rows.device)
+        return rows.index_select(-1, reverse)
 
     def embed_distances(self, distance):
         return self.embed_buckets(self.bucket_indices(distance))
@@ -109,7 +130,9 @@ class T5Attention(nn.Module):
 
         if relative_buckets is not None:
             table = self.relative_attention_bias
-            relative_bias = table.embed_buckets(relative_buckets.to(table.weight.device)).permute(0, 3, 1, 2)
+            relative_bias = table.sequence_bias(
+                relative_buckets.to(table.weight.device), query.size(-2), key.size(-2),
+            )
         if relative_bias is not None:
             attention_mask = create_position_bias_mask(relative_bias.to(query), attention_mask, False, query, key)
         elif attention_mask is not None and attention_mask.dtype == torch.bool:
@@ -225,10 +248,9 @@ class T5Stack(T5ModelBase):
         key_indices = torch.arange(key_length, device=device) + key_start
         if per_layer:
             # Replay carries the geometry. Each layer must look up its own learned bias.
-            distances = query_indices[:, None] - key_indices[None, :]
-            position = {"relative_buckets": table.bucket_indices(distances).unsqueeze(0)}
+            position = {"relative_buckets": table.sequence_buckets(query_indices, key_indices)}
         else:
-            position = {"relative_bias": table(query_indices, key_indices).to(hidden)}
+            position = {"relative_bias": table(query_indices, key_indices, consecutive=True).to(hidden)}
         hidden = self.dropout(hidden)
         for layer in self.layers:
             hidden = layer(hidden, attention_mask=attention_mask, **position, **kwargs)
