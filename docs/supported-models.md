@@ -224,6 +224,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
+| [LED long-document summarization](#led-long-document-summarization) | `led` |
 | M2M100 and dense NLLB | `m2m_100` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
@@ -1765,6 +1766,35 @@ flowchart LR
 For releases that publish pre-ZIP PyTorch weights, such as the original
 `Helsinki-NLP/opus-mt-en-de`, provide a safetensors export of the same
 checkpoint and its tokenizer assets.
+
+### LED long-document summarization
+
+Load the [AllenAI LED Base MS² safetensors](https://huggingface.co/allenai/led-base-16384-ms2)
+or [LED Base Book Summary](https://huggingface.co/pszemraj/led-base-book-summary)
+for encoder-decoder summarization. The encoder attends to nearby tokens in
+blocks and has separate projections for selected global queries. These
+releases support up to 16,384 source tokens. Tokenicer loads the checkpoint
+tokenizer.
+
+```python
+import torch
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("allenai/led-base-16384-ms2", device="cuda:0")
+batch = model.tokenizer("The council approved funds to repair the bridge.", return_tensors="pt").to("cuda:0")
+batch["global_attention_mask"] = torch.zeros_like(batch["attention_mask"])
+batch["global_attention_mask"][:, 0] = 1
+tokens = model.generate(**batch, max_new_tokens=32)
+summaries = model.tokenizer.batch_decode(tokens, skip_special_tokens=True)
+```
+
+Keep `global_attention_mask` aligned with the source rows. A value of one
+selects a global token, and a zero in `attention_mask` excludes padding
+from both attention branches. For calibration, supply Tokenicer source tensors
+with `labels` or `decoder_input_ids`.
+GPTQ and plain AWQ quantize the decoder's self-attention, cross-attention,
+and MLP projections. The sparse encoder, tied embeddings, and output head
+stay dense.
 
 ### mBART translation
 

@@ -112,6 +112,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "wav2vec2-bert": {"adapter": {"overrides": {"add_adapter": True}}},
     "wav2vec2-conformer": {"rotary": {"overrides": {"position_embeddings_type": "rotary"}}},
     "t5": {"gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}}},
+    "led": {"default": _released("led/base_16384_ms2_config.json")},
     "longt5": {
         "local_gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}},
         "transient_global_gated": {"overrides": {

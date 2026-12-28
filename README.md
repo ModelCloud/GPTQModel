@@ -34,6 +34,7 @@
 
 **8.0.0 (Unreleased)**
 
+- **LED** adds native long-document summarization with global attention and GPTQ and AWQ decoder quantization. [LED](docs/supported-models.md#led-long-document-summarization)
 - **Breaking model I/O change**. Use [`GPTQModel.load(src=path)` and `model.save(dst=directory)`](docs/loader-quantized-redirect.md) for both source and packed checkpoints. Use `QuantizeConfig.load(src=directory)` and `config.save(dst=directory)` for quantization settings. Construct native configs with `ModelConfig.build(model_type, **settings)`. [Checkpoint API and asset examples](https://github.com/ModelCloud/GPTQModel/wiki/Checkpoint-API)
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
 - **Tokenization** delegates checkpoint tokenizer initialization, encode/decode, chat templates, and vocabulary conversion to Tokenicer. Existing GPT-QModel tokenizer imports resolve to the upstream providers. [Integration](docs/standalone-transformers-coverage.md#tokenicer-integration) · [Tokenicer](https://github.com/ModelCloud/Tokenicer)
@@ -571,6 +572,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
+| [LED long-document summarization](docs/supported-models.md#led-long-document-summarization) | `led` |
 | M2M100 and dense NLLB | `m2m_100` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |

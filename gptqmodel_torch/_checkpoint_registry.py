@@ -364,6 +364,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
         "lasr_ctc"
     ],
+    "gptqmodel.models.ports.led.configuration.LEDConfig": [
+        "led"
+    ],
     "gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni.Lfm3OmniConfig": [
         "lfm3_omni"
     ],

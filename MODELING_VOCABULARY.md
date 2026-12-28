@@ -82,6 +82,11 @@ An alias is an ingress or egress spelling. It is not a second modeling term.
 An alias map must identify one canonical runtime target and must reject
 conflicting declarations.
 
+LED encoder attention uses `q_global`, `k_global`, and `v_global` for its
+distinct full-source branch when querying a globally attending source token.
+Regular queries use the ordinary `q`, `k`, and `v` projections, including
+when attending to global source positions.
+
 ## Config and checkpoint boundaries
 
 Modeling starts after config normalization and ends before checkpoint
