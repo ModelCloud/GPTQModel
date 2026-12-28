@@ -17,9 +17,14 @@ class GPTQGrid:
     zeros: torch.Tensor
     max_code: int
 
-    def project(self, weight):
-        codes = (torch.round(weight / self.scales) + self.zeros).clamp_(0, self.max_code)
+    def codes(self, weight):
+        return (torch.round(weight / self.scales) + self.zeros).clamp_(0, self.max_code)
+
+    def from_codes(self, codes):
         return (codes - self.zeros) * self.scales
+
+    def project(self, weight):
+        return self.from_codes(self.codes(weight))
 
 
 def alternating_projection(weights, grids, names, losses, config):
@@ -52,8 +57,12 @@ def alternating_projection(weights, grids, names, losses, config):
                 optimizer.step()
             with torch.no_grad():
                 relaxed = offset * grid.scales
+                current_codes = grid.codes(source)
                 for fraction in (1.0, 0.5, 0.25):
-                    weights[name] = grid.project(source + fraction * relaxed)
+                    candidate_codes = grid.codes(source + fraction * relaxed)
+                    if torch.equal(candidate_codes, current_codes):
+                        continue
+                    weights[name] = grid.from_codes(candidate_codes)
                     loss = float(objective())
                     if loss < best:
                         source, best = weights[name], loss

@@ -8,7 +8,26 @@ checkpoint layouts. MDBF has its own packed format.
 | --- | --- |
 | QEP | Sequential GPTQ or GPTQ with JointQ across model families. Routed experts qualify when the native MoE lifecycle supplies the same ordered batch to every expert. |
 | LPCD | Sequential GPTQ with closed-form residual refinement and optional alternating Q/K, V/O, and up/down refinements. Can run with QEP. |
-| MDBF | Calibration-free packing and eager Torch inference for eligible affine projections in GPT-QModel model plans. Each projection has a budget covering signs and envelopes. |
+| MDBF | Calibration-free packing and accelerator inference for eligible affine projections in GPT-QModel model plans. Each projection has a budget covering signs and envelopes. |
+
+## Model coverage beyond the reference implementation
+
+The recipes plug into GPT-QModel's native model plan rather than a
+model-specific quantizer. QEP and LPCD therefore apply to every supported
+decoder whose dense projections expose the required native replay and residual
+declarations. That includes dense and hybrid decoders, shared-expert paths,
+and routed experts when the all-token lifecycle supplies matched replay rows.
+LPCD pair support spans the native declarations listed under [Pair
+coverage](#pair-coverage), including fused QKV, grouped-query attention,
+partial or interleaved RoPE, sliding masks, and post-normalized output
+branches.
+
+MDBF is model-independent: any affine projection that fits the configured bit
+budget is packed, including Conv1D storage and MoE expert projections.
+Projections that cannot fit remain at their source dtype and are recorded by
+the model plan. ARC is not a weight quantization transform, so its integration
+point is the agent host's tool history rather than GPT-QModel's checkpoint or
+inference paths.
 
 ## QEP and residual LPCD
 
@@ -183,15 +202,15 @@ The fitter scores candidates after converting their envelopes to FP16.
 This implementation optimizes weight reconstruction. Activation-aware and
 gradient refinement modes are outside this implementation.
 
-### Storage and Torch dispatch
+### Storage and dispatch
 
 | Contract | MDBF v1 |
 | --- | --- |
-| Routing | `METHOD.MDBF`, `FORMAT.MDBF` (`mdbf_v1`), `BACKEND.MDBF_TORCH`. AUTO selects the same Torch implementation for this format. |
+| Routing | `METHOD.MDBF`, `FORMAT.MDBF` (`mdbf_v1`). `BACKEND.MDBF_TORCH` is the portable reference; `BACKEND.MDBF_TRITON` runs on CUDA and ROCm. AUTO selects the Triton path on those devices when Triton is importable and keeps the Torch reference elsewhere. |
 | Geometry | Fixed one-bit sign carriers, `group_size=-1`, arbitrary positive dimensions that fit at least one envelope-ranked path. One or two paths. No alignment requirement on dimensions. |
 | Payload | `mdbf_u_signs` and `mdbf_v_signs` store flattened row-major, low-bit-first sign masks. A set bit represents a negative sign. Each path and each sign stream ends at the next byte boundary. Four FP16 envelope buffers store shapes `[P, N, l]`, `[P, r, l]`, `[P, K, l]`, `[P, r, l]`. Optional bias uses FP32. |
-| Inference | For each path, unpack local factors and compute `(X @ V) @ U.T`. Sum in FP32, add bias once, then round to the FP16, BF16, or FP32 input dtype. Empty batches return the corresponding empty output. |
-| Runtime | Eager Torch on CPU, CUDA, ROCm, and MPS. On MPS the encoder runs on CPU. The same path handles decoding and prefill. Inference retains packed signs and envelopes and reconstructs factors within each forward. There is no custom kernel, architecture dispatch, or graph-capture contract. |
+| Inference | For each path, decode local factors and compute `(X @ V) @ U.T`. Sum in FP32, add bias once, then round to the FP16, BF16, or FP32 input dtype. Empty batches return the corresponding empty output. |
+| Runtime | Torch on CPU, CUDA, ROCm, and MPS; Triton on CUDA and ROCm. On MPS the encoder runs on CPU. The same kernel handles decoding and prefill. Inference retains packed signs and envelopes and reconstructs local factor scratch within each forward. Graph capture and compilation are not declared. |
 | Checkpoint | Safetensors with GPT-QModel's `mdbf_v1` layout and an MDBF recipe in the quantization config. OneCompression checkpoint interchange is outside this format. |
 
 The encoder chooses the largest inner rank `r` that fits `target_bits`.
@@ -211,8 +230,10 @@ weights, or 1.747 BPW at a 1.75 BPW budget. This count includes each sign
 stream's trailing byte and all four envelope buffers. In a CPU microbenchmark
 on a 1024 × 1024 FP32 projection, eager MDBF took 0.54 ms for one token and
 2.33 ms for 2,048 tokens. The same decoded weights in a dense linear took
-0.011 ms and 1.45 ms respectively. Eager unpacking trades latency for
-persistent weight storage.
+0.011 ms and 1.45 ms respectively. The CUDA and ROCm Triton path replaces
+eager factor reconstruction while retaining the same packed checkpoint and
+output dtype. Its dispatch contract, scratch bounds, and measured A/B results
+are in the [MDBF Triton kernel contract](mdbf-triton-kernel.md).
 
 [MDBF paper, section 4](https://arxiv.org/html/2512.24545v1) ·
 [OneCompression MDBF options](https://fujitsuresearch.github.io/OneCompression/algorithms/mdbf/)
