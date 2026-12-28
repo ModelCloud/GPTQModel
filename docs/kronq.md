@@ -104,7 +104,7 @@ accumulator before casting to the input dtype.
 | Shapes | Input width must be divisible by the packed codes per byte. Output width is arbitrary. All batch sizes use the same path; empty batches bypass decoding. |
 | Layout | Row-major `uint8` codes with low-order codes first, FP16 scales, zeros and multipliers, optional int32 group map. `post_init` validates shapes, code values, finite parameters and padding. |
 | Numerics | FP32 decoded weights, reduction and bias addition across FP16, BF16 and FP32 activations. The FP32 epilogue disables ambient autocast. The result uses the input dtype. Torch reduction order can vary with matrix shape. |
-| Resources | Decoded weight tiles target at most 1,048,576 FP32 values, with a minimum of one output row. Decoding also uses temporary codes and affine operands. The module retains only the packed payload and bias. |
+| Resources | Decoded weight tiles target at most 1,048,576 FP32 values, with a minimum of one output row. Forward owns one FP32 activation buffer, one preallocated FP32 output buffer, and one half-size temporary per Hadamard butterfly stage; single-group grids broadcast without expanding to `[rows, columns]`. The module retains only the packed payload and bias. See [kernel scratch lifecycle](kernel-scratch-lifecycle.md#kronq-forward-scratch). |
 | Runtime | Eager Torch operations use the current stream. Input gradients recompute decoded tiles during backward. Graph capture and training the quantized weights are unsupported. Device movement and offload follow the weight-only module path. |
 
 ## Configuration

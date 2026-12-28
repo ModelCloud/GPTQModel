@@ -926,6 +926,85 @@ behavior.  The BitBLAS operator itself was not executed on this host; the
 measurement and regression validate repository staging code only.
 [Tests](../tests/test_bitblas_repack_memory.py)
 
+## KronQ forward scratch
+
+`KronQLinear.forward` used to keep every full-size FP32 intermediate alive at
+once: a copied activation, a second scaled product, two full clones plus a
+scaled result for each of the two Hadamard passes, one FP32 tensor per output
+tile plus a `torch.cat` copy, and full-size output-multiplier and bias copies.
+The inference path now owns one FP32 activation buffer and one preallocated
+FP32 output buffer.  It scales the activation, both Hadamard passes, the output
+multiplier and the bias in place; each butterfly stage reuses one half-size
+temporary and the final `1/sqrt(n)` scale runs in place.  Output tiles are
+written straight into their slice of the preallocated output through
+`F.linear(..., out=...)`, so neither a tile list nor a concatenation copy
+exists.
+
+The decode helper no longer materialises `[rows, columns]` FP32 scale and zero
+tensors for single-group layouts: it broadcasts the stored `[rows, 1]` grid,
+unpacks and masks codes in place, and uses `aminmax` for the code-range check.
+The packed payload, FP16 grids, multipliers, group map and FP32 bias are still
+the only retained tensors.  When an activation, multiplier or bias requires a
+gradient, the original differentiable tiled path is retained unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-size FP32 intermediates overlap"]
+        X0["x"] --> F0["flat FP32 copy"]
+        F0 --> W0["work_in = flat * input_mul"]
+        W0 --> H0["matmul_hadUt<br/>two full clones plus result"]
+        H0 --> C0["tile chunks plus torch.cat output"]
+        C0 --> H1["matmul_hadU<br/>two full clones plus result"]
+        H1 --> E0["out * output_mul<br/>new FP32 tensor"]
+        E0 --> B0["out + bias<br/>new FP32 tensor"]
+        B0 --> D0["cast to input dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: owned buffers and in-place stages"]
+        X1["x"] --> W1["owned FP32 buffer<br/>copy and in-place input_mul"]
+        W1 --> H2["_hadamard_owned<br/>half-size temporary per stage"]
+        H2 --> L1["F.linear per output-row tile<br/>writes into preallocated buffer"]
+        L1 --> O1["one FP32 output buffer"]
+        O1 --> H3["_hadamard_owned"]
+        H3 --> M1["in-place output_mul"]
+        M1 --> B1["in-place bias add"]
+        B1 --> D1["cast to input dtype"]
+    end
+```
+
+| Lifetime | Before | After |
+| --- | --- | --- |
+| Activation | Full FP32 copy plus a second full FP32 `work_in` tensor | One owned FP32 buffer scaled in place |
+| Hadamard input/output | Input plus two full clones and a scaled result per pass | Owned buffer plus one half-size temporary per butterfly stage |
+| Output assembly | All tile outputs retained, then `torch.cat` copies into a second full buffer | Tiles write directly into one preallocated FP32 buffer |
+| Epilogue | Separate full-size tensors for multiplier and bias | In-place multiplier and bias, then one dtype cast |
+| Affine decode | Single-group scale and zero expanded to `[rows, columns]` | Single-group `[rows, 1]` grid broadcast; codes masked in place |
+| Gradient path | Tiled checkpoint path | Unchanged; inference-only fast path is not taken when any operand requires grad |
+
+Measured on an idle RTX 4090 (SM89, torch 2.15.0+cu132, bfloat16) with
+`torch.cuda.max_memory_allocated` deltas, same-process alternating A/B
+timing, and a 3.0% noise floor.  The CPU figures are peak live bytes from a
+`TorchDispatchMode` probe because the CUDA allocator is not involved.
+
+| Workload | Before peak | After peak | Before median | After median | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2048 x 4096 -> 4096, Hadamard, group -1 | 208.0 MiB | 76.1 MiB | 8.01 ms | 6.04 ms | 1.33x faster |
+| 8192 x 4096 -> 4096, Hadamard, group -1 | 832.0 MiB | 268.1 MiB | 32.19 ms | 27.22 ms | 1.18x faster |
+| 1 x 4096 -> 4096, Hadamard, group -1 | 17.0 MiB | 12.2 MiB | 4.55 ms | 3.52 ms | 1.29x faster |
+| 2048 x 4096 -> 4096, no rotation, group -1 | 160.0 MiB | 76.1 MiB | 5.77 ms | 5.05 ms | 1.14x faster |
+| 2048 x 4096 -> 4096, Hadamard, group 128 | 208.0 MiB | 81.1 MiB | 7.92 ms | 7.15 ms | 1.11x faster |
+| 2048 x 4096 -> 4096, Hadamard, CPU live bytes | 208.0 MiB | 73.0 MiB | n/a | n/a | n/a |
+
+The same 2048-row shape measured 208.0 -> 76.1 MiB and 7.99 -> 6.01 ms
+(1.33x) on an RTX 5090 (SM120).  Outputs are bit-identical to the previous
+tiled path across FP16, BF16 and FP32 activations, grouped and ungrouped
+grids, both rotations, and mixed-width Hadamard transforms; an independent
+dense Torch oracle also agrees within the `2e-3` inference tolerance.
+[Tests](../tests/kernels/test_kronq_forward_scratch.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

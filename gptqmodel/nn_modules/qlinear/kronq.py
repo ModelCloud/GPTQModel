@@ -28,6 +28,7 @@ from ...quantization.kronq_codec import (
     validate_kronq_tensors,
 )
 from ...quantization.rotation.hadamard_utils import (
+    get_hadK,
     hadamard_supported,
     matmul_hadU,
     matmul_hadUt,
@@ -37,6 +38,43 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import kronq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+
+
+def _hadamard_owned(x: torch.Tensor, transpose: bool = False) -> torch.Tensor:
+    """Apply the ``matmul_hadU`` Walsh transform in place on an owned buffer.
+
+    ``matmul_hadU`` clones the whole activation twice and allocates a third
+    full tensor for the final ``1/sqrt(n)`` scaling.  The KronQ forward already
+    owns its FP32 activation and output buffers, so the butterfly stages run
+    directly on that storage with only one half-size temporary per stage and an
+    in-place final scale.  The arithmetic order matches ``matmul_hadU``
+    bit-for-bit; this helper is only used when no autograd graph is needed.
+    """
+
+    n = x.shape[-1]
+    hadK, K = get_hadK(n, transpose)
+    rows = x.numel() // n
+    buf = x.contiguous().view(rows, n)
+    stride = 1
+    span = n
+    while span > K:
+        blocks = n // (2 * stride)
+        view = buf.view(rows, blocks, 2, stride)
+        left = view[:, :, 0, :]
+        right = view[:, :, 1, :]
+        saved_left = left.clone()
+        left.add_(right)
+        torch.sub(saved_left, right, out=right)
+        stride *= 2
+        span //= 2
+    if K > 1:
+        grouped = buf.view(rows, K, n // K)
+        out = hadK.view(1, K, K).to(grouped) @ grouped
+        out = out.view(x.shape)
+    else:
+        out = buf.view(x.shape)
+    out.div_(torch.tensor(n).sqrt())
+    return out
 
 
 class KronQLinear(WeightOnlyQuantLinear):
@@ -478,8 +516,13 @@ class KronQLinear(WeightOnlyQuantLinear):
             dtype=torch.float32,
         )
 
-    def _linear_tile(self, x: torch.Tensor, start: int, stop: int) -> torch.Tensor:
-        return torch.nn.functional.linear(x, self._decoded_rows(start, stop))
+    def _linear_tile(
+        self, x: torch.Tensor, start: int, stop: int, *, out: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        weight = self._decoded_rows(start, stop)
+        if out is None:
+            return torch.nn.functional.linear(x, weight)
+        return torch.nn.functional.linear(x, weight, out=out)
 
     # ------------------------------------------------------------------ forward
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -493,10 +536,47 @@ class KronQLinear(WeightOnlyQuantLinear):
                 f"{self.in_features}, got {x.shape[-1]}."
             )
         dtype = x.dtype
-        flat = x.reshape(rows, self.in_features).to(torch.float32)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
         with fp32_epilogue_context(x.device.type):
-            work_in = flat * self.kronq_input_mul.to(torch.float32)
+            input_mul = self.kronq_input_mul
+            output_mul = self.kronq_output_mul
+            bias = self.bias
+            tracks_grad = torch.is_grad_enabled() and (
+                x.requires_grad
+                or input_mul.requires_grad
+                or output_mul.requires_grad
+                or (bias is not None and bias.requires_grad)
+            )
+            if not tracks_grad:
+                flat = x.reshape(rows, self.in_features)
+                if flat.dtype == torch.float32:
+                    # ``.to(float32)`` would alias the caller's activation; the
+                    # in-place scaling below needs an owned FP32 buffer.
+                    work_in = flat.clone()
+                else:
+                    work_in = flat.to(torch.float32)
+                work_in.mul_(input_mul)
+                if self.rotation == "hadamard":
+                    work_in = _hadamard_owned(work_in, transpose=True)
+                out = torch.empty(
+                    (rows, self.out_features),
+                    dtype=torch.float32,
+                    device=x.device,
+                )
+                for start in range(0, self.out_features, rows_per_tile):
+                    stop = min(start + rows_per_tile, self.out_features)
+                    self._linear_tile(work_in, start, stop, out=out[:, start:stop])
+                del work_in
+                if self.rotation == "hadamard":
+                    out = _hadamard_owned(out, transpose=False)
+                out.mul_(output_mul)
+                if bias is not None:
+                    out.add_(bias)
+                return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+
+            flat = x.reshape(rows, self.in_features).to(torch.float32)
+            work_in = flat * input_mul.to(torch.float32)
+            del flat
             if self.rotation == "hadamard":
                 work_in = matmul_hadUt(work_in)
             needs_input_grad = torch.is_grad_enabled() and work_in.requires_grad
@@ -516,11 +596,12 @@ class KronQLinear(WeightOnlyQuantLinear):
                 out = chunks[0]
             else:
                 out = torch.cat(chunks, dim=-1)
+            del chunks
             if self.rotation == "hadamard":
                 out = matmul_hadU(out)
-            out = out * self.kronq_output_mul.to(torch.float32)
-            if self.bias is not None:
-                out = out + self.bias
+            out = out * output_mul.to(torch.float32)
+            if bias is not None:
+                out = out + bias
         return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
 
     def extra_repr(self) -> str:
