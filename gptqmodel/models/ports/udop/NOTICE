@@ -1,0 +1,9 @@
+UDOP model and processor independently implemented for GPT-QModel.
+
+Published checkpoint and processor contracts:
+  microsoft/udop-large, 2d5f5b18aa2a3ad6b551933582ca49265f45afcf
+  microsoft/udop-large-512, 52d8a71646e36022ed7359022b58ca9c9cc41516
+Behavioral reference: Transformers v5.26.0, src/transformers/models/udop
+and src/transformers/models/layoutlmv3/image_processing_layoutlmv3.py.
+Research reference: Unifying Vision, Text, and Layout for Universal Document
+Processing (arXiv:2212.02623).
