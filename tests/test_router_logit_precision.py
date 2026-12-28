@@ -108,3 +108,30 @@ def test_iquest_port_keeps_only_selected_indices(device):
     torch.testing.assert_close(indices, torch.arange(2, device=device).expand(8, 2))
     torch.testing.assert_close(weights, torch.full((8, 2), 0.5, device=device))
     assert indices.untyped_storage().nbytes() == indices.numel() * indices.element_size()
+
+
+@pytest.mark.parametrize("count, normalize", [(1, True), (2, True), (2, False)])
+def test_kimi_vl_bias_only_changes_selection(device, count, normalize):
+    from gptqmodel.models.ports.kimi_vl.modeling_kimi_vl import _MoEMLP
+
+    config = SimpleNamespace(
+        hidden_size=2, n_routed_experts=4, moe_intermediate_size=2, n_shared_experts=0,
+        num_experts_per_tok=count, norm_topk_prob=normalize, routed_scaling_factor=2.446,
+    )
+    module = _MoEMLP(config).to(device)
+    module.router.e_score_correction_bias[1] = 1
+    logits = torch.tensor([[1., -1., 0., -2.], [0., 0., 1., -2.]], device=device, requires_grad=True)
+    logits = logits.unsqueeze(1)
+    weights, ids = module.route(logits)
+    expected_ids = torch.tensor([[1, 0], [1, 2]], device=device)[:, None, :count]
+    torch.testing.assert_close(ids, expected_ids)
+    expected = logits.sigmoid().gather(-1, expected_ids)
+    if count > 1 and normalize:
+        expected = expected / expected.sum(-1, keepdim=True)
+    expected = expected * config.routed_scaling_factor
+    torch.testing.assert_close(weights, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(weights[..., 0].sum(), logits)[0],
+        torch.autograd.grad(expected[..., 0].sum(), logits)[0],
+    )
+    assert ids.untyped_storage().nbytes() == ids.numel() * ids.element_size()

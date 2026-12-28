@@ -43,7 +43,7 @@ def deepseek_v3_topk(
     probabilities = logits.sigmoid()
     corrected = probabilities + correction_bias
     indices = grouped_expert_indices(corrected, groups, keep, top_k, stable=stable, inactive_score=inactive_score)
-    weights = (corrected if corrected_weights else probabilities).gather(1, indices)
+    weights = (corrected if corrected_weights else probabilities).gather(-1, indices)
     if normalize:
         weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
     return weights * scale, indices
