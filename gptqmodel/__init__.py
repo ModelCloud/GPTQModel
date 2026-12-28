@@ -510,6 +510,7 @@ from .quantization import (
     TTBlockfloatConfig,
     TWLAConfig,
     VPTQConfig,
+    VQRoundConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard

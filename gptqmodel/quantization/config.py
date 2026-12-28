@@ -234,6 +234,8 @@ class METHOD(str, Enum):
     # QuantEase: cyclic coordinate descent over the GPTQ grid. It exports the
     # ordinary GPTQ packing.
     QUANTEASE = "quantease"
+    # VQRound: vector-quantized adaptive rounding over the GPTQ affine grid.
+    VQROUND = "vqround"
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
     # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
     OSTQUANT = "ostquant"
@@ -312,6 +314,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.ADMMQ: (3, 4, 5, 6, 7, 8),
     # QuantEase is a GPTQ-family coordinate-descent solver over the same grids.
     METHOD.QUANTEASE: (2, 3, 4, 5, 6, 7, 8),
+    # VQRound is a GPTQ-family adaptive-rounding solver over the same grids.
+    METHOD.VQROUND: (2, 3, 4, 5, 6, 7, 8),
     # TSGO shares GPTQ's 2-8 bit affine grids and packing.
     METHOD.TSGO: (2, 3, 4, 5, 6, 7, 8),
     # OSTQuant is a GPTQ-family pre-transform: it produces the same packed
@@ -3552,6 +3556,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.VQROUND: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.TSGO: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
@@ -5634,6 +5645,12 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
             setattr(config, field_name, value)
+    for field_name in _VQROUND_META_KEYS:
+        value = resolved_cfg.get(field_name, None)
+        if value is not None and hasattr(config, field_name):
+            if field_name in ("vector_dim", "codebook_size", "kmeans_iters"):
+                value = int(value)
+            setattr(config, field_name, value)
     config._resolve_activation_ordering(desc_act, act_group_aware)
 
 
@@ -6293,6 +6310,10 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     "pairswap_seed": (0, None, True, True, "a non-negative integer"),
     # QuantEase coordinate-descent round count.
     "rounds": (1, None, True, True, "a positive integer"),
+    # VQRound codebook geometry and k-means iteration count.
+    "vector_dim": (1, None, True, True, "a positive integer"),
+    "codebook_size": (1, None, True, True, "a positive integer"),
+    "kmeans_iters": (1, None, True, True, "a positive integer"),
     # TSGO grid and refinement controls.
     "beta_steps": (1, 100, True, True, "an integer between 1 and 100"),
     "sweeps": (1, 100, True, True, "an integer between 1 and 100"),
@@ -6430,11 +6451,10 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         number = _validate_finite_float(owner_name, label, value)
         if (
             canonical == "damp_percent"
-            and getattr(owner, "method", None) is METHOD.QUANTEASE
+            and getattr(owner, "method", None) in (METHOD.QUANTEASE, METHOD.VQROUND)
             and number == 0.0
         ):
-            # QuantEase's default is the unregularized paper objective; a
-            # per-module rule may explicitly keep that zero damping.
+            # QuantEase and VQRound allow an explicit unregularized Hessian.
             continue
         if minimum is not None and (number < minimum or (not include_minimum and number == minimum)):
             raise ValueError(f"{owner_name}: `{label}` must be {range_text}, got {value!r}.")
@@ -6478,11 +6498,14 @@ def _default_damp_percent(method: METHOD) -> float:
         # QuantEase's coordinate updates use the unregularized calibration
         # Gram, as defined by the paper; damping is opt-in.
         return 0.0
+    if method == METHOD.VQROUND:
+        # The paper's Hessian-aware residual initialization uses percdamp 0.01.
+        return 0.01
     return 0.05
 
 
 def _default_damp_auto_increment(method: METHOD) -> float:
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.VQROUND, METHOD.TSGO):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6760,6 +6783,17 @@ _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
 )
+# VQRound vector-quantization and hardening controls. They only change
+# calibration math, so they are persisted under `meta` and lifted back on
+# reload.
+_VQROUND_META_KEYS = (
+    "vector_dim",
+    "codebook_size",
+    "kmeans_iters",
+    "initialization",
+    "rounding_gamma",
+    "rounding_zeta",
+)
 # TSGO grid/solver settings. They only change calibration math, so they are
 # persisted under `meta` and lifted back on reload.
 _TSGO_META_KEYS = (
@@ -6841,6 +6875,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "scale_search_chunked_activations",
     *_ADMMQ_SOLVER_FIELDS,
     *_QUANTEASE_SOLVER_FIELDS,
+    *_VQROUND_META_KEYS,
     *_TSGO_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
@@ -7073,6 +7108,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
         METHOD.QQQ,
@@ -7091,7 +7127,15 @@ _CALIBRATED_METHODS = frozenset(
 #: Calibrated methods whose fallback path does read a smoother. The others
 #: have no smoothing step anywhere, so pointing at `fallback` would be wrong.
 _FALLBACK_SMOOTHER_METHODS = frozenset(
-    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO, METHOD.QQQ}
+    {
+        METHOD.GPTQ,
+        METHOD.ADMMQ,
+        METHOD.QUANTEASE,
+        METHOD.VQROUND,
+        METHOD.OSTQUANT,
+        METHOD.TSGO,
+        METHOD.QQQ,
+    }
 )
 
 #: Weight-only methods whose packing path never applies a top-level `smooth`.
@@ -7283,6 +7327,7 @@ _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
     METHOD.GPTQ: frozenset({"norm", "grid_budget"}),
     METHOD.ADMMQ: frozenset({"norm", "grid_budget"}),
     METHOD.QUANTEASE: frozenset({"norm", "grid_budget"}),
+    METHOD.VQROUND: frozenset({"norm", "grid_budget"}),
     METHOD.OSTQUANT: frozenset({"norm", "grid_budget"}),
     METHOD.QQQ: frozenset({"norm", "grid_budget"}),
     METHOD.AWQ: frozenset({"clip_grid_budget"}),
@@ -7477,6 +7522,78 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq_training",
         _option_enabled,
         "TSGO does not run staged GSQ; remove `gsq_training`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "static_groups",
+        lambda value: value is True,
+        "VQRound fits each group grid before the sweep; leave `static_groups=False`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "act_group_aware",
+        lambda value: value is True,
+        "VQRound does not permute activation groups; leave `act_group_aware=False`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "VQRound uses one configured Hessian damping value; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "mock_quantization",
+        lambda value: value is True,
+        "VQRound does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "activation",
+        lambda value: value is not None,
+        "VQRound is weight-only; remove `activation`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "gptaq",
+        lambda value: value is not None,
+        "VQRound does not run GPTAQ; remove `gptaq`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "foem",
+        lambda value: value is not None,
+        "VQRound does not run FOEM; remove `foem`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "g2ptq",
+        lambda value: value is not None and value is not False,
+        "VQRound does not run G2PTQ; remove `g2ptq`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "jointq",
+        lambda value: value is not None and value is not False,
+        "VQRound does not run JointQ; remove `jointq`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "moequant",
+        lambda value: value is not None,
+        "VQRound does not run MoEQuant; remove `moequant`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "gsq",
+        _option_enabled,
+        "VQRound does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.VQROUND,
+        "gsq_training",
+        _option_enabled,
+        "VQRound does not run staged GSQ; remove `gsq_training`.",
     ),
     (
         METHOD.QQQ,
@@ -7693,6 +7810,43 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
         if effective_literal is True and effective_sym is True:
             raise ValueError(
                 f"{owner_name}: `{label}.literal=True` requires `sym=False`."
+            )
+
+    if method is METHOD.VQROUND:
+        for key in ("rounding_gamma", "rounding_zeta"):
+            if key in layer_dict:
+                value = layer_dict.get(key)
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value))
+                ):
+                    raise ValueError(
+                        f"{owner_name}: `{label}.{key}` must be a finite number."
+                    )
+        gamma = layer_dict.get(
+            "rounding_gamma", getattr(owner, "rounding_gamma", -0.1)
+        )
+        zeta = layer_dict.get("rounding_zeta", getattr(owner, "rounding_zeta", 1.1))
+        if not (
+            isinstance(gamma, (int, float))
+            and not isinstance(gamma, bool)
+            and isinstance(zeta, (int, float))
+            and not isinstance(zeta, bool)
+            and gamma < 0.0
+            and zeta > 1.0
+            and gamma < zeta
+        ):
+            raise ValueError(
+                f"{owner_name}: `{label}` rounding bounds require gamma < 0 and zeta > 1."
+            )
+        initialization = layer_dict.get(
+            "initialization", getattr(owner, "initialization", "gptq")
+        )
+        if initialization not in ("gptq", "rtn"):
+            raise ValueError(
+                f"{owner_name}: `{label}.initialization` must be 'gptq' or 'rtn', "
+                f"got {initialization!r}."
             )
 
     if rules:
@@ -8531,7 +8685,14 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 if not layer.startswith('-')
             )
         if (
-            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO)
+            self.method in (
+                METHOD.GPTQ,
+                METHOD.ADMMQ,
+                METHOD.QUANTEASE,
+                METHOD.VQROUND,
+                METHOD.OSTQUANT,
+                METHOD.TSGO,
+            )
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
             and planar_only_bits
         ):
@@ -9426,7 +9587,10 @@ class GPTQConfig(PreProcessorConfig):
             self.damp_auto_increment = _default_damp_auto_increment(self.method)
         if not (
             (0 < self.damp_percent < 1)
-            or (self.method is METHOD.QUANTEASE and self.damp_percent == 0.0)
+            or (
+                self.method in (METHOD.QUANTEASE, METHOD.VQROUND)
+                and self.damp_percent == 0.0
+            )
         ):
             raise ValueError("QuantizeConfig: `damp_percent` must between 0 and 1.")
         self.damp_auto_increment = _validate_finite_float(
@@ -10243,6 +10407,73 @@ class QuantEaseConfig(GPTQConfig):
             raise ValueError(
                 f"QuantEaseConfig: `rounds` must be a positive integer, got {self.rounds!r}."
             )
+
+
+@dataclass
+class VQRoundConfig(GPTQConfig):
+    """Configuration for the VQRound vector-quantized adaptive-rounding solver.
+
+    VQRound ("Revisiting Adaptive Rounding with Vectorized Reparameterization
+    for LLM Quantization", arXiv:2602.02151v1) builds a Hessian-aware rounding
+    residual, reparameterizes the latent rounding matrix into a vector
+    codebook, hardens the codebook lookup into floor/ceil decisions, and packs
+    the resulting codes with the ordinary GPTQ layout. Checkpoints publish
+    ``quant_method: gptq`` and ``method: vqround``, with the solver settings
+    under ``meta``.
+    """
+
+    method: METHOD = field(default=METHOD.VQROUND)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    sym: bool = field(default=False)
+    group_size: int = field(default=-1)
+
+    vector_dim: int = field(default=8)
+    codebook_size: int = field(default=4096)
+    kmeans_iters: int = field(default=100)
+    initialization: str = field(default="gptq")
+    rounding_gamma: float = field(default=-0.1)
+    rounding_zeta: float = field(default=1.1)
+
+    _METHOD = METHOD.VQROUND
+    _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _META_FIELDS = _VQROUND_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        for name in ("vector_dim", "codebook_size", "kmeans_iters"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(
+                    f"VQRoundConfig: `{name}` must be a positive integer, got {value!r}."
+                )
+        if self.initialization not in ("gptq", "rtn"):
+            raise ValueError(
+                "VQRoundConfig: `initialization` must be 'gptq' or 'rtn', "
+                f"got {self.initialization!r}."
+            )
+        for name in ("rounding_gamma", "rounding_zeta"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(
+                    f"VQRoundConfig: `{name}` must be a finite number, got {value!r}."
+                )
+            setattr(self, name, float(value))
+        if not (
+            self.rounding_gamma < 0.0
+            and self.rounding_zeta > 1.0
+            and self.rounding_gamma < self.rounding_zeta
+        ):
+            raise ValueError(
+                "VQRoundConfig: rounding bounds require gamma < 0 and zeta > 1."
+            )
+        super().__post_init__()
 
 
 @dataclass
@@ -13909,6 +14140,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TWLA, FORMAT.TWLA, TWLAConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
     (METHOD.QUANTEASE, None, QuantEaseConfig),
+    (METHOD.VQROUND, None, VQRoundConfig),
     (METHOD.TSGO, None, TSGOConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.AWQ, None, AWQConfig),
@@ -14003,7 +14235,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, VQRoundConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
