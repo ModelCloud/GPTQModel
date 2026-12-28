@@ -14,7 +14,7 @@ def dequantize_quantized_model(
     *,
     quantized_type: type[nn.Module],
     unsupported_backend_message: str,
-    decode_weight: Callable[[nn.Module], torch.Tensor],
+    decode_weight: Callable[[nn.Module, torch.dtype], torch.Tensor],
 ) -> nn.Module:
     """Replace one backend's quantized linears with dense Torch linears."""
 
@@ -43,7 +43,7 @@ def dequantize_quantized_model(
             device="meta",
         )
         new_module.weight = nn.Parameter(
-            decode_weight(module).T.detach().to(device=device, dtype=target_dtype)
+            decode_weight(module, target_dtype).T.detach().to(device=device, dtype=target_dtype)
         )
         new_module.bias = (
             nn.Parameter(module.bias.detach().to(device=device, dtype=target_dtype))
