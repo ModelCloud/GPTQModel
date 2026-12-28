@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from shutil import copytree
 
 import pytest
 import torch
@@ -147,6 +148,28 @@ def test_qianfan_ocr_released_checkpoint_plan_and_batched_processor(tmp_path, ch
     assert not torch.equal(first_layer, last_layer)
     greedy = model.generate(**inputs, max_new_tokens=3, do_sample=False, use_cache=True)
     torch.testing.assert_close(greedy, model.generate(**inputs, max_new_tokens=3, do_sample=False, use_cache=False))
+
+
+@torch.no_grad()
+def test_qianfan_ocr_loads_selected_processor_assets(tmp_path, checkpoint):
+    subfolder = "published/variant"
+    selected = tmp_path / subfolder
+    copytree(tmp_path, selected, ignore=lambda _path, _names: ["published"])
+    root_template = tmp_path / "chat_template.jinja"
+    root_template.write_text("wrong template")
+
+    opts = {"device": "cpu", "dtype": torch.float32, "local_files_only": True}
+    direct = GPTQModel.load(selected, **opts)
+    nested = GPTQModel.load(tmp_path, subfolder=subfolder, **opts)
+    square = Image.new("RGB", (32, 32), "green")
+    direct_inputs = chat(direct.processor, square)
+    nested_inputs = chat(nested.processor, square)
+    assert nested_inputs.input_ids.eq(nested.model.config.image_token_id).sum().item() == 16
+    torch.testing.assert_close(dict(direct_inputs), dict(nested_inputs), rtol=0, atol=0)
+    torch.testing.assert_close(
+        direct(**direct_inputs, use_cache=False).logits, nested(**nested_inputs, use_cache=False).logits,
+        rtol=0, atol=0,
+    )
 
 
 @pytest.mark.parametrize("algorithm", [GPTQConfig, AWQConfig])
