@@ -656,13 +656,30 @@ class SinqLinear(TorchLinear):
         device = self.qweight.device
         dtype = torch.float32
         codes = self._unpack_weight_codes(columns=(start, stop))[: self.in_features]
+        sinq_zero = getattr(self, "sinq_zero", None)
+        in_place = not (
+            torch.is_grad_enabled()
+            and (
+                self.scales.requires_grad
+                or (sinq_zero is not None and sinq_zero.requires_grad)
+            )
+        )
         if self.codebook != "uniform":
             levels = codebook_tensor(self.codebook, device=device, dtype=dtype)
             zero = self.sinq_zero[:, start:stop].to(device=device, dtype=dtype)
             scale = self.scales[:, start:stop].to(device=device, dtype=dtype)
             indices = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
-            weight = (levels[indices] - zero[g_idx]) * scale[g_idx]
-            del indices
+            if in_place:
+                # Widen the indices once, then fold the gather and scale in
+                # place so only one tile-sized temporary is live at a time.
+                codes = None
+                weight = levels[indices]
+                del indices
+                weight.sub_(zero[g_idx])
+                weight.mul_(scale[g_idx])
+            else:
+                weight = (levels[indices] - zero[g_idx]) * scale[g_idx]
+                del indices
         else:
             zeros = zeros[:, start:stop].to(device=device)
             scales = self.scales[:, start:stop].to(device=device)
@@ -671,8 +688,17 @@ class SinqLinear(TorchLinear):
             if scales.dtype != dtype:
                 scales = scales.to(dtype=dtype)
                 zeros = zeros.to(dtype=dtype)
-                codes = codes.to(dtype=dtype)
-            weight = scales[g_idx] * (codes - zeros[g_idx])
+            if in_place:
+                # Integer codes are exact in FP32; folding in place avoids
+                # holding both the gathered difference and the product.
+                weight = codes.to(dtype=dtype)
+                codes = None
+                weight.sub_(zeros[g_idx])
+                weight.mul_(scales[g_idx])
+            else:
+                if scales.dtype != dtype:
+                    codes = codes.to(dtype=dtype)
+                weight = scales[g_idx] * (codes - zeros[g_idx])
         del codes
         return self._apply_column_scale(weight, start, stop)
 
@@ -744,27 +770,65 @@ class SinqLinear(TorchLinear):
         # Decode metadata once per forward, not once per tile.
         g_idx = self.g_idx.to(device=self.qweight.device).long()
         zeros = None if self.codebook != "uniform" else self.unpack_zero_points()
+        sinq_zero = getattr(self, "sinq_zero", None)
+        track_grad = torch.is_grad_enabled() and (
+            flat_x.requires_grad
+            or self.sinq_scale.requires_grad
+            or self.scales.requires_grad
+            or (sinq_zero is not None and sinq_zero.requires_grad)
+            or (bias is not None and bias.requires_grad)
+        )
         # Autocast would narrow the FP32 operands again, which is the round
         # this path exists to defer.
         with torch.autocast(device_type=x.device.type, enabled=False):
-            pieces = []
-            for start in range(0, self.out_features, tile):
-                stop = min(start + tile, self.out_features)
-                weight = self._decode_weight_tile(start, stop, g_idx, zeros)
-                if weight.device != flat_x.device:
-                    weight = weight.to(device=flat_x.device)
-                if weight.dtype != compute_dtype:
-                    weight = weight.to(dtype=compute_dtype)
-                pieces.append(torch.mm(flat_x, weight))
-                del weight
-            # Concatenate the tile products rather than writing into a
-            # preallocated buffer: an in-place copy from a differentiable
-            # product would not track a gradient with respect to the input.
-            output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
-            output = output.reshape(out_shape)
-            if bias is not None:
-                output = output + bias.to(device=output.device, dtype=compute_dtype)
-            output = output.to(x.dtype)
+            if not track_grad:
+                # Write each rounded tile straight into the visible output:
+                # the per-column bias and dtype cast are elementwise, so this
+                # matches the concatenated wide reduction bit for bit while
+                # avoiding a full compute-dtype output and a second copy.
+                output = torch.empty(
+                    (flat_x.shape[0], self.out_features),
+                    dtype=x.dtype,
+                    device=flat_x.device,
+                )
+                wide_bias = (
+                    None
+                    if bias is None
+                    else bias.to(device=flat_x.device, dtype=compute_dtype)
+                )
+                for start in range(0, self.out_features, tile):
+                    stop = min(start + tile, self.out_features)
+                    weight = self._decode_weight_tile(start, stop, g_idx, zeros)
+                    if weight.device != flat_x.device:
+                        weight = weight.to(device=flat_x.device)
+                    if weight.dtype != compute_dtype:
+                        weight = weight.to(dtype=compute_dtype)
+                    piece = torch.mm(flat_x, weight)
+                    del weight
+                    if wide_bias is not None:
+                        piece.add_(wide_bias[start:stop])
+                    output[:, start:stop].copy_(piece)
+                    del piece
+                output = output.reshape(out_shape)
+            else:
+                pieces = []
+                for start in range(0, self.out_features, tile):
+                    stop = min(start + tile, self.out_features)
+                    weight = self._decode_weight_tile(start, stop, g_idx, zeros)
+                    if weight.device != flat_x.device:
+                        weight = weight.to(device=flat_x.device)
+                    if weight.dtype != compute_dtype:
+                        weight = weight.to(dtype=compute_dtype)
+                    pieces.append(torch.mm(flat_x, weight))
+                    del weight
+                # Concatenate the tile products rather than writing into a
+                # preallocated buffer: an in-place copy from a differentiable
+                # product would not track a gradient with respect to the input.
+                output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
+                output = output.reshape(out_shape)
+                if bias is not None:
+                    output = output + bias.to(device=output.device, dtype=compute_dtype)
+                output = output.to(x.dtype)
             if self.adapter:
                 output = self.adapter.apply(x=x, out=output)
             return output

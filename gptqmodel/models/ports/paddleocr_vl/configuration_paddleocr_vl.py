@@ -87,7 +87,8 @@ class PaddleOCRVisionConfig(ModelingConfig):
         self.layer_norm_eps = layer_norm_eps
         self.hidden_act = hidden_act
         self.attention_dropout = 0.0
-        kwargs.setdefault("attn_implementation", "eager")
+        if kwargs.get("attn_implementation") is None:
+            kwargs["attn_implementation"] = "eager"
         super().__init__(pad_token_id=pad_token_id, **kwargs)
 
     @property
@@ -234,15 +235,20 @@ class PaddleOCRVLConfig(ModelingConfig):
         self.rope_parameters = rope_parameters_out
         self.rope_theta = float(theta)
 
+        requested_attention = kwargs.get("attn_implementation")
+        if requested_attention is None:
+            requested_attention = "eager"
+            kwargs["attn_implementation"] = requested_attention
         if isinstance(vision_config, PaddleOCRVisionConfig):
             self.vision_config = vision_config
+            if isinstance(requested_attention, str):
+                self.vision_config._attn_implementation = requested_attention
         else:
             vision_dict = _as_dict(vision_config)
-            if "attn_implementation" not in vision_dict and kwargs.get("attn_implementation") is not None:
-                vision_dict["attn_implementation"] = kwargs["attn_implementation"]
+            if isinstance(requested_attention, str):
+                vision_dict["attn_implementation"] = requested_attention
             self.vision_config = PaddleOCRVisionConfig(**vision_dict)
 
-        kwargs.setdefault("attn_implementation", "eager")
         super().__init__(
             pad_token_id=pad_token_id,
             bos_token_id=bos_token_id,

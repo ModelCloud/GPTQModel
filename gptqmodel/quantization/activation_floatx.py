@@ -105,7 +105,10 @@ class NVFP4ActivationHeadroom:
             return
         if x.shape[-1] % 16:
             raise ValueError("NVFP4 headroom calibration requires input K divisible by 16.")
-        block_amax = x.detach().abs().reshape(-1, 16).amax(dim=-1).float()
+        blocks = x.detach().reshape(-1, 16)
+        # The infinity norm avoids a full-size abs() plane and matches
+        # abs().amax() for finite, infinite and NaN blocks.
+        block_amax = torch.linalg.vector_norm(blocks, ord=float("inf"), dim=-1).float()
         if not bool(torch.isfinite(block_amax).all()):
             raise ValueError("NVFP4 headroom calibration input contains NaN or infinity.")
         current = block_amax.max()
@@ -237,13 +240,39 @@ def fp8_token_qdq(x: torch.Tensor) -> torch.Tensor:
     if x.shape[-1] == 0 or x.numel() == 0:
         return x
     x32 = x.float()
-    if not bool(torch.isfinite(x32).all()):
+    if torch.is_grad_enabled() and x.requires_grad:
+        # Keep the differentiable out-of-place path when a caller trains
+        # through the replay quantizer.
+        if not bool(torch.isfinite(x32).all()):
+            raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
+        amax = x32.abs().amax(dim=-1, keepdim=True)
+        scale = amax / FP8_E4M3_MAX
+        scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+        rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
+        return (rounded.float() * scale).to(x.dtype)
+    # The infinity norm equals `abs().amax()` for every finite, infinite and
+    # NaN row while avoiding a full-tensor absolute-value plane.  The same
+    # reduction also detects non-finite rows without a separate isfinite pass.
+    amax = torch.linalg.vector_norm(x32, ord=float("inf"), dim=-1, keepdim=True)
+    if not bool(torch.isfinite(amax).all()):
         raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
-    amax = x32.abs().amax(dim=-1, keepdim=True)
     scale = amax / FP8_E4M3_MAX
     scale = torch.where(scale > 0, scale, torch.ones_like(scale))
-    rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
-    return (rounded.float() * scale).to(x.dtype)
+    # Reuse one FP32 work plane for the scale/clamp and the dequantize
+    # multiply.  When the input is already FP32, write the division into a
+    # fresh plane so the caller's tensor stays untouched; when it was cast
+    # from a model dtype, the cast itself is ours to modify.
+    if x32 is x:
+        work = torch.empty_like(x32, memory_format=torch.contiguous_format)
+        torch.div(x32, scale, out=work)
+    else:
+        work = x32
+        work.div_(scale)
+    work.clamp_(-FP8_E4M3_MAX, FP8_E4M3_MAX)
+    rounded = work.to(torch.float8_e4m3fn)
+    work.copy_(rounded)
+    work.mul_(scale)
+    return work.to(x.dtype)
 
 
 def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | None = None,
@@ -308,7 +337,7 @@ def _nvfp4_mse_quantize_blocks(
     of the old two-candidate search without introducing a non-hardware scale.
     """
     recipe = nvfp4_kernel_recipe(recipe)
-    block_amax = blocks.abs().amax(dim=-1, keepdim=True)
+    block_amax = torch.linalg.vector_norm(blocks, ord=float("inf"), dim=-1, keepdim=True)
     # Compare candidates and solve the least-squares scale in units of a
     # per-block power of two.  Scaling by 2**-e is exact for finite values, so
     # this keeps both the ranking and the optimal scale identical to the
@@ -450,11 +479,14 @@ def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
     if x.shape[-1] % 16:
         raise ValueError("NVFP4 Linear input K must be divisible by 16.")
     x32 = x.float()
-    if not bool(torch.isfinite(x32).all()):
+    peak = torch.linalg.vector_norm(x32, ord=float("inf"))
+    if not bool(torch.isfinite(peak).all()):
         raise ValueError("NVFP4 Linear input contains NaN or infinity.")
     global_scale = torch.as_tensor(global_scale, device=x.device, dtype=torch.float32)
     if not bool(torch.isfinite(global_scale).all()) or bool((global_scale <= 0).any()):
         raise ValueError("NVFP4 global scale must be positive and finite.")
     blocks = x32.reshape(*x.shape[:-1], x.shape[-1] // 16, 16)
     local, values = _nvfp4_mse_quantize_blocks(blocks, global_scale, recipe)
-    return (values * local.float() * global_scale).reshape_as(x).to(x.dtype)
+    result = values * local.float()
+    result.mul_(global_scale)
+    return result.reshape_as(x).to(x.dtype)

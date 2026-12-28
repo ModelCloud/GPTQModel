@@ -46,6 +46,58 @@ def _close(actual, reference, *, atol=ATOL, rtol=RTOL):
     )
 
 
+def _fixture_config_dict():
+    raw = json.loads((FIXTURES / "config.json").read_text())
+    raw.pop("attn_implementation", None)
+    raw["vision_config"] = dict(raw["vision_config"])
+    raw["vision_config"].pop("attn_implementation", None)
+    return raw
+
+
+def _reference_weights(weights):
+    mapped = {}
+    for released, tensor in weights.items():
+        if released.startswith(("model.embed_tokens", "model.layers", "model.norm")):
+            runtime = "model.language_model." + released[len("model.") :]
+        elif released.startswith("visual."):
+            runtime = "model.visual." + released[len("visual.") :]
+        elif released.startswith("mlp_AR."):
+            runtime = "model.projector." + released[len("mlp_AR.") :]
+        else:
+            runtime = released
+        if "vision_model.head." in runtime or "packing_position_embedding" in runtime:
+            continue
+        mapped[runtime] = tensor
+    return mapped
+
+
+def _reference_and_local(weights, dtype, backend, raw=None):
+    from transformers import (
+        PaddleOCRVLConfig as ReferenceConfig,
+    )
+    from transformers import (
+        PaddleOCRVLForConditionalGeneration as ReferenceModel,
+    )
+
+    if raw is None:
+        raw = _fixture_config_dict()
+    reference = ReferenceModel(ReferenceConfig(**raw, attn_implementation=backend)).eval()
+    reference.load_state_dict(
+        {key: tensor.to(dtype) for key, tensor in _reference_weights(weights).items()},
+        assign=True,
+        strict=True,
+    )
+    local = PaddleOCRVLForConditionalGeneration(
+        PaddleOCRVLConfig(**raw, attn_implementation=backend)
+    ).eval()
+    local.load_state_dict(
+        {checkpoint_key_for_load(key): tensor.to(dtype) for key, tensor in weights.items()},
+        assign=True,
+        strict=True,
+    )
+    return reference, local
+
+
 def _stage_checkpoint(path: Path, weights: dict[str, torch.Tensor] | None = None, config=None):
     path.mkdir(parents=True, exist_ok=True)
     shutil.copy(FIXTURES / "config.json", path / "config.json")
@@ -712,3 +764,213 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
     with torch.inference_mode():
         logits = reloaded.model(input_ids=torch.tensor([[1, 5, 9, 11]])).logits
     assert torch.isfinite(logits).all()
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_attention_backends_match_reference(fixture_tensors, backend, dtype):
+    weights = fixture_tensors["weights"]
+    reference, local = _reference_and_local(weights, dtype, backend)
+    inputs = fixture_tensors["inputs"]
+    ids = inputs["packed.input_ids"]
+    mask = inputs["packed.attention_mask"]
+    pixels = inputs["packed.pixel_values"]
+    grids = inputs["packed.image_grid_thw"]
+    image_token_id = json.loads((FIXTURES / "config.json").read_text())["image_token_id"]
+
+    reference_logits = reference(
+        input_ids=ids,
+        attention_mask=mask,
+        pixel_values=pixels,
+        image_grid_thw=grids,
+        mm_token_type_ids=(ids == image_token_id).long(),
+        use_cache=False,
+    ).logits
+    local_logits = local(
+        input_ids=ids,
+        attention_mask=mask,
+        pixel_values=pixels,
+        image_grid_thw=grids,
+        use_cache=False,
+    ).logits
+    reference_image = torch.cat(reference.get_image_features(pixels, grids).pooler_output, dim=0)
+    local_image = local.get_image_features(pixels, grids)
+    tolerance = ATOL if dtype == torch.float32 else 1e-4
+    _close(local_logits, reference_logits, atol=tolerance, rtol=tolerance)
+    _close(local_image, reference_image, atol=tolerance, rtol=tolerance)
+
+
+@torch.inference_mode()
+def test_eager_output_attentions_match_reference(fixture_tensors):
+    weights = fixture_tensors["weights"]
+    reference, local = _reference_and_local(weights, torch.float32, "eager")
+    inputs = fixture_tensors["inputs"]
+    ids = inputs["packed.input_ids"]
+    mask = inputs["packed.attention_mask"]
+    pixels = inputs["packed.pixel_values"]
+    grids = inputs["packed.image_grid_thw"]
+    image_token_id = json.loads((FIXTURES / "config.json").read_text())["image_token_id"]
+
+    reference_out = reference(
+        input_ids=ids,
+        attention_mask=mask,
+        pixel_values=pixels,
+        image_grid_thw=grids,
+        mm_token_type_ids=(ids == image_token_id).long(),
+        use_cache=False,
+        output_attentions=True,
+    )
+    local_out = local(
+        input_ids=ids,
+        attention_mask=mask,
+        pixel_values=pixels,
+        image_grid_thw=grids,
+        use_cache=False,
+        output_attentions=True,
+    )
+    assert len(local_out.attentions) == len(reference_out.attentions) == 2
+    for local_weights, reference_weights in zip(local_out.attentions, reference_out.attentions):
+        assert local_weights.shape == reference_weights.shape
+        assert local_weights.dtype == reference_weights.dtype
+        _close(local_weights, reference_weights)
+        _close(local_weights.sum(dim=-1), torch.ones_like(local_weights[..., 0]))
+
+
+@torch.inference_mode()
+def test_sdpa_output_attentions_match_reference(fixture_tensors):
+    weights = fixture_tensors["weights"]
+    reference, local = _reference_and_local(weights, torch.float32, "sdpa")
+    inputs = fixture_tensors["inputs"]
+    ids = inputs["packed.input_ids"]
+    mask = inputs["packed.attention_mask"]
+    pixels = inputs["packed.pixel_values"]
+    grids = inputs["packed.image_grid_thw"]
+    image_token_id = json.loads((FIXTURES / "config.json").read_text())["image_token_id"]
+
+    reference_out = reference(
+        input_ids=ids,
+        attention_mask=mask,
+        pixel_values=pixels,
+        image_grid_thw=grids,
+        mm_token_type_ids=(ids == image_token_id).long(),
+        use_cache=False,
+        output_attentions=True,
+    )
+    local_out = local(
+        input_ids=ids,
+        attention_mask=mask,
+        pixel_values=pixels,
+        image_grid_thw=grids,
+        use_cache=False,
+        output_attentions=True,
+    )
+    assert reference_out.attentions == ()
+    assert local_out.attentions == ()
+
+
+def test_sdpa_configuration_reaches_vision(tmp_path):
+    raw = json.loads((FIXTURES / "config.json").read_text())
+    raw.pop("attn_implementation", None)
+    assert raw["vision_config"]["attn_implementation"] == "eager"
+    config = PaddleOCRVLConfig(**raw, attn_implementation="sdpa")
+    assert config._attn_implementation == "sdpa"
+    assert config.vision_config._attn_implementation == "sdpa"
+
+    model = PaddleOCRVLForConditionalGeneration(config)
+    assert model.get_attn_implementation() == {"": "sdpa", "vision_config": "sdpa"}
+    model.set_attn_implementation("eager")
+    assert model.get_attn_implementation() == {"": "eager", "vision_config": "eager"}
+
+    path = _stage_checkpoint(tmp_path / "sdpa")
+    loaded = PaddleOCRVLQModel.loader.load(
+        path,
+        dtype=torch.float32,
+        attn_implementation="sdpa",
+    ).eval()
+    assert loaded.config._attn_implementation == "sdpa"
+    assert loaded.config.vision_config._attn_implementation == "sdpa"
+    assert loaded.visual.vision_model.config._attn_implementation == "sdpa"
+
+
+@torch.inference_mode()
+def test_additive_attention_mask_matches_reference(fixture_tensors):
+    weights = fixture_tensors["weights"]
+    reference, local = _reference_and_local(weights, torch.float16, "eager")
+    ids = fixture_tensors["inputs"]["text.input_ids"]
+    additive = torch.zeros(2, 1, 4, 4, dtype=torch.float32)
+    additive[..., 0] = 70000.0
+    reference_logits = reference(input_ids=ids, attention_mask=additive, use_cache=False).logits
+    local_logits = local(input_ids=ids, attention_mask=additive, use_cache=False).logits
+    _close(local_logits, reference_logits, atol=1e-4, rtol=1e-4)
+
+
+@torch.inference_mode()
+def test_vision_activation_matches_reference(fixture_tensors):
+    weights = fixture_tensors["weights"]
+    raw = _fixture_config_dict()
+    raw["vision_config"]["hidden_act"] = "gelu"
+    reference, local = _reference_and_local(weights, torch.float32, "eager", raw=raw)
+    pixels = fixture_tensors["inputs"]["packed.pixel_values"]
+    grids = fixture_tensors["inputs"]["packed.image_grid_thw"]
+    reference_image = torch.cat(reference.get_image_features(pixels, grids).pooler_output, dim=0)
+    _close(local.get_image_features(pixels, grids), reference_image)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("mask_kind", ["bool", "additive"])
+def test_tiled_eager_attention_matches_dense(monkeypatch, dtype, mask_kind):
+    import gptqmodel_torch.attention as attention_module
+    from gptqmodel_torch.attention import eager_gqa, tiled_eager_gqa
+
+    torch.manual_seed(7)
+    batch, heads, kv_heads, queries, keys, dim = 2, 4, 2, 9, 7, 8
+    query = torch.randn(batch, heads, queries, dim, dtype=dtype, requires_grad=True)
+    key = torch.randn(batch, kv_heads, keys, dim, dtype=dtype, requires_grad=True)
+    value = torch.randn(batch, kv_heads, keys, dim, dtype=dtype, requires_grad=True)
+    allowed = torch.ones(batch, 1, queries, keys, dtype=torch.bool).tril()
+    if mask_kind == "bool":
+        mask = allowed
+    else:
+        mask = torch.where(
+            allowed,
+            torch.zeros((), dtype=dtype),
+            torch.full((), torch.finfo(dtype).min, dtype=dtype),
+        )
+
+    dense, dense_weights = eager_gqa(query, key, value, mask, 0.5, 2, 0.0, False)
+    monkeypatch.setattr(attention_module, "_ATTENTION_SCORE_ELEMENTS", 2)
+    tiled, tiled_weights = tiled_eager_gqa(
+        query,
+        key,
+        value,
+        mask,
+        0.5,
+        2,
+        0.0,
+        False,
+        output_attentions=True,
+    )
+    tolerance = 1e-5 if dtype == torch.float32 else 1e-4
+    _close(tiled, dense, atol=tolerance, rtol=tolerance)
+    _close(tiled_weights, dense_weights, atol=tolerance, rtol=tolerance)
+    if dtype == torch.float32:
+        dense_loss = dense.sum() + dense_weights.sum()
+        tiled_loss = tiled.sum() + tiled_weights.sum()
+        dense_grads = torch.autograd.grad(dense_loss, (query, key, value))
+        tiled_grads = torch.autograd.grad(tiled_loss, (query, key, value))
+        for tiled_grad, dense_grad in zip(tiled_grads, dense_grads):
+            torch.testing.assert_close(tiled_grad, dense_grad, atol=1e-5, rtol=1e-4)
+
+
+def test_tiled_eager_attention_skips_weights_when_not_requested(monkeypatch):
+    import gptqmodel_torch.attention as attention_module
+    from gptqmodel_torch.attention import tiled_eager_gqa
+
+    monkeypatch.setattr(attention_module, "_ATTENTION_SCORE_ELEMENTS", 2)
+    query = torch.randn(1, 2, 5, 4)
+    key = torch.randn(1, 1, 5, 4)
+    value = torch.randn(1, 1, 5, 4)
+    context, weights = tiled_eager_gqa(query, key, value, None, 0.5, 2, 0.0, False)
+    assert context.shape == (1, 5, 2, 4)
+    assert weights is None
