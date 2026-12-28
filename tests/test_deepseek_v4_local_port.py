@@ -10,7 +10,6 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
@@ -20,6 +19,7 @@ from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, MODEL_FOR_CAUSAL_LM_MAPPING
 from gptqmodel.models.ports.native.deepseek_v4.configuration_deepseek_v4 import DeepseekV4Config
 from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import DeepseekV4ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
@@ -60,13 +60,13 @@ def native_model(attention="sliding_attention", mlp="moe", **overrides):
 
 
 def save_tokenizer(path):
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(
             {"[PAD]": 0, "[EOS]": 1, "[BOS]": 2, "[UNK]": 3}, unk_token="[UNK]",
         )),
         pad_token="[PAD]", eos_token="[EOS]", bos_token="[BOS]", unk_token="[UNK]",
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(dst=path)
 
 
 @pytest.mark.parametrize("offload", [False, True])

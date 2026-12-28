@@ -61,11 +61,15 @@ def tiny_tokenizer():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import WhitespaceSplit
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     vocab = {"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3, **{f"token{i}": i for i in range(4, 64)}}
     backend = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = WhitespaceSplit()
-    return PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>", unk_token="<unk>")
+    return TokenizersBackend(
+        tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>", unk_token="<unk>",
+    )
 
 
 def inputs_for(model):
@@ -78,7 +82,7 @@ def inputs_for(model):
 def write_checkpoint(path, model=None, hostile=False):
     model = model or tiny_model()
     model.save(path)
-    tiny_tokenizer().save_pretrained(path)
+    tiny_tokenizer().save(dst=path)
     marker = path / "EXECUTED_CHECKPOINT_PYTHON"
     if hostile:
         for filename, auto_map in (

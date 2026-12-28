@@ -804,16 +804,16 @@ def test_router_ties_and_coreset_restriction_preview_only():
 def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.quantization.config import GPTQConfig
 
     source = tmp_path / "source"
     released_weights = _write_released_layout(source)
     vocab = {f"t{index}": index for index in range(41)}
     vocab.update({"hello": 10, "world": 11})
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             WordLevel(vocab, unk_token="t3")
         ),
@@ -822,7 +822,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         eos_token="t2",
         unk_token="t3",
     )
-    tokenizer.save_pretrained(source)
+    tokenizer.save(dst=source)
     config = GPTQConfig(
         bits=4,
         group_size=-1,

@@ -266,14 +266,15 @@ def write_checkpoint(path, **config_kwargs):
     model.save(path)
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tokenizer = Tokenizer(
         WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "a": 4, "b": 5, "c": 6, "d": 7}, unk_token="[UNK]")
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]"
-    ).save_pretrained(path)
+    ).save(dst=path)
     cfg = json.loads((path / "config.json").read_text())
     cfg["auto_map"] = {"AutoConfig": "hostile.Bad", "AutoModelForCausalLM": "hostile.Bad"}
     (path / "config.json").write_text(json.dumps(cfg))
