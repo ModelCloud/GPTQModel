@@ -178,13 +178,15 @@ class MiniCPMModel(MiniCPMModelBase):
         hidden_states = inputs_embeds
         # Source eager attention keeps FP32 RoPE trig; SDPA uses the activation
         # dtype. MiniCPM4's longrope rotary is FP32 regardless of attention.
-        trig_like = (
-            hidden_states.float()
+        trig_dtype = (
+            torch.float32
             if self.config._attn_implementation == "eager"
             or self.config.rope_parameters["rope_type"] == "longrope"
-            else hidden_states
+            else hidden_states.dtype
         )
-        position_embeddings = self.rotary_emb(trig_like, position_ids, past_seen_tokens + inputs_embeds.shape[1])
+        position_embeddings = self.rotary_emb(
+            hidden_states, position_ids, past_seen_tokens + hidden_states.shape[1], dtype=trig_dtype,
+        )
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states, attention_mask=causal_mask, position_ids=position_ids,
