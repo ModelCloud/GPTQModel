@@ -13,6 +13,7 @@ from torch.amp import custom_bwd, custom_fwd
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import normalize_arch, tuning_family
+from ...utils.rocm import IS_ROCM
 from ...utils.torch import HAS_XPU
 from ..qlinear._numerics import matmul_fp32_reduce
 
@@ -361,6 +362,24 @@ def quant_matmul(input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, t
     # FP32 and round once at the epilogue. A plain `input @ W` accumulates in
     # the activation dtype and loses ~1 ulp per output element versus the Torch
     # backend, which uses the same FP32-reduce helper.
+    if (
+        bias is None
+        and input.device.type == "cuda"
+        and not IS_ROCM
+        and input.dtype in (torch.float16, torch.bfloat16)
+        and weight.dtype == input.dtype
+        and not (torch.is_grad_enabled() and (input.requires_grad or weight.requires_grad))
+    ):
+        # Release the dequantized weight before rounding the wide result down
+        # to the activation dtype. The FP32 product is already complete; the
+        # subsequent output cast does not read the weight.
+        shape = input.shape[:-1] + (weight.shape[-1],)
+        output = torch.mm(
+            input.reshape(-1, input.shape[-1]), weight, out_dtype=torch.float32
+        )
+        del W, weight
+        output = output.to(input.dtype)
+        return output if output.shape == shape else output.reshape(shape)
     return matmul_fp32_reduce(input, weight, bias=bias)
 
 class QuantLinearFunction(torch.autograd.Function):

@@ -792,6 +792,45 @@ On an RTX 5090 (SM 12.0), the 4096 x 4096 quantizer peak drops from 192.0 MiB to
 192.0 MiB to 48.1 MiB (644.4 us to 592.2 us). Inference outputs are bit-identical.
 [Tests](../tests/kernels/test_fp8_w8a8_quantize_scratch.py)
 
+## TritonV2 and AWQ transient buffers
+
+Two Triton-backed linear paths kept an extra full-sized tensor alive while
+rounding a wide product to the activation dtype. Both tensors are
+operation-local; neither is retained by the module or reused by a later call.
+
+```mermaid
+flowchart LR
+    subgraph V2["TritonV2 dense fallback"]
+        D["dequant temporary weight"] --> M["FP32 torch.mm result"]
+        M --> R["drop dequantized weight"]
+        R --> C["cast FP32 result to activation dtype"]
+    end
+    subgraph AWQ["AWQ fused bias epilogue"]
+        G["wide product buffer"] --> A["in-place bias add"]
+        A --> O["cast to activation dtype"]
+    end
+```
+
+| Path | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| TritonV2 dense prefill | The dequantized weight stayed live through the FP32 product and the output cast | The weight is released after the FP32 `torch.mm`; only the product and output overlap |
+| AWQ fused bias | A second FP32/FP64 product-sized tensor was allocated for `out + bias` | `out.add_(bias)` updates the existing product buffer; an FP64 bias on an FP32 product keeps the out-of-place promotion |
+
+Measured on an RTX 4090 (`torch 2.15.0+cu132`, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas, excluding persistent packed weights:
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| TritonV2 2048x4096x4096 FP16 prefill | 80.00 MiB | 72.12 MiB |
+| TritonV2 4096x4096x4096 FP16 prefill | 128.00 MiB | 104.12 MiB |
+| AWQ 128x4096x4096 BF16, FP16 scales, BF16 bias | 8.00 MiB | 5.00 MiB |
+
+Median latency was unchanged within measurement noise. The AWQ result is
+bitwise identical to the pre-change out-of-place formula across FP16/BF16
+activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
+[Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
+[AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
