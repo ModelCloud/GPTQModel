@@ -159,6 +159,58 @@ separate addition. Peak allocator delta includes the output allocations.
 
 The Triton bias epilogue was introduced by [PR #3657](https://github.com/ModelCloud/GPTQModel/pull/3657).
 
+### Dense dequantization output dtype
+
+`paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
+checkpoint stores FP32 scales while the activation is FP16 or BF16, the dense
+plan now asks the kernel to write the activation dtype directly.  The kernel
+still evaluates the affine decode in registers and casts once at the store, so
+this is bitwise identical to materializing the FP32 weight and casting it
+afterward, without keeping both full-width weights alive.  Other scale/activation
+mismatches keep the historical path so their rounding order does not change.
+
+## Transient allocation bounds
+
+Paro inference keeps only packed weights, scales, zero points and rotation
+buffers resident.  The remaining allocations are call-local:
+
+```mermaid
+flowchart TD
+    A["ParoLinear.forward"] --> B{"Native CUDA path?"}
+    B -- "No" --> D["_forward_dense -> _dense_matmul_for_dtype"]
+    B -- "Yes" --> C{"rows >= dense crossover?"}
+    C -- "No" --> N["Native split-K GEMM"]
+    C -- "Yes" --> P["_forward_dense_batch"]
+    N --> N1["FP32 result"]
+    N1 --> N2["in-place FP32 bias add"]
+    N2 --> N3["cast once to activation dtype"]
+    P --> P1["dequantize weight at activation dtype"]
+    P1 --> P2["torch.mm out_dtype=float32"]
+    P2 --> P3["release weight"]
+    P3 --> P4["in-place FP32 bias add"]
+    P4 --> P5["cast once to activation dtype"]
+    D --> D1["dequantize at compute dtype"]
+    D1 --> D2{"Grad required?"}
+    D2 -- "Yes" --> D3["linear_wide_bias autograd path"]
+    D2 -- "No" --> D4["wide torch.mm, release weight"]
+    D4 --> D5["in-place FP32 bias add, cast once"]
+```
+
+| Path | Old transient peak | Current transient peak |
+| --- | --- | --- |
+| `_forward_dense_batch` (FP16/BF16 prefill) | Dequantized weight + FP32 matmul result + a second FP32 result for the bias add | Dequantized weight + one FP32 result; the weight is released before the in-place bias add and final cast |
+| Native AWQ bias epilogue | FP32 split-K result + a second FP32 result for the bias add | One FP32 result, bias added in place before the activation-dtype cast |
+| Dense fallback (`_dense_matmul_for_dtype`, inference) | FP32 reconstructed weight held through the bias add and cast | FP32 reconstructed weight released after the matmul; bias added in place into the FP32 result; training keeps the autograd `linear_wide_bias` path |
+| Triton dense plan with FP32 scales | Full FP32 weight, then a full FP16/BF16 copy | Kernel writes the activation dtype directly; one activation-width weight |
+
+Each in-place epilogue is bitwise identical to the previous out-of-place
+expression because it performs the same FP32 addition before the single
+activation-dtype cast.  The tests in
+`tests/kernels/test_paro_memory.py` compare the dense fallback to an
+independent packed-code oracle and the epilogues to their out-of-place forms,
+and assert peak-memory bounds for the dense-batch, native-bias and Triton
+dense paths.
+
 ## Native dispatch gate
 
 `ParoLinear` advertises `group_size=16` because its CPU, ATen and dense paths

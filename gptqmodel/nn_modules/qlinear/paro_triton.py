@@ -185,7 +185,23 @@ class ParoTritonLinear(ParoLinear):
 
     def _forward_triton_dense(self, rotated: torch.Tensor) -> torch.Tensor:
         """Dense fallback used when fused Triton plans are unavailable or slower."""
-        weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
+        # A wider stored scale (FP32) can write the activation dtype directly:
+        # the kernel casts its register accumulator once at the store.  This
+        # avoids materializing a full FP32 weight only to cast it again.  For
+        # other mismatches keep the historical path so double-rounding order is
+        # unchanged.
+        if self.scales.dtype == torch.float32 and rotated.dtype in (
+            torch.float16,
+            torch.bfloat16,
+        ):
+            weight = paro_dequantize_triton(
+                self.qweight,
+                self.scales,
+                self.qzeros,
+                dtype=rotated.dtype,
+            )
+        else:
+            weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
         if weight.dtype != rotated.dtype or weight.device != rotated.device:
             weight = weight.to(device=rotated.device, dtype=rotated.dtype)
 
