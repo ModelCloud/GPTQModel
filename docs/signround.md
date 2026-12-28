@@ -5,7 +5,7 @@ per-group clipping multipliers with sign-based gradient descent.  The exported
 tensors use the ordinary GPTQ_V2 affine layout, so inference reuses the existing
 GPTQ kernels without training state or extra overhead.
 
-- Paper: [SignRound: Sign-based Optimization for Post-training Quantization](https://arxiv.org/abs/2309.05516v5)
+- Paper: [Optimize Weight Rounding via Signed Gradient Descent for the Quantization of LLMs](https://arxiv.org/abs/2309.05516v5)
 - Reference implementation: [Intel AutoRound v0.1 asymmetric grid](https://github.com/intel/auto-round/blob/514aa493734e7cbcfad077247d667a5cd0b9235c/auto_round/utils.py#L69)
 - GPT-QModel implementation: `gptqmodel/quantization/signround.py` (clean-room
   implementation from the paper; no reference code is copied)
