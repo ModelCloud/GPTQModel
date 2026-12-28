@@ -388,17 +388,27 @@ def test_configured_embed_scale_and_router_dtype():
         torch.testing.assert_close(standalone.embed(ids), standalone.token_embedding(ids) * 2)
 
 
-def test_dynamic_cache_continuation_past_sliding_window(checkpoint):
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires an accelerator",
+))])
+@pytest.mark.parametrize("offset", [0, -2, 10])
+def test_dynamic_cache_continuation_past_sliding_window(checkpoint, offset, device):
     from gptqmodel.models.ports.runtime import DynamicCache
 
-    model = _load_port(checkpoint)
-    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9]])
-    mask = torch.tensor([[0, 1, 1, 1, 1, 1, 1]])
+    model = _load_port(checkpoint, device=device)
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9]], device=device)
+    mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1]], device=device)
+    positions = (torch.arange(ids.shape[1], device=device)[None] + offset).clamp_min(0)
     cache = DynamicCache(config=model.config)
     with torch.inference_mode():
-        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, -1:]
-        model(ids[:, :-1], attention_mask=mask[:, :-1], cache=cache, use_cache=True)
-        actual = model(ids[:, -1:], attention_mask=mask, cache=cache, use_cache=True).logits
+        expected = model(ids, position_ids=positions, attention_mask=mask, use_cache=False).logits[:, -1:]
+        model(
+            ids[:, :-1], position_ids=positions[:, :-1], attention_mask=mask[:, :-1],
+            cache=cache, use_cache=True,
+        )
+        actual = model(
+            ids[:, -1:], position_ids=positions[:, -1:], attention_mask=mask, cache=cache, use_cache=True,
+        ).logits
     torch.testing.assert_close(actual, expected, atol=0.03125, rtol=0.02)
 
 

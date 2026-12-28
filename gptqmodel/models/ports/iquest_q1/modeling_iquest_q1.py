@@ -266,17 +266,13 @@ class IQuestQ1Attention(nn.Module):
             else:
                 _, key_offset = cache.get_mask_sizes(seq_len, self.layer_idx)
                 k, v = cache.update(k, v, self.layer_idx)
-                key_positions = torch.cat(
-                    (
-                        torch.arange(
-                            key_offset, past_length, device=position_ids.device, dtype=torch.long
-                        )
-                        .unsqueeze(0)
-                        .expand(batch, -1),
-                        position_ids,
-                    ),
-                    dim=1,
+                # DynamicCache tracks physical slots. Anchor the retained contiguous
+                # prefix to each row's first incoming position, including left padding.
+                relative = torch.arange(
+                    key_offset - past_length, 0, device=position_ids.device, dtype=torch.long
                 )
+                history = position_ids[:, :1] + relative
+                key_positions = torch.cat((history, position_ids), dim=1)
                 if (
                     isinstance(attention_mask, torch.Tensor)
                     and attention_mask.ndim in (2, 4)
