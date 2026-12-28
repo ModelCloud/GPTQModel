@@ -21,14 +21,14 @@ from ...utils.machete import (
     machete_mm,
     machete_prepack_B,
     machete_runtime_error,
-    pack_quantized_values_into_int32,
 )
 from ...utils.marlin import replace_parameter, replace_tensor, unpack_cols
 from ...utils.marlin_scalar_type import scalar_types
-from ...utils.packing_math import (
-    validate_narrow_affine_products,
-    zero_points_in_scale_dtype,
+from ...utils.packed_repack import (
+    repack_awq_packed_to_gptq,
+    validate_packed_narrow_products,
 )
+from ...utils.packing_math import zero_points_in_scale_dtype
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand
@@ -37,16 +37,20 @@ from ._numerics import fp32_bias_operand
 log = setup_logger()
 
 
-def _undo_awq_interleave(values: torch.Tensor, num_bits: int) -> torch.Tensor:
+def _awq_undo_interleave_order(num_bits: int) -> tuple[int, ...]:
     if num_bits == 4:
-        undo_interleave = [0, 4, 1, 5, 2, 6, 3, 7]
-    elif num_bits == 8:
+        return (0, 4, 1, 5, 2, 6, 3, 7)
+    if num_bits == 8:
         # 8-bit AWQ is packed as a contiguous little-endian stream; only the
         # 4-bit layout carries the `[0, 2, 4, 6, 1, 3, 5, 7]` interleave.
-        return values.contiguous()
-    else:
-        raise ValueError(f"Unsupported AWQ num_bits={num_bits}")
+        return (0, 1, 2, 3)
+    raise ValueError(f"Unsupported AWQ num_bits={num_bits}")
 
+
+def _undo_awq_interleave(values: torch.Tensor, num_bits: int) -> torch.Tensor:
+    undo_interleave = _awq_undo_interleave_order(num_bits)
+    if num_bits == 8:
+        return values.contiguous()
     return (
         values.reshape(-1, len(undo_interleave))[:, undo_interleave]
         .reshape(values.shape)
@@ -193,29 +197,24 @@ class AwqMacheteLinear(AWQuantLinear):
         # checkpoint's weight layout.
         qzeros_runtime = zero_points_in_scale_dtype(self.scales, qzeros_unpacked)
 
-        # Reconstruct integer weights from packed AWQ representation
-        qweight_int = unpack_cols(
-            self.qweight,
-            self.bits,
-            self.in_features,
-            self.out_features,
-        ).to(device=device)
-        qweight_int = _undo_awq_interleave(qweight_int, self.bits)
-
-        # Reject an out-of-range affine product before any registered tensor is
-        # rewritten, so a failed load leaves the checkpoint layout intact.
-        validate_narrow_affine_products(
-            qweight_int, qzeros_unpacked, self.scales, effective_group_size
-        )
-
-        packed = pack_quantized_values_into_int32(
-            qweight_int,
+        # Repack the N-packed AWQ words into K-packed GPTQ words in bounded
+        # tiles, then validate the packed payload without materialising the
+        # full [K, N] int32 code matrix.
+        qweight_packed = repack_awq_packed_to_gptq(
+            self.qweight.data,
             self.weight_type,
-            packed_dim=0,
+            _awq_undo_interleave_order(self.bits),
         )
-        packed = packed.t().contiguous().t()
+        validate_packed_narrow_products(
+            qweight_packed,
+            self.weight_type,
+            self.scales,
+            effective_group_size,
+            zeros=qzeros_unpacked,
+        )
+        qweight_packed = qweight_packed.t().contiguous().t()
         prepacked = machete_prepack_B(
-            packed,
+            qweight_packed,
             a_type=self.scales.dtype,
             b_type=self.weight_type,
             group_scales_type=self.scales.dtype,
