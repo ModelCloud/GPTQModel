@@ -150,3 +150,28 @@ def test_rebuild_removes_stale_shards_after_an_interrupted_retry(tmp_path, monke
     fresh = tmp_path / "fresh"
     dequantize_model(src=sharded, dst=fresh, dtype=torch.float32)
     _assert_close(_exported(out), _exported(fresh))
+
+
+@pytest.mark.parametrize("change_layout", [False, True])
+def test_retry_original_config_after_interrupted_overwrite(tmp_path, monkeypatch, change_layout):
+    from gptqmodel.utils import model_dequant
+
+    single = _source(tmp_path / "source")
+    src = _sharded(single, tmp_path / "sharded", _packed_only) if change_layout else single
+    out = tmp_path / "out"
+    dequantize_model(src=src, dst=out, dtype=torch.float32)
+    original = _exported(out)
+
+    def interrupt_after_write(tensors, filename):
+        save_file(tensors, filename)
+        raise OSError("interrupted before progress update")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model_dequant, "save_file", interrupt_after_write)
+        with pytest.raises(OSError, match="interrupted before progress update"):
+            dequantize_model(src=single, dst=out, dtype=torch.float16, resume=True)
+
+    dequantize_model(src=src, dst=out, dtype=torch.float32, resume=True)
+    if change_layout:
+        assert not (out / "model.safetensors").exists()
+    _assert_close(_exported(out), original)

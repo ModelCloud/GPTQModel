@@ -289,9 +289,9 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
 
 
 def _previous_resume_files(output_path: Path) -> set:
-    """Shard names the previous export in this directory reported as written.
+    """Shard names the previous export recorded as started or completed.
 
-    The manifest is this tool's own record, so every listed name was written by
+    The manifest is this tool's own record, so every listed name was reserved by
     an earlier ``dequantize_model`` call into the same directory. A rebuild uses
     this to remove the previous layout's files: a stale ``model.safetensors``
     next to a new sharded index is what ``from_pretrained`` prefers, so the
@@ -3750,6 +3750,13 @@ def dequantize_model(
                 tensors = fusion_collector.process_shard(tensors)
             if tensors:
                 tensors = _remap_export_tensors(tensors, export_key_fn)
+                # Retire the old identity and track the in-flight filename
+                # before writing. A crash before the next progress update
+                # must neither certify replacement bytes under old settings
+                # nor orphan a new model.safetensors on layout rollback.
+                _write_resume_manifest(
+                    dst, resume_identity, completed_shards, previous_files=previous_resume_files | {filename}
+                )
                 save_file(tensors, str(output_file))
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())

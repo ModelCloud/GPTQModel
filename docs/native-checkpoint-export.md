@@ -208,8 +208,9 @@ flowchart TD
     S["dequantize_model merges checkpoint configuration"] --> I["_resume_identity records config, format and source"]
     I --> M{"Matching manifest and readable shard?"}
     M -->|Yes| R["Reuse completed shard"]
-    M -->|No| D["Decode shard and record progress and pending cleanup"]
+    M -->|No| D["Retire old identity before writing replacement shards"]
     R --> P["Publish replacement index after all shards finish"]
-    D --> P
+    D --> W["Decode shard and record progress and pending cleanup"]
+    W --> P
     P --> C["Remove obsolete shards and record final manifest"]
 ```
