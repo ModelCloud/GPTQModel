@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.defusing.modeling.runtime_defusion import iter_slot_routes
 from gptqmodel_torch.llama_layers import GatedMLP
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.nn import softmax_expert_topk
@@ -37,6 +38,7 @@ class DefusedSoftmaxRouter(nn.Module):
         self.num_experts = config.num_local_experts if mixtral else config.num_experts
         self.norm_topk_prob = mixtral or config.norm_topk_prob
         self.hidden_dim = config.hidden_size
+        # Mixtral keeps FP32 weights and resolves ties by expert index.
         self.keep_fp32 = mixtral
         factory = torch.empty if mixtral else torch.zeros
         self.weight = nn.Parameter(factory(self.num_experts, self.hidden_dim))
@@ -44,7 +46,9 @@ class DefusedSoftmaxRouter(nn.Module):
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
         router_input = logits.float() if self.keep_fp32 else logits
-        weights, indices = softmax_expert_topk(router_input, self.top_k, self.norm_topk_prob)
+        weights, indices = softmax_expert_topk(
+            router_input, self.top_k, self.norm_topk_prob, stable=self.keep_fp32
+        )
         return logits, weights, indices
 
 
@@ -125,21 +129,10 @@ def run_routed_experts(
     num_experts: int,
 ) -> torch.Tensor:
     """Run a standard top-k routed MoE expert loop over explicit expert modules."""
-    hidden_dim = hidden_states.shape[-1]
-    final_hidden_states = torch.zeros(
-        (hidden_states.shape[0], hidden_dim), dtype=hidden_states.dtype, device=hidden_states.device
-    )
-
-    expert_mask = torch.nn.functional.one_hot(selected_experts, num_classes=num_experts).permute(2, 1, 0)
-    expert_hit = torch.nonzero(expert_mask.sum(dim=(-1, -2)), as_tuple=False).flatten()
-
-    for expert_idx in expert_hit.tolist():
-        expert_layer = experts[expert_idx]
-        idx, top_x = torch.where(expert_mask[expert_idx])
-        current_state = hidden_states[None, top_x].reshape(-1, hidden_dim)
-        current_hidden_states = expert_layer(current_state) * routing_weights[top_x, idx, None]
-        final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
-
+    final_hidden_states = torch.zeros_like(hidden_states)
+    for expert_idx, slot, row in iter_slot_routes(selected_experts, num_experts):
+        update = experts[expert_idx](hidden_states[row]) * routing_weights[row, slot, None]
+        final_hidden_states.index_add_(0, row, update.to(hidden_states.dtype))
     return final_hidden_states
 
 

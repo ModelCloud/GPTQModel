@@ -314,38 +314,38 @@ def patch_parallel_experts(module: nn.Module) -> bool:
     return True
 
 
-def _longcat_flash_forward(
+def iter_slot_routes(indices: torch.Tensor, num_experts: int):
+    """Group only selected routes, retaining AWQ's slot then token order."""
+    if indices.numel() == 0:
+        return
+    ids, offsets = indices.T.flatten().sort(stable=True)
+    active, counts = ids.unique_consecutive(return_counts=True)
+    start = 0
+    for expert, count in torch.stack((active, counts), dim=1).tolist():
+        if not 0 <= expert < num_experts:
+            raise IndexError(f"Expert {expert} outside bank of size {num_experts}")
+        positions = offsets[start : start + count]
+        yield expert, positions // indices.size(0), positions % indices.size(0)
+        start += count
+
+
+def _gated_experts_forward(
     self: nn.Module,
     hidden_states: torch.Tensor,
     top_k_index: torch.Tensor,
     top_k_weights: torch.Tensor,
 ) -> torch.Tensor:
-    final_hidden_states = torch.zeros_like(hidden_states)
-    if top_k_index.numel() == 0:
-        return final_hidden_states
-
-    expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.total_experts).permute(2, 1, 0)
-    expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero(as_tuple=False)
-    for expert_idx_tensor in expert_hit:
-        expert_idx = int(expert_idx_tensor.item())
-        selection_idx, token_idx = torch.where(expert_mask[expert_idx].squeeze(0))
-        if token_idx.numel() == 0:
-            continue
-
-        expert = getattr(self, str(expert_idx))
-        current_state = hidden_states[token_idx]
+    tokens = hidden_states.reshape(-1, self.hidden_size)
+    output = torch.zeros_like(tokens)
+    for index, slot, row in iter_slot_routes(top_k_index, self.num_experts):
+        expert = getattr(self, str(index))
+        x = tokens[row]
         if hasattr(expert, "identity"):
-            current_hidden_states = expert.identity(current_state)
+            update = expert.identity(x)
         else:
-            gate = expert.gate(current_state)
-            up = expert.up(current_state)
-            current_hidden_states = self.act_fn(gate) * up
-            current_hidden_states = expert.down(current_hidden_states)
-
-        current_hidden_states = current_hidden_states * top_k_weights[token_idx, selection_idx, None]
-        final_hidden_states.index_add_(0, token_idx, current_hidden_states.to(hidden_states.dtype))
-
-    return final_hidden_states
+            update = expert.down(self.act_fn(expert.gate(x)) * expert.up(x))
+        output.index_add_(0, row, (update * top_k_weights[row, slot, None]).to(tokens.dtype))
+    return output.reshape_as(hidden_states)
 
 
 def patch_longcat_flash_experts(module: nn.Module) -> bool:
@@ -396,29 +396,11 @@ def patch_longcat_flash_experts(module: nn.Module) -> bool:
         delattr(module, "down")
 
     module.num_experts = module.total_experts
-    module.forward = MethodType(_longcat_flash_forward, module)
+    module.forward = MethodType(_gated_experts_forward, module)
     module._unfused_experts = True
     module._defuser_longcat_runtime = True
     _install_compact_expert_repr(module)
     return True
-
-
-def _dbrx_experts_forward(
-    self: nn.Module,
-    hidden_states: torch.Tensor,
-    top_k_index: torch.Tensor,
-    top_k_weights: torch.Tensor,
-) -> torch.Tensor:
-    tokens = hidden_states.reshape(-1, self.hidden_size)
-    output = torch.zeros_like(tokens)
-    for index in range(self.num_experts):
-        slot, row = torch.where(top_k_index.T == index)
-        if row.numel():
-            expert = getattr(self, str(index))
-            x = tokens[row]
-            update = expert.down(self.act_fn(expert.gate(x)) * expert.up(x))
-            output.index_add_(0, row, (update * top_k_weights[row, slot, None]).to(tokens.dtype))
-    return output.reshape_as(hidden_states)
 
 
 def patch_dbrx_experts(module: nn.Module) -> bool:
@@ -446,7 +428,7 @@ def patch_dbrx_experts(module: nn.Module) -> bool:
 
     module.act_fn = mlp.activation_fn
     delattr(module, "mlp")
-    module.forward = MethodType(_dbrx_experts_forward, module)
+    module.forward = MethodType(_gated_experts_forward, module)
     module._unfused_experts = True
     module._defuser_dbrx_runtime = True
     _install_compact_expert_repr(module)
