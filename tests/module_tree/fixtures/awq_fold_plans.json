@@ -689,6 +689,15 @@
       }
     }
   },
+  "donut": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "dots_ocr": {
     "default": {
       "layers": {
@@ -3978,6 +3987,23 @@
       "layers": {
         "wav2vec2.encoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "wav2vec2-bert": {
+    "default": {
+      "layers": {
+        "wav2vec2_bert.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    },
+    "adapter": {
+      "spec": {"overrides": {"add_adapter": true}},
+      "layers": {
+        "wav2vec2_bert.encoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }

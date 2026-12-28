@@ -704,7 +704,10 @@ buffer, scaling, or phase plumbing.
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
-| `position_mode`, `conformer_kernel` | Wav2Vec2-Conformer selects relative or rotary positions and specifies the depthwise convolution kernel in acoustic frames. |
+| `position_mode`, `conformer_kernel` | The Conformer positional encoding and depthwise convolution kernel in acoustic frames. |
+| `relative_key_embedding`, `relative_left`, `relative_right` | Wav2Vec2-BERT attention's learned table and its signed distance limits in acoustic frames. Keys beyond the limits share the corresponding boundary row. |
+| `depth_layernorm` | Wav2Vec2-BERT applies this channel normalization after the causal depthwise convolution. |
+| `pre_subsampler_mlp` | Add the optional half-step feed-forward residual before the Wav2Vec2-BERT subsampling adapter. |
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |
 | `speech_tokens` | Token IDs for the talker's codec prompt and stopping rules. |
 | `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |

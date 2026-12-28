@@ -41,6 +41,7 @@
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
 - **SeamlessM4T v1 speech-to-text** adds speech recognition and translation with GPTQ and AWQ decoder quantization for the Medium and Large releases. [SeamlessM4T v1](docs/supported-models.md#seamlessm4t-v1-speech-to-text)
 - **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview, T5, FLAN-T5, mT5, UMT5, LongT5, M2M100, dense NLLB, Marian OPUS-MT, and mBART translation including mBART-50. New multimodal ports include dots.ocr, Idefics2, Idefics3, Kimi-VL A3B-Instruct, LightOnOCR 1 and 2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, Video-LLaVA, ViP-LLaVA, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Granite Speech and Speech Plus, Moonshine Tiny and Base, Moonshine Streaming Tiny, Small, and Medium, Speech2Text, full Whisper audio-to-text, Wav2Vec2, HuBERT, Data2Vec Audio, UniSpeech, and UniSpeech-SAT CTC, Parakeet CTC, RNN-T, and TDT, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
 - **Model and checkpoint compatibility** standardizes runtime module paths, including split attention projections under `self_attn.q`, `self_attn.k`, and `self_attn.v`. Loaders translate supported legacy checkpoint names at the boundary. Dense export restores published names and layouts for older decoder families, including GPT-2 Conv1D orientation and fused Phi-3 and Mixtral projections. [Modeling vocabulary](MODELING_VOCABULARY.md) · [Checkpoint export](docs/native-checkpoint-export.md)
@@ -461,6 +462,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Speech2Text | `speech_to_text` |
 | [SeamlessM4T v1 speech-to-text](docs/supported-models.md#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc) | `wav2vec2`, `hubert` |
+| [Wav2Vec2-BERT CTC](docs/supported-models.md#wav2vec2-bert-ctc) | `wav2vec2-bert` |
 | [Wav2Vec2-Conformer CTC](docs/supported-models.md#wav2vec2-conformer-ctc) | `wav2vec2-conformer` |
 | [Data2Vec Audio CTC](docs/supported-models.md#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](docs/supported-models.md#unispeech-ctc) | `unispeech` |
@@ -483,6 +485,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | PaddleOCR-VL | `paddleocr_vl` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](docs/supported-models.md#pix2struct) | `pix2struct` |
+| [Donut CORD and DocVQA](docs/supported-models.md#donut) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |

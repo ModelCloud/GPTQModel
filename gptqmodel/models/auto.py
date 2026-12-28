@@ -256,6 +256,7 @@ from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
 from .definitions.cohere_asr_v2 import CohereAsrV2QModel  # noqa: E402
 from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
+from .definitions.donut import DonutQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
@@ -394,6 +395,7 @@ from .definitions.hubert import HubertCTCQModel  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
 from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
@@ -525,6 +527,7 @@ MODEL_MAP = {
     "hubert": HubertCTCQModel,
     "unispeech": UniSpeechCTCQModel,
     "wav2vec2": Wav2Vec2CTCQModel,
+    "wav2vec2-bert": Wav2Vec2BertCTCQModel,
     "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
     "wavlm": WavLMCTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
@@ -811,6 +814,7 @@ MODEL_MAP = {
     "cohere_asr_v2": CohereAsrV2QModel,
     "paligemma": PaliGemmaQModel,
     "pix2struct": Pix2StructQModel,
+    "donut": DonutQModel,
     "parakeet_ctc": ParakeetCTCQModel,
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **382 registered model types**: **75 qualified** and **307 not
+accounts for all **383 registered model types**: **75 qualified** and **308 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -240,6 +240,7 @@ layout alone does not authorize it.
 | `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
 | `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
+| `donut` | `DonutQModel` | Donut keeps separate mBART decoder projections for self-attention, visual memory and the MLP. Projection fusion has not been qualified. |
 | `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
 | `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
@@ -473,6 +474,7 @@ layout alone does not authorize it.
 | `vipllava` | `VipLlavaQModel` | Projection fusion has not been qualified for ViP-LLaVA. |
 | `voxtral` | `VoxtralGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
 | `wav2vec2` | `Wav2Vec2CTCQModel` | Wav2Vec2 CTC keeps split projections in its acoustic encoder. |
+| `wav2vec2-bert` | `Wav2Vec2BertCTCQModel` | Wav2Vec2-BERT CTC keeps split projections in its relative-key encoder. |
 | `wav2vec2-conformer` | `Wav2Vec2ConformerCTCQModel` | Wav2Vec2-Conformer CTC keeps its attention and Macaron projections split. |
 | `wavlm` | `WavLMCTCQModel` | WavLM CTC keeps split projections alongside its content-dependent relative position gate. |
 | `whisper` | `WhisperDecoderQModel` | Definition does not opt this model type into projection fusion. |

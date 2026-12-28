@@ -82,9 +82,6 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.biogpt.BioGptConfig": [
         "biogpt"
     ],
-    "gptqmodel.models.ports.kosmos2.configuration.Kosmos2Config": [
-        "kosmos-2"
-    ],
     "gptqmodel.models.ports.blip.configuration.BlipConfig": [
         "blip"
     ],
@@ -170,6 +167,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.doge.DogeConfig": [
         "doge"
+    ],
+    "gptqmodel.models.ports.donut.configuration.DonutConfig": [
+        "donut"
     ],
     "gptqmodel.models.ports.dory.DoryConfig": [
         "dory"
@@ -315,6 +315,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.kolibri1_1.Kolibri1_1Config": [
         "kolibri1_1"
+    ],
+    "gptqmodel.models.ports.kosmos2.configuration.Kosmos2Config": [
+        "kosmos-2"
     ],
     "gptqmodel.models.ports.language_variants.IQuestCoderConfig": [
         "iquestcoder"
@@ -661,9 +664,6 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.paligemma.modeling.PaliGemmaConfig": [
         "paligemma"
     ],
-    "gptqmodel.models.ports.pix2struct.configuration.Pix2StructConfig": [
-        "pix2struct"
-    ],
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
@@ -678,6 +678,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig": [
         "phi4mm"
+    ],
+    "gptqmodel.models.ports.pix2struct.configuration.Pix2StructConfig": [
+        "pix2struct"
     ],
     "gptqmodel.models.ports.plamo3.Plamo3Config": [
         "plamo3"
@@ -731,6 +734,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.sdar.SDARConfig": [
         "sdar"
     ],
+    "gptqmodel.models.ports.seamless_m4t.configuration.SeamlessM4TConfig": [
+        "seamless_m4t"
+    ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
     ],
@@ -766,9 +772,6 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.spark2_5.configuration_spark.Spark2_5Config": [
         "spark2_5"
-    ],
-    "gptqmodel.models.ports.seamless_m4t.configuration.SeamlessM4TConfig": [
-        "seamless_m4t"
     ],
     "gptqmodel.models.ports.speech_to_text.configuration.Speech2TextConfig": [
         "speech_to_text"
@@ -818,6 +821,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"
+    ],
+    "gptqmodel.models.ports.wav2vec2_bert.configuration.Wav2Vec2BertConfig": [
+        "wav2vec2-bert"
     ],
     "gptqmodel.models.ports.wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig": [
         "wav2vec2-conformer"
