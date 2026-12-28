@@ -1482,6 +1482,49 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
         return torch.cat((large_part, small_part), dim=0), restore
 
+    def _can_use_unscaled_wide_fallback(self) -> bool:
+        if self.weight_scale_method not in {"row", "tensor"}:
+            return False
+        if self.fp8_format == "float8_e8m0fnu" or self.weight_scale_inv.numel() == 0:
+            return False
+        if self.weight_scale_semantics == "inverse" and not self._inverse_scales_are_nonzero():
+            return False
+        bound = self._decoded_weight_absmax_bound()
+        return bound is None or bound > float(torch.finfo(torch.float32).max)
+
+    def _forward_unscaled_wide_matmul(
+        self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        device = x_flat.device
+        wide_dtype = torch.float32 if device.type == "mps" else torch.float64
+        codes = self.weight
+        needs_cpu_cast = (
+            self._native_dequant_disabled
+            or (
+                codes.device.type == "cuda"
+                and not IS_ROCM
+                and not device_supports_native_fp8(codes.device)
+            )
+            or (
+                device.type == "cuda"
+                and not IS_ROCM
+                and not device_supports_native_fp8(device)
+            )
+        )
+        # FP8 -> FP32 -> FP64 is exact and avoids relying on a direct FP8 -> FP64 kernel.
+        if needs_cpu_cast:
+            codes = codes.cpu().to(dtype=torch.float32).to(device=device, dtype=wide_dtype)
+        else:
+            codes = codes.to(device=device, dtype=torch.float32).to(dtype=wide_dtype)
+        scale = self.weight_scale_inv.to(device=device, dtype=wide_dtype)
+        if self.weight_scale_method == "row":
+            scale = scale.view(-1)
+        output = torch.matmul(x_flat.to(dtype=wide_dtype), codes.t())
+        output = output * scale if self.weight_scale_semantics == "multiplier" else output / scale
+        if bias is not None:
+            output = output + bias.to(device=device, dtype=wide_dtype)
+        return output.to(x_flat.dtype)
+
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -1503,6 +1546,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             # GEMM with an FP32 reduction below, which also keeps a wide bias
             # wide.
             with torch.autocast(device_type=x_flat.device.type, enabled=False):
+                if self._can_use_unscaled_wide_fallback():
+                    return self._forward_unscaled_wide_matmul(x_flat, bias=bias)
                 weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
                 output = torch.matmul(x_flat.float(), weight)
                 if bias is not None:
