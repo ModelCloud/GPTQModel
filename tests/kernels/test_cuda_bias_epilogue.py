@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 
 def _gptq(dtype, streaming, *, fused=False, bias=True, bias_value=-1000):
     k = 32
-    n = 192 if streaming else 32
+    n = 160 if streaming else 32
     linear = torch.nn.Linear(k, n, bias=bias)
     linear.weight.data.fill_(41.25)
     if bias:
@@ -402,25 +402,27 @@ def test_cuda_bias_cancellation_rounds_once(backend, dtype):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_streaming_autocast_bias_cancellation_is_elementwise(dtype):
-    """Every streaming tile must keep the bias cancellation wide under autocast."""
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("rows", [1, 2048])
+def test_streaming_autocast_bias_cancellation_is_elementwise(dtype, autocast_dtype, rows):
+    """Keep the bias cancellation wide, including the short final tile."""
     # The product is 66000; -596 crosses a BF16 rounding boundary while the
     # FP16 result stays finite, so both dtypes fail if the tile rounds first.
     bias_value = -596.0
     module, weight, value, _ = _gptq(
         dtype, streaming=True, bias_value=bias_value,
     )
-    x = torch.full((2, 32), value, device="cuda", dtype=dtype)
+    x = torch.full((rows, 32), value, device="cuda", dtype=dtype)
     assert module._should_use_streaming(x)
     expected = torch.full(
-        (2, module.out_features),
+        (rows, module.out_features),
         32 * value * weight + bias_value,
         device="cuda",
         dtype=torch.float64,
     ).to(dtype)
     assert torch.isfinite(expected).all()
 
-    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+    with torch.inference_mode(), torch.autocast("cuda", dtype=autocast_dtype):
         actual = module(x)
 
     assert actual.dtype is dtype
@@ -429,7 +431,8 @@ def test_streaming_autocast_bias_cancellation_is_elementwise(dtype):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_streaming_autocast_without_bias_matches_eager(dtype):
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_streaming_autocast_without_bias_matches_eager(dtype, autocast_dtype):
     """The no-bias control must not take the biased wide epilogue."""
     module, weight, value, bias = _gptq(
         dtype, streaming=True, bias=False,
@@ -447,7 +450,7 @@ def test_streaming_autocast_without_bias_matches_eager(dtype):
         dtype=torch.float64,
     ).to(dtype)
 
-    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+    with torch.inference_mode(), torch.autocast("cuda", dtype=autocast_dtype):
         actual = module(x)
         eager_output = eager(x)
 
