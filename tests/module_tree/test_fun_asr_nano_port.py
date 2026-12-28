@@ -95,8 +95,10 @@ def test_padded_san_m_adaptor_and_cached_logits_match_oracle(tied):
         native_audio = model.get_audio_features(x, feature_mask)
         torch.testing.assert_close(native_audio.last_hidden_state[feature_mask], oracle_audio.last_hidden_state[feature_mask])
         torch.testing.assert_close(native_audio.pooler_output, oracle_audio.pooler_output)
+        tuple_logits, _ = model(**batch, use_cache=False, return_dict=False)
         prefill = model(**batch, use_cache=True)
         oracle = expected(**batch, use_cache=True)
+        torch.testing.assert_close(tuple_logits, prefill.logits)
         torch.testing.assert_close(prefill.logits[batch["attention_mask"]], oracle.logits[batch["attention_mask"]])
         for step in range(2):
             next_ids = prefill.logits[:, -1].argmax(-1, keepdim=True)

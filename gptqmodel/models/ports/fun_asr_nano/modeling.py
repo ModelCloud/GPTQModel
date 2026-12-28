@@ -16,6 +16,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     GenerationMixin,
     MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
     slice_logits_to_keep,
 )
 from .checkpoint import normalize_checkpoint
@@ -162,6 +163,7 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
     def get_input_embeddings(self):
         return self.model.language_model.get_input_embeddings()
 
+    @can_return_tuple
     def get_audio_features(self, input_features, input_features_mask):
         tower = self.model.audio_tower
         if input_features.ndim != 3 or input_features.shape[-1] != tower.input_size:
@@ -176,6 +178,7 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
         projected = self.model.multi_modal_projector(encoded, keep)
         return BaseModelOutputWithPooling(last_hidden_state=encoded, pooler_output=projected[keep.to(projected.device)])
 
+    @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, input_features=None, input_features_mask=None,
                 position_ids=None, cache=None, inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0,
                 mm_encoder_outputs=None, **kwargs):
@@ -187,7 +190,7 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
         if input_features is not None:
             if audio is not None:
                 raise ValueError("Supply one audio representation")
-            audio = self.get_audio_features(input_features, input_features_mask)
+            audio = self.get_audio_features(input_features, input_features_mask, return_dict=True)
         if audio is not None:
             if input_ids is None:
                 marker = self.get_input_embeddings().weight[self.config.audio_token_id].to(inputs_embeds)
@@ -205,7 +208,7 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
             inputs_embeds = inputs_embeds.masked_scatter(slots[..., None], states.to(inputs_embeds))
         text = self.model.language_model(
             inputs_embeds=inputs_embeds, attention_mask=attention_mask, position_ids=position_ids,
-            cache=cache, use_cache=use_cache, **kwargs,
+            cache=cache, use_cache=use_cache, return_dict=True, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(text.last_hidden_state, logits_to_keep))
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1])
