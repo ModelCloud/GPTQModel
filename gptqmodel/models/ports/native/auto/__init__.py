@@ -11,6 +11,7 @@ never registers anything with Transformers.
 
 from copy import deepcopy
 from importlib import import_module
+from typing import Literal
 
 from torch import nn
 
@@ -818,6 +819,10 @@ def _image_processor_by_name(name, backend):
     ``XPil`` the PIL backend, and a legacy ``XFast`` means ``X``. The requested
     backend is tried first, then the other one (as ``_load_class_with_fallback``)."""
 
+    if backend is None:
+        from ...runtime import is_torchvision_available
+
+        backend = "torchvision" if is_torchvision_available() else "pil"
     base = name.removesuffix("Fast")
     base = base.removesuffix("Pil") if base.endswith("ImageProcessorPil") else base
     torchvision_class = _by_name(base)
@@ -874,23 +879,11 @@ def _declared_sub_processor_class(attribute, src, config, backend, **kwargs):
     return None
 
 
-def _resolve_backend(backend, use_fast):
-    if backend is None and use_fast is not None:
-        backend = "torchvision" if use_fast else "pil"
-    if backend is None:
-        from ...runtime import is_torchvision_available
-
-        backend = "torchvision" if is_torchvision_available() else "pil"
-    return backend
-
-
-def _image_processor_from_table(table, model_type, backend):
-    """Resolve a vendored image processor for the requested backend."""
-
-    entry = table.get(model_type)
-    if entry is None:
-        return None
-    return _image_processor_by_name(entry[1], _resolve_backend(backend, None))
+def _validate_processor_options(backend, kwargs):
+    if "use_fast" in kwargs:
+        raise TypeError("Unexpected processor option `use_fast`. Select `backend` instead.")
+    if backend is not None and backend not in ("pil", "torchvision"):
+        raise ValueError("Image processor backend must be 'pil' or 'torchvision'.")
 
 
 class NativeProcessor:
@@ -905,37 +898,39 @@ class NativeProcessor:
         ``<attribute>_class`` name. Never a ``transformers.models`` class.
         """
 
-        sub_class = _declared_sub_processor_class(attribute, src, config, _resolve_backend(backend, None), **kwargs)
+        sub_class = _declared_sub_processor_class(attribute, src, config, backend, **kwargs)
         if sub_class is not None:
             return sub_class
         table, kind = _SUB_PROCESSOR_TABLES[attribute]
         if model_type in table:
             if attribute == "image_processor":
-                found = _image_processor_from_table(table, model_type, backend)
+                found = _image_processor_by_name(table[model_type][1], backend)
                 if isinstance(found, type):
                     return found
             return _resolve(table, model_type, kind)
         declared = getattr(processor_class, f"{attribute}_class", None)
-        sub_class = _by_name(declared) if isinstance(declared, str) else None
-        if sub_class is not None:
-            return sub_class
-        if attribute == "image_processor":
-            found = _image_processor_from_table(table, model_type, backend)
-            if isinstance(found, type):
+        if isinstance(declared, str):
+            found = _image_processor_by_name(declared, backend) if attribute == "image_processor" else _by_name(declared)
+            if found is not None:
                 return found
         return _resolve(table, model_type, kind)
 
     @classmethod
-    def load(cls, src, *, config=None, tokenizer=None, auth: str | None = None, **kwargs):
+    def load(
+        cls, src, *, config=None, tokenizer=None, auth: str | None = None,
+        backend: Literal["pil", "torchvision"] | None = None, **kwargs,
+    ):
+        """Load a processor, optionally selecting its preferred image backend."""
+        _validate_processor_options(backend, kwargs)
         kwargs.pop("trust_remote_code", None)
         hub_options = _hub_options(auth, kwargs)
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(src, **hub_options)
         model_type = _canonical_model_type(model_type)
         if model_type in _local.PROCESSOR_LOADERS:
             processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
+            if backend is not None:
+                kwargs["backend"] = backend
             return processor.load(src, config=config, tokenizer=tokenizer, auth=auth, **kwargs)
-        backend = _resolve_backend(hub_options.pop("backend", None), hub_options.pop("use_fast", None))
-        component_options = {k: v for k, v in kwargs.items() if k not in ("backend", "use_fast")}
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
             declared = _checkpoint_json(src, filename, **hub_options).get("processor_class")
@@ -946,21 +941,21 @@ class NativeProcessor:
             if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
                 if model_type in _local.FEATURE_EXTRACTOR:
                     extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
-                    return extractor.load(src, auth=auth, **component_options)
+                    return extractor.load(src, auth=auth, **kwargs)
                 if _checkpoint_json(src, "tokenizer_config.json", **hub_options):
-                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **component_options)
+                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **kwargs)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         components = {}
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
                 components[attribute] = tokenizer if tokenizer is not None else NativeTokenizer.load(
-                    src, auth=auth, **component_options
+                    src, auth=auth, **kwargs
                 )
                 continue
             sub_class = cls.sub_processor_class(
                 processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **hub_options
             )
-            components[attribute] = sub_class.load(src, auth=auth, **component_options)
+            components[attribute] = sub_class.load(src, auth=auth, **kwargs)
         processor_dict, extra = processor_class.get_processor_dict(src, **hub_options)
         return processor_class.from_dict(processor_dict, **{**extra, **components})
 

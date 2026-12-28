@@ -17,7 +17,7 @@ class Inkling2Processor(ProcessorMixin):
         return self.image_token * int(image_inputs["image_grid_thw"][image_idx].prod())
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         from .image_processing import Inkling2ImageProcessor

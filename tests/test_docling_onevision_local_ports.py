@@ -163,6 +163,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
     from gptqmodel.models.ports.llava_onevision1_5.processing import LlavaOnevision15Processor
     from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
     from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization import AWQConfig
 
@@ -176,7 +177,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
     vocab = {"<unk>": 0, "<bos>": 1, "<eos>": 2, "doc": 3, image_token: 97, "<|video_pad|>": 98}
     backend = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok = transformers.PreTrainedTokenizerFast(
+    tok = TokenizersBackend(
         tokenizer_object=backend,
         pad_token="<unk>",
         bos_token="<bos>",
@@ -192,7 +193,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
         + "{% else %} doc{% endif %}{% endfor %}{% endfor %}"
     )
     tok.chat_template = template
-    tok.save_pretrained(src)
+    tok.save(src)
     if granite:
         proc = GraniteDoclingProcessor(
             GraniteDoclingImageProcessor(size={"width": 8, "height": 8}, max_patches=1),

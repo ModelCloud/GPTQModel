@@ -40,7 +40,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)

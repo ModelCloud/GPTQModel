@@ -72,7 +72,7 @@ class PI05Processor(ProcessorMixin):
         self.chunk_size = chunk_size
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         kwargs.pop("config", None)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)

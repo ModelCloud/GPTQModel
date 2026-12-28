@@ -28,14 +28,22 @@ def _record_tokenicer(monkeypatch):
 def test_git_processor_tokenizer_uses_tokenicer(monkeypatch):
     pytest.importorskip("PIL")
     from gptqmodel.models.ports.git import processing as mod
+    from gptqmodel.models.ports.native.clip.image_processing_pil_clip import CLIPImageProcessorPil
 
     tokenizer = object()
     config = object()
     calls = _record_tokenicer(monkeypatch)
-    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(lambda *a, **k: tokenizer))
-    monkeypatch.setattr(mod.CLIPImageProcessor, "load", staticmethod(lambda *a, **k: object()))
 
-    processor_dict, _ = mod.GitProcessor._resolve_subprocessors("checkpoint", {}, config=config)
+    def load_tokenizer(src, **kwargs):
+        assert "backend" not in kwargs
+        return tokenizer
+
+    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(load_tokenizer))
+
+    image = object()
+    monkeypatch.setattr(CLIPImageProcessorPil, "load", staticmethod(lambda *a, **k: image))
+    processor_dict, _ = mod.GitProcessor._resolve_subprocessors("checkpoint", {}, config=config, backend="pil")
+    assert processor_dict["image_processor"] is image
 
     assert processor_dict["tokenizer"] is tokenizer
     assert calls == [(tokenizer, {"model_config": config, "trust_remote_code": False})]

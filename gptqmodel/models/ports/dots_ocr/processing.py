@@ -65,7 +65,7 @@ class DotsVLProcessor(ProcessorMixin):
         )
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         kwargs.pop("config", None)
         supplied_image = kwargs.pop("image_processor", None)
         supplied_tokenizer = kwargs.pop("tokenizer", None)

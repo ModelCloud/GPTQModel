@@ -50,7 +50,7 @@ class FuyuProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         tokenizer = kwargs.pop("tokenizer", None)
