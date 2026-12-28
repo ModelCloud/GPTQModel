@@ -9,9 +9,9 @@ import torch
 from native_parity_naming import align_state
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 
 
@@ -60,8 +60,8 @@ def write_tokenizer(path):
     tokenizer = Tokenizer(models.WordLevel({"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3,
                                             **{str(i): i for i in range(4, 64)}}, unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>",
-                           eos_token="<eos>", unk_token="<unk>").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>",
+                           eos_token="<eos>", unk_token="<unk>").save(path)
 
 
 def hostile_maps(path):
@@ -100,7 +100,7 @@ def media_config():
 
 
 def write_media_checkpoint(path, model):
-    from transformers import Qwen2VLImageProcessor
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 
     model.save(path)
     specials = {"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3, "<|audio|>": 56,
@@ -109,10 +109,10 @@ def write_media_checkpoint(path, model):
                                                                     if i not in specials.values()}}, unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     tokenizer.add_special_tokens(list(specials))
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>",
-                           unk_token="<unk>", additional_special_tokens=list(specials)[4:]).save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>",
+                           unk_token="<unk>", additional_special_tokens=list(specials)[4:]).save(path)
     Qwen2VLImageProcessor(patch_size=2, temporal_patch_size=2, merge_size=2,
-                         min_pixels=64, max_pixels=64).save_pretrained(path)
+                         min_pixels=64, max_pixels=64).save(path)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
@@ -162,7 +162,7 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
         changed = dict(batch, pixel_values=batch["pixel_values"] * -2 + 0.1)
         assert not torch.allclose(model(**changed, use_cache=False).logits, expected)
         next_id = expected[:, -1:].argmax(-1)
-        resumed = model(next_id, past_key_values=actual.past_key_values,
+        resumed = model(next_id, cache=actual.cache,
                         attention_mask=torch.cat([batch["attention_mask"], torch.ones_like(next_id)], -1))
         full = model(**dict(batch, input_ids=torch.cat([batch["input_ids"], next_id], -1),
                             attention_mask=torch.cat([batch["attention_mask"], torch.ones_like(next_id)], -1)))
@@ -431,7 +431,7 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, implementat
         full = model(ids, use_cache=False).logits
         for step in (1, 4):
             prefix = model(ids[:, :-step], use_cache=True)
-            resumed = model(ids[:, -step:], past_key_values=prefix.past_key_values, use_cache=True)
+            resumed = model(ids[:, -step:], cache=prefix.cache, use_cache=True)
             torch.testing.assert_close(resumed.logits, full[:, -step:], atol=tol, rtol=tol)
         expected = ids[:, :3]
         for _ in range(3):
@@ -475,7 +475,7 @@ def test_full_sink_and_native_swa_without_sink_against_oracle(sink, implementati
         actual = model(ids, use_cache=False).logits
         torch.testing.assert_close(actual.double(), expected, atol=3e-7, rtol=2e-5)
         prefix = model(ids[:, :2], use_cache=True)
-        torch.testing.assert_close(model(ids[:, 2:], past_key_values=prefix.past_key_values).logits,
+        torch.testing.assert_close(model(ids[:, 2:], cache=prefix.cache).logits,
                                    actual[:, 2:], atol=3e-7, rtol=2e-5)
 
 
