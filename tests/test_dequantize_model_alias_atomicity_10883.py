@@ -135,6 +135,32 @@ def test_dequantize_model_aliases_decode_once_and_preserve_identity():
 
 
 @pytest.mark.cpu
+def test_dequantize_model_expands_shared_module_owners_once():
+    class CountedSlots(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    layer = _make_layer(TorchLinear)
+    owner = nn.ModuleDict({"first": layer, "second": layer})
+    slots = owner._modules = CountedSlots(owner._modules)
+    model = owner
+    for _ in range(8):
+        model = nn.ModuleDict({"left": model, "right": model})
+    owner.back = model
+
+    result = dequantize_model(model, dtype=torch.float16)
+
+    assert result is model
+    assert slots.scans == 1
+    assert owner.back is model
+    assert owner.first is owner.second
+    assert type(owner.first) is nn.Linear
+
+
+@pytest.mark.cpu
 def test_dequantize_model_decode_failure_leaves_tree_unchanged():
     first = _make_layer(TorchLinear)
     second = _make_layer(TorchLinear)
@@ -161,6 +187,37 @@ def test_dequantize_model_decode_failure_leaves_tree_unchanged():
     assert model[0] is first
     assert model[1] is second
     assert all(isinstance(module, TorchLinear) for module in model)
+    assert model.config.quantization_config == {"quant_method": "gptq"}
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("failure", ["assignment", "config cleanup"])
+def test_dequantize_model_commit_failure_restores_original_slots(failure):
+    class Owner(nn.Module):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if failure == "assignment" and name == "second" and type(value) is nn.Linear:
+                raise RuntimeError("injected assignment failure")
+
+    class Config(types.SimpleNamespace):
+        def __delattr__(self, name):
+            if failure == "config cleanup" and name == "quantization_config":
+                raise RuntimeError("injected config cleanup failure")
+            super().__delattr__(name)
+
+    first = _make_layer(TorchLinear)
+    second = _make_layer(TorchLinear)
+    model = Owner()
+    model.first = first
+    model.alias = first
+    model.second = second
+    model.config = Config(quantization_config={"quant_method": "gptq"})
+
+    with pytest.raises(RuntimeError, match=f"injected {failure} failure"):
+        dequantize_model(model, dtype=torch.float16)
+
+    assert model.first is model.alias is first
+    assert model.second is second
     assert model.config.quantization_config == {"quant_method": "gptq"}
 
 

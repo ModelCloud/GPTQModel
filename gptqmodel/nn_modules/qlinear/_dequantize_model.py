@@ -11,24 +11,27 @@ import torch.nn as nn
 def _iter_module_owners(
     model: nn.Module,
 ) -> Iterator[tuple[nn.Module, Optional[nn.Module], Optional[str]]]:
-    """Yield every module occurrence with its parent and attribute name.
+    """Yield the root and every registered child slot in the module graph.
 
     ``named_modules`` de-duplicates shared module instances, which hides the
-    other owners of an aliased layer. Walk ``_modules`` directly instead, while
-    tracking only the current ancestry so a cycle cannot recurse forever.
+    other owners of an aliased layer. Yield each slot but expand the children
+    of each module only once, including when containers are shared or cyclic.
     """
 
-    stack = [(model, None, None, frozenset())]
+    stack = [(model, None, None)]
+    expanded = set()
     while stack:
-        module, parent, attribute, ancestors = stack.pop()
+        module, parent, attribute = stack.pop()
         yield module, parent, attribute
 
-        next_ancestors = ancestors | {id(module)}
-        children = list(module._modules.items())
-        for name, child in reversed(children):
-            if child is None or id(child) in next_ancestors:
+        key = id(module)
+        if key in expanded:
+            continue
+        expanded.add(key)
+        for name, child in reversed(tuple(module._modules.items())):
+            if child is None:
                 continue
-            stack.append((child, module, name, next_ancestors))
+            stack.append((child, module, name))
 
 
 def dequantize_quantized_model(
@@ -47,7 +50,6 @@ def dequantize_quantized_model(
 
     quantized_modules: dict[int, nn.Module] = {}
     owner_references: dict[int, list[tuple[nn.Module, str]]] = {}
-    root_id: Optional[int] = None
 
     for module, parent, attribute in _iter_module_owners(model):
         if isinstance(module, BaseQuantLinear) and not isinstance(module, quantized_type):
@@ -61,15 +63,8 @@ def dequantize_quantized_model(
             quantized_modules[key] = module
             owner_references[key] = []
 
-        if parent is None:
-            root_id = key
-            continue
-
-        references = owner_references[key]
-        if not any(
-            owner is parent and name == attribute for owner, name in references
-        ):
-            references.append((parent, attribute))
+        if parent is not None:
+            owner_references[key].append((parent, attribute))
 
     target_dtype = None
     replacements: dict[int, nn.Module] = {}
@@ -96,16 +91,21 @@ def dequantize_quantized_model(
         )
         replacements[key] = new_module
 
-    if root_id is not None:
-        result = replacements[root_id]
-    else:
-        result = model
+    attempted_slots = []
+    try:
+        for key, replacement in replacements.items():
+            for parent, attribute in owner_references[key]:
+                attempted_slots.append((parent, attribute, quantized_modules[key]))
+                setattr(parent, attribute, replacement)
 
-    for key, replacement in replacements.items():
-        for parent, attribute in owner_references[key]:
-            setattr(parent, attribute, replacement)
+        config = getattr(model, "config", None)
+        if hasattr(config, "quantization_config"):
+            del config.quantization_config
+    except BaseException:
+        # Restore registered slots directly so rollback cannot call the setter
+        # or registration hook that raised during replacement.
+        for parent, attribute, original in reversed(attempted_slots):
+            parent._modules[attribute] = original
+        raise
 
-    config = getattr(model, "config", None)
-    if hasattr(config, "quantization_config"):
-        del config.quantization_config
-    return result
+    return replacements.get(id(model), model)
