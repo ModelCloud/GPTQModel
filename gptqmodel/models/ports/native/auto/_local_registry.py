@@ -29,6 +29,9 @@ _FAMILIES = {
     "blip": "blip.configuration.Blip",
     "florence2": "florence2.configuration.Florence2",
     "florence_vision": "florence2.configuration.Florence2Vision",
+    "pp_formulanet": "pp_formulanet.configuration.PPFormulaNet",
+    "pp_formulanet_text": "pp_formulanet.configuration.PPFormulaNetText",
+    "pp_formulanet_vision": "pp_formulanet.configuration.PPFormulaNetVision",
     "blip-2": "blip2.configuration.Blip2",
     "blip_2_qformer": "blip2.configuration.Blip2QFormer",
     "blip_2_vision_model": "blip2.configuration.Blip2Vision",
@@ -119,6 +122,8 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "canary": "canary.configuration.CanaryConfig",
+    "canary_decoder": "canary.configuration.CanaryDecoderConfig",
     "kosmos-2": "kosmos2.configuration.Kosmos2Config",
     "kosmos-2.5": "kosmos25.configuration.Kosmos25Config",
     "kosmos_2_text_model": "kosmos2.configuration.Kosmos2TextConfig",
@@ -139,6 +144,7 @@ CONFIG = vendored.CONFIG | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
+    "udop": "udop.configuration.UdopConfig",
     "pix2struct": "pix2struct.configuration.Pix2StructConfig",
     "donut": "donut.configuration.DonutConfig",
     "mt5": "t5.configuration.MT5Config",
@@ -213,6 +219,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "canary": "canary.modeling.CanaryModel",
     "idefics3": "idefics3.modeling.Idefics3Model",
     "idefics3_vision": "idefics3.modeling.Idefics3VisionTransformer",
     "video_llava": "video_llava.modeling.VideoLlavaModel",
@@ -310,6 +317,8 @@ _CONDITIONAL = _entries({
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
+    "udop": "udop.modeling.UdopForConditionalGeneration",
+    "pp_formulanet": "pp_formulanet.modeling.PPFormulaNetForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
@@ -329,6 +338,7 @@ _CONDITIONAL = _entries({
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({
+    "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
     "seamless_m4t": "seamless_m4t.modeling.SeamlessM4TForSpeechToText",
@@ -355,11 +365,14 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
     "florence2": "florence2.processing.Florence2Processor",
+    "udop": "udop.processing.UdopProcessor",
+    "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
@@ -404,9 +417,9 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
-    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "video_llava",
+    "apertus1p5", "canary", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
+    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_formulanet",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -429,6 +442,8 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
     "florence2": "florence2.processing.Florence2ImageProcessor",
+    "udop": "udop.processing.UdopImageProcessor",
+    "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
@@ -447,6 +462,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
+    "canary": "native.parakeet.feature_extraction_parakeet.ParakeetFeatureExtractor",
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
     "seamless_m4t": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "seamless_m4t_v2": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",

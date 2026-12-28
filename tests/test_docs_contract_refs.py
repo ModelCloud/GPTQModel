@@ -325,6 +325,8 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/sinq.md", 1): (
             "920bbe1d9706",
             "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
+    ("docs/rescomp.md", 0): (
+        "ef98cd94448f", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/supported-models.md", 0): (
         "58e2f6d6dc06", "requires a local MusicGen decoder checkpoint and calibration_batches"),
     ("docs/tenstorrent.md", 1): (

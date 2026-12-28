@@ -246,6 +246,15 @@
       }
     }
   },
+  "pp_formulanet": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
   "florence2": {
     "default": {
       "layers": {
@@ -331,6 +340,15 @@
       "layers": {
         "roberta.encoder.layer": [
         {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "canary": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
         ]
       }
     }
@@ -4003,6 +4021,15 @@
       "layers": {
         "decoder.model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "udop": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }

@@ -8,9 +8,9 @@ import torch
 from torch import nn
 
 from .gemma4 import StandaloneGemma4Text
-from .gemma4_media import AudioTowerLayers, Gemma4ClippableLinear, VisionTowerLayers
+from .gemma4_media import AudioTowerLayers, Gemma4ClippableLinear, Gemma4UnifiedMultimodalEmbedder, VisionTowerLayers
 from .gemma4_patch_config import VisionPatchConfig
-from .gemma4_unified import StandaloneGemma4Unified, _Projection
+from .gemma4_unified import StandaloneGemma4Unified
 from .gemma4_window_config import AudioWindowConfig
 
 
@@ -115,7 +115,7 @@ class StandaloneGemma4(StandaloneGemma4Unified):
             tower = tower_class(cfg)
             setattr(self.model, name + "_tower", tower)
             dim = tower.config.hidden_size if name == "vision" else tower.config.output_proj_dims
-            setattr(self.model, "embed_" + name, _Projection(dim, width, tower.config.rms_norm_eps))
+            setattr(self.model, "embed_" + name, Gemma4UnifiedMultimodalEmbedder(dim, width, tower.config.rms_norm_eps))
 
     def _attach_decoder(self, text, decoder_class):
         decoder = super()._attach_decoder(text, decoder_class)
