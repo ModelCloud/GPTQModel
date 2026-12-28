@@ -25,6 +25,8 @@ from typing import Iterator, Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+from ..utils.deterministic_order import deterministic_topk
+
 
 __all__ = [
     "mean_negative_log_likelihood",
@@ -280,8 +282,10 @@ def topk_overlap(
     """Mean ``|topk(reference) ∩ topk(candidate)| / k`` over positions.
 
     Set overlap rather than ordered equality: near-tied logits flip ordering
-    under a rounding change that does not move the model, and for ``k=1`` this
-    is exactly top-1 accuracy.
+    under a rounding change that does not move the model. Equal logits are
+    ranked by ascending vocabulary index, so ``k=1`` is exactly top-1
+    accuracy and a tie crossing the ``k``-th boundary selects the same set on
+    every device.
     """
 
     _require_logits(reference_logits, "reference_logits")
@@ -300,14 +304,25 @@ def topk_overlap(
     return float(_topk_overlap_per_position(reference_logits, candidate_logits, k=k).mean())
 
 
+def _topk_indices(logits: torch.Tensor, k: int) -> torch.Tensor:
+    """Top-``k`` vocabulary indices with ties resolved by lower index."""
+
+    if logits.is_floating_point() and logits.element_size() <= 4:
+        _, indices = deterministic_topk(logits, k, dim=-1)
+        return indices
+    # deterministic_topk only accepts float32 and narrower. Wider floats and
+    # integer logits still need a device-independent tie rule.
+    return torch.sort(logits, dim=-1, descending=True, stable=True).indices[..., :k]
+
+
 def _topk_overlap_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
     *,
     k: int,
 ) -> torch.Tensor:
-    reference_top = reference_logits.topk(k, dim=-1).indices
-    candidate_top = candidate_logits.topk(k, dim=-1).indices
+    reference_top = _topk_indices(reference_logits, k)
+    candidate_top = _topk_indices(candidate_logits, k)
     vocab = reference_logits.shape[-1]
     # For small k a k x k pairwise comparison is cheaper than a full
     # vocabulary membership mask. The default k=1 (top-1 accuracy) is just an
