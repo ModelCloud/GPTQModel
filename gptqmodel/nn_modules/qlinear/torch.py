@@ -48,6 +48,7 @@ from ._dequantize_model import dequantize_quantized_model
 from ._g_idx import canonical_g_idx, validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
+    autocast_active,
     fp32_bias_operand,
     fp32_epilogue_context,
     linear_needs_wide_bias,
@@ -1330,6 +1331,17 @@ class TorchLinear(PackableQuantLinear):
         # Keep a wider stored bias in the wide reduction, as in eager.
         wide_bias = linear_needs_wide_bias(x, bias)
         wide_epilogue = _wants_fp32_reduce(x) or wide_bias
+        if (
+            not wide_epilogue
+            and bias is not None
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and x.shape[0] > 1
+            and total_tiles > 1
+            and autocast_active(device.type)
+        ):
+            # ROCm can run faster with a contiguous GEMM result than with an
+            # addmm destination that spans multiple strided output rows.
+            wide_epilogue = True
         if bias is not None and bias.device != device:
             bias = bias.to(device=device)
         # A bias that must stay wide keeps its stored dtype so the per-tile

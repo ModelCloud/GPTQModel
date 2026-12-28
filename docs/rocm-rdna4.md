@@ -383,12 +383,13 @@ with a matching-dtype bias, and only when the bias broadcasts to the flattened
 2D output. `matmul_fp32_reduce` disables ambient autocast around the `addmm`
 epilogue so the fused reduction keeps its FP32 precision.
 
-Streaming uses the same bias ordering in decode and prefill. The ROCm
-matching-dtype path uses `torch.addmm(..., out=out_slice)` to add the bias in
-FP32 and write each tile directly to the activation-dtype output. The explicit
-output bypasses ambient autocast, including when its target dtype differs from
-the activation dtype. A wider stored bias still uses `matmul_fp32_reduce`,
-and ROCm unbiased tiles use a zero-beta product.
+Streaming uses the same bias ordering in decode and prefill. On ROCm,
+`torch.addmm(..., out=out_slice)` adds a matching-dtype bias in FP32 and writes
+contiguous tiles directly to the activation-dtype output, including under
+ambient autocast. A multi-row output split across multiple tiles has strided
+slices. Under autocast, use `matmul_fp32_reduce` for those slices so the GEMM
+writes a contiguous temporary. A wider stored bias also uses the wide helper.
+Unbiased ROCm tiles use a zero-beta product.
 
 ```mermaid
 flowchart TD
