@@ -544,7 +544,7 @@ def kronq_quantize_working(
         )
 
     if float(alpha) > 0.0:
-        p = float(alpha) * (((c @ factor.T).triu(diagonal=1)) @ factor)
+        p = (c @ factor.T).triu_(diagonal=1).mul_(float(alpha)) @ factor
         if not bool(torch.isfinite(p).all()):
             raise KronQConfigError(
                 "KronQ drift correction matrix is non-finite."
@@ -675,8 +675,18 @@ def solve_kronq_weight(
     rotation: str = "hadamard",
     seed: int = 0,
     module_name: str = "",
+    replay_dtype: Optional[torch.dtype] = None,
 ) -> KronQQuantResult:
-    """Solve one projection and return the persisted ``kronq-v1`` payload."""
+    """Solve one projection and return the persisted ``kronq-v1`` payload.
+
+    ``replay_dtype`` identifies the model weight dtype when the solver receives a
+    widened working copy.
+    """
+
+    if replay_dtype is not None and not (
+        isinstance(replay_dtype, torch.dtype) and replay_dtype.is_floating_point
+    ):
+        raise KronQConfigError("KronQ replay_dtype must be a floating-point dtype.")
 
     rotation = _validate_rotation(rotation)
     bits = _validate_bits(bits)
@@ -761,6 +771,7 @@ def solve_kronq_weight(
         raise KronQConfigError("KronQ FP16 zero points are out of range or non-integer.")
     input_mul16 = _to_fp16_checked(biip.input_mul, "input_mul", nonzero=True)
     output_mul16 = _to_fp16_checked(biip.output_mul, "output_mul", nonzero=True)
+    del biip
 
     work_decoded = decode_affine(
         working.codes,
@@ -771,28 +782,33 @@ def solve_kronq_weight(
         group_size=group_size,
         dtype=work_dtype,
     )
+    scale_stored = scale16.to(dtype=work_dtype)
+    zero_stored = zero16.to(dtype=work_dtype)
     recovered = recover_codes(
         work_decoded,
-        scale16.to(dtype=work_dtype),
-        zero16.to(dtype=work_dtype),
+        scale_stored,
+        zero_stored,
         bits,
         gid=working.gid,
         group_size=group_size,
     )
-    mismatch = recovered.to(torch.int32) - working.codes.to(torch.int32)
-    mismatch_count = int((mismatch != 0).sum().item())
-    mismatch_max = int(mismatch.abs().max().item()) if mismatch.numel() else 0
+    # A code difference is in [-15, 15] for the supported grids.
+    mismatch = recovered.to(torch.int8).sub_(working.codes.to(torch.int8))
+    mismatch_count = int(mismatch.count_nonzero().item())
+    mismatch_max = int(mismatch.abs_().amax().item())
+    del mismatch
 
     decoded_stored = decode_affine(
         recovered,
-        scale16.to(dtype=work_dtype),
-        zero16.to(dtype=work_dtype),
+        scale_stored,
+        zero_stored,
         bits,
         gid=working.gid,
         group_size=group_size,
         dtype=work_dtype,
     )
-    recon_error = float((decoded_stored - work_decoded).abs().max().item())
+    recon_error = float(work_decoded.sub_(decoded_stored).abs_().amax().item())
+    del work_decoded
     if not math.isfinite(recon_error):
         raise KronQConfigError("KronQ stored-grid reconstruction is not finite.")
 
@@ -804,14 +820,15 @@ def solve_kronq_weight(
     )
     if not bool(torch.isfinite(effective).all()):
         raise KronQConfigError("KronQ effective weight contains non-finite values.")
-    target_dtype = (
-        weight.dtype
-        if weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
-        else torch.float32
-    )
-    effective = effective.to(dtype=target_dtype)
+    if replay_dtype is None:
+        replay_dtype = (
+            weight.dtype
+            if weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            else torch.float32
+        )
+    effective = effective.to(dtype=replay_dtype)
     if not bool(torch.isfinite(effective).all()):
-        raise KronQConfigError(f"KronQ replay weight overflows `{target_dtype}`.")
+        raise KronQConfigError(f"KronQ replay weight overflows `{replay_dtype}`.")
 
     validate_kronq_tensors(
         packed,
@@ -917,9 +934,8 @@ class KronQ(GPTAQ):
             rotation=str(self.qcfg.rotation),
             seed=int(self.qcfg.seed),
             module_name=str(module_name),
+            replay_dtype=source_dtype,
         )
-        if result.quantized_weight.dtype != source_dtype:
-            result.quantized_weight = result.quantized_weight.to(dtype=source_dtype)
         duration = time.time() - start
         avg_loss = self._token_normalized_avg_loss(
             float(result.stats.get("loss_sum", 0.0)),

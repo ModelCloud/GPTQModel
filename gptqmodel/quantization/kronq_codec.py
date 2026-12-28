@@ -146,13 +146,13 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     bits = _validate_bits(bits)
     rows, columns = _validate_codes_tensor(codes, bits)
     per_byte = 8 // bits
-    blocks = codes.to(torch.int64).view(rows, columns // per_byte, per_byte)
+    blocks = codes.to(torch.uint8).view(rows, columns // per_byte, per_byte)
     packed = torch.zeros(
-        (rows, columns // per_byte), dtype=torch.int64, device=codes.device
+        (rows, columns // per_byte), dtype=torch.uint8, device=codes.device
     )
     for index in range(per_byte):
         packed |= blocks[:, :, index] << (index * bits)
-    return packed.to(torch.uint8)
+    return packed
 
 
 def unpack_codes(
@@ -178,10 +178,10 @@ def unpack_codes(
         )
     per_byte = 8 // bits
     mask = (1 << bits) - 1
-    bytes_view = packed.to(torch.int64).view(out_features, expected_bytes, 1)
-    shifts = torch.arange(per_byte, device=packed.device, dtype=torch.int64) * bits
+    bytes_view = packed.unsqueeze(-1)
+    shifts = torch.arange(per_byte, device=packed.device, dtype=torch.uint8) * bits
     codes = (bytes_view >> shifts.view(1, 1, per_byte)) & mask
-    return codes.reshape(out_features, in_features).to(torch.uint8)
+    return codes.reshape(out_features, in_features)
 
 
 def _work_dtype(tensor: torch.Tensor) -> torch.dtype:
