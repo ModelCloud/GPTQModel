@@ -24,7 +24,9 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [QuantEase weight quantization](quantease.md)
 - [OSTQuant weight quantization](ostquant.md)
+- [Two-stage grid optimization (TSGO)](tsgo.md)
 - [TWLA ternary weights with low-bit activations](twla.md)
 - [AWQ affine range and packed decode](awq-affine-range.md)
 - [AWQ on MPS: host float64 fallback in scale search](awq-mps-float64-host-fallback.md)
@@ -76,6 +78,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GPTQ INT4 weights with FP8 or NVFP4 activations on GB10](gptq-w4a-gb10.md)
 - [G²PTQ block-refresh gradient compensation](g2ptq.md)
 - [JointQ joint scale-and-integer refinement](jointq.md)
+- [MagR weight-magnitude preprocessing](magr.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)
 - [Quantized-checkpoint redirect](loader-quantized-redirect.md)
 - [MACaQ (MXFP4 W4A4)](macaq.md)
@@ -104,6 +107,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [LLVQ shell-indexed shape–gain quantization](llvq.md)
 - [Tetra 2-bit block quantization](tetra.md)
 - [FITQ trellis quantization](fitq.md)
+- [CDQuant affine group-grid quantization](cdquant.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)

@@ -11,7 +11,9 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
 | Paro                 | ✅          | x | x | x | ✅             |
 | GGUF                      | ✅          | x | x | x | x             |
@@ -25,6 +27,7 @@ reference inventories, not a promise that every combination works on every devic
 | [LLVQ](llvq.md)            | ✅          | x | x | x | x             |
 | [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | [FITQ](fitq.md)            | ✅          | x | x | x | x             |
+| [CDQuant](cdquant.md)      | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
@@ -35,6 +38,7 @@ reference inventories, not a promise that every combination works on every devic
 | GPTAQ                     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | FOEM                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
@@ -44,9 +48,9 @@ reference inventories, not a promise that every combination works on every devic
 
 † GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
 
-ADMM-Q exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
-`method: admmq` recorded for provenance, so external runtimes consume it as
-GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
+ADMM-Q and QuantEase export ordinary GPTQ checkpoints (`quant_method: gptq`)
+with their internal method recorded for provenance, so external runtimes consume
+them as GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
 See [ADMM-Q weight quantization](admmq.md).
 
@@ -55,6 +59,11 @@ OSTQuant also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 external runtimes consume it as GPTQ. It is a W4A16 calibration-time stage for
 Llama/Qwen2 and accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [OSTQuant weight quantization](ostquant.md).
+
+TSGO also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
+`method: tsgo` and the solver settings recorded under `meta`, so external
+runtimes consume it as GPTQ. It supports 2–8 bits; see
+[two-stage grid optimization](tsgo.md).
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
@@ -67,6 +76,10 @@ KV cache at inference time and leaves `quant_method` unchanged. See
 JointQ is not a checkpoint format either: it refines a GPTQ solution in place,
 writes the standard GPTQ tensors, and leaves `quant_method` unchanged. See
 [JointQ](jointq.md).
+
+MagR is also not a checkpoint format: it preprocesses weights before a GPTQ or
+RTN grid fit, writes the standard GPTQ tensors, and leaves `quant_method`
+unchanged. See [MagR](magr.md).
 
 See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference),
 [prompt normalization](runtime-prompt-input-normalization.md), and
@@ -120,6 +133,7 @@ which can mix precisions inside a merged module.
 | `METHOD.NF12` (`nf12`) | `FORMAT.NF12` (`nf12`) | `BACKEND.NF12` (`nf12`) |
 | `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with a native CPU encoder (AVX2/AVX-512 when available), SM80+ CUDA, gfx1200/gfx1201 ROCm, `BACKEND.MLX` on Apple Silicon (direct and YAQA layouts), and Torch fallback |
 | `METHOD.SINQ` (`sinq`) | `FORMAT.SINQ` (`sinq`) | `BACKEND.GPTQ_TORCH` (portable Torch decode; CPU, NVIDIA CUDA, and AMD ROCm), `BACKEND.MLX` for uniform 1D tiling on Apple Silicon |
+| `METHOD.CDQUANT` (`cdquant`) | `FORMAT.CDQUANT` (`cdquant`) | `BACKEND.CDQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |
 | `METHOD.FP8` | `FORMAT.FP8` | `BACKEND.FP8_TORCH` |
 | `METHOD.BITSANDBYTES` | `FORMAT.BITSANDBYTES` | `BACKEND.BITSANDBYTES` |

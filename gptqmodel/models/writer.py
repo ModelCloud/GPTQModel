@@ -46,6 +46,7 @@ from ..quantization.config import (
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
     META_FIELD_JOINTQ_ENABLED,
+    META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
     META_FIELD_QUANTIZER,
     META_FIELD_STATIC_GROUPS,
@@ -156,6 +157,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "channel_scales",
     "BH",
     "pre_scale",
+    "cdquant_codes",
+    "cdquant_scales",
+    "cdquant_offsets",
 )
 
 
@@ -620,7 +624,9 @@ def _gptq_explicit_quantized_modules(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     if (
@@ -707,7 +713,9 @@ def _gptq_block_name_to_quantize(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     extract = getattr(owner, "extract_layers_node", None)
@@ -951,6 +959,10 @@ def _jointq_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _magr_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 # Save-only config fields, in their historical write order. `meta` is
 # serialized in insertion order, so the table order is part of the checkpoint
 # contract.
@@ -963,6 +975,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
+    (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
 )
 
@@ -2913,6 +2926,14 @@ def ModelWriter(cls):
                 mdbf_target_bits=str(quantize_config.target_bits),
                 mdbf_envelope_rank=str(quantize_config.envelope_rank),
                 mdbf_paths=str(quantize_config.paths),
+            )
+        elif quant_method == METHOD.CDQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.CDQUANT.value,
+                checkpoint_format=FORMAT.CDQUANT.value,
+                layout_version=quantize_config.layout_version,
+                cdquant_bits=str(quantize_config.bits),
+                cdquant_group_size=str(quantize_config.group_size),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

@@ -439,6 +439,9 @@ def test_torch_streaming_ignores_unsafe_reduction_flag(request, dtype):
     m.qzeros.zero_()
     m.scales.fill_(1.)
     m.post_init()
+    # Force the streaming decoder; the fused kernels take precedence when
+    # eligible.
+    m._triton_dequant_enabled = False
     m.enable_streaming(tile_cols=64)
 
     x = torch.full((16, 2048), 10000., dtype=dtype, device='cuda')

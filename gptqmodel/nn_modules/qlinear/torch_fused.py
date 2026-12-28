@@ -965,7 +965,7 @@ def dequantize_model(model: torch.nn.Module, dtype: Optional[torch.dtype] = None
             "Only models loaded using TorchFusedLinear are supported for dequantization. "
             "Please load model using backend=BACKEND.GPTQ_TORCH_FUSED"
         ),
-        decode_weight=lambda module: module.dequantize_weight(),
+        decode_weight=lambda module, dtype: module.dequantize_weight(dtype=dtype),
     )
 
 

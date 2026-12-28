@@ -28,15 +28,16 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _gptq(dtype, streaming, *, fused=False):
+def _gptq(dtype, streaming, *, fused=False, bias=True, bias_value=-1000):
     k = 32
-    n = 192 if streaming else 32
-    linear = torch.nn.Linear(k, n, bias=True)
+    n = 160 if streaming else 32
+    linear = torch.nn.Linear(k, n, bias=bias)
     linear.weight.data.fill_(41.25)
-    linear.bias.data.fill_(-1000)
+    if bias:
+        linear.bias.data.fill_(bias_value)
     module = TorchLinear(
         bits=4, group_size=32, sym=False, desc_act=False,
-        in_features=k, out_features=n, bias=True, format=FORMAT.GPTQ_V2,
+        in_features=k, out_features=n, bias=bias, format=FORMAT.GPTQ_V2,
     )
     module.pack_block(
         linear, torch.full((n, 1), 2.75), torch.zeros((n, 1)),
@@ -52,8 +53,11 @@ def _gptq(dtype, streaming, *, fused=False):
     module._init_wf_unsqueeze_buffers()
     module = module.eval().to(device="cuda", dtype=dtype)
     if streaming:
+        # Keep this fixture on the streaming path; the fused kernels normally
+        # win dispatch for this shape.
+        module._triton_dequant_enabled = False
         module.enable_streaming(True, tile_cols=64)
-    return module, 41.25, 50, -1000
+    return module, 41.25, 50, bias_value if bias else None
 
 
 def _awq(dtype):
@@ -398,6 +402,65 @@ def test_cuda_bias_cancellation_rounds_once(backend, dtype):
         ), "inference retained an expanded dense weight"
     if backend == "fp8_scaled":
         assert not module._scaled_mm_hard_disabled
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("rows,tile_cols", [(1, 64), (2048, 64), (2048, 160)])
+def test_streaming_autocast_bias_cancellation_is_elementwise(dtype, autocast_dtype, rows, tile_cols):
+    """Keep the bias cancellation wide for single tiles and short final tiles."""
+    # The product is 66000; -596 crosses a BF16 rounding boundary while the
+    # FP16 result stays finite, so both dtypes fail if the tile rounds first.
+    bias_value = -596.0
+    module, weight, value, _ = _gptq(
+        dtype, streaming=True, bias_value=bias_value,
+    )
+    module.enable_streaming(tile_cols=tile_cols)
+    x = torch.full((rows, 32), value, device="cuda", dtype=dtype)
+    assert module._should_use_streaming(x)
+    expected = torch.full(
+        (rows, module.out_features),
+        32 * value * weight + bias_value,
+        device="cuda",
+        dtype=torch.float64,
+    ).to(dtype)
+    assert torch.isfinite(expected).all()
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=autocast_dtype):
+        actual = module(x)
+
+    assert actual.dtype is dtype
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_streaming_autocast_without_bias_matches_eager(dtype, autocast_dtype):
+    """The no-bias control must not take the biased wide epilogue."""
+    module, weight, value, bias = _gptq(
+        dtype, streaming=True, bias=False,
+    )
+    eager, _, _, _ = _gptq(dtype, streaming=True, bias=False)
+    eager.enable_streaming(False)
+    assert bias is None
+    x = torch.full((2, 32), value, device="cuda", dtype=dtype)
+    assert module._should_use_streaming(x)
+    assert not eager._should_use_streaming(x)
+    expected = torch.full(
+        (2, module.out_features),
+        32 * value * weight,
+        device="cuda",
+        dtype=torch.float64,
+    ).to(dtype)
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=autocast_dtype):
+        actual = module(x)
+        eager_output = eager(x)
+
+    assert actual.dtype is dtype
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, eager_output, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
