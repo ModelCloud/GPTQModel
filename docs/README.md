@@ -82,6 +82,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [ResComp compensation-aware error](rescomp.md)
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
+- [Qronos first-code and damped-tail rounding](qronos.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)
 - [Quantized-checkpoint redirect](loader-quantized-redirect.md)
 - [MACaQ (MXFP4 W4A4)](macaq.md)

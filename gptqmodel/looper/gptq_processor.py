@@ -32,7 +32,7 @@ from ..models.module_plan import _model_module_plan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, QuantEase, ResComp, SignRound, VQRound
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, Qronos, QuantEase, ResComp, SignRound, VQRound
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -56,6 +56,7 @@ from ..quantization.config import (
     _normalize_gptaq,
     _normalize_jointq,
     _normalize_magr,
+    _normalize_qronos,
     _normalize_rescomp,
     apply_scalar_module_overrides,
     normalize_gsq_config,
@@ -175,11 +176,15 @@ def clone_gptq_config_for_module(
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
         qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
+        qcfg_clone.qronos = _normalize_qronos(
+            resolved_cfg.get("qronos", qcfg_clone.qronos)
+        )
 
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
+        qcfg_clone.validate_qronos()
         qcfg_clone.validate_rescomp()
         if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
             qcfg_clone.validate_propagation()
@@ -426,6 +431,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 module, qcfg_clone, region_timer, qep=qep, lpcd=lpcd,
                 residual_path=residual_path, paired_expert=paired_expert,
             )
+        elif qcfg_clone.qronos is not None:
+            tmp = Qronos(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.gptaq is not None:
             tmp = GPTAQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.g2ptq is not None:
@@ -610,6 +617,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return (type(task), task.columns, task._paired_expert, task.sink_row_cap_median_multiple())
         if type(task) is GPTAQ:
             return ("gptaq", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
+        if type(task) is Qronos:
+            return ("qronos", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
         if type(task) is FOEM:
             return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
         if type(task) is ResComp:
@@ -1442,6 +1451,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         qcfg = self.qcfg_dynamic if self.qcfg_dynamic is not None else self.qcfg
         if qcfg.gptaq is not None:
             return "gptaq"
+        if qcfg.qronos is not None:
+            return "qronos"
         if qcfg.foem is not None:
             return "foem"
         if qcfg.rescomp is not None:

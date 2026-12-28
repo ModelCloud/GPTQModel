@@ -58,6 +58,7 @@ from .config import (
                      PreProcessorCode,
                      PreProcessorConfig,
                      QQQConfig,
+                     QronosConfig,
                      QuantEaseConfig,
                      SignRoundConfig,
                      QuantBits,
@@ -104,6 +105,7 @@ from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
+from .qronos import Qronos
 from .rescomp import ResComp
 from .twla import TWLA
 from .tsgo import TSGO

@@ -43,6 +43,7 @@ reference inventories, not a promise that every combination works on every devic
 | [ResComp](rescomp.md)     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
+| Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
@@ -89,6 +90,11 @@ writes the standard GPTQ tensors, and leaves `quant_method` unchanged. See
 MagR is also not a checkpoint format: it preprocesses weights before a GPTQ or
 RTN grid fit, writes the standard GPTQ tensors, and leaves `quant_method`
 unchanged. See [MagR](magr.md).
+Qronos is not a checkpoint format either: it replaces the GPTQ first-column
+rounding with a cross-Gram first-code choice and damped tail solve, then
+writes the standard GPTQ tensors with `quant_method: gptq`. It requires paired
+native calibration inputs and does not support checkpoint resume or W4A
+activation quantization. See [Qronos](qronos.md).
 
 See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference),
 [prompt normalization](runtime-prompt-input-normalization.md), and
