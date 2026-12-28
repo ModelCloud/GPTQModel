@@ -28,6 +28,10 @@ SPDX-License-Identifier: Apache-2.0 -->
   trace storage and the resolved snapshot through the split, rollback,
   looper and writer. Check whether casting before comparison can erase a
   checkpoint difference. Look for two distinct parameters sharing bytes.
+- For in-place module replacement, distinguish a registered child slot from a
+  path to that slot. Expand each owner's children once and update every alias
+  slot. Use nested shared containers to check traversal cost and inject a
+  failure during assignment or config cleanup to check slot rollback.
 - For [packed checkpoint validation](../../gptqmodel-regression-test-design/references/packed-validation.md#packed-checkpoint-validation),
   trace incoming fields through each concrete loader and check peak decode
   storage. Check that equal-size layout changes refresh derived offsets
