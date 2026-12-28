@@ -60,6 +60,22 @@ def test_production_and_interleaved_paged_decode(checkpoint, tmp_path, device):
     compare_decoding(checkpoint / "packed", tmp_path, device, atol=0.0025, rtol=0.004)
 
 
+def load_packed_projections_into_reference(reference, model):
+    attention_names = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj"}
+    mlp_names = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}
+    for name, projection in model.named_modules():
+        if not hasattr(projection, "qweight"):
+            continue
+        parent, _, leaf = name.rpartition(".")
+        if parent.endswith(".self_attn"):
+            leaf = attention_names.get(leaf, leaf)
+        elif parent.endswith(".mlp"):
+            leaf = mlp_names.get(leaf, leaf)
+        reference.get_submodule(f"{parent}.{leaf}" if parent else leaf).weight.copy_(
+            projection(torch.eye(projection.in_features)).T
+        )
+
+
 @torch.inference_mode()
 def test_dense_oracle_and_shared_cache_ownership(checkpoint):
     from transformers import AutoModelForCausalLM
@@ -70,9 +86,7 @@ def test_dense_oracle_and_shared_cache_ownership(checkpoint):
         checkpoint / "source", dtype=torch.float32, attn_implementation="eager"
     ).eval()
     model = load_checkpoint(checkpoint / "packed", dtype=torch.float32)
-    for name, proj in model.named_modules():
-        if hasattr(proj, "qweight"):
-            reference.get_submodule(name).weight.copy_(proj(torch.eye(proj.in_features)).T)
+    load_packed_projections_into_reference(reference, model)
     ids = torch.tensor([[4, 7, 3, 1, 6, 1, 8]])
     ref = reference(ids, use_cache=False).logits
     out = model(ids, use_cache=True)

@@ -219,7 +219,7 @@ def _worker(mode, root, device):
 
 @pytest.mark.parametrize(
     "device",
-    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
 )
 @pytest.mark.parametrize("regular", [False, True], ids=["unified", "regular"])
 def test_media_packed_runtime(tmp_path, device, regular):
@@ -251,13 +251,12 @@ def _compare_float32_oracle(root, regular):
     from transformers import Gemma4ForConditionalGeneration, Gemma4UnifiedForConditionalGeneration
 
     from gptqmodel_torch import load_checkpoint
+    from tests.test_standalone_gemma4 import load_packed_projections_into_reference
 
     packed = load_checkpoint(root / "packed", dtype=torch.float32)
     cls = Gemma4ForConditionalGeneration if regular else Gemma4UnifiedForConditionalGeneration
     reference = cls.from_pretrained(root / "source", dtype=torch.float32, attn_implementation="eager").eval()
-    for name, projection in packed.named_modules():
-        if hasattr(projection, "qweight"):
-            reference.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features)).T)
+    load_packed_projections_into_reference(reference, packed)
     for i in range(3):
         prompt = load_file(root / f"prompt{i}.safetensors")
         expected = reference(**prompt, use_cache=False).logits
