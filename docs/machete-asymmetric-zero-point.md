@@ -41,10 +41,10 @@ flowchart TD
     A["checkpoint qweight + qzeros + scales"] --> B["post_init: unpack qzeros to int32"]
     B --> C["zero_points_in_scale_dtype"]
     C -->|"not exactly representable"| X1["ValueError<br/>checkpoint tensors untouched"]
-    C --> D["unpack and permute qweight"]
-    D --> E["validate_narrow_affine_products"]
+    C --> D["permute packed qweight rows<br/>(bounded tiles)"]
+    D --> E["validate_packed_narrow_products"]
     E -->|"product overflows scale dtype"| X2["ValueError<br/>checkpoint tensors untouched"]
-    E --> F["pack qweight, store logical qzeros"]
+    E --> F["transpose packed qweight,<br/>store logical qzeros"]
     F --> G["_native_shuffled = True"]
     G --> H["forward: activation_dtype = input.dtype"]
     H --> I["b_group_scales and b_group_zeros cast to activation_dtype"]
@@ -92,6 +92,41 @@ overflows before the offset is added. The new order stays finite at `20000`.
 Both validations run before `machete_prepack_B`, `scales`, `qweight` or
 `qzeros` are replaced, so a rejected load leaves the checkpoint layout intact
 (`tests/test_packing_numeric_boundaries.py::test_machete_rejects_affine_overflow_before_repacking`).
+
+## Bounded post-init scratch
+
+`MacheteLinear.post_init` and `AwqMacheteLinear.post_init` used to unpack the
+full `[K, N]` int32 code matrix, permute or undo the AWQ interleave on it, and
+repack it before `machete_prepack_B`. For a 4096x4096 4-bit layer the packed
+payload is 8 MiB, while that intermediate plus the repacked/transposed copies
+peaked at 128 MiB on an RTX 4090.
+
+Both paths now use `gptqmodel/utils/packed_repack.py`:
+
+- `permute_gptq_packed_rows` gathers and shifts packed rows in 4 MiB tiles for
+  the `desc_act` reorder.
+- `repack_awq_packed_to_gptq` converts AWQ N-packed words to GPTQ K-packed
+  words in the same bounded tiles.
+- `validate_packed_narrow_products` decodes one tile at a time while keeping
+  the original group scope, dtype rounding order and error messages.
+
+Measured on an RTX 4090 with a 4096x4096 4-bit layer (8 MiB payload):
+
+| Path | Before peak | After peak | Before time | After time |
+| --- | --- | --- | --- | --- |
+| GPTQ `desc_act` row permute | 128.0 MiB | 20.1 MiB | 1.9 ms | 0.9 ms |
+| AWQ Machete repack | 128.0 MiB | 17.5 MiB | 46.2 ms | 3.1 ms |
+| AWQ Swordfish repack | 128.0 MiB | 17.5 MiB | 48.7 ms | 3.3 ms |
+| Packed narrow-product validation | 129.4 MiB | 6.5 MiB | 2.0 ms | 5.9 ms |
+
+These are post-init measurements; runtime forward kernels are unchanged. The
+tiled validation is slower per layer because it decodes groups sequentially,
+but it runs once at load time and replaces a full `[K, N]` materialization.
+The repacked output is bit-identical to the previous unpack/permute/repack
+path, covered by `tests/test_packed_repack_scratch.py`. As before, native
+Machete prepack/forward kernels are SM90-only and were not executed on the RTX
+4090; the module integration tests mock `machete_prepack_B` and assert the
+exact packed tensor and layout handed to it.
 
 ## Evidence and limits
 
