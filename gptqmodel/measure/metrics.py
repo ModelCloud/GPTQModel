@@ -315,7 +315,44 @@ def _topk_indices(logits: torch.Tensor, k: int) -> torch.Tensor:
     return torch.sort(logits, dim=-1, descending=True, stable=True).indices[..., :k]
 
 
+# Bound the number of logits examined by any one selection. Boundary ties can
+# require an int64 key per logit, and the stable-sort fallback uses int64 indices.
+_TOPK_TILE_ELEMENTS = 1 << 20
+
+
 def _topk_overlap_per_position(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    k: int,
+) -> torch.Tensor:
+    if k == 1:
+        # max(dim) returns the first maximum and only emits one index per row.
+        reference_top = reference_logits.max(dim=-1).indices
+        candidate_top = candidate_logits.max(dim=-1).indices
+        return (reference_top == candidate_top).to(torch.float32)
+
+    batch, sequence, vocab = reference_logits.shape
+    row_budget = max(1, _TOPK_TILE_ELEMENTS // vocab)
+    if batch * sequence <= row_budget:
+        return _topk_overlap_tile(reference_logits, candidate_logits, k=k)
+
+    # Slice before flattening the leading dimensions so strided inputs do not
+    # need a contiguous copy of the whole sample.
+    sequence_step = min(sequence, row_budget)
+    batch_step = row_budget // sequence_step
+    overlaps = torch.empty((batch, sequence), dtype=torch.float32, device=reference_logits.device)
+    for batch_start in range(0, batch, batch_step):
+        for sequence_start in range(0, sequence, sequence_step):
+            rows = (
+                slice(batch_start, batch_start + batch_step),
+                slice(sequence_start, sequence_start + sequence_step),
+            )
+            overlaps[rows] = _topk_overlap_tile(reference_logits[rows], candidate_logits[rows], k=k)
+    return overlaps
+
+
+def _topk_overlap_tile(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
     *,
@@ -325,11 +362,8 @@ def _topk_overlap_per_position(
     candidate_top = _topk_indices(candidate_logits, k)
     vocab = reference_logits.shape[-1]
     # For small k a k x k pairwise comparison is cheaper than a full
-    # vocabulary membership mask. The default k=1 (top-1 accuracy) is just an
-    # index equality, so it never allocates a [..., vocab] tensor (#7893).
-    if k == 1:
-        matches = reference_top == candidate_top
-    elif k * k <= vocab:
+    # vocabulary membership mask.
+    if k * k <= vocab:
         matches = (reference_top.unsqueeze(-1) == candidate_top.unsqueeze(-2)).any(-1)
     else:
         # Membership mask instead of a positions x k x k broadcast (#7815): the
