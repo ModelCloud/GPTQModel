@@ -204,6 +204,67 @@ def test_kl_divergence_propagates_invalid_distributions():
     assert kl_divergence(masked, masked) == 0.0
 
 
+def test_kl_divergence_tiles_are_bounded(monkeypatch):
+    reference = _logits(batch=2, sequence=5, vocab=16, seed=21)
+    candidate = _logits(batch=2, sequence=5, vocab=16, seed=22)
+    expected_sum, expected_count = kl_divergence_sum(reference, candidate)
+
+    calls = []
+    real_log_softmax = torch.nn.functional.log_softmax
+
+    def spy(input, dim=-1, *args, **kwargs):
+        calls.append(tuple(input.shape))
+        return real_log_softmax(input, dim=dim, *args, **kwargs)
+
+    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536, raising=False)
+    monkeypatch.setattr(torch.nn.functional, "log_softmax", spy)
+
+    total, count = kl_divergence_sum(reference, candidate)
+
+    assert count == expected_count == 10
+    assert total == pytest.approx(expected_sum, rel=1e-6, abs=1e-7)
+
+    def rows(shape):
+        return shape[0] if len(shape) == 2 else shape[0] * shape[1]
+
+    # Ten positions with a three-row budget must be split into several tiles,
+    # and no single log_softmax call may receive the full input at once.
+    assert len(calls) > 2
+    assert max(rows(shape) for shape in calls) < 10
+
+
+def test_kl_divergence_tiles_match_direct_fp64_oracle(monkeypatch):
+    reference = _logits(batch=5, sequence=2, vocab=17, seed=21).transpose(0, 1)
+    candidate = _logits(batch=5, sequence=2, vocab=17, seed=22).transpose(0, 1)
+    assert not reference.is_contiguous()
+
+    reference_fp64 = F.log_softmax(reference.double(), dim=-1)
+    candidate_fp64 = F.log_softmax(candidate.double(), dim=-1)
+    expected = (reference_fp64.exp() * (reference_fp64 - candidate_fp64)).sum(dim=-1)
+
+    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536, raising=False)
+    actual = metrics_module._kl_per_position(reference, candidate, temperature=1.0)
+
+    assert actual == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("positions", [1, 512])
+def test_kl_divergence_peak_workspace_is_bounded(positions):
+    reference = torch.randn(1, positions, 32000, device="cuda", dtype=torch.float16)
+    candidate = torch.randn_like(reference)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+
+    kl_divergence(reference, candidate)
+
+    torch.cuda.synchronize()
+    peak_above_baseline = torch.cuda.max_memory_allocated() - baseline
+    assert peak_above_baseline <= 64 * 1024 * 1024
+
+
 def test_negative_log_likelihood_matches_cross_entropy():
     logits = _logits()
     ids = torch.randint(0, logits.shape[-1], (2, 5), generator=torch.Generator().manual_seed(1))
