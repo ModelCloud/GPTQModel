@@ -45,6 +45,7 @@
 - **InstructBLIP FLAN-T5 XL** adds instruction-conditioned image question answering and captioning with native GPTQ and AWQ decoder quantization. [InstructBLIP](docs/supported-models.md#instructblip-flan-t5-xl)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
 - **Nougat** adds native scientific document OCR for the Small and Base releases with GPTQ and AWQ decoder quantization. [Nougat](docs/supported-models.md#nougat)
 - **SeamlessM4T v1 speech-to-text** adds speech recognition and translation with GPTQ and AWQ decoder quantization for the Medium and Large releases. [SeamlessM4T v1](docs/supported-models.md#seamlessm4t-v1-speech-to-text)
@@ -539,7 +540,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
-| TrOCR | `trocr` |
+| [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |

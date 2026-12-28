@@ -126,7 +126,7 @@ class CLIPTextEmbeddings(nn.Module):
 
 
 class CLIPAttention(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, qkv_bias=True):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
@@ -136,9 +136,9 @@ class CLIPAttention(nn.Module):
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads.")
         self.scale = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
-        self.k = nn.Linear(self.embed_dim, self.embed_dim)
-        self.v = nn.Linear(self.embed_dim, self.embed_dim)
-        self.q = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim, bias=qkv_bias)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim, bias=qkv_bias)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim, bias=qkv_bias)
         self.out = nn.Linear(self.embed_dim, self.embed_dim)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):

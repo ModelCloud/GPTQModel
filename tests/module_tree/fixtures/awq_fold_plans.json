@@ -3998,6 +3998,15 @@
       }
     }
   },
+  "trocr_vision": {
+    "default": {
+      "layers": {
+        "decoder.model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "umt5": {
     "default": {
       "layers": {

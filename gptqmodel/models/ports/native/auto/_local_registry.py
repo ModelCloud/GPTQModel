@@ -180,6 +180,7 @@ CONFIG = vendored.CONFIG | _entries({
     "emu3_text_model": "emu3.Emu3TextConfig",
     "Emu3": "emu3.Emu3TextConfig",
     "trocr": "seq_decoders.TrOCRConfig",
+    "trocr_vision": "trocr_vision.configuration.TrOCRImageTextConfig",
     "plbart": "seq_decoders.PLBartConfig",
     "pegasus": "seq_decoders.PegasusConfig",
     "mvp": "seq_decoders.MvpConfig",
@@ -304,6 +305,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
@@ -353,6 +355,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
@@ -403,7 +406,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -421,6 +424,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "trocr_vision": "trocr_vision.processing.TrOCRImageProcessor",
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",

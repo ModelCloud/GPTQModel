@@ -74,7 +74,7 @@ def test_released_composition_inventory_and_plan(size, vocab, positions, digest)
     assert not DonutQModel.awq_fold_declarations(None, layer)
 
 
-@pytest.mark.parametrize(("encoder", "decoder"), [("vit", "trocr"), ("donut-swin", "trocr"), ("vit", "mbart")])
+@pytest.mark.parametrize(("encoder", "decoder"), [("donut-swin", "trocr"), ("vit", "mbart")])
 def test_other_generic_vision_compositions_are_excluded(encoder, decoder):
     payload = {"model_type": "vision-encoder-decoder", "encoder": {"model_type": encoder}, "decoder": {"model_type": decoder}}
     assert local_model_loader_for_config(payload) is None
