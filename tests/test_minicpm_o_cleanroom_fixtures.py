@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from native_parity_naming import load_oracle_state
 from safetensors.torch import load_file
 
 from gptqmodel.models.ports.minicpm_o import modeling_minicpmo as minicpmo_45
@@ -69,7 +70,7 @@ def tts_model():
     if not VQ_AVAILABLE:
         pytest.skip("vector-quantize-pytorch is not installed")
     model = tts_26.ConditionalChatTTS(_tts_config()).eval()
-    model.load_state_dict(_recipe().load("tts"), strict=True)
+    load_oracle_state(model, _recipe().load("tts"))
     return model
 
 
