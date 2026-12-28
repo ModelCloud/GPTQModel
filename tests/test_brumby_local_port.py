@@ -10,8 +10,6 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
-from transformers import PreTrainedTokenizerFast
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.auto import check_and_get_model_definition
@@ -22,6 +20,7 @@ from gptqmodel.models.ports.brumby.modeling_brumby import (
     _PowerCacheLayer,
     power_retention,
 )
+from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
@@ -116,8 +115,8 @@ def test_generation_hf_chunked_prefill_embeds_and_legacy_rope(tmp_path):
     embeds = model.get_input_embeddings()(ids)
     embedded = model.generate(inputs_embeds=embeds, max_new_tokens=3, do_sample=False, eos_token_id=None)
     assert torch.equal(embedded, expected[:, -3:])
-    cache = model(ids[:, :4]).past_key_values
-    resumed = model.generate(ids, past_key_values=cache, max_new_tokens=3, do_sample=False, eos_token_id=None)
+    cache = model(ids[:, :4]).cache
+    resumed = model.generate(ids, cache=cache, max_new_tokens=3, do_sample=False, eos_token_id=None)
     assert torch.equal(resumed, expected)
     model.save(tmp_path)
     reload = BrumbyQModel.loader.load(tmp_path).eval()
@@ -271,9 +270,9 @@ def test_native_forward_generation_cache_and_safetensors(tmp_path, use_exp, layo
     full = model(ids, attention_mask=mask, use_cache=False).logits
     torch.testing.assert_close(full, expected, rtol=2e-5, atol=2e-5)
     prefill = model(ids[:, :4], attention_mask=mask[:, :4])
-    cache = prefill.past_key_values
-    continuation = model(ids[:, 4:6], attention_mask=mask[:, :6], past_key_values=cache)
-    last = model(ids[:, 6:], attention_mask=mask, past_key_values=cache)
+    cache = prefill.cache
+    continuation = model(ids[:, 4:6], attention_mask=mask[:, :6], cache=cache)
+    last = model(ids[:, 6:], attention_mask=mask, cache=cache)
     torch.testing.assert_close(
         torch.cat((prefill.logits, continuation.logits, last.logits), 1), full, rtol=2e-5, atol=2e-5
     )
@@ -305,7 +304,7 @@ def test_cache_rollback_retry_beam_reorder_and_reset(monkeypatch):
     torch.manual_seed(31)
     model = BrumbyForCausalLM(tiny_config()).eval()
     ids = torch.tensor([[3, 4, 7, 5, 8, 9], [5, 6, 4, 3, 7, 8]])
-    cache = model(ids[:, :2]).past_key_values
+    cache = model(ids[:, :2]).cache
     before = copy.deepcopy(cache)
     forward = model.model.layers[1].forward
     fired = []
@@ -317,29 +316,29 @@ def test_cache_rollback_retry_beam_reorder_and_reset(monkeypatch):
 
     monkeypatch.setattr(model.model.layers[1], "forward", fail)
     with pytest.raises(RuntimeError, match="injected"):
-        model(ids[:, 2:5], past_key_values=cache)
+        model(ids[:, 2:5], cache=cache)
     assert fired and cache.get_seq_length() == 2
     for actual, old in zip(cache.layers, before.layers):
         for name in ("keys", "values", "gates", "valid", "state", "normalizer"):
             a, b = getattr(actual, name), getattr(old, name)
             assert a is b is None or (a is not None and b is not None and torch.equal(a, b))
     monkeypatch.setattr(model.model.layers[1], "forward", forward)
-    retry = model(ids[:, 2:5], past_key_values=cache).logits
+    retry = model(ids[:, 2:5], cache=cache).logits
     fresh = model(ids[:, :5], use_cache=False).logits[:, 2:]
     torch.testing.assert_close(retry, fresh, rtol=2e-5, atol=2e-5)
     order = torch.tensor([1, 0, 1])
     cache.reorder_cache(order)
-    out = model(ids[order, 5:], past_key_values=cache).logits
+    out = model(ids[order, 5:], cache=cache).logits
     expected = model(ids[order], use_cache=False).logits[:, -1:]
     torch.testing.assert_close(out, expected, rtol=2e-5, atol=2e-5)
     cache.reset()
     assert cache.get_seq_length() == 0 and not cache.is_initialized
-    reset = model(ids, past_key_values=cache).logits
+    reset = model(ids, cache=cache).logits
     torch.testing.assert_close(reset, model(ids, use_cache=False).logits, rtol=0, atol=0)
     with pytest.raises(TypeError, match="KV-only"):
-        model(ids, past_key_values=DynamicCache())
+        model(ids, cache=DynamicCache())
     with pytest.raises(ValueError, match="use_cache=True"):
-        model(ids, past_key_values=cache, use_cache=False)
+        model(ids, cache=cache, use_cache=False)
     with pytest.raises(ValueError, match="cannot be cropped"):
         cache.crop(1)
 
@@ -347,12 +346,12 @@ def test_cache_rollback_retry_beam_reorder_and_reset(monkeypatch):
 def test_cache_is_request_owned_and_invalid_mask_does_not_mutate():
     model = BrumbyForCausalLM(tiny_config()).eval()
     with torch.no_grad():
-        first = model(torch.tensor([[3, 4]])).past_key_values
-        second = model(torch.tensor([[6, 7]])).past_key_values
+        first = model(torch.tensor([[3, 4]])).cache
+        second = model(torch.tensor([[6, 7]])).cache
         assert first is not second
         assert first.layers[0].keys.data_ptr() != second.layers[0].keys.data_ptr()
         with pytest.raises(ValueError, match="attention_mask"):
-            model(torch.tensor([[5]]), attention_mask=torch.ones(1, 1), past_key_values=first)
+            model(torch.tensor([[5]]), attention_mask=torch.ones(1, 1), cache=first)
         assert first.get_seq_length() == 2
 
 
@@ -360,7 +359,7 @@ def test_cache_is_request_owned_and_invalid_mask_does_not_mutate():
 def test_lm_head_failure_restores_compressed_cache_before_retry(monkeypatch):
     model = BrumbyForCausalLM(tiny_config()).eval()
     ids = torch.tensor([[3, 4, 6, 5, 7, 8]])
-    cache = model(ids[:, :4]).past_key_values
+    cache = model(ids[:, :4]).cache
     before = copy.deepcopy(cache)
     forward = model.lm_head.forward
 
@@ -370,14 +369,14 @@ def test_lm_head_failure_restores_compressed_cache_before_retry(monkeypatch):
 
     monkeypatch.setattr(model.lm_head, "forward", fail)
     with pytest.raises(RuntimeError, match="LM head"):
-        model(ids[:, 4:], past_key_values=cache)
+        model(ids[:, 4:], cache=cache)
     assert cache.get_seq_length() == 4
     for actual, old in zip(cache.layers, before.layers):
         for name in ("keys", "values", "gates", "valid", "state", "normalizer"):
             a, b = getattr(actual, name), getattr(old, name)
             assert a is b is None or (a is not None and b is not None and torch.equal(a, b))
     monkeypatch.setattr(model.lm_head, "forward", forward)
-    actual = model(ids[:, 4:], past_key_values=cache).logits
+    actual = model(ids[:, 4:], cache=cache).logits
     torch.testing.assert_close(actual, model(ids, use_cache=False).logits[:, 4:], rtol=2e-5, atol=2e-5)
 
 
@@ -393,8 +392,8 @@ def test_model_is_causal_and_exponential_variant_keeps_sliding_window(use_exp):
     changed[:, 4:] = torch.tensor([[9, 10]])
     torch.testing.assert_close(model(changed, use_cache=False).logits[:, :4], baseline[:, :4], rtol=0, atol=0)
     torch.testing.assert_close(baseline, _model_oracle(model, ids, torch.ones_like(ids)), rtol=2e-5, atol=2e-5)
-    cache = model(ids[:, :4]).past_key_values
-    torch.testing.assert_close(model(ids[:, 4:], past_key_values=cache).logits, baseline[:, 4:], rtol=2e-5, atol=2e-5)
+    cache = model(ids[:, :4]).cache
+    torch.testing.assert_close(model(ids[:, 4:], cache=cache).logits, baseline[:, 4:], rtol=2e-5, atol=2e-5)
 
 
 @torch.no_grad()
@@ -458,9 +457,9 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
     tokenizer = Tokenizer(
         WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2, "a": 3, "b": 4, "c": 5, "d": 6, "e": 7}, unk_token="[UNK]")
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]"
-    ).save_pretrained(tmp_path)
+    ).save(dst=tmp_path)
     model = GPTQModel.load(
         str(tmp_path),
         quant=AWQConfig(device="cpu", group_size=16, fallback=fallback),
