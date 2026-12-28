@@ -36,7 +36,7 @@ reloaded = GPTQModel.load(src="./export")
 | Quantization config loading | Replace `save_dir=` with `src=` |
 | Saving checkpoints and assets | Replace `save_dir=`, `save_directory=`, `path=` or `directory=` with `dst=` |
 | MLX quantization | Use `GPTQModel.quantize_mlx(src=..., dst=...)` |
-| Adapter generation | Use `src=` for the reference model and `quantized_src=` for the checkpoint to compare |
+| Adapter generation | Use `src=` for the reference model and `packed=` for the checkpoint to compare |
 
 The old keywords have been removed. Positional load and save calls keep
 their argument order. A loader that requires local files still needs a
