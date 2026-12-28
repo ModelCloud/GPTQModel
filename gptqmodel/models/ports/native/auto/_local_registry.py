@@ -156,6 +156,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
+    "led": "led.configuration.LEDConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
@@ -226,6 +227,7 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
+    "led": "led.modeling.LEDModel",
     "canary": "canary.modeling.CanaryModel",
     "idefics": "idefics.modeling.IdeficsModel",
     "idefics3": "idefics3.modeling.Idefics3Model",

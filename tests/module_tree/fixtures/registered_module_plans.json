@@ -59,6 +59,7 @@
     "mt5": "MT5QModel",
     "umt5": "UMT5QModel",
     "longt5": "LongT5QModel",
+    "led": "LEDQModel",
     "m2m_100": "M2M100QModel",
     "trocr": "TrOCRQModel",
     "trocr_vision": "TrOCRVisionQModel",
@@ -1159,6 +1160,21 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LEDQModel/gptq": {
+      "layers": ["model.decoder.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["self_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "PPFormulaNetQModel/gptq": {
