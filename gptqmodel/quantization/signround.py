@@ -31,6 +31,7 @@ from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
+from ._ste import clamp_ste, round_ste
 from .config import SignRoundConfig
 from .gptq import GPTQ
 from .quantizer import FitLimits, _finite_code_bounds
@@ -51,13 +52,6 @@ class SignRoundResult:
     best_step: int
     steps: int
     g_idx: torch.Tensor
-
-
-def _ste_round(value: torch.Tensor) -> torch.Tensor:
-    """Round-to-nearest-even with an identity backward."""
-
-    rounded = value.round()
-    return value + (rounded - value).detach()
 
 
 def _group_count(columns: int, group_size: int) -> Tuple[int, int]:
@@ -111,6 +105,25 @@ def signround_qdq(
     ``[out_features, in_features]`` in ``int32``.
     """
 
+    dequantized, scale, zero, codes = _signround_qdq(
+        weight, v, max_scale, min_scale, bits=bits, group_size=group_size,
+        scale_dtype=scale_dtype, max_abs_value=max_abs_value,
+    )
+    return dequantized, scale, zero, codes.detach().to(torch.int32)
+
+
+def _signround_qdq(
+    weight: torch.Tensor,
+    v: torch.Tensor,
+    max_scale: torch.Tensor,
+    min_scale: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    scale_dtype: torch.dtype,
+    max_abs_value: Optional[float],
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute the differentiable group grid and floating-point codes."""
     if weight.dim() != 2:
         raise ValueError(f"SignRound expects a 2-D weight, got shape {tuple(weight.shape)}.")
     if isinstance(bits, bool) or not isinstance(bits, int) or not 2 <= bits <= 8:
@@ -135,14 +148,13 @@ def signround_qdq(
                 f"SignRound {name} shape {tuple(delta.shape)} must be {(rows, groups)}."
             )
 
-    w_padded = _pad_groups(w, effective_group, columns)
-    v_padded = _pad_groups(v, effective_group, columns)
-    padded_columns = w_padded.shape[1]
-    wg = w_padded.view(rows, groups, effective_group)
+    wg = _pad_groups(w, effective_group, columns).reshape(rows, groups, effective_group)
+    vg = _pad_groups(v, effective_group, columns).reshape(rows, groups, effective_group)
 
-    # The reference clamps the increments to [-1, 0] before each forward.
-    alpha = 1.0 + max_delta.clamp(-1.0, 0.0)
-    beta = 1.0 + min_delta.clamp(-1.0, 0.0)
+    # The reference projects the increments outside autograd. Keep the gradient
+    # at both endpoints so a projected update can move the increment inward.
+    alpha = 1.0 + clamp_ste(max_delta, -1.0, 0.0)
+    beta = 1.0 + clamp_ste(min_delta, -1.0, 0.0)
 
     zero = torch.zeros((), dtype=work_dtype, device=device)
     lower_bound = beta * torch.minimum(wg.amin(dim=-1), zero)
@@ -155,21 +167,19 @@ def signround_qdq(
     scale_fp = ((upper_bound - lower_bound) / max_code).clamp(
         min=scale_storage_floor(scale_dtype), max=torch.finfo(scale_dtype).max,
     ).to(scale_dtype).to(work_dtype)
-    zero_point = _ste_round(-lower_bound / scale_fp).clamp(0.0, max_code)
+    zero_point = round_ste(-lower_bound / scale_fp).clamp(0.0, max_code)
 
-    scale_cols = scale_fp.repeat_interleave(effective_group, dim=1)[:, :padded_columns]
-    zero_cols = zero_point.repeat_interleave(effective_group, dim=1)[:, :padded_columns]
-    rounded = _ste_round(w_padded / scale_cols + v_padded)
+    scale_group = scale_fp.unsqueeze(-1)
+    zero_group = zero_point.unsqueeze(-1)
+    rounded = round_ste(wg / scale_group + vg)
     lo, hi = _finite_code_bounds(scale_fp, zero_point, maxq, False, max_abs_value)
     if lo is None:
-        codes_padded = (rounded + zero_cols).clamp(0.0, max_code)
+        codes_group = (rounded + zero_group).clamp(0.0, max_code)
     else:
-        lo = lo.repeat_interleave(effective_group, dim=1)
-        hi = hi.repeat_interleave(effective_group, dim=1)
-        codes_padded = (rounded + zero_cols).clamp(min=lo, max=hi)
-    dequant_padded = scale_cols * (codes_padded - zero_cols)
-    dequantized = dequant_padded[:, :columns]
-    codes = codes_padded.detach()[:, :columns].to(torch.int32)
+        codes_group = (rounded + zero_group).clamp(min=lo.unsqueeze(-1), max=hi.unsqueeze(-1))
+    dequant_group = scale_group * (codes_group - zero_group)
+    dequantized = dequant_group.flatten(1)[:, :columns]
+    codes = codes_group.flatten(1)[:, :columns]
     return dequantized, scale_fp, zero_point, codes
 
 
@@ -277,7 +287,11 @@ def signround_train(
     max_scale = torch.zeros((rows, groups), dtype=work_dtype, device=device, requires_grad=True)
     min_scale = torch.zeros_like(max_scale, requires_grad=True)
     parameters = (v, max_scale, min_scale)
-    best = tuple(torch.zeros_like(parameter) for parameter in parameters)
+    best = (
+        tuple(torch.zeros_like(parameter) for parameter in parameters)
+        if use_best_mse
+        else tuple(parameter.detach() for parameter in parameters)
+    )
     best_score = float("inf")
     best_step = 0
     completed_steps = 0
@@ -291,7 +305,7 @@ def signround_train(
     )
 
     def decode(values):
-        return signround_qdq(
+        return _signround_qdq(
             w, *values, bits=bits, group_size=group_size, scale_dtype=scale_dtype,
             max_abs_value=max_abs_value,
         )
@@ -308,8 +322,7 @@ def signround_train(
             else:
                 batch = x
 
-            qdq, _, _, _ = decode(parameters)
-            error = qdq - w
+            error = decode(parameters)[0] - w
             loss = (batch @ error.T).square().mean()
             with torch.no_grad():
                 if step == 0:
@@ -326,21 +339,21 @@ def signround_train(
                         for saved, parameter in zip(best, parameters):
                             saved.copy_(parameter)
 
-            for parameter in parameters:
-                parameter.grad = None
+            del error
             loss.backward()
+            del loss
             lr_t = float(learning_rate) * (1.0 - step / float(iters))
             with torch.no_grad():
                 for parameter in parameters:
                     if parameter.grad is not None:
                         signround_parameter_step(parameter, parameter.grad, lr_t)
+                        parameter.grad = None
                 max_scale.clamp_(-1.0, 0.0)
                 min_scale.clamp_(-1.0, 0.0)
             completed_steps += 1
 
         with torch.no_grad():
             if not use_best_mse:
-                best = tuple(parameter.detach() for parameter in parameters)
                 best_step = completed_steps
             qdq, scale, zero, codes = decode(best)
             best_loss = float((x @ (qdq - w).T).square().mean().item())
@@ -360,7 +373,7 @@ def signround_train(
         v=best[0],
         max_scale=best[1],
         min_scale=best[2],
-        codes=codes,
+        codes=codes.to(torch.int32),
         best_loss=best_loss,
         best_step=best_step,
         steps=completed_steps,

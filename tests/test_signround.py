@@ -171,6 +171,29 @@ def test_qdq_ste_gradients_and_saturation():
     assert v.grad[0, 1].item() != 0.0
 
 
+def test_signround_updates_clipping_from_zero():
+    weight = torch.tensor([[-1.0, 0.49, 14.0]])
+    result = signround_train(
+        weight, torch.eye(3), group_size=3, iters=1, batch_size=3,
+        learning_rate=0.005, use_best_mse=False,
+    )
+
+    expected = torch.full((1, 1), -0.005)
+    torch.testing.assert_close(result.max_scale, expected, atol=0, rtol=0)
+    torch.testing.assert_close(result.min_scale, expected, atol=0, rtol=0)
+
+
+def test_qdq_saturates_overflowing_rounded_values():
+    weight = torch.tensor([[-1.0, 3e38, 0.125]])
+    dequant, scale, zero, codes = signround_qdq(
+        weight, torch.zeros_like(weight), torch.full((1, 1), -1.0), torch.zeros((1, 1)),
+        bits=4, group_size=3,
+    )
+
+    torch.testing.assert_close(codes, torch.tensor([[0, 15, 15]], dtype=torch.int32))
+    torch.testing.assert_close(dequant, scale * (codes - zero), atol=0, rtol=0)
+
+
 def test_signround_parameter_step_uses_sign_only():
     param = torch.tensor([0.0, 0.25, -0.25])
     grad = torch.tensor([0.0, 5.0, -0.1])
