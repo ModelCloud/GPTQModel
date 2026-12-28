@@ -29,6 +29,9 @@ _FAMILIES = {
     "blip": "blip.configuration.Blip",
     "florence2": "florence2.configuration.Florence2",
     "florence_vision": "florence2.configuration.Florence2Vision",
+    "pp_formulanet": "pp_formulanet.configuration.PPFormulaNet",
+    "pp_formulanet_text": "pp_formulanet.configuration.PPFormulaNetText",
+    "pp_formulanet_vision": "pp_formulanet.configuration.PPFormulaNetVision",
     "blip-2": "blip2.configuration.Blip2",
     "blip_2_qformer": "blip2.configuration.Blip2QFormer",
     "blip_2_vision_model": "blip2.configuration.Blip2Vision",
@@ -315,6 +318,7 @@ _CONDITIONAL = _entries({
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
     "udop": "udop.modeling.UdopForConditionalGeneration",
+    "pp_formulanet": "pp_formulanet.modeling.PPFormulaNetForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
@@ -368,6 +372,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "blip": "blip.processing.BlipProcessor",
     "florence2": "florence2.processing.Florence2Processor",
     "udop": "udop.processing.UdopProcessor",
+    "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
@@ -413,7 +418,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
-    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
+    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -438,6 +443,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "blip": "blip.processing.BlipImageProcessor",
     "florence2": "florence2.processing.Florence2ImageProcessor",
     "udop": "udop.processing.UdopImageProcessor",
+    "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",

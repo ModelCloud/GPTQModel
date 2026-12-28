@@ -246,6 +246,15 @@
       }
     }
   },
+  "pp_formulanet": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
   "florence2": {
     "default": {
       "layers": {
