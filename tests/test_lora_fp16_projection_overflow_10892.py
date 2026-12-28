@@ -186,14 +186,15 @@ def test_torchlinear_keeps_base_and_bias_wide_through_lora(
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
 @pytest.mark.parametrize("rows", [512, 2048])
-def test_eager_lora_prefill_preserves_row_order_and_cancellation(rows):
+@pytest.mark.parametrize("rank", [1, 16])
+def test_eager_lora_prefill_preserves_row_order_and_cancellation(rows, rank):
     width = 4096
     module = _torchlinear(1.0, "cuda", inputs=width, outputs=width)
     module.enable_streaming(False)
     module.adapter = Lora(
-        rank=1,
-        lora_A=torch.ones((width, 1), dtype=torch.float16, device="cuda"),
-        lora_B=torch.full((1, width), -0.5, dtype=torch.float16, device="cuda"),
+        rank=rank,
+        lora_A=torch.ones((rank, width), dtype=torch.float16, device="cuda").t(),
+        lora_B=torch.full((rank, width), -0.5 / rank, dtype=torch.float16, device="cuda"),
     )
     # Distinct rows and columns expose accidental transposition. Each row
     # sums to 65536 + 2*i before cancellation, beyond the FP16 range.

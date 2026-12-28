@@ -1005,7 +1005,7 @@ class TorchLinear(PackableQuantLinear):
             type(self) is TorchLinear
             and type(self.adapter) is Lora
             and x.is_cuda
-            and x.shape[0] >= 2048
+            and x.shape[0] >= 512
             and not torch.is_grad_enabled()
             and not dynamo_is_compiling()
             and x.dtype == torch.float16
@@ -1447,16 +1447,14 @@ class TorchLinear(PackableQuantLinear):
 
     def _lora_prefill_tile(self, x, streaming):
         """Select a range-safe tile for rank-16 inference. See docs/torch-streaming-decode-dtype.md."""
-        arch = _fused_arch_key(x.device)
+        if _fused_arch_key(x.device) not in ("gfx1201", "sm_89"):
+            return 0
         if streaming:
             tile = self._stream_tile_width()
-            if arch not in ("gfx1201", "sm_89") or not 512 <= tile <= 2048:
+            if x.shape[0] < 2048 or not 512 <= tile <= 2048:
                 return 0
-        elif (
-            arch == "gfx1201"
-            and x.shape == (2048, 4096)
-            and self.out_features == 4096
-        ):
+        elif x.shape[0] in (512, 2048) and x.shape[1] == self.out_features == 4096:
+            # Two half-width reductions avoid the full-size wide output.
             tile = 2048
         else:
             return 0

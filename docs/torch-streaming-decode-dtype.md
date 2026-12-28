@@ -63,7 +63,7 @@ flowchart TD
 | --- | --- |
 | Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. |
 | Streaming | Measured targets only. At least 2048 rows in multiples of 32. Tile widths from 512 to 2048 in multiples of 64. The final tile may be shorter, with at least 64 columns and no partial block. |
-| Eager | The tuned ROCm case uses two 2048-column tiles for 2048 rows and a 4096 by 4096 projection. Other eager sizes retain existing dispatch. |
+| Eager | Both tuned targets use two 2048-column tiles for 512 or 2048 rows and a 4096 by 4096 projection. Other eager sizes retain existing dispatch. |
 | Arithmetic | Each 32 by 64 program reads all 16 rank entries. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
 | Memory | On the current stream, only one decoded tile and one wide base tile are needed at once. The final output and B share the parent column pitch. The final lane addresses row M−1 and column N−1. The launcher checks alignment, pitch and 32-bit index range. No decoded tensor persists across forwards. |
 | Decode | On the same tuned targets, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes use the general adapter. |
