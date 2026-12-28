@@ -11,7 +11,9 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.tokenization import Tokenicer
 
-from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor, TokenizersBackend
+from ....utils.hub import cached_file
+from ..native.auto import _hub_options
+from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor, TokenizersBackend, safe_load_json_file
 from ..runtime.audio_utils import hertz_to_mel, load_audio, make_list_of_audio_chat_template, window_function
 
 
@@ -38,7 +40,7 @@ class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
         self.window = window
         self._frame_samples = int(sampling_rate * frame_length / 1000)
         self._hop_samples = int(sampling_rate * frame_shift / 1000)
-        if min(self._frame_samples, self._hop_samples, num_frames_lfr, stride_lfr) < 1:
+        if self._frame_samples < 2 or min(self._hop_samples, num_frames_lfr, stride_lfr) < 1:
             raise ValueError("Fun-ASR-Nano requires positive acoustic frame sizes and strides")
         self._fft_length = 1 << (self._frame_samples - 1).bit_length()
         # Kaldi accumulates the windowed spectrum and mel energies in FP32.
@@ -134,11 +136,14 @@ class FunAsrNanoProcessor(ProcessorMixin):
         self.audio_token_id = tokenizer.convert_tokens_to_ids(audio_token)
 
     @classmethod
-    def load(cls, src, *, config=None, tokenizer=None, subfolder="", **kwargs):
-        root = Path(src) / (subfolder or "")
-        settings = json.loads((root / "processor_config.json").read_text())
+    def load(cls, src, *, config=None, tokenizer=None, auth=None, **kwargs):
+        options = _hub_options(auth, kwargs)
+        metadata = cached_file(src, "processor_config.json", **options)
+        if metadata is None:
+            raise OSError(f"No Fun-ASR-Nano processor metadata was found for {src!r}")
+        settings = safe_load_json_file(metadata)
         if tokenizer is None:
-            tokenizer = Tokenicer.load_provider(TokenizersBackend, src, subfolder=subfolder, **kwargs)
+            tokenizer = Tokenicer.load_provider(TokenizersBackend, src, **options)
         processor = cls(
             FunAsrNanoFeatureExtractor(**settings["feature_extractor"]), tokenizer,
             audio_token=settings.get("audio_token", "<|object_ref_start|>"),

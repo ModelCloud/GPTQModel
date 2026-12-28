@@ -18,6 +18,7 @@ from ..runtime import (
     MultimodalCausalLMOutputWithPast,
     slice_logits_to_keep,
 )
+from .checkpoint import normalize_checkpoint
 from .configuration import FunAsrNanoConfig
 
 
@@ -150,6 +151,7 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
     _supports_sdpa = True
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     input_modalities = ("text", "audio")
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint)
 
     def __init__(self, config):
         super().__init__(config)

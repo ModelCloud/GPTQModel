@@ -19,6 +19,7 @@ from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key
 from gptqmodel.models.ports.fun_asr_nano.configuration import FunAsrNanoConfig
 from gptqmodel.models.ports.fun_asr_nano.modeling import FunAsrNanoForConditionalGeneration
 from gptqmodel.models.ports.fun_asr_nano.processing import FunAsrNanoFeatureExtractor, FunAsrNanoProcessor
+from gptqmodel.models.ports.native.auto import NativeForSpeechSeq2Seq, NativeProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel_torch.checkpoint_inspection import inspect_checkpoint
 
@@ -174,6 +175,15 @@ def nested_checkpoint(tmp_path):
     return root, folder
 
 
+def test_native_speech_loader_restores_publisher_keys(nested_checkpoint):
+    root, subfolder = nested_checkpoint
+    model, report = NativeForSpeechSeq2Seq.load(root, subfolder=subfolder, local_files_only=True,
+                                               dtype=torch.float32, output_loading_info=True)
+    assert isinstance(model, FunAsrNanoForConditionalGeneration)
+    assert not report["missing_keys"] and not report["unexpected_keys"] and not report["mismatched_keys"]
+    assert model.lm_head.weight is model.get_input_embeddings().weight
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
@@ -185,7 +195,8 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
         assert source.checkpoint_source.resolve_tensor_source("model.language_model.layers.0.self_attn.q", "weight")[0] == (
             "model.language_model.layers.0.self_attn.q_proj.weight"
         )
-    processor = FunAsrNanoProcessor.load(root, subfolder=subfolder, local_files_only=True)
+    processor = NativeProcessor.load(root, subfolder=subfolder, local_files_only=True)
+    assert isinstance(processor, FunAsrNanoProcessor)
     clips = [torch.linspace(0, 13, 1911).sin(), torch.linspace(0, 9, 703).cos()]
     inputs = processor.apply_transcription_request(clips, prompt=["hello", None])
     assert torch.equal(inputs.input_ids.eq(3).sum(-1), inputs.input_features_mask.sum(-1))

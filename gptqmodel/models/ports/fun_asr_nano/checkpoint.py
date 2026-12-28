@@ -12,3 +12,14 @@ _ALIASES = {
 def checkpoint_key(key):
     key = key.replace(".self_attn.fsmn.conv.", ".self_attn.memory.")
     return ".".join(_ALIASES.get(part, part) for part in key.split("."))
+
+
+
+def normalize_checkpoint(state_dict):
+    tensors = {}
+    for name, tensor in state_dict.items():
+        key = checkpoint_key(name)
+        if key in tensors:
+            raise ValueError(f"Multiple Fun-ASR-Nano tensors map to {key!r}")
+        tensors[key] = tensor
+    return tensors
