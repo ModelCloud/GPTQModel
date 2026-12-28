@@ -147,6 +147,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
+| [NVIDIA Canary 1B v2](#nvidia-canary-1b-v2) | `canary` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
@@ -1171,6 +1172,30 @@ waveform and target transcript or translation per calibration row.
 The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
+
+### NVIDIA Canary 1B v2
+
+Canary transcribes and translates 16 kHz mono speech. Request transcription
+with `source_language`, or supply `target_language` for translation. The
+processor uses the checkpoint's language prompt template with Tokenicer.
+The same processor works for the released safetensors and for GPT-QModel
+checkpoints. [NVIDIA Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("nvidia/canary-1b-v2")
+inputs = model.processor.apply_transcription_request(
+    waveform, source_language="en", target_language="fr",
+).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=100)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the 80 attention and MLP projections in the text
+decoder. The FastConformer audio encoder, decoder embedding and tied language
+head use floating-point weights. Use one waveform and its prompted transcript
+or translation per calibration row.
 
 ### SeamlessM4T v1 speech-to-text
 
