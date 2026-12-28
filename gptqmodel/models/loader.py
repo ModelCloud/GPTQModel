@@ -2121,10 +2121,14 @@ def _select_export_shell_modules(
         output_embed_name = get_module_name(model, output_embeddings) if output_embeddings is not None else None
         # A checkpoint may quantize the input embedding and/or the output head
         # through `dynamic`; keep those so `make_quant` builds their slots (#5207).
+        embedding_key_converter = None
+        if qcfg.method == METHOD.GPTQ and qcfg.format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+            embedding_key_converter = _checkpoint_key_converter(owner, model, to_runtime=True)
         input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
             model_dir=checkpoint_dir,
             input_embed_name=input_embed_name,
             output_embed_name=output_embed_name,
+            key_converter=embedding_key_converter,
         )
         declared = {
             item.split(":", 1)[0]

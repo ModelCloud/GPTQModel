@@ -23,7 +23,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Type, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
 
 import pcre
 import torch
@@ -6535,14 +6535,30 @@ def is_embeddings_module_quantized(
     model_dir: str,
     input_embed_name: Optional[str],
     output_embed_name: Optional[str],
+    *,
+    key_converter: Callable[[str], str] | None = None,
 ) -> Tuple[bool, bool]:
     input_quantized = False
     output_quantized = False
 
     def inspect_keys(keys) -> Tuple[bool, bool]:
+        direct_input = bool(input_embed_name and check_module_quantized_in_keys(keys, input_embed_name))
+        direct_output = bool(output_embed_name and check_module_quantized_in_keys(keys, output_embed_name))
+        find_input = input_embed_name is not None and not direct_input
+        find_output = output_embed_name is not None and not direct_output
+        if key_converter is None or not (find_input or find_output):
+            return direct_input, direct_output
+
+        # The shell still owns dense embedding weights. Translate packed
+        # owners using its existing weight slots before building packed slots.
+        translated = {
+            key_converter(key.removesuffix(".qweight") + ".weight")
+            for key in keys
+            if key.endswith(".qweight")
+        }
         return (
-            bool(input_embed_name and check_module_quantized_in_keys(keys, input_embed_name)),
-            bool(output_embed_name and check_module_quantized_in_keys(keys, output_embed_name)),
+            direct_input or (find_input and f"{input_embed_name}.weight" in translated),
+            direct_output or (find_output and f"{output_embed_name}.weight" in translated),
         )
 
     index_path = os.path.join(model_dir, "model.safetensors.index.json")

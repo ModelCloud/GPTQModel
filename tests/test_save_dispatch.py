@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors import safe_open
+from safetensors.torch import save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeEmbed, ShardConfig
@@ -52,11 +53,15 @@ def test_embedding_module_names_follow_checkpoint_key_mapping():
     model.language_model = language_model
 
     def checkpoint_key(name: str) -> str:
-        if name == "language_model.embed_tokens.weight":
-            return "model.embed_tokens.weight"
+        if name.startswith("language_model.embed_tokens."):
+            return name.replace("language_model.embed_tokens.", "model.embed_tokens.", 1)
         return name
 
-    assert _embedding_module_names_for_save(model, checkpoint_key) == [
+    # A hook may redirect the dense leaf independently of the packed payload.
+    def packed_key(name: str) -> str:
+        return checkpoint_key(name) if name.endswith(".qweight") else name
+
+    assert _embedding_module_names_for_save(model, packed_key) == [
         "model.embed_tokens"
     ]
 
@@ -194,6 +199,8 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
     )
     quantizer.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     quantizer.save(str(quantized_dir))
+    initial_config = json.loads((quantized_dir / "quantize_config.json").read_text(encoding="utf-8"))
+    assert initial_config["meta"]["embedding_modules"] == []
     del quantizer
 
     model = GPTQModel.load(str(quantized_dir), device="cpu")
@@ -261,6 +268,31 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
             rtol=0,
             atol=2e-3,
         )
+
+
+    # A published source can use a different key from the runtime module.
+    # Replacing only the output head must retain the untouched input table's key.
+    published_prefix = "model.embed_tokens"
+    published_tensors = {
+        key.replace("model.token_embedding.", f"{published_prefix}.", 1): value
+        for key, value in saved_tensors.items()
+    }
+    save_file(published_tensors, str(output / "model.safetensors"), metadata={"format": "pt"})
+    reloaded = GPTQModel.load(str(output), device="cpu")
+    assert isinstance(reloaded.get_input_embeddings(), TorchQuantEmbeddings)
+    reloaded.requantize(
+        CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
+        embed=QuantizeEmbed.OUTPUT,
+    )
+
+    head_replacement = tmp_path / "head-replacement"
+    reloaded.save(str(head_replacement))
+    head_config = json.loads((head_replacement / "quantize_config.json").read_text(encoding="utf-8"))
+    assert head_config["meta"]["embedding_modules"] == [published_prefix]
+    updated_tensors = _saved_tensors(head_replacement)
+    for suffix in ("g_idx", "qweight", "qzeros", "scales"):
+        key = f"{published_prefix}.{suffix}"
+        torch.testing.assert_close(updated_tensors[key], published_tensors[key], rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("layout", ["per_layer", "per_layer_with_single_global"])
