@@ -121,16 +121,57 @@ def write_json(path: Path, payload: dict) -> None:
         json.dump(payload, fh, indent=2)
 
 
-_RESUME_MANIFEST_VERSION = 1
+_RESUME_MANIFEST_VERSION = 2
 # Bump when published keys or tensor layouts change so resume=True rebuilds
 # shards from older exports (#8125, #8135, #8137, #8148, #10430, #10477).
 _DENSE_EXPORT_KEY_VOCABULARY = "published_v5"
+
+
+def _canonical_decode_config(value: Any, *, preserve_mapping_order: bool = False) -> Any:
+    """Canonicalize decode settings while keeping dynamic rule order.
+
+    ``dynamic`` overrides resolve first-match in insertion order, so their
+    mapping order is semantic. Every other mapping is order-insensitive and is
+    sorted so an equivalent config serialized in another order still resumes.
+    """
+
+    if isinstance(value, dict):
+        items = list(value.items())
+        if not preserve_mapping_order:
+            items.sort(key=lambda item: str(item[0]))
+        return [
+            [
+                str(key),
+                _canonical_decode_config(
+                    item,
+                    preserve_mapping_order=str(key) == "dynamic",
+                ),
+            ]
+            for key, item in items
+        ]
+    if isinstance(value, (list, tuple)):
+        return [_canonical_decode_config(item) for item in value]
+    return value
+
+
+def _decode_config_sha256(config: dict) -> str:
+    """Hash the effective config that controls decoding and export mappings."""
+
+    payload = json.dumps(
+        _canonical_decode_config(config),
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _resume_identity(
     model_path: Path,
     files: Sequence[str],
     target_dtype: torch.dtype,
+    *,
+    decode_config: Optional[dict] = None,
+    format_name: Optional[str] = None,
 ) -> dict:
     """Describe the export a resume may continue.
 
@@ -146,13 +187,21 @@ def _resume_identity(
             shards.append([name, stat.st_size, stat.st_mtime_ns])
         except OSError:
             shards.append([name, None, None])
-    return {
+    identity = {
         "version": _RESUME_MANIFEST_VERSION,
         "source": {"path": str(model_path.expanduser().resolve()), "shards": shards},
         "layout": list(files),
         "target_dtype": str(target_dtype).split(".")[-1],
         "export_key_vocabulary": _DENSE_EXPORT_KEY_VOCABULARY,
     }
+    if format_name is not None:
+        identity["format"] = format_name
+    if decode_config is not None:
+        # Quantization settings (format, bits, group size, dynamic overrides,
+        # ignored layers, block size and export mappings) change the decoded
+        # weights without touching the source shard files.
+        identity["decode_config_sha256"] = _decode_config_sha256(decode_config)
+    return identity
 
 
 def _write_resume_manifest(
@@ -226,6 +275,13 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
         LOG.warning(
             "Resume manifest at `%s` was written with a different checkpoint key "
             "vocabulary; rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+        )
+        return set()
+    if payload.get("decode_config_sha256") != identity.get("decode_config_sha256"):
+        LOG.warning(
+            "Resume manifest at `%s` was written with different quantization "
+            "decode settings; rebuilding the export.",
             output_path / _RESUME_MANIFEST_NAME,
         )
         return set()
@@ -3491,16 +3547,18 @@ def dequantize_model(
     # manifest binds it to the source checkpoint, the shard layout and the
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
-    resume_identity = _resume_identity(src, files, dtype)
+    resume_identity = _resume_identity(
+        src,
+        files,
+        dtype,
+        decode_config=config,
+        format_name=fmt,
+    )
     if fmt == "nvfp4":
         resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"
-    if fmt == "sinq":
-        # Older exports could decode SINQ as GPTQ and publish weights without
-        # the column scale. Their manifests have no SINQ format marker.
-        resume_identity["format"] = fmt
     if vptq_shapes is not None:
         # Shapes, layout options and inter-shard lookups affect the decoded
         # weights even if every safetensors file itself is unchanged.
