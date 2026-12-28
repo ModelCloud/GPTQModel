@@ -164,8 +164,8 @@ def test_moss_source_numerics_and_mixed_dtype_cache(heads, width, rotary, dtype)
             model.state_dict(), model.config, ids[:, start:end], positions[:, start:end],
             padding[:, :end], past=source_cache, head_mask=head_mask)
         output = model(ids[:, start:end], position_ids=positions[:, start:end], attention_mask=padding[:, :end],
-                       past_key_values=cache, head_mask=head_mask)
-        cache = output.past_key_values
+                       cache=cache, head_mask=head_mask)
+        cache = output.cache
         assert isinstance(cache, MossCache) and cache.get_seq_length() == end
         torch.testing.assert_close(output.logits, expected, atol=tolerance, rtol=tolerance)
         for layer, (key, value) in zip(cache.layers, source_cache):
@@ -193,7 +193,7 @@ def test_moss_released_rotary_fraction_near_original_position_limit(dtype):
     actual = model(ids, position_ids=positions)
     tolerance = {torch.float32: 3e-6, torch.float16: 0.002, torch.bfloat16: 0.02}[dtype]
     torch.testing.assert_close(actual.logits, expected, atol=tolerance, rtol=tolerance)
-    for layer, (keys, values) in zip(actual.past_key_values.layers, expected_cache):
+    for layer, (keys, values) in zip(actual.cache.layers, expected_cache):
         assert layer.keys.dtype == torch.float32 and layer.values.dtype == dtype
         torch.testing.assert_close(layer.keys, keys, atol=tolerance, rtol=tolerance)
         torch.testing.assert_close(layer.values, values, atol=tolerance, rtol=tolerance)
@@ -237,19 +237,19 @@ def test_moss_generation_and_two_safetensors_roundtrips(tmp_path, dtype, beams):
 def test_moss_cache_lifecycle_and_failed_input_retry():
     model = _model().half()
     ids = torch.tensor([[1, 3, 7, 9], [4, 6, 8, 11]])
-    cache = model(ids[:, :3]).past_key_values
+    cache = model(ids[:, :3]).cache
     original = copy.deepcopy(cache)
     expected = model(ids, use_cache=False).logits[:, -1:]
     for kwargs, message in [({"attention_mask": torch.ones(2, 3)}, "full cached sequence"),
                             ({"position_ids": torch.tensor([[32], [5]])}, "n_positions")]:
         with pytest.raises(ValueError, match=message):
-            model(ids[:, -1:], past_key_values=cache, **kwargs)
+            model(ids[:, -1:], cache=cache, **kwargs)
         for a, b in zip(cache.layers, original.layers):
             assert torch.equal(a.keys, b.keys) and torch.equal(a.values, b.values)
-    read_only = model(ids[:, -1:], past_key_values=cache, use_cache=False)
-    assert read_only.past_key_values is None and cache.get_seq_length() == 3
+    read_only = model(ids[:, -1:], cache=cache, use_cache=False)
+    assert read_only.cache is None and cache.get_seq_length() == 3
     torch.testing.assert_close(read_only.logits, expected, atol=0.002, rtol=0.002)
-    torch.testing.assert_close(model(ids[:, -1:], past_key_values=cache).logits, expected, atol=0.002, rtol=0.002)
+    torch.testing.assert_close(model(ids[:, -1:], cache=cache).logits, expected, atol=0.002, rtol=0.002)
     cache.reorder_cache(torch.tensor([1, 0, 1]))
     cache.batch_repeat_interleave(2)
     cache.batch_select_indices(torch.tensor([0, 3]))
@@ -257,11 +257,11 @@ def test_moss_cache_lifecycle_and_failed_input_retry():
     for layer, before in zip(cache.layers, original.layers):
         assert torch.equal(layer.keys, before.keys[[1, 0]])
         assert torch.equal(layer.values, before.values[[1, 0]])
-    actual = model(ids[[1, 0], -1:], past_key_values=cache).logits
+    actual = model(ids[[1, 0], -1:], cache=cache).logits
     torch.testing.assert_close(actual, expected[[1, 0]], atol=0.002, rtol=0.002)
     cache.reset()
     assert all(layer.get_seq_length() == 0 for layer in cache.layers)
-    torch.testing.assert_close(model(ids, past_key_values=cache).logits, model(ids).logits)
+    torch.testing.assert_close(model(ids, cache=cache).logits, model(ids).logits)
 
 
 @pytest.mark.parametrize("assign", [False, True])
@@ -432,17 +432,17 @@ def test_moss_standard_aliases_full_rotary_context_boundary_and_cache_types():
     assert (config.n_embd, config.n_layer, config.n_head, config.n_positions, config.rotary_dim) == (32, 2, 4, 32, 8)
     model = _model(rotary_dim=8)
     ids = torch.tensor([[3, 7, 5]])
-    output = model(ids, past_key_values=DynamicCache(config=config))
+    output = model(ids, cache=DynamicCache(config=config))
     torch.testing.assert_close(output.logits, model(ids).logits)
     with pytest.raises(ValueError, match="MossCache"):
-        model(ids, past_key_values=StaticCache(config=config, max_cache_len=32))
+        model(ids, cache=StaticCache(config=config, max_cache_len=32))
     prefix = model(torch.tensor([[3] * 31]))
-    final = model(ids[:, :1], past_key_values=prefix.past_key_values)
-    assert final.past_key_values.get_seq_length() == 32
-    before = copy.deepcopy(final.past_key_values)
+    final = model(ids[:, :1], cache=prefix.cache)
+    assert final.cache.get_seq_length() == 32
+    before = copy.deepcopy(final.cache)
     with pytest.raises(ValueError, match="exceeds n_positions"):
-        model(ids[:, :1], past_key_values=final.past_key_values)
-    for old, new in zip(before.layers, final.past_key_values.layers):
+        model(ids[:, :1], cache=final.cache)
+    for old, new in zip(before.layers, final.cache.layers):
         assert torch.equal(old.keys, new.keys) and torch.equal(old.values, new.values)
 
 

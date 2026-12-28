@@ -25,7 +25,6 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -64,16 +63,16 @@ class TelechatAttention(nn.Module):
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=True)
         self.rotary_emb = RotaryEmbedding(self.head_dim, config)
 
-    def forward(self, hidden_states, residual, attention_mask, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, residual, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         query = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
         kv = self.fused_kv(hidden_states).view(batch, length, self.num_key_value_heads, 2 * self.head_dim)
         key, value = (part.transpose(1, 2) for part in kv.chunk(2, dim=-1))
-        offset = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
+        offset = cache.get_seq_length(self.layer_idx) if cache is not None else 0
         cos, sin = self.rotary_emb(value, offset)
         query, key = _rotate(query, cos, sin).to(query.dtype), _rotate(key, cos, sin).to(key.dtype)
-        if past_key_values is not None:
-            key, value = past_key_values.update(key, value, self.layer_idx)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
         groups = self.num_heads // self.num_key_value_heads
         key, value = key.repeat_interleave(groups, dim=1), value.repeat_interleave(groups, dim=1)
         dropout = self.config.attention_dropout if self.training else 0.0
@@ -115,10 +114,10 @@ class TelechatBlock(GradientCheckpointingLayer):
         self.mlp = TelechatMLP(config)
         self.apply_residual_connection_post_layernorm = config.apply_residual_connection_post_layernorm
 
-    def forward(self, hidden_states, attention_mask, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask, cache=None, **kwargs):
         normalized = self.input_layernorm(hidden_states)
         residual = normalized if self.apply_residual_connection_post_layernorm else hidden_states
-        hidden_states, _ = self.self_attn(normalized, residual, attention_mask, past_key_values, **kwargs)
+        hidden_states, _ = self.self_attn(normalized, residual, attention_mask, cache, **kwargs)
         normalized = self.post_attention_layernorm(hidden_states)
         residual = normalized if self.apply_residual_connection_post_layernorm else hidden_states
         return self.mlp(normalized, residual)
@@ -161,7 +160,6 @@ class TelechatModel(TelechatModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, cache=None, inputs_embeds=None,
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -169,7 +167,7 @@ class TelechatModel(TelechatModelBase):
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("TeleChat supports DynamicCache, not foreign or legacy tuple caches")
         if cache is not None and not use_cache:
-            raise ValueError("A past_key_values cache requires use_cache=True")
+            raise ValueError("Set use_cache=True when supplying a cache")
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
@@ -187,9 +185,9 @@ class TelechatModel(TelechatModelBase):
                 raise ValueError("attention_mask must cover the full cached and current sequence")
             mask = mask | ~attention_mask.to(device=hidden_states.device, dtype=torch.bool)[:, None, None, :]
         for block in self.h:
-            hidden_states = block(hidden_states, attention_mask=mask, past_key_values=cache, **kwargs)
+            hidden_states = block(hidden_states, attention_mask=mask, cache=cache, **kwargs)
         hidden_states = self.final_layernorm(hidden_states)
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=cache)
 
 
 class Telechat2ForCausalLM(TelechatModelBase, GenerationMixin):
@@ -223,10 +221,9 @@ class Telechat2ForCausalLM(TelechatModelBase, GenerationMixin):
         self.lm_head = new_embeddings
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        output = self.transformer(input_ids=input_ids, attention_mask=attention_mask, past_key_values=cache,
+        output = self.transformer(input_ids=input_ids, attention_mask=attention_mask, cache=cache,
                                   inputs_embeds=inputs_embeds, use_cache=use_cache, return_dict=True,
                                   **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
@@ -234,5 +231,5 @@ class Telechat2ForCausalLM(TelechatModelBase, GenerationMixin):
         if labels is not None:
             loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab).float(),
                                    labels[:, 1:].reshape(-1).to(logits.device))
-        return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=output.past_key_values,
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
                                       hidden_states=output.hidden_states, attentions=output.attentions)

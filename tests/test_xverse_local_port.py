@@ -239,7 +239,7 @@ def test_independent_full_decoder_equations_and_rotated_kv(moe, shared, kv, bias
         torch.testing.assert_close(out.logits[valid].double(), expected[valid], rtol=2e-5, atol=2e-7)
         for index, key in enumerate(keys):
             torch.testing.assert_close(
-                out.past_key_values.layers[index].keys[valid[:, None, :, None].expand_as(key)].double(),
+                out.cache.layers[index].keys[valid[:, None, :, None].expand_as(key)].double(),
                 key[valid[:, None, :, None].expand_as(key)],
                 rtol=2e-5,
                 atol=2e-7,
@@ -310,8 +310,8 @@ def test_independent_streaming_equations_cross_original_context_without_rewritin
             expected, _, keys, reference_cache = oracle(
                 model, ids[:, start:end], past=reference_cache, return_cache=True
             )
-            actual = model(ids[:, start:end], past_key_values=native_cache, use_cache=True)
-            native_cache = actual.past_key_values
+            actual = model(ids[:, start:end], cache=native_cache, use_cache=True)
+            native_cache = actual.cache
             torch.testing.assert_close(actual.logits.double(), expected, rtol=3e-5, atol=3e-7)
             for index, reference in enumerate(keys):
                 torch.testing.assert_close(native_cache.layers[index].keys.double(), reference, rtol=3e-5, atol=3e-7)
@@ -408,8 +408,8 @@ def test_cache_continuation_greedy_beam_and_two_safetensors_cycles(tmp_path, moe
         full = model(ids, attention_mask=mask, use_cache=False).logits
         cached = None
         for start, end in [(0, 1), (1, 5), (5, 6), (6, 7)]:
-            out = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cached, use_cache=True)
-            cached = out.past_key_values
+            out = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cached, use_cache=True)
+            cached = out.cache
             torch.testing.assert_close(
                 out.logits[mask[:, start:end].bool()],
                 full[:, start:end][mask[:, start:end].bool()],
@@ -418,8 +418,8 @@ def test_cache_continuation_greedy_beam_and_two_safetensors_cycles(tmp_path, moe
             )
         assert cached.get_seq_length() == ids.shape[1]
         next_ids = torch.tensor([[8], [9]])
-        step = model(next_ids, past_key_values=cached, attention_mask=F.pad(mask, (0, 1), value=1), use_cache=True)
-        assert step.past_key_values is cached
+        step = model(next_ids, cache=cached, attention_mask=F.pad(mask, (0, 1), value=1), use_cache=True)
+        assert step.cache is cached
         torch.testing.assert_close(
             step.logits,
             model(torch.cat([ids, next_ids], -1), attention_mask=F.pad(mask, (0, 1), value=1)).logits[:, -1:],
@@ -695,9 +695,9 @@ def test_invalid_foreign_cache_rejection_then_reuse():
     model = tiny_model()
     ids = torch.tensor([[4, 8]])
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(ids, past_key_values=StaticCache(config=model.config, max_cache_len=16))
+        model(ids, cache=StaticCache(config=model.config, max_cache_len=16))
     cache = DynamicCache()
-    assert model(ids, past_key_values=cache).past_key_values.get_seq_length() == 2
+    assert model(ids, cache=cache).cache.get_seq_length() == 2
 
 
 def test_generation_policy_is_loaded_saved_and_effective(tmp_path):
