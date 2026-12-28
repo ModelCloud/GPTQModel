@@ -173,3 +173,71 @@ def test_packed_round_trip_preserves_patch_coordinates(tmp_path, checkpoint, met
     standalone = NativeProcessor.load(destination, local_files_only=True)
     assert isinstance(standalone, Pix2StructProcessor) and standalone.local_files_only
     torch.testing.assert_close(dict(standalone(images=_image())), dict(loaded.processor(images=_image())))
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@torch.no_grad()
+def test_implicit_patch_padding_matches_trimmed_source_and_generation(backend):
+    options = _settings()
+    options["attn_implementation"] = backend
+    model = Pix2StructForConditionalGeneration(Pix2StructConfig(**options)).eval()
+    patches = torch.randn(1, 11, 20)
+    patches[..., 0] = torch.arange(1, 12)
+    patches[..., 1] = 1
+    patches[:, 7:] = 0
+    mask = patches[..., 0].ne(0)
+    ids = torch.tensor([[0, 5, 6, 7]])
+    expected = model(flattened_patches=patches[:, :7], decoder_input_ids=ids, use_cache=False)
+    actual = model(flattened_patches=patches, decoder_input_ids=ids, use_cache=False)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    options = {"max_new_tokens": 3, "min_new_tokens": 3, "output_logits": True, "return_dict_in_generate": True}
+    explicit = model.generate(flattened_patches=patches, attention_mask=mask, use_cache=False, **options)
+    inferred = model.generate(flattened_patches=patches, use_cache=True, **options)
+    torch.testing.assert_close(inferred.logits, explicit.logits)
+    # Explicit masks can also hide valid patches.
+    mask[:, 6] = False
+    masked = model(flattened_patches=patches, attention_mask=mask, decoder_input_ids=ids, use_cache=False)
+    trimmed = model(flattened_patches=patches[:, :6], decoder_input_ids=ids, use_cache=False)
+    torch.testing.assert_close(masked.logits, trimmed.logits)
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@torch.no_grad()
+def test_patch_and_cross_attention_broadcast_padding(backend):
+    options = _settings()
+    options["attn_implementation"] = backend
+    model = Pix2StructForConditionalGeneration(Pix2StructConfig(**options)).eval()
+    patches = torch.ones(2, 13, 20)
+    patches[1, 9:] = 0
+    ids = torch.tensor([[0, 4, 6], [0, 5, 9]])
+    shapes = []
+
+    def record(module, args, kwargs):
+        shapes.append(kwargs["attention_mask"].shape)
+
+    modules = (model.encoder.layers[0].self_attn, model.decoder.layers[0].cross_attn)
+    hooks = [module.register_forward_pre_hook(record, with_kwargs=True) for module in modules]
+    try:
+        model(flattened_patches=patches, attention_mask=patches[..., 0].ne(0), decoder_input_ids=ids)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    assert shapes == [(2, 1, 1, 13), (2, 1, 1, 13)]
+
+
+@torch.no_grad()
+def test_decoder_causality_does_not_hide_valid_patches():
+    options = _settings()
+    options["attn_implementation"] = "sdpa"
+    model = Pix2StructForConditionalGeneration(Pix2StructConfig(**options)).eval()
+    patches = torch.randn(1, 7, 20)
+    patches[..., 0] = torch.arange(1, 8)
+    patches[..., 1] = 1
+    inputs = {"flattened_patches": patches, "decoder_input_ids": torch.tensor([[0, 5, 6, 7]]), "use_cache": False}
+    dense = model(**inputs)
+    actual = model(**inputs, is_causal=True)
+    torch.testing.assert_close(actual.encoder_last_hidden_state, dense.encoder_last_hidden_state)
+    torch.testing.assert_close(actual.logits, dense.logits)
+    replay = model(encoder_outputs=(dense.encoder_last_hidden_state,), decoder_input_ids=inputs["decoder_input_ids"],
+                   use_cache=False, is_causal=True)
+    torch.testing.assert_close(replay.logits, dense.logits)

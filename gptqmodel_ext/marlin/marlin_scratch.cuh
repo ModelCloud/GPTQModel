@@ -42,6 +42,15 @@ inline int64_t checked_scratch_ceil_multiple(int64_t value, int64_t multiple,
   return checked_scratch_mul(rounded_quotient, multiple, description);
 }
 
+// For M <= 16 the planner only selects thread_m_blocks=1 tiles, and the
+// kernel inventory instantiates those with thread_n <= 128 (the 256-wide tile
+// exists only for thread_m_blocks >= 2).  No wider tile can launch for these
+// shapes, so sizing C scratch for 256 would over-allocate by 2x.
+inline int64_t marlin_scratch_max_thread_n(int64_t size_m,
+                                           int64_t max_thread_n) {
+  return size_m <= 16 ? std::min<int64_t>(max_thread_n, 128) : max_thread_n;
+}
+
 inline std::tuple<int64_t, int64_t> marlin_scratch_sizes_checked(
     int64_t size_m, int64_t size_k, int64_t sms, int64_t max_thread_n,
     bool use_fp32_reduce, bool has_act_order) {
@@ -58,9 +67,11 @@ inline std::tuple<int64_t, int64_t> marlin_scratch_sizes_checked(
     const int64_t rounded_m =
         checked_scratch_ceil_multiple(size_m, 16, "Marlin M capacity");
     const int64_t max_m_block_size = std::min<int64_t>(rounded_m, 64);
+    const int64_t effective_max_thread_n =
+        marlin_scratch_max_thread_n(size_m, max_thread_n);
     c_tmp_elements = checked_scratch_mul(
         checked_scratch_mul(sms, max_m_block_size, "Marlin C scratch capacity"),
-        max_thread_n, "Marlin C scratch capacity");
+        effective_max_thread_n, "Marlin C scratch capacity");
   }
 
   int64_t a_tmp_elements = 0;

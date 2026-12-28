@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from ...runtime import DynamicCache, EncoderDecoderCache
 from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
+from ...runtime import create_bidirectional_padding_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention as _eager_attention
@@ -68,7 +68,7 @@ class BartLearnedPositionalEmbedding(nn.Embedding):
 
 class BartAttention(nn.Module):
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
-                 config=None, layer_idx=None, context_layer_norm_eps=None):
+                 config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
         super().__init__()
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -81,13 +81,16 @@ class BartAttention(nn.Module):
         self.is_causal = is_causal
         self.is_decoder = is_decoder
         self.dropout = dropout
-        self.k = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.k = nn.Linear(embed_dim, embed_dim, bias=bias and key_bias)
         self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.context_layernorm = (
             nn.Identity() if context_layer_norm_eps is None else nn.LayerNorm(embed_dim, eps=context_layer_norm_eps)
         )
+
+    def _project_query(self, hidden_states):
+        return self.q(hidden_states), self.scaling
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
@@ -98,7 +101,8 @@ class BartAttention(nn.Module):
             # Decoder defaults apply to self-attention. Every target can see the full source.
             kwargs["is_causal"] = False
         source = key_value_states if cross else hidden_states
-        query = split_heads(self.q(hidden_states))
+        query, scaling = self._project_query(hidden_states)
+        query = split_heads(query)
         bank = cache
         has_cross_cache = hasattr(cache, "cross_attention_cache")
         if has_cross_cache:
@@ -113,7 +117,7 @@ class BartAttention(nn.Module):
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
-        context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
+        context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
         context = self.context_layernorm(context.reshape_as(hidden_states))
         return self.out(context), weights
@@ -222,7 +226,9 @@ class BartEncoder(_BartStack):
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
         state = self.input_states(input_ids, inputs_embeds)
-        mask = create_bidirectional_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask)
+        # A decoder hint forwarded through BartModel must not hide source tokens.
+        kwargs["is_causal"] = False
+        mask = create_bidirectional_padding_mask(self.config, state, attention_mask)
         for layer in self.active_layers():
             state = layer(state, attention_mask=mask, **kwargs)
         return BaseModelOutput(last_hidden_state=state)
@@ -248,8 +254,9 @@ class BartDecoder(_BartStack):
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
         state = self.input_states(input_ids, inputs_embeds, cache.get_seq_length() if cache is not None else 0)
         mask = create_causal_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask, cache=cache)
-        cross_mask = create_bidirectional_mask(config=self.config, inputs_embeds=state, attention_mask=encoder_attention_mask,
-                                               encoder_hidden_states=encoder_hidden_states)
+        cross_mask = create_bidirectional_padding_mask(
+            self.config, state, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states,
+        )
         for layer in self.active_layers():
             state = layer(state, attention_mask=mask, encoder_hidden_states=encoder_hidden_states,
                           encoder_attention_mask=cross_mask, cache=cache, use_cache=use_cache, **kwargs)

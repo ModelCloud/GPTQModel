@@ -24,18 +24,17 @@ from ...utils.machete import (
     machete_mm,
     machete_prepack_B,
     machete_runtime_error,
-    pack_quantized_values_into_int32,
     query_machete_supported_group_sizes,
     query_machete_supported_quant_types,
     unpack_quantized_values_into_int32,
 )
 from ...utils.marlin import replace_parameter
 from ...utils.marlin_scalar_type import scalar_types
-from ...utils.packing_math import (
-    validate_narrow_affine_products,
-    validate_narrow_symmetric_products,
-    zero_points_in_scale_dtype,
+from ...utils.packed_repack import (
+    permute_gptq_packed_rows,
+    validate_packed_narrow_products,
 )
+from ...utils.packing_math import zero_points_in_scale_dtype
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand
@@ -255,21 +254,28 @@ class MacheteLinear(GPTQQuantLinear):
             perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
             sorted_g_idx = self.g_idx[perm]
 
-        qweight_unpacked = unpack_quantized_values_into_int32(
-            self.qweight.data, self.weight_type, packed_dim=0)
         if perm is not None:
-            qweight_unpacked = qweight_unpacked[perm, :]
+            qweight_packed = permute_gptq_packed_rows(
+                self.qweight.data, self.weight_type, perm
+            )
+        else:
+            qweight_packed = self.qweight.data.contiguous()
 
         # Reject an out-of-range dequantized weight product before any
         # registered tensor is rewritten, so a failed load leaves the
-        # checkpoint layout intact.
+        # checkpoint layout intact.  Validate the packed payload in bounded
+        # tiles instead of materialising the full unpacked int32 matrix.
         if self.sym:
-            validate_narrow_symmetric_products(
-                qweight_unpacked, self.weight_type.bias, self.scales, self.group_size
+            validate_packed_narrow_products(
+                qweight_packed, self.weight_type, self.scales, self.group_size
             )
         else:
-            validate_narrow_affine_products(
-                qweight_unpacked, qzeros_unpacked, self.scales, self.group_size
+            validate_packed_narrow_products(
+                qweight_packed,
+                self.weight_type,
+                self.scales,
+                self.group_size,
+                zeros=qzeros_unpacked,
             )
 
         if self.desc_act:
@@ -282,8 +288,7 @@ class MacheteLinear(GPTQQuantLinear):
         else:
             self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
-        qweight_packed = pack_quantized_values_into_int32(
-            qweight_unpacked, self.weight_type, packed_dim=0)
+        # Machete's prepack expects the packed payload in column-major order.
         qweight_packed = qweight_packed.t().contiguous().t()
         prepacked = machete_prepack_B(
             qweight_packed,

@@ -2752,6 +2752,11 @@ class QuantizedCache(Cache):
         super().__init__(layers=layers)
 
 
+def cross_attention_is_cached(cache, layer_count):
+    """All decoder layers must have populated cross-attention keys and values."""
+    return isinstance(cache, EncoderDecoderCache) and all(cache.is_updated.get(i, False) for i in range(layer_count))
+
+
 class EncoderDecoderCache(Cache):
     """
     Base, abstract class for all encoder-decoder caches. Can be used to hold combinations of self-attention and

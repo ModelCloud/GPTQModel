@@ -9,11 +9,9 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import shift_tokens_right
 from ..native.clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..runtime import (
     BaseModelOutput,
-    GenerationMixin,
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
@@ -21,7 +19,9 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import aligned_cross_entropy
 from ..seq_decoders import TrOCRForCausalLM
+from ..vision_encoder_decoder import VisionEncoderDecoderBase
 from .configuration import TrOCRImageTextConfig, TrOCRVisionConfig
 
 
@@ -108,12 +108,8 @@ class TrOCRVisionEncoder(TypedModelBase):
         return BaseModelOutput(last_hidden_state=self.final_layernorm(encoded.last_hidden_state))
 
 
-class TrOCRForConditionalGeneration(TypedModelBase, GenerationMixin):
+class TrOCRForConditionalGeneration(VisionEncoderDecoderBase):
     config_class = TrOCRImageTextConfig
-    main_input_name = "pixel_values"
-    input_modalities = ("image", "text")
-    supports_gradient_checkpointing = True
-    _supports_sdpa = True
     _no_split_modules = ["TrOCRVisionLayer", "BartDecoderLayer"]
 
     def __init__(self, config):
@@ -125,9 +121,6 @@ class TrOCRForConditionalGeneration(TypedModelBase, GenerationMixin):
         project = config.decoder.cross_attention_hidden_size is None and source_width != decoder_width
         self.encoder_projection = nn.Linear(source_width, decoder_width) if project else None
         self.post_init()
-
-    def get_encoder(self, modality=None):
-        return self.encoder
 
     def get_input_embeddings(self):
         return self.decoder.get_input_embeddings()
@@ -141,9 +134,6 @@ class TrOCRForConditionalGeneration(TypedModelBase, GenerationMixin):
     def set_output_embeddings(self, embeddings):
         self.decoder.set_output_embeddings(embeddings)
 
-    def prepare_decoder_input_ids_from_labels(self, labels):
-        return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
-
     @can_return_tuple
     @merge_with_config_defaults
     def forward(self, pixel_values=None, decoder_input_ids=None, decoder_attention_mask=None, encoder_outputs=None,
@@ -155,18 +145,14 @@ class TrOCRForConditionalGeneration(TypedModelBase, GenerationMixin):
             encoder_outputs = self.encoder(
                 pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, attention_mask=attention_mask, **kwargs,
             )
-        elif isinstance(encoder_outputs, (tuple, list)):
-            encoder_outputs = BaseModelOutput(*encoder_outputs)
-        memory = encoder_outputs.last_hidden_state
-        if self.encoder_projection is not None:
-            memory = self.encoder_projection(memory)
+        encoder_outputs, memory = self._prepare_decoder_memory(encoder_outputs, cache)
         decoded = self.decoder(
             input_ids=decoder_input_ids, attention_mask=decoder_attention_mask, encoder_hidden_states=memory,
             cache=cache, inputs_embeds=decoder_inputs_embeds, use_cache=use_cache,
             logits_to_keep=logits_to_keep if labels is None else 0, **kwargs,
         )
         logits = decoded.logits
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        loss = None if labels is None else aligned_cross_entropy(logits, labels)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,

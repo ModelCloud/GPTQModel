@@ -13,21 +13,19 @@ from ..internvl_chat.modeling_intern_vit import DropPath
 from ..mbart.configuration import MBartStackConfig
 from ..mbart.modeling import MBartDecoder
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import shift_tokens_right
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
-    BaseModelOutput,
     BaseModelOutputWithPooling,
-    GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
+from ..vision_encoder_decoder import VisionEncoderDecoderBase
 from .configuration import DonutConfig, DonutVisionConfig
 
 
@@ -223,12 +221,8 @@ class DonutVisionEncoder(TypedModelBase):
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden.mean(dim=1))
 
 
-class DonutForConditionalGeneration(TypedModelBase, GenerationMixin):
+class DonutForConditionalGeneration(VisionEncoderDecoderBase):
     config_class = DonutConfig
-    main_input_name = "pixel_values"
-    input_modalities = ("image", "text")
-    supports_gradient_checkpointing = True
-    _supports_sdpa = True
     _no_split_modules = ["DonutVisionLayer", "Speech2TextLayer"]
     _tied_weights_keys = {"lm_head.weight": "decoder.token_embedding.weight"}
 
@@ -241,17 +235,11 @@ class DonutForConditionalGeneration(TypedModelBase, GenerationMixin):
         self.lm_head = nn.Linear(dst, config.decoder.vocab, bias=False)
         self.post_init()
 
-    def get_encoder(self, modality=None):
-        return self.encoder
-
     def get_input_embeddings(self):
         return self.decoder.token_embedding
 
     def set_input_embeddings(self, embeddings):
         self.decoder.token_embedding = embeddings
-
-    def prepare_decoder_input_ids_from_labels(self, labels):
-        return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
     @can_return_tuple
     @merge_with_config_defaults
@@ -261,17 +249,12 @@ class DonutForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         if encoder_outputs is None:
             encoder_outputs = self.encoder(pixel_values, **kwargs)
-        elif isinstance(encoder_outputs, (tuple, list)):
-            encoder_outputs = BaseModelOutput(*encoder_outputs)
-        memory = encoder_outputs.last_hidden_state
-        if self.encoder_projection is not None:
-            memory = self.encoder_projection(memory)
+        encoder_outputs, memory = self._prepare_decoder_memory(encoder_outputs, cache)
         decoded = self.decoder(
             decoder_input_ids, attention_mask=decoder_attention_mask, memory=memory, cache=cache,
             inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, decoded.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,

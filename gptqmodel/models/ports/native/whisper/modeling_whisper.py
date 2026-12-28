@@ -18,7 +18,6 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -33,7 +32,7 @@ from ...runtime import (
 )
 from ...runtime.loss import seq2seq_logits_and_loss
 from ..auto import NativeModelBase
-from ..bart.modeling_bart import _eager_attention, shift_tokens_right
+from ..bart.modeling_bart import BartAttention, shift_tokens_right
 from .configuration_whisper import WhisperConfig
 from .generation_whisper import WhisperGenerationMixin
 
@@ -53,50 +52,18 @@ class WhisperPositionalEmbedding(nn.Embedding):
         return self.weight[position_ids]
 
 
-class WhisperAttention(nn.Module):
+class WhisperAttention(BartAttention):
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
                  layer_idx=None, config=None):
-        super().__init__()
-        self.config = config
-        self.embed_dim = embed_dim
-        self.num_heads = num_heads
-        self.head_dim = embed_dim // num_heads
-        if self.head_dim * num_heads != embed_dim:
-            raise ValueError("Head count must divide the embedding width")
-        self.scaling = self.head_dim ** -0.5
-        self.layer_idx = layer_idx
-        self.is_causal = is_causal
-        self.is_decoder = is_decoder
-        self.dropout = dropout
-        self.k = nn.Linear(embed_dim, embed_dim, bias=False)
-        self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
+        super().__init__(embed_dim, num_heads, dropout, is_decoder, bias, is_causal,
+                         config=config, layer_idx=layer_idx, key_bias=False)
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, output_attentions=False, **kwargs):
-        def heads(x):
-            return x.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+        return super().forward(hidden_states, key_value_states, cache, attention_mask, **kwargs)
 
-        query = heads(self.q(hidden_states) * self.scaling)
-        cross = key_value_states is not None
-        bank = cache
-        has_cross_cache = hasattr(cache, "cross_attention_cache")
-        if has_cross_cache:
-            bank = cache.cross_attention_cache if cross else cache.self_attention_cache
-        if cross and has_cross_cache and cache.is_updated.get(self.layer_idx, False):
-            entry = bank.layers[self.layer_idx]
-            key, value = entry.keys, entry.values
-        else:
-            source = key_value_states if cross else hidden_states
-            key, value = heads(self.k(source)), heads(self.v(source))
-            if bank is not None:
-                key, value = bank.update(key, value, self.layer_idx)
-                if cross and has_cross_cache:
-                    cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
-        attended, weights = attend(self, query, key, value, attention_mask, scaling=1.0,
-                                   dropout=self.dropout if self.training else 0.0, **kwargs)
-        return self.out(attended.reshape_as(hidden_states)), weights
+    def _project_query(self, hidden_states):
+        # Preserve Whisper's rounding order by scaling before the QK product.
+        return self.q(hidden_states) * self.scaling, 1.0
 
 
 class WhisperEncoderLayer(GradientCheckpointingLayer):
@@ -193,6 +160,7 @@ class WhisperEncoder(WhisperModelBase):
 
     @capture_outputs
     def forward(self, input_features, attention_mask=None, **kwargs):
+        kwargs.pop("is_causal", None)
         state = log_mel_embeddings(input_features, self.conv1, self.conv2, self.embed_positions)
         state = F.dropout(state, self.dropout, self.training)
         for layer in self.layers:

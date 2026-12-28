@@ -164,7 +164,11 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
   const auto f32_opts = xc.options().dtype(at::kFloat);
   const auto f16_opts = xc.options().dtype(at::kHalf);
 
-  auto acc = torch::empty({m, n}, f32_opts);
+  // An FP32 output is already the exact accumulator layout, so accumulate into
+  // it directly instead of holding a second [m, n] FP32 buffer. The epilogue
+  // reads and writes each element in the same thread, so in-place is safe.
+  torch::Tensor acc =
+      out.scalar_type() == at::kFloat ? out : torch::empty({m, n}, f32_opts);
 
   if (k > 0 && rank > 0) {
     if (path == 1) {
@@ -204,12 +208,14 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
         auto p32 = torch::empty({m, rank}, f32_opts);
         at::mm_out(p32, xc, v_pair[0], at::kFloat);
         at::addmm_out(p32, p32, xc, v_pair[1], at::kFloat, 1, 1);
+        v_pair.reset();
 
         auto p_pair = torch::empty({2, m, rank}, f16_opts);
         check_ok(mdbf_native_split_pair(p32.data_ptr<float>(),
                                         reinterpret_cast<__half*>(p_pair.data_ptr()),
                                         m * rank, stream),
                  "mdbf_native_split_pair");
+        p32.reset();
 
         auto u_pair = torch::empty({2, n, rank}, f16_opts);
         check_ok(
@@ -228,6 +234,8 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
         }
         at::addmm_out(acc, acc, p_pair[1], u_pair[0].t(), at::kFloat, 1, 1);
         at::addmm_out(acc, acc, p_pair[0], u_pair[1].t(), at::kFloat, 1, 1);
+        p_pair.reset();
+        u_pair.reset();
       }
     } else {
       bool first = true;
@@ -245,6 +253,7 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
             "mdbf_native_decode_f32(v)");
         auto p32 = torch::empty({m, rank}, f32_opts);
         at::mm_out(p32, x_f32, v32);
+        v32.reset();
         auto u32 = torch::empty({n, rank}, f32_opts);
         check_ok(
             mdbf_native_decode_f32(
@@ -259,6 +268,8 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
         } else {
           at::addmm_out(acc, acc, p32, u32.t());
         }
+        p32.reset();
+        u32.reset();
       }
     }
   } else {

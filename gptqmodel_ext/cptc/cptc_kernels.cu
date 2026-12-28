@@ -445,6 +445,7 @@ __device__ __forceinline__ void select_min(float other, int other_index, float& 
 }
 
 constexpr int kCachedEncodeThreads = 512;
+constexpr int64_t kEncodeScratchBudgetBytes = 128LL << 20;
 
 template <int Bits, bool Cached, bool Parity = false, bool Exact = false>
 __global__ __launch_bounds__(Cached ? kCachedEncodeThreads : kThreads)
@@ -799,13 +800,20 @@ static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, in
                 metadata.size(0) == blocks.size(0) && metadata.size(1) == length / 64,
                 "CPTC: invalid in-stream scale metadata shape");
   }
-  auto back = at::empty({blocks.size(0), length, prefixes * (exact ? 2 : 1)}, blocks.options().dtype(at::kByte));
-  auto path = at::empty(blocks.sizes(), blocks.options().dtype(at::kInt));
+  const int64_t blocks_total = blocks.size(0);
   const int cost_stride = (cached ? prefixes + (1 << bits) : prefixes) * (exact ? 2 : 1);
+  const bool use_global_cost = prefixes > 4096 || exact;
+  const int64_t scratch_per_block =
+      int64_t(length) * prefixes * (exact ? 2 : 1) +
+      (use_global_cost ? int64_t(2) * cost_stride * sizeof(float) : 0);
+  const int64_t block_chunk = std::min<int64_t>(
+      blocks_total, std::max<int64_t>(1, kEncodeScratchBudgetBytes / std::max<int64_t>(1, scratch_per_block)));
+  auto back = at::empty({block_chunk, length, prefixes * (exact ? 2 : 1)}, blocks.options().dtype(at::kByte));
+  auto path = at::empty(blocks.sizes(), blocks.options().dtype(at::kInt));
   int shared_bytes = 2 * cost_stride * sizeof(float);
   at::Tensor global;
-  if (prefixes > 4096 || exact) {
-    global = at::empty({blocks.size(0), 2 * cost_stride}, blocks.options());
+  if (use_global_cost) {
+    global = at::empty({block_chunk, 2 * cost_stride}, blocks.options());
     shared_bytes = 0;
   }
   using Kernel = decltype(&cutlass_encode_kernel<1, false>);
@@ -819,10 +827,19 @@ static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, in
           ? (bits == 3 ? cutlass_encode_kernel<3, true, true> : cutlass_encode_kernel<4, true, true>)
           : (cached ? cached_kernels : kernels)[bits - 1];
   const auto codebook = cached && !prepared ? cptc_prepare_encode_table(decoded, bits) : decoded;
-  kernel<<<blocks.size(0), cached ? kCachedEncodeThreads : kThreads, shared_bytes, at::cuda::getCurrentCUDAStream()>>>(
-      blocks.data_ptr<float>(), codebook.const_data_ptr(), path.data_ptr<int32_t>(),
-      back.data_ptr<uint8_t>(), global.defined() ? global.data_ptr<float>() : nullptr,
-      prefixes, length, metadata.defined() ? metadata.data_ptr<uint8_t>() : nullptr);
+  const auto* block_ptr = blocks.data_ptr<float>();
+  auto* path_ptr = path.data_ptr<int32_t>();
+  auto* back_ptr = back.data_ptr<uint8_t>();
+  float* global_ptr = global.defined() ? global.data_ptr<float>() : nullptr;
+  const uint8_t* metadata_ptr = metadata.defined() ? metadata.data_ptr<uint8_t>() : nullptr;
+  const int64_t metadata_stride = metadata.defined() ? metadata.size(1) : 0;
+  const auto stream = at::cuda::getCurrentCUDAStream();
+  for (int64_t start = 0; start < blocks_total; start += block_chunk) {
+    const int64_t count = std::min<int64_t>(block_chunk, blocks_total - start);
+    kernel<<<static_cast<unsigned>(count), cached ? kCachedEncodeThreads : kThreads, shared_bytes, stream>>>(
+        block_ptr + start * length, codebook.const_data_ptr(), path_ptr + start * length, back_ptr,
+        global_ptr, prefixes, length, metadata_ptr == nullptr ? nullptr : metadata_ptr + start * metadata_stride);
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return path;
 }

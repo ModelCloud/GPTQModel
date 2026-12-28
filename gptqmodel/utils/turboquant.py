@@ -222,12 +222,34 @@ def _hadamard(x: torch.Tensor) -> torch.Tensor:
         raise ValueError(f"TurboQuant Hadamard transform needs a power-of-two width, got {dim}")
     shape = x.shape
     result = x.to(torch.float32)
+    if torch.is_grad_enabled() and x.requires_grad:
+        # Autograd cannot record an out= kernel; keep the differentiable path.
+        stride = 1
+        while stride < dim:
+            result = result.reshape(*shape[:-1], dim // (2 * stride), 2, stride)
+            left = result[..., 0, :]
+            right = result[..., 1, :]
+            result = torch.cat((left + right, left - right), dim=-1).reshape(shape)
+            stride *= 2
+        return result
+    if not result.is_contiguous():
+        result = result.contiguous()
+    elif result.data_ptr() == x.data_ptr():
+        # ``to(float32)`` returns the input for an FP32 tensor. Copy it once so
+        # the ping-pong buffers below never write through to the caller's input.
+        result = result.clone()
+    # Reuse two full-size buffers across all butterfly stages instead of
+    # allocating the sum, difference and concatenation temporaries at every
+    # stage. Both operations keep the same FP32 arithmetic and order.
+    scratch = torch.empty_like(result)
     stride = 1
     while stride < dim:
-        result = result.reshape(*shape[:-1], dim // (2 * stride), 2, stride)
-        left = result[..., 0, :]
-        right = result[..., 1, :]
-        result = torch.cat((left + right, left - right), dim=-1).reshape(shape)
+        pair_shape = (*shape[:-1], dim // (2 * stride), 2, stride)
+        src = result.view(pair_shape)
+        dst = scratch.view(pair_shape)
+        torch.add(src[..., 0, :], src[..., 1, :], out=dst[..., 0, :])
+        torch.sub(src[..., 0, :], src[..., 1, :], out=dst[..., 1, :])
+        result, scratch = scratch, result
         stride *= 2
     return result
 
@@ -241,7 +263,10 @@ def _rotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
 def _unrotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     """Apply ``D H / sqrt(d)``, the inverse of :func:`_rotate`."""
 
-    return _hadamard(x) * signs / math.sqrt(x.shape[-1])
+    result = _hadamard(x)
+    if torch.is_grad_enabled() and result.requires_grad:
+        return result * signs / math.sqrt(x.shape[-1])
+    return result.mul_(signs).div_(math.sqrt(x.shape[-1]))
 
 
 def _qjl_project(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
@@ -253,7 +278,10 @@ def _qjl_project(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
 def _qjl_inverse(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     """Apply ``D H``, the transpose of :func:`_qjl_project`."""
 
-    return _hadamard(x) * signs
+    result = _hadamard(x)
+    if torch.is_grad_enabled() and result.requires_grad:
+        return result * signs
+    return result.mul_(signs)
 
 
 def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
@@ -284,7 +312,11 @@ def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
     byte_shifts = torch.arange(bits, dtype=torch.int64, device=packed.device) * 8
     packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1)
     shifts = torch.arange(8, dtype=torch.int64, device=packed.device) * bits
-    codes = torch.bitwise_right_shift(packed_words.unsqueeze(-1), shifts) & ((1 << bits) - 1)
+    # Write the shifted codes directly into their final int64 buffer and mask
+    # in place, instead of materializing a second full-size int64 tensor.
+    codes = torch.empty((*packed.shape[:-1], num_groups, 8), dtype=torch.int64, device=packed.device)
+    torch.bitwise_right_shift(packed_words.unsqueeze(-1), shifts, out=codes)
+    codes.bitwise_and_((1 << bits) - 1)
     return codes.reshape(*packed.shape[:-1], num_groups * 8)[..., :width]
 
 
@@ -347,7 +379,9 @@ def _quantize_prod(
 
 
 def _restore_scale(reconstruction: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
-    return (reconstruction * math.sqrt(reconstruction.shape[-1])) * rms.unsqueeze(-1)
+    if torch.is_grad_enabled() and (reconstruction.requires_grad or rms.requires_grad):
+        return (reconstruction * math.sqrt(reconstruction.shape[-1])) * rms.unsqueeze(-1)
+    return reconstruction.mul_(math.sqrt(reconstruction.shape[-1])).mul_(rms.unsqueeze(-1))
 
 
 def _dequantize_mse(
@@ -369,10 +403,21 @@ def _dequantize_prod(
     qjl_signs: torch.Tensor,
 ) -> torch.Tensor:
     mse_reconstruction = _unrotate(centroids[indices], signs)
-    qjl = qjl_bits.to(torch.float32) * 2.0 - 1.0
+    qjl = qjl_bits.to(torch.float32)
+    if torch.is_grad_enabled() and qjl.requires_grad:
+        qjl = qjl * 2.0 - 1.0
+    else:
+        qjl = qjl.mul_(2.0).sub_(1.0)
     residual = _qjl_inverse(qjl, qjl_signs)
-    residual = residual * (_QJL_REPLAY / indices.shape[-1]) * residual_norm.unsqueeze(-1)
-    return _restore_scale(mse_reconstruction + residual, rms)
+    if torch.is_grad_enabled() and (
+        mse_reconstruction.requires_grad or residual.requires_grad or residual_norm.requires_grad
+    ):
+        residual = residual * (_QJL_REPLAY / indices.shape[-1]) * residual_norm.unsqueeze(-1)
+        reconstruction = mse_reconstruction + residual
+    else:
+        residual.mul_(_QJL_REPLAY / indices.shape[-1]).mul_(residual_norm.unsqueeze(-1))
+        reconstruction = mse_reconstruction.add_(residual)
+    return _restore_scale(reconstruction, rms)
 
 
 class _TurboQuantState:
@@ -620,6 +665,8 @@ class TurboQuantLayer(CacheLayerMixin):
             raise RuntimeError("TurboQuant KV cache has not been initialized")
         if not self._chunks:
             return self._empty()
+        # Materialize keys before unpacking values so the packed-code buffers
+        # for the two halves never overlap with each other's dense scratch.
         key_indices = _unpack_codes(
             self._packed_field("k_indices"),
             self._key_mse_bits,
@@ -630,12 +677,6 @@ class TurboQuantLayer(CacheLayerMixin):
         if self._mu_k is not None and self.dtype != torch.float16:
             scale = torch.ones_like(key_rms).masked_fill_(key_rms < 0, 0.5).unsqueeze(-1)
             key_rms = key_rms.abs()
-        value_indices = _unpack_codes(
-            self._packed_field("v_indices"),
-            self._value_bits,
-            self.head_dim,
-        )
-        value_rms = self._packed_field("v_rms")
         if self._use_qjl:
             key_residual_norm = self._packed_field("k_residual_norm").to(torch.float32)
             key_qjl = _unpack_codes(
@@ -652,6 +693,7 @@ class TurboQuantLayer(CacheLayerMixin):
                 self._mse_signs,
                 self._qjl_signs,
             )
+            del key_residual_norm, key_qjl
         else:
             keys = _dequantize_mse(
                 key_indices,
@@ -659,12 +701,20 @@ class TurboQuantLayer(CacheLayerMixin):
                 self._key_centroids,
                 self._mse_signs,
             )
+        del key_indices, key_rms
+        value_indices = _unpack_codes(
+            self._packed_field("v_indices"),
+            self._value_bits,
+            self.head_dim,
+        )
+        value_rms = self._packed_field("v_rms")
         values = _dequantize_mse(
             value_indices,
             value_rms,
             self._value_centroids,
             self._mse_signs,
         )
+        del value_indices, value_rms
         if self._mu_k is not None:
             mean = self._mu_k.unsqueeze(-2)
             if scale is None:

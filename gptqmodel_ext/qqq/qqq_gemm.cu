@@ -21,6 +21,7 @@
  */
 
 #include <optional>
+#include <algorithm>
 
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -1226,7 +1227,13 @@ void qqq_gemm(
     AT_ERROR("C must be contiguous.");
   if (C.device() != device)
     AT_ERROR("C must be on the same device as A.");
-  const int64_t min_c_rows = static_cast<int64_t>(max_par) * 64;
+  // The kernel indexes at most 16 rows per 16-row batch block, and a batch
+  // above 64 rows launches at most min(max_par, m / 64) parallel 64-row
+  // problems.  Allocating the full max_par * 64 rows for a small decode batch
+  // would waste most of the per-call reduce buffer.
+  const int64_t min_c_rows = prob_m <= 64
+      ? static_cast<int64_t>(ceildiv(prob_m, 16)) * 16
+      : static_cast<int64_t>(std::min(max_par, prob_m / 64)) * 64;
   if (C.size(0) < min_c_rows || C.size(1) != prob_n)
     AT_ERROR(
       "C must have shape (>= ", min_c_rows, ", ", prob_n, "), but got (",

@@ -1029,8 +1029,15 @@ torch::Tensor gemm_forward_cuda_prefill(
   at::Tensor _partials;
   float *partials = nullptr;
   if (num_in_feats <= 32) {
-    _partials = torch::empty(output_shape, options);
-    partials = _partials.data_ptr<float>();
+    if (fp32_output) {
+      // The FP32 output already has the partials layout; the semaphore-ordered
+      // splits read and rewrite each element before the final store, so the
+      // output can serve as the split-K partial buffer without a second copy.
+      partials = reinterpret_cast<float *>(_out_feats.data_ptr<float>());
+    } else {
+      _partials = torch::empty(output_shape, options);
+      partials = _partials.data_ptr<float>();
+    }
   }
   int num_out_feats = _out_feats.numel() / _out_feats.size(-1);
   int num_out_channels = _out_feats.size(-1);

@@ -13,7 +13,7 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -59,7 +59,7 @@ class MBartEncoder(_MBartStack, Speech2TextStack):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one mBART encoder input representation")
         hidden = self._text_input_states(input_ids, inputs_embeds, 0)
-        mask = create_bidirectional_mask(self.config, hidden, attention_mask)
+        mask = create_bidirectional_padding_mask(self.config, hidden, attention_mask)
         return BaseModelOutput(last_hidden_state=self.run_layers(hidden, mask))
 
 

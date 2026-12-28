@@ -18,7 +18,8 @@ def got_checkpoint(request, tmp_path_factory):
     from safetensors.torch import save_file
     from transformers import GotOcr2Config, GotOcr2ForConditionalGeneration
 
-    from gptqmodel_torch.checkpoint import checkpoint_tensors
+    from gptqmodel_torch.checkpoint import checkpoint_tensors, runtime_checkpoint_key_map
+    from gptqmodel_torch.got_ocr2 import StandaloneGotOcr2
 
     source = tmp_path_factory.mktemp("got-ocr2")
     config = GotOcr2Config(
@@ -56,18 +57,22 @@ def got_checkpoint(request, tmp_path_factory):
     packed = source / "packed"
     _worker("convert" if request.param == "gemm" else "convert_gptq_v2", source, "cpu", packed)
     tensors = dict(checkpoint_tensors(packed))
+    with torch.device("meta"):
+        runtime = StandaloneGotOcr2(json.loads((packed / "config.json").read_text()))
+    names = runtime_checkpoint_key_map(runtime, reference.state_dict())
     expected_keys = {
-        f"model.language_model.layers.{layer}.{key}.qweight" for layer in range(2)
+        names[f"model.language_model.layers.{layer}.{key}.weight"].removesuffix(".weight") + ".qweight" for layer in range(2)
         for key in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
     }
     assert {name for name in tensors if name.endswith(".qweight")} == expected_keys
     for name, values in reference.state_dict().items():
-        if name != "lm_head.weight" and name.removesuffix(".weight") + ".qweight" not in expected_keys:
-            assert torch.equal(values, tensors[name]), name
+        if name != "lm_head.weight" and names[name].removesuffix(".weight") + ".qweight" not in expected_keys:
+            assert torch.equal(values, tensors[names[name]]), name
     dense_weights = unpack_weights(tensors, request.param, 32, torch.float32)
-    dense_weights["lm_head.weight"] = dense_weights["model.language_model.embed_tokens.weight"]
-    reference.load_state_dict(dense_weights, strict=True)
+    dense_weights[names["lm_head.weight"]] = dense_weights[names["model.language_model.embed_tokens.weight"]]
+    assert set(dense_weights) == set(names.values())
+    reference.load_state_dict({name: dense_weights[key] for name, key in names.items()}, strict=True)
     return packed, reference
 
 
@@ -76,13 +81,13 @@ def got_checkpoint(request, tmp_path_factory):
 ))])
 @torch.inference_mode()
 def test_got_projected_image_and_private_cached_requests(got_checkpoint, device, monkeypatch):
-    from gptqmodel_torch import got_ocr2, load_checkpoint
+    from gptqmodel_torch import load_checkpoint, vision_windows
 
     checkpoint, reference = got_checkpoint
     control = reference.to(device)
     model = load_checkpoint(checkpoint, device=device)
     # Force the small fixture through the same score tiling as the release.
-    monkeypatch.setattr(got_ocr2, "_ATTENTION_SCORE_ELEMENTS", 2048)
+    monkeypatch.setattr(vision_windows, "_ATTENTION_SCORE_ELEMENTS", 2048)
     assert model.get_input_embeddings().weight is model.lm_head.weight
     assert model.tokens_per_image == 4
     rng = torch.Generator().manual_seed(66)
@@ -146,7 +151,9 @@ def test_got_projected_image_and_private_cached_requests(got_checkpoint, device,
 
 
 def test_released_got_ocr2_tensor_inventory():
-    from gptqmodel_torch.checkpoint import _source_shapes
+    from transformers import GotOcr2Config, GotOcr2ForConditionalGeneration
+
+    from gptqmodel_torch.checkpoint import _source_shapes, runtime_checkpoint_key_map
     from gptqmodel_torch.got_ocr2 import StandaloneGotOcr2
 
     config = {
@@ -156,7 +163,11 @@ def test_released_got_ocr2_tensor_inventory():
     }
     with torch.device("meta"):
         model = StandaloneGotOcr2(config)
+        reference = GotOcr2ForConditionalGeneration(GotOcr2Config())
     shapes, packed = _source_shapes(model)
     assert (model.tokens_per_image, len(shapes), len(packed)) == (256, 472, 168)
-    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    released = {name: tuple(tensor.shape) for name, tensor in reference.state_dict().items()}
+    names = runtime_checkpoint_key_map(model, released)
+    assert {names[name]: shape for name, shape in released.items()} == shapes
+    digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "98319eb524fa8c5a76c4aa25dceee7a260d53b13038ab610b69a765cb8f19c1b"

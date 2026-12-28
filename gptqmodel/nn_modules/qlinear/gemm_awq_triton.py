@@ -246,7 +246,13 @@ class AwqGemmTritonFn(torch.autograd.Function):
             )
             if bias is not None:
                 if product_dtype == torch.float32:
-                    out = out + fp32_bias_operand(bias, out.device)
+                    bias_operand = fp32_bias_operand(bias, out.device)
+                    if bias_operand.dtype == torch.float64:
+                        # Preserve the FP64 result of the stored bias rather
+                        # than rounding it into the FP32 product buffer.
+                        out = out + bias_operand
+                    else:
+                        out.add_(bias_operand)
                 elif bias.dtype in (
                     torch.float16,
                     torch.bfloat16,
@@ -255,9 +261,9 @@ class AwqGemmTritonFn(torch.autograd.Function):
                 ):
                     # An FP64 product widens every floating bias dtype exactly
                     # in-register, so no explicit cast copy is needed.
-                    out = out + bias.to(device=out.device)
+                    out.add_(bias.to(device=out.device))
                 else:
-                    out = out + bias.to(device=out.device, dtype=product_dtype)
+                    out.add_(bias.to(device=out.device, dtype=product_dtype))
             out = out.to(x.dtype)
 
         # Never hand autograd a reshape view of this Function's own output: an

@@ -383,8 +383,8 @@ constexpr size_t kPanelSharedBytes = 64 * 1024;
 constexpr size_t kPanelSharedBytes = 48 * 1024;
 #endif
 
-__global__ void cutlass_panel_kernel(double* work, double* vectors, double* tau, double* gram,
-                             int n, int offset, int width) {
+__global__ void cutlass_panel_kernel(double* work, double* tau, double* gram,
+                             int n, int offset, int width, int gram_stride) {
   extern __shared__ double storage[];
   const int rows = n - offset;
   const int lane = threadIdx.x % kLanes;
@@ -418,7 +418,7 @@ __global__ void cutlass_panel_kernel(double* work, double* vectors, double* tau,
       }
       dot = warp_sum(dot);
       if (lane == 0) {
-        gram[column_group * width + pivot] = dot;
+        gram[column_group * gram_stride + pivot] = dot;
       }
     } else if (column_group + 1 < width && tau[pivot] != 0) {
       apply_reflector(vector, x + (column_group + 1) * leading, tau[pivot], pivot, rows, lane);
@@ -430,7 +430,6 @@ __global__ void cutlass_panel_kernel(double* work, double* vectors, double* tau,
     const int column = index / rows;
     const int row = index % rows;
     const double entry = x[column * leading + row];
-    vectors[index] = row > column ? entry : double(row == column);
     if (use_shared) {
       base[column * n + row] = entry;
     }
@@ -439,8 +438,12 @@ __global__ void cutlass_panel_kernel(double* work, double* vectors, double* tau,
 
 // Build each small T redundantly per block, then apply it to a coalesced
 // strip of V. The panel no longer needs a global T or a separate GEMM.
-__global__ void cutlass_wy_kernel(const double* gram, const double* tau, const double* vectors,
-                          double* w, int width, int span) {
+// The reflectors stay in the lower triangle of `work`; their implicit unit
+// diagonal and zero upper triangle are supplied here instead of storing a
+// second copy of V for every panel.
+__global__ void cutlass_wy_kernel(const double* gram, int gram_stride, const double* tau,
+                          const double* vectors, int vector_stride, double* w,
+                          int update_stride, int width, int span) {
   extern __shared__ double triangular[];
   const int row = threadIdx.x;
   for (int column = 0; column < width; ++column) {
@@ -448,7 +451,7 @@ __global__ void cutlass_wy_kernel(const double* gram, const double* tau, const d
       if (row < column) {
         double dot = 0;
         for (int k = row; k < column; ++k) {
-          dot = fma(triangular[row * width + k], gram[k * width + column], dot);
+          dot = fma(triangular[row * width + k], gram[k * gram_stride + column], dot);
         }
         triangular[row * width + column] = -tau[column] * dot;
       } else if (row == column) {
@@ -463,16 +466,31 @@ __global__ void cutlass_wy_kernel(const double* gram, const double* tau, const d
     for (int column = 0; column < width; ++column) {
       double value = 0;
       for (int k = column; k < width; ++k) {
-        value = fma(triangular[column * width + k], vectors[k * span + coordinate], value);
+        const double vector = coordinate > k
+            ? vectors[k * vector_stride + coordinate]
+            : (coordinate == k ? 1.0 : 0.0);
+        value = fma(triangular[column * width + k], vector, value);
       }
-      w[column * span + coordinate] = value;
+      w[column * update_stride + coordinate] = value;
     }
   }
 }
 
 // Project and update one row in the same block. All projection loads
 // finish before the first update can overwrite the row.
-__global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, const double* update,
+template <bool Implicit>
+__device__ double load_vector(const double* vectors, int stride, int column, int coordinate) {
+  if constexpr (Implicit) {
+    return coordinate > column
+        ? vectors[column * stride + coordinate]
+        : (coordinate == column ? 1.0 : 0.0);
+  }
+  return vectors[column * stride + coordinate];
+}
+
+template <bool VectorsImplicit, bool UpdateImplicit>
+__global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, int vector_stride,
+                                const double* update, int update_stride,
                                 int leading, int span, int width) {
   constexpr double kWyScaleThreshold = 0x1p960;
   constexpr double kWyDownScale = 0x1p-64;
@@ -483,10 +501,10 @@ __global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, c
   const int group = threadIdx.x / kLanes;
   bool local_scaled = false;
   if (group < width) {
-    const double* vector = vectors + group * span;
     double dot = 0;
     for (int k = lane; k < span; k += kLanes) {
-      dot = fma(row[k], vector[k], dot);
+      const double vector = load_vector<VectorsImplicit>(vectors, vector_stride, group, k);
+      dot = fma(row[k], vector, dot);
     }
     dot = warp_sum(dot);
     if (lane == 0) {
@@ -501,7 +519,9 @@ __global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, c
 #pragma unroll
       for (int column = 0; column < kPanelColumns; ++column) {
         if (column < width) {
-          change = fma(dots[column], update[column * span + coordinate], change);
+          change = fma(dots[column],
+                       load_vector<UpdateImplicit>(update, update_stride, column, coordinate),
+                       change);
         }
       }
       row[coordinate] -= change;
@@ -512,10 +532,10 @@ __global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, c
   // Recompute the WY projection and update in exact power-of-two scaled units
   // when a large finite row would overflow dots or dots * update.
   if (group < width) {
-    const double* vector = vectors + group * span;
     double dot = 0;
     for (int k = lane; k < span; k += kLanes) {
-      dot = fma(row[k] * kWyDownScale, vector[k], dot);
+      const double vector = load_vector<VectorsImplicit>(vectors, vector_stride, group, k);
+      dot = fma(row[k] * kWyDownScale, vector, dot);
     }
     dot = warp_sum(dot);
     if (lane == 0) {
@@ -529,7 +549,9 @@ __global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, c
 #pragma unroll
     for (int column = 0; column < kPanelColumns; ++column) {
       if (column < width) {
-        scaled_change = fma(dots[column], update[column * span + coordinate], scaled_change);
+        scaled_change = fma(dots[column],
+                             load_vector<UpdateImplicit>(update, update_stride, column, coordinate),
+                             scaled_change);
       }
     }
     const double unscaled_change = scaled_change * kWyUpScale;
@@ -541,11 +563,27 @@ __global__ void cutlass_apply_wy_kernel(double* matrix, const double* vectors, c
   }
 }
 
-void apply_panel(at::Tensor& matrix, const at::Tensor& vectors, const at::Tensor& update,
+template <bool VectorsImplicit, bool UpdateImplicit>
+void apply_panel(at::Tensor& matrix, const double* vectors, int vector_stride,
+                 const double* update, int update_stride, int width,
                  at::cuda::CUDAStream stream) {
-  cutlass_apply_wy_kernel<<<matrix.size(0), kThreads, 0, stream>>>(
-      matrix.mutable_data_ptr<double>(), vectors.const_data_ptr<double>(), update.const_data_ptr<double>(),
-      matrix.stride(0), matrix.size(1), vectors.size(0));
+  cutlass_apply_wy_kernel<VectorsImplicit, UpdateImplicit><<<matrix.size(0), kThreads, 0, stream>>>(
+      matrix.mutable_data_ptr<double>(), vectors, vector_stride, update, update_stride,
+      matrix.stride(0), matrix.size(1), width);
+}
+
+// Replace the transposed factor `work` with its contiguous upper triangle.
+// Each pair is visited once: the upper entry takes the lower entry's value and
+// the lower entry is cleared, with no extra full-size tensor.
+__global__ void cutlass_transpose_triu_kernel(double* work, int n) {
+  const int row = blockIdx.y * blockDim.y + threadIdx.y;
+  const int column = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row < column && column < n) {
+    const int64_t upper = static_cast<int64_t>(row) * n + column;
+    const int64_t lower = static_cast<int64_t>(column) * n + row;
+    work[upper] = work[lower];
+    work[lower] = 0.0;
+  }
 }
 
 std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
@@ -556,46 +594,69 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   TORCH_CHECK(n >= 8 && n <= kMaxBlockedRows, "Unsupported QR matrix size");
   const c10::cuda::CUDAGuard guard(matrix.device());
   auto stream = at::cuda::getCurrentCUDAStream();
-  // Keep the packed factor and the columns of V and W in transposed
-  // (column-major) storage throughout both passes.
+  // Keep the packed factor and reflectors in transposed (column-major)
+  // storage throughout both passes. The lower triangle of each panel is V
+  // itself, so only W and the small Gram/tau tables survive between passes.
   auto work = matrix.transpose(0, 1).contiguous();
-  std::vector<std::pair<at::Tensor, at::Tensor>> panels;
-  panels.reserve((n + kPanelColumns - 1) / kPanelColumns);
-  for (int offset = 0; offset < n; offset += kPanelColumns) {
-    const auto width = std::min(n - offset, kPanelColumns);
-    auto v = at::empty({width, n - offset}, matrix.options());
-    auto tau = at::empty({width}, matrix.options());
-    auto gram = at::empty({width, width}, matrix.options());
+  const int panel_count = (n + kPanelColumns - 1) / kPanelColumns;
+  auto tau = at::empty({panel_count, kPanelColumns}, matrix.options());
+  auto gram = at::empty({panel_count, kPanelColumns, kPanelColumns}, matrix.options());
+  int64_t update_elements = 0;
+  std::vector<int64_t> update_offsets(panel_count);
+  for (int panel = 0; panel < panel_count; ++panel) {
+    const int offset = panel * kPanelColumns;
+    const int width = std::min(n - offset, kPanelColumns);
+    update_offsets[panel] = update_elements;
+    update_elements += static_cast<int64_t>(width) * (n - offset);
+  }
+  auto update = at::empty({update_elements}, matrix.options());
+  auto* work_data = work.mutable_data_ptr<double>();
+  auto* tau_data = tau.mutable_data_ptr<double>();
+  auto* gram_data = gram.mutable_data_ptr<double>();
+  auto* update_data = update.mutable_data_ptr<double>();
+  constexpr int threads = 128;
+  for (int panel = 0; panel < panel_count; ++panel) {
+    const int offset = panel * kPanelColumns;
+    const int width = std::min(n - offset, kPanelColumns);
+    const int span = n - offset;
+    const int64_t work_offset = static_cast<int64_t>(offset) * n + offset;
+    const int64_t tau_offset = static_cast<int64_t>(panel) * kPanelColumns;
+    const int64_t gram_offset = static_cast<int64_t>(panel) * kPanelColumns * kPanelColumns;
+    auto* panel_update = update_data + update_offsets[panel];
     const size_t panel_bytes = (n - offset) * width * sizeof(double);
     const size_t shared_bytes = panel_bytes <= kPanelSharedBytes ? panel_bytes : 0;
     cutlass_panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
-        work.mutable_data_ptr<double>(), v.mutable_data_ptr<double>(), tau.mutable_data_ptr<double>(),
-        gram.mutable_data_ptr<double>(), n, offset, width);
+        work_data, tau_data + tau_offset, gram_data + gram_offset,
+        n, offset, width, kPanelColumns);
     // Build the WY factor H0 ... Hk = I - V T V^T with W = V T^T.
-    auto w = at::empty_like(v);
-    constexpr int threads = 128;
-    const int span = n - offset;
     cutlass_wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
-        gram.const_data_ptr<double>(), tau.const_data_ptr<double>(), v.const_data_ptr<double>(),
-        w.mutable_data_ptr<double>(), width, span);
-    if (n - offset > width) {
+        gram_data + gram_offset, kPanelColumns, tau_data + tau_offset,
+        work_data + work_offset, n, panel_update, span, width, span);
+    if (span > width) {
       auto trailing = work.slice(0, offset + width).slice(1, offset);
       // Apply the current panel's reflectors to the trailing columns.
-      apply_panel(trailing, v, w, stream);
+      apply_panel<true, false>(trailing, work_data + work_offset, n, panel_update, span, width, stream);
     }
-    panels.emplace_back(std::move(v), std::move(w));
   }
   // Replay the panels from the last to the first. Earlier columns of
   // each identity tile have no overlap with the current reflectors.
   auto q_transpose = at::eye(n, matrix.options());
-  for (int i = static_cast<int>(panels.size()) - 1; i >= 0; --i) {
-    const auto& [v, w] = panels[i];
-    int offset = i * kPanelColumns;
+  for (int panel = panel_count - 1; panel >= 0; --panel) {
+    const int offset = panel * kPanelColumns;
+    const int width = std::min(n - offset, kPanelColumns);
+    const int span = n - offset;
+    const int64_t work_offset = static_cast<int64_t>(offset) * n + offset;
+    auto* panel_update = update_data + update_offsets[panel];
     auto q_tile = q_transpose.slice(0, offset).slice(1, offset);
-    apply_panel(q_tile, w, v, stream);
+    // Replay applies the stored W (explicit) with V (the implicit lower
+    // triangle of work), the opposite of the trailing-column update above.
+    apply_panel<false, true>(q_tile, panel_update, span, work_data + work_offset, n, width, stream);
   }
+  constexpr int tile = 16;
+  const dim3 transpose_grid((n + tile - 1) / tile, (n + tile - 1) / tile);
+  cutlass_transpose_triu_kernel<<<transpose_grid, dim3(tile, tile), 0, stream>>>(work_data, n);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
-  return {q_transpose.transpose(0, 1), work.transpose(0, 1).triu()};
+  return {q_transpose.transpose(0, 1), work};
 }
 
 }  // namespace

@@ -4,7 +4,7 @@
 
 from typing import ClassVar
 
-from ..blip.configuration import BlipVisionConfig
+from ..blip.configuration import BlipAttentionConfig, BlipVisionConfig
 from ..configuration import ModelingConfig
 from ..native.auto import NativeConfig
 from ..runtime import SubConfigSpec
@@ -21,20 +21,13 @@ class Blip2VisionConfig(BlipVisionConfig):
     layer_norm_eps: float = 1e-6
 
 
-class Blip2QFormerConfig(ModelingConfig):
+class Blip2QFormerConfig(BlipAttentionConfig):
     model_type = "blip_2_qformer"
     base_config_key = "qformer_config"
 
-    hidden_size: int = 768
     encoder_hidden_size: int = 1408
-    intermediate_size: int = 3072
-    num_hidden_layers: int = 12
-    num_attention_heads: int = 12
-    hidden_act: str = "gelu"
     hidden_dropout_prob: float = 0.1
     attention_probs_dropout_prob: float = 0.1
-    layer_norm_eps: float = 1e-12
-    initializer_range: float = 0.02
     cross_attention_frequency: int = 2
     use_qformer_text_input: bool = False
     supports_text_input: ClassVar[bool] = False
@@ -45,8 +38,6 @@ class Blip2QFormerConfig(ModelingConfig):
             raise ValueError("BLIP-2 requires a Q-Former that accepts learned queries")
         if self.cross_attention_frequency < 1:
             raise ValueError("BLIP-2 cross-attention frequency must be positive")
-        if self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
-            raise ValueError("BLIP-2 Q-Former attention heads must divide the hidden size")
 
 
 class Blip2Config(ModelingConfig):

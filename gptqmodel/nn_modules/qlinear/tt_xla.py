@@ -37,13 +37,23 @@ def _dequantize_layout(layout: TTPackedGPTQLayout) -> torch.Tensor:
 
     codes = unpack_tt_byte_planes_bf16(layout.weight_bytes)[:, : layout.in_features]
     zero_codes = unpack_tt_byte_planes_bf16(layout.zero_bytes)[:, : layout.out_features]
-    zero_codes = torch.where(
-        layout.zero_neg_one[:, : layout.out_features],
-        torch.full_like(zero_codes, -1.0),
-        zero_codes,
-    )
+    if layout.zero_neg_one_active:
+        zero_codes = torch.where(
+            layout.zero_neg_one[:, : layout.out_features].bool(),
+            torch.full_like(zero_codes, -1.0),
+            zero_codes,
+        )
     g_idx = layout.g_idx.to(torch.int64)
-    return layout.scales[g_idx] * (codes.transpose(0, 1) - zero_codes[g_idx])
+    # Compose the weight on the gathered zero rows: negate, add the transposed
+    # codes and multiply the gathered scale in place. The codes tensor is
+    # released before the scale product is allocated so only two weight-sized
+    # buffers are live at once instead of four.
+    weights = zero_codes[g_idx]
+    weights.neg_()
+    weights.add_(codes.transpose(0, 1))
+    del codes
+    weights.mul_(layout.scales[g_idx])
+    return weights.contiguous()
 
 
 class XLALinear(GPTQQuantLinear):

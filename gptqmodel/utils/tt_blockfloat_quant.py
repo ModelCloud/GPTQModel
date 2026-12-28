@@ -1319,7 +1319,11 @@ def decompose_blockfloat(
     if blocked_codes is None:
         scale = torch.pow(2.0, chosen).unsqueeze(-1)
         blocked_codes = torch.round(blocked / scale * levels)
-    packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
+    # ``blocked_codes`` is a fresh tensor owned by this call, so the offset can
+    # be folded in place instead of materialising a second full float32 copy
+    # before the uint8 conversion.
+    blocked_codes.add_(offset)
+    packed = blocked_codes.reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 
 
@@ -1331,8 +1335,12 @@ def recompose_blockfloat(
     levels = 1 << stored_mantissa_bits(bits)
     offset = 2 * levels - 1
     scale = torch.pow(2.0, exponents.to(torch.float32)).unsqueeze(-1)
-    blocked = codes.reshape(*exponents.shape, block).to(torch.float32)
-    return ((blocked - offset) / levels * scale).reshape_as(codes).contiguous()
+    # The decode is per-element and the staged tensor is local to this call, so
+    # fold the offset, level division and scale into it in place. The float32
+    # staging allocation is then the only weight-sized tensor in the function.
+    blocked = codes.reshape(*exponents.shape, block).to(torch.float32, copy=True)
+    blocked.sub_(offset).div_(levels).mul_(scale)
+    return blocked.reshape_as(codes).contiguous()
 
 
 def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:

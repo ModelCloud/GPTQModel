@@ -267,11 +267,6 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
     ``group_size`` may be -1 (or K) for a single full-K group, or a multiple of
     32 dividing K (the supported grouped layouts are 32/64/128).
     """
-    from ..quantization.awq.utils.packing_utils import (
-        reverse_awq_order,
-        unpack_awq,
-    )
-
     # bits=8 means ``_pack_contiguous`` was used, which is a plain little-endian
     # 4-codes-per-int32 stream; AWQ_ORDER only applies to the 4-bit layout.
     if group_size == -1:
@@ -302,10 +297,10 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
         )
     if qweight.device != qzeros.device or qweight.device != scales.device:
         raise ValueError("AWQ weights, scales and zeros must be on the same device")
-    iweights, izeros = unpack_awq(qweight, qzeros, 8, n)
-    iweights, izeros = reverse_awq_order(iweights, izeros, 8)
-    codes = (iweights.to(torch.int64) & 0xFF).to(torch.uint8).contiguous()
-    zeros = (izeros.to(torch.int64) & 0xFF).reshape(-1, n)
+    # Four little-endian 8-bit codes are stored per int32, so the byte view is
+    # the unpacked (K, N) / (groups, N) code matrix without int64 scratch.
+    codes = qweight.contiguous().view(torch.uint8)
+    zeros = qzeros.contiguous().view(torch.uint8).reshape(-1, n)
     scales_2d = scales.reshape(-1, n)
     if zeros.shape[0] != groups or scales_2d.shape[0] != groups:
         raise ValueError(

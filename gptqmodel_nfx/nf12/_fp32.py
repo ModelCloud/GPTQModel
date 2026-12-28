@@ -693,7 +693,9 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
         if (n, k) == (384, 5120) and m >= 384 and torch.version.hip is None and (
                 torch.cuda.get_device_capability(x.device)[0] >= 8):
             return _linear_fp32_prefill_gate(x2, weight, bias).view(*x.shape[:-1], n)
-        dense = weight.decode().float()
+        # The fused decoder writes FP32 directly, avoiding a transient dense
+        # BF16 copy alongside the FP32 GEMM operand.
+        dense = weight.decode_fp32()
         result = F.linear(x, dense, bias)
         del dense
         return result

@@ -5,22 +5,32 @@
 from ..configuration import ModelingConfig
 
 
-class BlipTextConfig(ModelingConfig):
+class BlipAttentionConfig(ModelingConfig):
+    """Shared caption decoder and Q-Former block geometry."""
+
+    hidden_size: int = 768
+    intermediate_size: int = 3072
+    num_hidden_layers: int = 12
+    num_attention_heads: int = 12
+    hidden_act: str = "gelu"
+    layer_norm_eps: float = 1e-12
+    initializer_range: float = 0.02
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
+            raise ValueError("BLIP attention heads must divide the hidden size")
+
+
+class BlipTextConfig(BlipAttentionConfig):
     model_type = "blip_text_model"
     base_config_key = "text_config"
 
     vocab_size: int = 30524
-    hidden_size: int = 768
-    intermediate_size: int = 3072
     encoder_hidden_size: int = 768
-    num_hidden_layers: int = 12
-    num_attention_heads: int = 12
     max_position_embeddings: int = 512
-    hidden_act: str = "gelu"
     attention_probs_dropout_prob: float = 0.0
     hidden_dropout_prob: float = 0.0
-    layer_norm_eps: float = 1e-12
-    initializer_range: float = 0.02
     label_smoothing: float = 0.0
     is_decoder: bool = True
     use_cache: bool = True
@@ -32,8 +42,8 @@ class BlipTextConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if not self.is_decoder or self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
-            raise ValueError("BLIP captioning requires a causal text decoder with evenly sized attention heads")
+        if not self.is_decoder:
+            raise ValueError("BLIP captioning requires a causal text decoder")
 
 
 class BlipVisionConfig(ModelingConfig):

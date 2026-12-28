@@ -4,10 +4,9 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.vision_windows import (
-    decomposed_relative_position,
+    grid_attention,
     partition_vision_windows,
     restore_vision_windows,
 )
@@ -24,9 +23,9 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextMLP
 from .configuration import PPFormulaNetConfig, PPFormulaNetVisionConfig
 
@@ -37,26 +36,18 @@ class PPFormulaNetVisionAttention(nn.Module):
         width = config.hidden_size
         self.heads = config.attention_heads
         self.head_dim = width // self.heads
-        self.scaling = self.head_dim ** -0.5
         self.dropout = nn.Dropout(config.attention_dropout)
         self.fused_qkv = nn.Linear(width, width * 3, bias=config.qkv_bias)
         self.out = nn.Linear(width, width)
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * extent - 1, self.head_dim)) if config.use_rel_pos else None
         self.rel_pos_w = nn.Parameter(torch.zeros(2 * extent - 1, self.head_dim)) if config.use_rel_pos else None
 
-    def forward(self, hidden):
-        batch, height, width, channels = hidden.shape
-        cells = height * width
-        projected = self.fused_qkv(hidden).view(batch, cells, 3, self.heads, self.head_dim)
-        q, k, v = projected.permute(2, 0, 3, 1, 4).flatten(1, 2).unbind()
-        scores = (q * self.scaling) @ k.transpose(-1, -2)
-        if self.rel_pos_h is not None:
-            grid = (height, width)
-            scores = scores + decomposed_relative_position(q, self.rel_pos_h, self.rel_pos_w, grid, grid)
-        weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
-        state = self.dropout(weights) @ v
-        state = state.reshape(batch, self.heads, cells, self.head_dim).transpose(1, 2)
-        return self.out(state.reshape(batch, height, width, channels)), weights
+    def forward(self, hidden, output_attentions=True):
+        context, weights = grid_attention(
+            self.fused_qkv(hidden), self.heads, self.rel_pos_h, self.rel_pos_w,
+            dropout=self.dropout.p if self.training else 0.0, output_attentions=output_attentions,
+        )
+        return self.out(context), weights
 
 
 class PPFormulaNetVisionLayer(GradientCheckpointingLayer):
@@ -68,11 +59,11 @@ class PPFormulaNetVisionLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
 
-    def forward(self, hidden):
+    def forward(self, hidden, output_attentions=False):
         state = self.input_layernorm(hidden)
         if self.window_size:
             state, padded = partition_vision_windows(state, self.window_size)
-        state, _ = self.self_attn(state)
+        state, _ = self.self_attn(state, output_attentions=output_attentions)
         if self.window_size:
             state = restore_vision_windows(state, self.window_size, padded, hidden.shape[1:3])
         hidden = hidden + state
@@ -147,8 +138,9 @@ class PPFormulaNetVisionEncoder(TypedModelBase):
         hidden = self.patch_embedding(pixel_values)
         if self.position_embedding is not None:
             hidden = hidden + self.position_embedding
+        record = kwargs.get("output_attentions", self.config.output_attentions)
         for layer in self.layers:
-            hidden = layer(hidden)
+            hidden = layer(hidden, output_attentions=record)
         hidden = self.neck(hidden)
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=self.projector(hidden))
 
@@ -224,8 +216,7 @@ class PPFormulaNetForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_input_ids, decoder_attention_mask, memory=encoder_outputs.pooler_output,
             cache=cache, inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, decoded.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,

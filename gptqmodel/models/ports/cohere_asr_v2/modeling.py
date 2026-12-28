@@ -19,6 +19,7 @@ from ..runtime import (
     Seq2SeqLMOutput,
     create_causal_mask,
 )
+from ..runtime.cache import cross_attention_is_cached
 from ..runtime.loss import seq2seq_logits_and_loss
 from ..runtime.outputs import SpeechEncoderOutput
 from .alignment import AlignmentHead, alignment_key
@@ -266,7 +267,7 @@ class CohereAsrV2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         if cache is None and (self.config.use_cache if use_cache is None else use_cache):
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache())
         memory = None
-        if cache is None or not all(cache.is_updated.get(i, False) for i in range(len(self.decoder.layers))):
+        if not cross_attention_is_cached(cache, len(self.decoder.layers)):
             memory = self.encoder_bridge(encoder_outputs.last_hidden_state)
         keep = encoder_outputs.get("attention_mask")
         if keep is None and attention_mask is not None:

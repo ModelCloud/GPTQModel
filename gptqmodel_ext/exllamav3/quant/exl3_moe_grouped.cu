@@ -190,7 +190,9 @@ void grouped_impl
     {
         TORCH_CHECK(P <= EXL3G_MAX_PAIRS, "exl3_moe_grouped: decode takes at most 64 routed pairs");
         at::Tensor h = probe ? *h_probe : at::empty({P, I}, x.options().dtype(at::kBFloat16));
-        at::Tensor ypair = probe ? *y_probe : at::empty({P, H}, x.options().dtype(at::kFloat));
+        // Normal decode stores the BF16-rounded down rows in BF16 (half the VRAM);
+        // the probe keeps the unrounded FP32 rows the operator test checks.
+        at::Tensor ypair = probe ? *y_probe : at::empty({P, H}, x.options().dtype(at::kBFloat16));
         exl3g::DecodeArgs a{};
         a.x = reinterpret_cast<const half*>(x.data_ptr());
         a.xscale = xscale.data_ptr<float>();
@@ -207,7 +209,8 @@ void grouped_impl
         a.ps13 = (float)ps13;
         a.ps2 = (float)ps2;
         a.h = reinterpret_cast<__nv_bfloat16*>(h.data_ptr());
-        a.ypair = ypair.data_ptr<float>();
+        a.ypair = probe ? ypair.data_ptr<float>() : nullptr;
+        a.ypair16 = probe ? nullptr : reinterpret_cast<__nv_bfloat16*>(ypair.data_ptr());
         a.y = out.data_ptr<float>();
         a.tickets = workspace.data_ptr<int>();
         a.comb = a.tickets + EXL3G_MAX_PAIRS * (std::max(H, I) / 128);
@@ -242,7 +245,10 @@ void grouped_impl
     at::Tensor xg = at::empty({P, H}, x.options());
     at::Tensor xu = at::empty({P, H}, x.options());
     at::Tensor xr = at::empty({P, I}, x.options());
-    at::Tensor yslot = at::empty({P, H}, x.options().dtype(at::kFloat));
+    // Down rows are BF16-rounded; store them as BF16 so the prefill staging
+    // tensor is half its former FP32 size. The probe keeps unrounded FP32 rows.
+    at::Tensor yslot = probe ? at::empty({P, H}, x.options().dtype(at::kFloat))
+                             : at::empty({P, H}, x.options().dtype(at::kBFloat16));
 
     exl3p::PrefillArgs a{};
     a.x = reinterpret_cast<const half*>(x.data_ptr());
@@ -263,7 +269,8 @@ void grouped_impl
     a.xg = reinterpret_cast<half*>(xg.data_ptr());
     a.xu = reinterpret_cast<half*>(xu.data_ptr());
     a.xr = reinterpret_cast<half*>(xr.data_ptr());
-    a.yslot = yslot.data_ptr<float>();
+    a.yslot = probe ? yslot.data_ptr<float>() : nullptr;
+    a.yslot16 = probe ? nullptr : reinterpret_cast<__nv_bfloat16*>(yslot.data_ptr());
     a.probe_gu = probe ? gu_probe->data_ptr<float>() : nullptr;
     a.h_probe = probe ? reinterpret_cast<const __nv_bfloat16*>(h_probe->data_ptr()) : nullptr;
     at::Tensor order32 = order.to(at::kInt);
@@ -284,7 +291,7 @@ void grouped_impl
         return;
     }
 
-    const float* ys = yslot.data_ptr<float>();
+    const __nv_bfloat16* ys = reinterpret_cast<const __nv_bfloat16*>(yslot.data_ptr());
     const int* invp = inv.data_ptr<int>();
     float* yo = out.data_ptr<float>();
     int hh = (int)H, kk = (int)topk;

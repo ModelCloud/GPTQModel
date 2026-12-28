@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
@@ -18,11 +17,11 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..t5.modeling import T5MLP, T5Attention, T5Decoder, T5Layer, T5ModelBase
 from .configuration import Pix2StructConfig, Pix2StructTextConfig, Pix2StructVisionConfig
 
@@ -92,14 +91,19 @@ class Pix2StructVisionEncoder(TypedModelBase):
         else:
             super()._init_weights(module)
 
+    @staticmethod
+    def patch_mask(flattened_patches):
+        # Processor coordinates are one-based. A zero row marks a padded patch.
+        return flattened_patches[..., 0].ne(0)
+
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, flattened_patches, attention_mask=None, **kwargs):
         if flattened_patches is None:
             raise ValueError("Pix2Struct requires flattened image patches")
         if attention_mask is None:
-            attention_mask = flattened_patches[..., 0].ne(0)
+            attention_mask = self.patch_mask(flattened_patches)
         hidden = self.patch_embedding(flattened_patches)
-        mask = create_bidirectional_mask(self.config, hidden, attention_mask)
+        mask = create_bidirectional_padding_mask(self.config, hidden, attention_mask)
         for layer in self.layers:
             hidden = layer(hidden, attention_mask=mask, **kwargs)
         return BaseModelOutput(last_hidden_state=self.norm(hidden))
@@ -157,6 +161,15 @@ class Pix2StructForConditionalGeneration(T5ModelBase, GenerationMixin):
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
+    def _prepare_text_encoder_decoder_kwargs_for_generation(
+        self, inputs_tensor, model_kwargs, model_input_name, generation_config,
+    ):
+        if model_kwargs.get("attention_mask") is None:
+            model_kwargs["attention_mask"] = self.encoder.patch_mask(inputs_tensor)
+        return super()._prepare_text_encoder_decoder_kwargs_for_generation(
+            inputs_tensor, model_kwargs, model_input_name, generation_config,
+        )
+
     @can_return_tuple
     @merge_with_config_defaults
     def forward(self, flattened_patches=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
@@ -175,6 +188,8 @@ class Pix2StructForConditionalGeneration(T5ModelBase, GenerationMixin):
                 raise ValueError("Pix2Struct requires decoder tokens, embeddings or target labels")
             decoder_inputs_embeds = self.get_input_embeddings()(decoder_input_ids)
 
+        if attention_mask is None and flattened_patches is not None:
+            attention_mask = self.encoder.patch_mask(flattened_patches)
         if encoder_outputs is None:
             encoder_outputs = self.encoder(flattened_patches, attention_mask, **kwargs)
         elif isinstance(encoder_outputs, (tuple, list)):
@@ -184,8 +199,7 @@ class Pix2StructForConditionalGeneration(T5ModelBase, GenerationMixin):
             decoder_inputs_embeds, decoder_attention_mask, memory=encoder_outputs.last_hidden_state,
             memory_attention_mask=attention_mask, cache=cache, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, decoded.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
