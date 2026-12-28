@@ -25,6 +25,15 @@ from ._compile_support import COMPILE_LEVEL
 from .w4a_floatx import W4AFP8Linear
 
 
+#: The block-scale search works on full-size FP32 block copies and several
+#: equally sized temporaries. Rows are independent, so the portable encoder
+#: bounds that working set instead of materializing it for a whole prefill
+#: batch. Small batches keep the single-pass path, where one extra allocation
+#: is cheaper than several chunk launches.
+_NVFP4_INPUT_DIRECT_ELEMENTS = 4 * 1024 * 1024
+_NVFP4_INPUT_SCRATCH_BYTES = 16 * 1024 * 1024
+
+
 def _fp4_codes(value: torch.Tensor) -> torch.Tensor:
     """Round to E2M1, nearest even; return the four bit code per scalar."""
     magnitude = value.float().abs().clamp(max=6.0)
@@ -72,17 +81,43 @@ def _swizzle_scales(scales: torch.Tensor) -> torch.Tensor:
     )
 
 
+def _encode_nvfp4_rows(
+    x: torch.Tensor, scale: torch.Tensor, recipe: str
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pack one bounded batch of activation rows into E2M1 codes and E4M3 scales."""
+
+    blocks = x.float().reshape(x.shape[0], x.shape[1] // 16, 16)
+    local, _values = _nvfp4_mse_quantize_blocks(blocks, scale, recipe)
+    local = local.squeeze(-1)
+    decoded = local.float() * scale
+    codes = _fp4_codes(blocks / decoded[..., None]).reshape_as(x)
+    return _pack_last(codes), local
+
+
 def nvfp4_input(x: torch.Tensor, global_scale: torch.Tensor,
                 recipe: str = "least_squares") -> tuple[torch.Tensor, torch.Tensor]:
     """Dynamic per-16 E4M3 scale optimization and packed E2M1 input."""
     if x.ndim != 2 or x.shape[1] % 128:
         raise ValueError("NVFP4 input expects [tokens, K] with K divisible by 128.")
-    blocks = x.float().reshape(x.shape[0], x.shape[1] // 16, 16)
-    local, _values = _nvfp4_mse_quantize_blocks(blocks, global_scale.float(), recipe)
-    local = local.squeeze(-1)
-    decoded = local.float() * global_scale.float()
-    codes = _fp4_codes(blocks / decoded[..., None]).reshape_as(x)
-    return _pack_last(codes), local
+    rows, width = x.shape
+    scale = global_scale.float()
+    if rows == 0:
+        return (
+            torch.empty((0, width // 2), dtype=torch.float4_e2m1fn_x2, device=x.device),
+            torch.empty((0, width // 16), dtype=torch.float8_e4m3fn, device=x.device),
+        )
+    if rows * width <= _NVFP4_INPUT_DIRECT_ELEMENTS:
+        return _encode_nvfp4_rows(x, scale, recipe)
+
+    chunk_rows = max(1, _NVFP4_INPUT_SCRATCH_BYTES // max(1, width * 4))
+    packed = torch.empty((rows, width // 2), dtype=torch.uint8, device=x.device)
+    local = torch.empty((rows, width // 16), dtype=torch.float8_e4m3fn, device=x.device)
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        chunk_packed, chunk_local = _encode_nvfp4_rows(x[start:stop], scale, recipe)
+        packed[start:stop].copy_(chunk_packed.view(torch.uint8))
+        local[start:stop].copy_(chunk_local)
+    return packed.view(torch.float4_e2m1fn_x2), local
 
 
 class W4ANVFP4Linear(W4AFP8Linear):
