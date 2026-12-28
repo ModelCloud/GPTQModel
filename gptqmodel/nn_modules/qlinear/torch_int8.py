@@ -1066,7 +1066,10 @@ class TorchInt8Linear(GPTQQuantLinear):
         weight = weight[: self.in_features]
 
         groups = _normalize_g_idx(self.g_idx, int(self.scales.shape[0]))
-        return self.scales[groups] * (weight - zeros[groups])
+        # Match the runtime layout's FP32 affine arithmetic for FP16 scales.
+        # Casting the result later cannot recover overflow or lost precision.
+        scale_dtype = torch.promote_types(self.scales.dtype, torch.float32)
+        return self.scales.to(scale_dtype)[groups] * (weight - zeros[groups])
 
     @torch.inference_mode()
     def pack_block(

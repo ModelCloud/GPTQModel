@@ -33,7 +33,9 @@ def _make_layer(
     out_features: int = 32,
     group_size: int = 32,
     seed: int = 10882,
-) -> TorchInt8Linear:
+    large_scale: bool = False,
+    bias: torch.Tensor | None = None,
+) -> tuple[TorchInt8Linear, torch.Tensor]:
     generator = torch.Generator().manual_seed(seed)
     pack_factor = 4
     padded_in = -(-in_features // pack_factor) * pack_factor
@@ -44,31 +46,34 @@ def _make_layer(
     zeros = torch.randint(0, 256, (num_groups, padded_out), generator=generator)
     zeros[:, :out_features] = torch.randint(0, 256, (num_groups, out_features), generator=generator)
     scales = (torch.rand(num_groups, out_features, generator=generator) * 0.01 + 1e-3).half()
-    groups = torch.arange(in_features, dtype=torch.int32) // group_size
+    if large_scale:
+        scales[0, 0] = 1024
+    groups = torch.arange(in_features) // group_size
+    expected = (codes[:in_features] - zeros[groups, :out_features]).double() * scales[groups].double()
 
     layer = TorchInt8Linear(
         bits=8,
         group_size=group_size,
-        sym=True,
+        sym=False,
         desc_act=False,
         in_features=in_features,
         out_features=out_features,
-        bias=False,
+        bias=bias is not None,
         format=FORMAT.GPTQ_V2,
     )
-    layer.load_state_dict(
-        {
-            "qweight": _pack_words(
-                codes.reshape(padded_in // pack_factor, pack_factor, out_features).permute(0, 2, 1)
-            ),
-            "qzeros": _pack_words(zeros.reshape(num_groups, padded_out // pack_factor, pack_factor)),
-            "scales": scales,
-            "g_idx": groups,
-        },
-        strict=True,
-    )
+    state = {
+        "qweight": _pack_words(
+            codes.reshape(padded_in // pack_factor, pack_factor, out_features).permute(0, 2, 1)
+        ),
+        "qzeros": _pack_words(zeros.reshape(num_groups, padded_out // pack_factor, pack_factor)),
+        "scales": scales,
+        "g_idx": groups.to(torch.int32),
+    }
+    if bias is not None:
+        state["bias"] = bias
+    layer.load_state_dict(state, strict=True)
     layer.post_init()
-    return layer.eval()
+    return layer.eval(), expected.T
 
 
 class _Container(nn.Module):
@@ -84,8 +89,7 @@ class _Container(nn.Module):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_dequantize_model_uses_model_compute_dtype(dtype):
-    layer = _make_layer()
-    expected = layer.dequantize_weight().T.to(dtype)
+    layer, expected = _make_layer()
     model = _Container(layer, dtype)
     x = torch.randn(4, layer.in_features, dtype=dtype)
 
@@ -97,7 +101,7 @@ def test_dequantize_model_uses_model_compute_dtype(dtype):
     assert type(model.proj) is nn.Linear
     assert model.proj.weight.dtype is dtype
     assert model.proj.bias is None
-    torch.testing.assert_close(model.proj.weight.detach(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(model.proj.weight.detach(), expected.to(dtype), rtol=0, atol=0)
     assert not hasattr(model.config, "quantization_config")
 
     after = model(x)
@@ -107,21 +111,43 @@ def test_dequantize_model_uses_model_compute_dtype(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_dequantize_model_explicit_dtype(dtype):
-    layer = _make_layer()
-    expected = layer.dequantize_weight().T.to(dtype)
+    bias = torch.linspace(-1, 1, 32, dtype=torch.float16)
+    layer, expected = _make_layer(out_features=bias.numel(), bias=bias)
     model = nn.Sequential(layer)
 
     dequantize_model(model, dtype=dtype)
 
     assert type(model[0]) is nn.Linear
     assert model[0].weight.dtype is dtype
-    torch.testing.assert_close(model[0].weight.detach(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(model[0].weight.detach(), expected.to(dtype), rtol=0, atol=0)
+    torch.testing.assert_close(model[0].bias.detach(), bias.to(dtype), rtol=0, atol=0)
     output = model(torch.randn(3, layer.in_features, dtype=dtype))
     assert output.dtype is dtype
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("cold", [False, True], ids=["runtime", "released-cold"])
+def test_dequantize_model_widens_before_scaling(dtype, cold):
+    layer, expected = _make_layer(large_scale=True)
+    assert layer.qweight is None
+    assert layer.int8_module is not None
+    assert expected.abs().max() > torch.finfo(torch.float16).max
+    if cold:
+        layer.clear_weight_cache()
+        assert layer.int8_module is None
+    model = nn.Sequential(layer)
+
+    dequantize_model(model, dtype=dtype)
+
+    assert layer.qweight is None
+    torch.testing.assert_close(model[0].weight.detach(), expected.to(dtype), rtol=0, atol=0)
+    inputs = torch.eye(layer.in_features, dtype=dtype)
+    torch.testing.assert_close(model(inputs), expected.T.to(dtype), rtol=0, atol=0)
+
+
 def test_dequantize_model_without_config_keeps_plain_module():
-    model = nn.Sequential(_make_layer())
+    layer, _ = _make_layer()
+    model = nn.Sequential(layer)
 
     result = dequantize_model(model, dtype=torch.float32)
 
@@ -131,7 +157,8 @@ def test_dequantize_model_without_config_keeps_plain_module():
 
 
 def test_dequantize_model_preserves_config_without_quantization_config():
-    model = nn.Sequential(_make_layer())
+    layer, _ = _make_layer()
+    model = nn.Sequential(layer)
     model.config = types.SimpleNamespace(model_type="test")
     config = model.config
 
