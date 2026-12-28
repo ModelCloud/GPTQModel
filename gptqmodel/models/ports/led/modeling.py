@@ -19,9 +19,9 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextMLP
 from .attention import LEDAttention, LEDAttentionMask
 from .checkpoint import normalize_checkpoint_state
@@ -248,8 +248,8 @@ class LEDForConditionalGeneration(LEDModelBase, GenerationMixin):
             encoder_outputs=encoder_outputs, cache=cache, inputs_embeds=inputs_embeds,
             decoder_inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
         )
-        states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep if labels is None else 0)
-        logits = self.lm_head(states) + self.final_logits_bias
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, outputs.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
+        )
         fields = {name: value for name, value in outputs.items() if name != "last_hidden_state"}
         return LEDSeq2SeqLMOutput(loss=loss, logits=logits, **fields)

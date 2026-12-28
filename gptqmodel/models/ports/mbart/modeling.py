@@ -16,9 +16,9 @@ from ..runtime import (
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..seq_decoders.configuration import MBartConfig
 from ..speech_to_text.modeling import Speech2TextDecoder, Speech2TextStack
 from .configuration import MBartStackConfig
@@ -153,10 +153,9 @@ class MBartForConditionalGeneration(TypedModelBase, GenerationMixin):
             memory_attention_mask=attention_mask, cache=cache, inputs_embeds=decoder_inputs_embeds,
             use_cache=use_cache, **kwargs,
         )
-        state = slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0)
-        logits = self.lm_head(state)
-        logits = logits + self.final_logits_bias.to(device=logits.device)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, decoded.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
+        )
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,

@@ -82,6 +82,24 @@ def test_published_tensor_inventory_and_decoder_plan():
     assert all("!" in plan.find(name).flags for name in names - PACKED)
 
 
+@torch.no_grad()
+def test_finite_half_precision_teacher_forced_loss():
+    model = PegasusXForConditionalGeneration(PegasusXConfig(**tiny_geometry())).eval().half()
+    # Project both signs of each normalized decoder component. The per-token
+    # losses fit in half precision, but their sum exceeds its finite range.
+    basis = torch.eye(32, dtype=torch.float16) * 1024
+    model.lm_head.weight.copy_(torch.cat((basis, -basis)))
+    labels = torch.full((32, 4), 3, dtype=torch.long)
+    labels[:, -1] = -100
+    output = model(input_ids=torch.ones(32, 4, dtype=torch.long), labels=labels)
+    losses = torch.nn.functional.cross_entropy(
+        output.logits.double().flatten(0, 1), labels.flatten(), reduction="none",
+    )
+    assert torch.isfinite(losses).all() and losses.sum() > torch.finfo(torch.float16).max
+    expected = losses.sum() / labels.ne(-100).sum()
+    torch.testing.assert_close(output.loss.double(), expected, rtol=1e-6, atol=1e-6)
+
+
 @pytest.mark.parametrize("stagger", [False, True])
 def test_staggered_encoder_and_cached_decoder_match_transformers(stagger):
     reference_module = pytest.importorskip("transformers.models.pegasus_x.modeling_pegasus_x")

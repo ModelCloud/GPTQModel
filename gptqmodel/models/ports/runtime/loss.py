@@ -13,6 +13,7 @@ import torch.nn as nn
 from torch.nn import BCEWithLogitsLoss, MSELoss
 from torch.nn import functional as F
 
+from .attention import slice_logits_to_keep
 from .import_utils import requires
 
 
@@ -30,6 +31,22 @@ def fixed_cross_entropy(
             num_items_in_batch = num_items_in_batch.to(loss.device)
         loss = loss / num_items_in_batch
     return loss
+
+
+def seq2seq_logits_and_loss(lm_head, hidden_states, labels, logits_to_keep, *, bias=None):
+    """Project generation positions or score every aligned target in a labeled batch."""
+    if labels is None:
+        hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
+    logits = lm_head(hidden_states)
+    if bias is not None:
+        logits = logits + bias.to(device=logits.device)
+    if labels is None:
+        return logits, None
+
+    scores = logits.flatten(0, 1)
+    if scores.dtype in (torch.float16, torch.bfloat16):
+        scores = scores.float()
+    return logits, fixed_cross_entropy(scores, labels.flatten().to(logits.device))
 
 
 def ForCausalLMLoss(

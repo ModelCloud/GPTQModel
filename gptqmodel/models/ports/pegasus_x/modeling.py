@@ -19,8 +19,8 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextDecoder, Speech2TextLayer, Speech2TextMLP
 from .attention import PegasusXGlobalLocalAttention
 from .checkpoint import normalize_checkpoint_state
@@ -207,9 +207,9 @@ class PegasusXForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_attention_mask=decoder_attention_mask, encoder_outputs=encoder_outputs, cache=cache,
             inputs_embeds=inputs_embeds, decoder_inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
         )
-        hidden = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep if labels is None else 0)
-        logits = self.lm_head(hidden)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, outputs.last_hidden_state, labels, logits_to_keep,
+        )
         return Seq2SeqLMOutput(
             logits=logits, loss=loss, **{name: value for name, value in outputs.items() if name != "last_hidden_state"},
         )
