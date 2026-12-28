@@ -330,39 +330,89 @@ def _cached_pointers(cache, slot, tensors):
     return pointers
 
 
-def _new_encode_scratch(like, width, trace_a, trace_b, capacity, paired):
+class _EncodeScratch:
+    """Flat encode buffers shared across trace shapes on one stream."""
+
+    __slots__ = ("normalized", "back", "views")
+
+    def __init__(self, normalized, back):
+        self.normalized = normalized
+        self.back = back
+        self.views = {}
+
+
+def _new_encode_scratch(like, width, trace_a, trace_b, rows, paired):
+    normalized = like.new_empty((rows * width * (2 if paired else 1),))
+    trace = trace_a + trace_b if paired else trace_a
+    back = like.new_empty((rows * width * trace,), dtype=torch.uint8)
+    return _EncodeScratch(normalized, back)
+
+
+def _encode_scratch_views(entry, width, trace_a, trace_b, rows, paired):
+    key = (rows, trace_a, trace_b, paired)
+    views = entry.views.get(key)
+    if views is not None:
+        return views
+    normalized, back = entry.normalized, entry.back
     if paired:
-        return (
-            capacity,
-            like.new_empty((capacity, width)),
-            like.new_empty((capacity, width)),
-            like.new_empty((capacity, width, trace_a), dtype=torch.uint8),
-            like.new_empty((capacity, width, trace_b), dtype=torch.uint8),
+        span = rows * width
+        views = (
+            rows,
+            normalized[:span].view(rows, width),
+            normalized[span : 2 * span].view(rows, width),
+            back[: span * trace_a].view(rows, width, trace_a),
+            back[span * trace_a : span * (trace_a + trace_b)].view(rows, width, trace_b),
         )
-    return (
-        capacity,
-        like.new_empty((capacity, width)),
-        like.new_empty((capacity, width, trace_a), dtype=torch.uint8),
-    )
+    else:
+        span = rows * width
+        views = (
+            rows,
+            normalized[:span].view(rows, width),
+            back[: span * trace_a].view(rows, width, trace_a),
+        )
+    entry.views[key] = views
+    return views
 
 
-def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired):
+def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired, pointer_cache=None):
     # Captured graphs own their allocations; do not share them through the cache.
     if _IS_CAPTURING():
-        return _new_encode_scratch(like, width, trace_a, trace_b, rows, paired)
-    key = (like.device.index, stream, width, trace_a, trace_b, paired)
+        entry = _new_encode_scratch(like, width, trace_a, trace_b, rows, paired)
+        return _encode_scratch_views(entry, width, trace_a, trace_b, rows, paired)
+    # One flat pair of buffers per device, stream and width is reused across
+    # key and value encoders and across their trace widths.  The encoders run
+    # in order on the stream, so each call owns the whole buffer while it runs.
+    key = (like.device.index, stream, width, like.dtype)
     cache = getattr(_ENCODE_SCRATCH, "entries", None)
     if cache is None:
         cache = _ENCODE_SCRATCH.entries = {}
+    needed_normalized = rows * width * (2 if paired else 1)
+    needed_back = rows * width * ((trace_a + trace_b) if paired else trace_a)
     entry = cache.get(key)
-    if entry is not None and entry[0] >= rows:
-        return entry
-    capacity = rows if entry is None else max(rows, entry[0] * 2)
-    entry = _new_encode_scratch(like, width, trace_a, trace_b, capacity, paired)
-    if len(cache) >= 8:
-        cache.clear()
-    cache[key] = entry
-    return entry
+    if entry is None:
+        entry = _new_encode_scratch(like, width, trace_a, trace_b, rows, paired)
+        if len(cache) >= 8:
+            cache.clear()
+        cache[key] = entry
+        if pointer_cache is not None:
+            pointer_cache[:] = [None] * len(pointer_cache)
+    else:
+        grow_normalized = entry.normalized.numel() < needed_normalized
+        grow_back = entry.back.numel() < needed_back
+        if grow_normalized or grow_back:
+            if grow_normalized:
+                entry.normalized = like.new_empty(
+                    (max(needed_normalized, entry.normalized.numel() * 2),),
+                )
+            if grow_back:
+                entry.back = like.new_empty(
+                    (max(needed_back, entry.back.numel() * 2),),
+                    dtype=torch.uint8,
+                )
+            entry.views.clear()
+            if pointer_cache is not None:
+                pointer_cache[:] = [None] * len(pointer_cache)
+    return _encode_scratch_views(entry, width, trace_a, trace_b, rows, paired)
 
 
 def center_encode(
@@ -439,7 +489,7 @@ def center_encode(
     stream = _current_stream(device)
     with _device_context(device):
         _, normalized, back = _encode_scratch(
-            rotated, stream, width, trace_states, 0, batch, False,
+            rotated, stream, width, trace_states, 0, batch, False, pointer_cache,
         )
         if rows <= batch:
             # A single-chunk seal owns the whole tensors; pass them directly
@@ -696,7 +746,7 @@ def center_encode_pair(
     stream = _current_stream(device)
     with _device_context(device):
         _, normalized_k, normalized_v, back_k, back_v = _encode_scratch(
-            rotated_k, stream, width, trace_k, trace_v, batch, True,
+            rotated_k, stream, width, trace_k, trace_v, batch, True, pointer_cache,
         )
         if rows <= batch:
             # The common single-chunk seal already holds whole tensors.
