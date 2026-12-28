@@ -7,43 +7,9 @@ from torch import nn
 
 from .checkpoint import rename_checkpoint_prefixes
 from .gemma3_vision import vision_block_masks
-from .gemma4 import StandaloneGemma4UnifiedText, _Norm
+from .gemma4 import StandaloneGemma4UnifiedText
+from .gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 from .llava import _ImageTokenDecoder, _ModalPrefill
-
-
-class _Projection(nn.Module):
-    def __init__(self, width, text_width, eps):
-        super().__init__()
-        self.embedding_pre_projection_norm = _Norm(width, eps, False)
-        self.embedding_projection = nn.Linear(width, text_width, bias=False)
-
-    def forward(self, x):
-        x = x.to(dtype=self.embedding_projection.weight.dtype)
-        return self.embedding_projection(self.embedding_pre_projection_norm(x))
-
-
-class _Vision(nn.Module):
-    def __init__(self, cfg, text_width):
-        super().__init__()
-        width = cfg["patch_embedding"].embedding_dim
-        patch = 3 * (cfg.get("patch_size", 16) * cfg.get("pooling_kernel_size", 3)) ** 2
-        self.patch_ln1 = nn.LayerNorm(patch)
-        self.patch_dense = nn.Linear(patch, width)
-        self.patch_ln2 = nn.LayerNorm(width)
-        self.pos_embedding = nn.Parameter(torch.empty(cfg["patch_embedding"].positions, 2, width))
-        self.pos_norm = nn.LayerNorm(width)
-        self.multimodal_embedder = _Projection(width, text_width, cfg.get("rms_norm_eps", 1e-6))
-
-    def forward(self, pixels, coordinates):
-        if coordinates is None or pixels.ndim != 3 or coordinates.shape != (*pixels.shape[:2], 2):
-            raise ValueError("Vision patches require matching two-axis position IDs")
-        pixels = pixels.to(dtype=self.patch_dense.weight.dtype)
-        x = self.patch_ln2(self.patch_dense(self.patch_ln1(pixels)))
-        axes = torch.arange(2, device=coordinates.device)
-        pos = self.pos_embedding[coordinates.clamp_min(0), axes]
-        pos = (pos * (coordinates != -1).unsqueeze(-1)).sum(-2)
-        projected = self.multimodal_embedder(self.pos_norm(x + pos))
-        return projected[(coordinates != -1).all(-1)]
 
 
 class _Prefill(_ModalPrefill):
@@ -105,10 +71,13 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
     def _build_media(self, config, width):
         vision = config.get("vision_config")
         if vision is not None:
-            self.model.embed_vision = _Vision(vision, width)
+            self.model.embed_vision = Gemma4UnifiedVisionEmbedder(
+                vision["patch_embedding"], vision.get("patch_size", 16), vision.get("pooling_kernel_size", 3),
+                width, vision.get("rms_norm_eps", 1e-6),
+            )
         audio = config.get("audio_config")
         if audio is not None:
-            self.model.embed_audio = _Projection(
+            self.model.embed_audio = Gemma4UnifiedMultimodalEmbedder(
                 audio.get("audio_embed_dim", 640), width, audio.get("rms_norm_eps", 1e-6)
             )
 
@@ -120,7 +89,8 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
         ), "Gemma 4 Unified")
 
     def get_image_features(self, pixel_values, image_position_ids):
-        return self.model.embed_vision(pixel_values, image_position_ids)
+        _, projected = self.model.embed_vision(pixel_values, image_position_ids)
+        return projected
 
     def get_video_features(self, pixel_values_videos, video_position_ids):
         pixels = pixel_values_videos.reshape(-1, *pixel_values_videos.shape[-2:])
