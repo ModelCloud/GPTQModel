@@ -32,7 +32,7 @@ from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization_available
 from ...utils.tensor import _weight_to_matrix
-from ...utils.torch import _torch_left_shift, _torch_right_shift
+from ...utils.torch import _torch_right_shift
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import linear_wide_bias, matmul_fp32_reduce, repair_nonfinite_linear_output
@@ -2240,11 +2240,18 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             d = d.to(target_dtype)
 
         qs = blocks[..., 2:]
-        low = torch.bitwise_and(qs, 0x0F)
-        high = _torch_right_shift(qs, 4)
-        values = torch.cat((low, high), dim=-1).to(torch.int16) - 8
-
-        weight = d.unsqueeze(-1) * values.to(target_dtype)
+        half = self.gguf_block_size // 2
+        # Fill one target-dtype tensor in place instead of materializing low,
+        # high, their concatenation and an int16 code tensor together.
+        weight = torch.empty(
+            (rows, num_blocks, self.gguf_block_size),
+            dtype=target_dtype,
+            device=blocks.device,
+        )
+        weight[..., :half].copy_(torch.bitwise_and(qs, 0x0F))
+        weight[..., half:].copy_(_torch_right_shift(qs, 4))
+        weight.sub_(8)
+        weight.mul_(d.unsqueeze(-1))
         return weight.reshape(rows, num_blocks * self.gguf_block_size)
 
     def _dequantize_q8_0(
@@ -2270,9 +2277,16 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         if d.dtype != target_dtype:
             d = d.to(target_dtype)
 
-        x = blocks[..., 2:].contiguous().view(torch.int8).to(target_dtype)
-
-        weight = d.unsqueeze(-1) * x
+        # Reinterpret the packed code bytes in place and cast once into the
+        # output buffer; the old cast-then-multiply allocated both.
+        codes = blocks.view(torch.int8)[..., 2:]
+        weight = torch.empty(
+            (rows, num_blocks, self.gguf_block_size),
+            dtype=target_dtype,
+            device=blocks.device,
+        )
+        weight.copy_(codes)
+        weight.mul_(d.unsqueeze(-1))
         return weight.reshape(rows, num_blocks * self.gguf_block_size)
 
     def _dequantize_sign_only(
@@ -2333,9 +2347,14 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             q,
             self._u8_shift((0, 4), device=blocks.device).view(1, 1, 1, 2, 1),
         )
-        q = torch.bitwise_and(q, 0x0F).reshape(rows, num_blocks, 8, 32)
+        q.bitwise_and_(0x0F)
+        q = q.reshape(rows, num_blocks, 8, 32)
 
-        weight = d.unsqueeze(-1) * q.to(compute_dtype) - dm.unsqueeze(-1)
+        weight = torch.empty_like(q, dtype=compute_dtype)
+        weight.copy_(q)
+        del q
+        weight.mul_(d.unsqueeze(-1))
+        weight.sub_(dm.unsqueeze(-1))
         if weight.dtype != target_dtype:
             weight = weight.to(target_dtype)
         return weight.reshape(rows, num_blocks * 256)
@@ -2366,16 +2385,23 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             ql,
             self._u8_shift((0, 4), device=blocks.device).view(1, 1, 1, 2, 1),
         )
-        ql = torch.bitwise_and(ql, 0x0F).reshape(rows, num_blocks, 8, 32)
+        ql.bitwise_and_(0x0F)
+        ql = ql.reshape(rows, num_blocks, 8, 32)
 
         qh = _torch_right_shift(
             qh.unsqueeze(-2),
             self._u8_shift(tuple(range(8)), device=blocks.device).view(1, 1, 8, 1),
         )
-        qh = torch.bitwise_and(qh, 0x01).reshape(rows, num_blocks, 8, 32)
-        q = torch.bitwise_or(ql, _torch_left_shift(qh, 4))
+        qh.bitwise_and_(0x01)
+        qh.mul_(16)
+        ql.bitwise_or_(qh)
+        del qh
 
-        weight = d.unsqueeze(-1) * q.to(compute_dtype) - dm.unsqueeze(-1)
+        weight = torch.empty_like(ql, dtype=compute_dtype)
+        weight.copy_(ql)
+        del ql
+        weight.mul_(d.unsqueeze(-1))
+        weight.sub_(dm.unsqueeze(-1))
         if weight.dtype != target_dtype:
             weight = weight.to(target_dtype)
         return weight.reshape(rows, num_blocks * 256)
@@ -2393,16 +2419,23 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             ql,
             self._u8_shift((0, 4), device=blocks.device).view(1, 1, 1, 2, 1),
         )
-        ql = torch.bitwise_and(ql, 0x0F).reshape(rows, num_blocks, 8, 32)
+        ql.bitwise_and_(0x0F)
+        ql = ql.reshape(rows, num_blocks, 8, 32)
 
         qh = qh.reshape(rows, num_blocks, 2, 1, 32)
         qh = _torch_right_shift(
             qh,
             self._u8_shift((0, 2, 4, 6), device=blocks.device).view(1, 1, 1, 4, 1),
         )
-        qh = torch.bitwise_and(qh, 0x03).reshape(rows, num_blocks, 8, 32)
+        qh.bitwise_and_(0x03)
+        qh = qh.reshape(rows, num_blocks, 8, 32)
+        qh.mul_(16)
+        ql.bitwise_or_(qh)
+        del qh
 
-        q = torch.bitwise_or(ql, _torch_left_shift(qh, 4)).to(torch.int16) - 32
+        q = ql.to(torch.int16)
+        del ql
+        q.sub_(32)
         # Multiply the two exact integer factors first: |q| <= 32 and
         # |scales| <= 127, so the int16 product cannot overflow and a zero
         # code stays exactly zero. Only then widen to the target dtype, where
@@ -2410,8 +2443,12 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         # 0 * inf into NaN. Keeping both operands int16 also avoids the much
         # slower mixed int16 x int8 broadcast on ROCm.
         scales_i16 = scales.to(torch.int16)
-        q = (q.reshape(rows, num_blocks, 16, 16) * scales_i16.unsqueeze(-1)).to(target_dtype)
-        return (q * d.unsqueeze(-1).unsqueeze(-1)).reshape(rows, num_blocks * 256)
+        q = q.reshape(rows, num_blocks, 16, 16)
+        q.mul_(scales_i16.unsqueeze(-1))
+        weight = q.to(target_dtype)
+        del q
+        weight.mul_(d.unsqueeze(-1).unsqueeze(-1))
+        return weight.reshape(rows, num_blocks * 256)
 
     def dequantize_weight(
         self,
@@ -2458,7 +2495,11 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 dtype=dtype,
             )
 
-        return weight[:, : self.in_features].to(output_dtype).transpose(0, 1).contiguous()
+        weight = weight[:, : self.in_features].transpose(0, 1)
+        if weight.dtype != output_dtype:
+            # One copy both casts and materializes the transposed view.
+            return weight.to(output_dtype, memory_format=torch.contiguous_format)
+        return weight.contiguous()
 
     def _is_fused_k_forward_candidate(self, x_flat: torch.Tensor) -> bool:
         if x_flat.device.type == "cuda":

@@ -449,6 +449,71 @@ checkpoint, and `save()` writes a byte-identical `model.safetensors`.
 Torch bytes, the shared pointer, the state-dict round trip, write-through
 `load_state_dict`, `.cpu()`/`.cuda()`, view lifetime and `deepcopy`.
 
+## GGUF Torch dequantization scratch
+
+`GGUFTorchLinear.dequantize_weight` materializes one dense weight for the
+dense matmul path used by `GGUFTorchLinear` and by the exact/bias fallbacks of
+`GGUFCppKernel` and `GGUFCudaKernel`.  The Q4_0/Q8_0/Q4_K/Q5_K/Q6_K decoders
+used to build full-size nibble, concatenation, cast and scale intermediates
+before the final transpose copy.  The Q4_0 path, for example, held `low`,
+`high`, `torch.cat(low, high)`, its int16 conversion and the target-dtype
+multiply together, so a 32 MiB FP16 weight peaked at 113 MiB.
+
+Each decoder now allocates one target/compute buffer, fills it in place with
+bitwise and scale operations, drops the full-size decoded-code buffer before
+the transposed copy, and combines the final dtype conversion with the
+transpose when the output dtype differs from the compute dtype.  No
+dequantized weight is retained by the module after the call.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: out-of-place intermediates"]
+        A["packed blocks"] --> B["nibble / int8 temporaries"]
+        B --> C["torch.cat or target-dtype cast"]
+        C --> D["int16 subtract / scale / multiply"]
+        D --> E["transpose + contiguous copy"]
+        E --> F["dense matmul"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: one in-place output buffer"]
+        G["packed blocks"] --> H["empty target/compute buffer"]
+        H --> I["copy codes and bitwise ops in place"]
+        I --> J["scale and minimum in place"]
+        J --> K["release decoded code buffer, transpose copy"]
+        K --> L["dense matmul"]
+    end
+```
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132) with
+`scripts/bench_gguf_torch_dequant_memory.py`, 4096 x 4096, FP16 output,
+`torch.cuda.max_memory_allocated` delta around one call and median latency of
+10 calls:
+
+| qtype | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_0 | 113.00 | 64.00 | 49.00 | 0.253 | 0.169 |
+| Q8_0 | 65.00 | 64.00 | 1.00 | 0.165 | 0.140 |
+| Q4_K_M | 83.12 | 64.00 | 19.12 | 0.319 | 0.298 |
+| Q5_K_M | 115.12 | 64.00 | 51.12 | 0.390 | 0.358 |
+| Q6_K | 131.12 | 67.12 | 64.00 | 0.372 | 0.321 |
+
+The dense `GGUFTorchLinear` forward at M = 64 measured the same peak deltas
+(113.00 -> 64.00, 65.00 -> 64.00, 83.12 -> 64.00, 115.12 -> 64.00,
+131.12 -> 67.12 MiB) and faster median latency for every qtype.  The fused
+path at M = 16 also dropped its chunk scratch: Q4_0 72.75 -> 36.75 MiB,
+Q8_0 48.75 -> 32.75 MiB, Q4_K 57.81 -> 41.81 MiB, Q5_K 73.81 -> 41.81 MiB and
+Q6_K 81.81 -> 49.81 MiB.  On CPU, peak RSS for the same FP16 output fell from
+186.7 -> 109.8 (Q4_0), 140.5 -> 109.1 (Q8_0), 174.3 -> 126.5 (Q4_K),
+238.2 -> 111.2 (Q5_K) and 189.7 -> 126.2 MiB (Q6_K).
+
+`tests/kernels/test_gguf_torch_dequant_peak_memory.py` pins the bounded
+CUDA peaks, the Q8_0 block peak, padded-width layout and bit-exact parity
+against the independent NumPy decoder.  Dense and fused outputs, strides and
+all FP16/BF16/FP32 qtypes were compared bitwise against the pre-change tree.
+
 ## Torch QQQ unpack temporaries
 
 `QQQTorchLinear` used to widen the packed INT32 weights to INT64 and divide by
