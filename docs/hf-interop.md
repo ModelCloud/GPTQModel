@@ -82,8 +82,14 @@ flowchart LR
     style G fill:#d1e7dd,stroke:#146c43
 ```
 
+Model definitions use `CHECKPOINT_MAP` for runtime-to-checkpoint rules.
+Set `checkpoint_map_type` to reuse the rules of another model type.
+`CheckpointSource.load(..., checkpoint_map=rules)` accepts the resolved rules.
+`CheckpointTranslator.convert_checkpoint_key(key, rules, to_runtime=True)`
+applies the inverse rename when loading published keys.
+
 `_checkpoint_key_converter` in `gptqmodel/models/loader.py` resolves the map
-from the live model (`resolve_hf_conversion_map_reversed`) unless a definition
+from the live model (`resolve_checkpoint_map`) unless a definition
 declares `checkpoint_key_for_load` / `checkpoint_key_for_save` explicitly. The
 converter is used in three places:
 

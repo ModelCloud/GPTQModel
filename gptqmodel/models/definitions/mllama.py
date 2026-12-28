@@ -30,7 +30,7 @@ class MLlamaQModel(BaseQModel):
     pre_lm_head_norm_module = "model.language_model.norm"
     # Current Transformers shells use `model.language_model.*`, while the
     # released Mllama checkpoints store those tensors under `language_model.model.*`.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"model\.language_model"],
             target_patterns=[r"^language_model.model"],

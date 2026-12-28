@@ -56,10 +56,10 @@ RUNTIME_TO_CHECKPOINT = {
 
 
 def test_qwen3_omni_uses_the_shared_omni_key_map():
-    assert Qwen3OmniMoeGPTQ.HF_CONVERSION_MAP_REVERSED is not None
+    assert Qwen3OmniMoeGPTQ.CHECKPOINT_MAP is not None
     assert (
-        Qwen3OmniMoeGPTQ.HF_CONVERSION_MAP_REVERSED
-        == Qwen2_5_OmniGPTQ.HF_CONVERSION_MAP_REVERSED
+        Qwen3OmniMoeGPTQ.CHECKPOINT_MAP
+        == Qwen2_5_OmniGPTQ.CHECKPOINT_MAP
     )
 
 

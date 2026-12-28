@@ -21,7 +21,7 @@ class LlavaNextQModel(LlavaQModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key
-    HF_CONVERSION_MAP_REVERSED = ()
+    CHECKPOINT_MAP = ()
     fusable = None
     accept_processor_calibration_rows = True
 

@@ -267,7 +267,7 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
         session=CheckpointSession(str(tmp_path)),
         config=model.config,
         module_tree=InklingMMQModel.module_tree,
-        hf_conversion_map_reversed=InklingMMQModel.resolve_hf_conversion_map_reversed(target_model=model),
+        checkpoint_map=InklingMMQModel.resolve_checkpoint_map(target_model=model),
         target_model=model,
     )
 

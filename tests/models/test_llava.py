@@ -54,7 +54,7 @@ def test_llava_definition_targets_the_nested_llama_decoder():
 
 
 def test_llava_definition_maps_runtime_paths_to_hf_checkpoint_keys():
-    rules = LlavaQModel.resolve_hf_conversion_map_reversed()
+    rules = LlavaQModel.resolve_checkpoint_map()
     mappings = {
         (rule.source_patterns[0], rule.target_patterns[0])
         for rule in rules

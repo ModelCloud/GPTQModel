@@ -313,7 +313,7 @@ class CheckpointTranslator:
         session,
         config: Any,
         module_tree: Optional[Any] = None,
-        hf_conversion_map_reversed: Optional[Any] = None,
+        checkpoint_map: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
@@ -344,9 +344,9 @@ class CheckpointTranslator:
         # Resolve runtime->checkpoint aliases once up front so per-tensor
         # lookups can apply the same mapping order as HF loading.
         conversion_aliases = (
-            hf_conversion_map_reversed
-            if hf_conversion_map_reversed is not None
-            else self.infer_hf_conversion_map_reversed(target_model=target_model)
+            checkpoint_map
+            if checkpoint_map is not None
+            else self.infer_checkpoint_map(target_model=target_model)
         )
         self._base_model_prefix = getattr(target_model, "base_model_prefix", None)
         if not isinstance(self._base_model_prefix, str) or not self._base_model_prefix:
@@ -516,7 +516,7 @@ class CheckpointTranslator:
         return tuple(converters)
 
     @classmethod
-    def _iter_hf_conversion_pairs(cls, conversion_mapping: Optional[Any]) -> Iterable[tuple[str, str]]:
+    def _iter_checkpoint_pairs(cls, conversion_mapping: Optional[Any]) -> Iterable[tuple[str, str]]:
         if isinstance(conversion_mapping, dict):
             for checkpoint_pattern, runtime_prefix in conversion_mapping.items():
                 if isinstance(checkpoint_pattern, str) and isinstance(runtime_prefix, str):
@@ -532,11 +532,11 @@ class CheckpointTranslator:
                 yield patterns
 
     @classmethod
-    def reverse_hf_conversion_map(cls, conversion_mapping: Optional[Any]) -> Optional[list[_LazyWeightRenaming | _LazyWeightConverter]]:
+    def reverse_checkpoint_map(cls, conversion_mapping: Optional[Any]) -> Optional[list[_LazyWeightRenaming | _LazyWeightConverter]]:
         """Invert HF checkpoint conversion entries for checkpoint name lookup."""
         reversed_map: list[_LazyWeightRenaming | _LazyWeightConverter] = []
         if isinstance(conversion_mapping, dict):
-            for checkpoint_pattern, runtime_prefix in cls._iter_hf_conversion_pairs(conversion_mapping):
+            for checkpoint_pattern, runtime_prefix in cls._iter_checkpoint_pairs(conversion_mapping):
                 reversed_map.append(_LazyWeightRenaming(runtime_prefix, checkpoint_pattern))
             return reversed_map or None
 
@@ -566,16 +566,16 @@ class CheckpointTranslator:
         return reversed_map or None
 
     @classmethod
-    def convert_hf_checkpoint_key(
+    def convert_checkpoint_key(
         cls,
         key: str,
         conversion_mapping: Optional[Any],
         *,
         to_runtime: bool = False,
     ) -> str:
-        """Apply one reversible key rename from a model's HF conversion map."""
+        """Apply one reversible key rename from a model's runtime-to-checkpoint map."""
         if to_runtime:
-            conversion_mapping = cls.reverse_hf_conversion_map(conversion_mapping)
+            conversion_mapping = cls.reverse_checkpoint_map(conversion_mapping)
 
         for renaming in cls._normalize_runtime_to_checkpoint_renamings(conversion_mapping):
             converted, _ = renaming.rename_source_key(key)
@@ -584,7 +584,7 @@ class CheckpointTranslator:
         return key
 
     @classmethod
-    def _hf_conversion_lookup_keys(
+    def _checkpoint_lookup_keys(
         cls,
         *,
         target_model: Optional[nn.Module] = None,
@@ -616,13 +616,13 @@ class CheckpointTranslator:
         return tuple(keys)
 
     @classmethod
-    def infer_hf_conversion_map_reversed(
+    def infer_checkpoint_map(
         cls,
         *,
         target_model: Optional[nn.Module] = None,
         model_type: Optional[str] = None,
     ) -> Optional[Any]:
-        lookup_keys = cls._hf_conversion_lookup_keys(target_model=target_model, model_type=model_type)
+        lookup_keys = cls._checkpoint_lookup_keys(target_model=target_model, model_type=model_type)
         get_checkpoint_conversion_mapping = None
         try:
             conversion_mapping_module = import_module("gptqmodel.models.ports.runtime.conversion_mapping")
@@ -638,10 +638,10 @@ class CheckpointTranslator:
             get_checkpoint_conversion_mapping = None
 
         root_lookup_key = None
-        reversed_map = cls.reverse_hf_conversion_map(getattr(target_model, "_checkpoint_conversion_mapping", None))
+        reversed_map = cls.reverse_checkpoint_map(getattr(target_model, "_checkpoint_conversion_mapping", None))
         if reversed_map is None and lookup_keys and get_checkpoint_conversion_mapping is not None:
             for lookup_key in lookup_keys:
-                reversed_map = cls.reverse_hf_conversion_map(get_checkpoint_conversion_mapping(lookup_key))
+                reversed_map = cls.reverse_checkpoint_map(get_checkpoint_conversion_mapping(lookup_key))
                 if reversed_map is not None:
                     root_lookup_key = lookup_key
                     break
@@ -694,7 +694,7 @@ class CheckpointTranslator:
         seen_identifiers: dict[str, list[str]] = defaultdict(list)
         if root_lookup_key:
             # The root model's map is applied unscoped by
-            # `infer_hf_conversion_map_reversed`; mark the identifier it was
+            # `infer_checkpoint_map`; mark the identifier it was
             # found under so nested modules do not duplicate the same rules.
             seen_identifiers[root_lookup_key].append("")
         root_class = type(target_model).__name__

@@ -29,7 +29,7 @@ class LFM2VLQModel(BaseQModel):
     )
     checkpoint_key_for_load = staticmethod(import_lfm_mlp_key)
     checkpoint_key_for_save = staticmethod(export_lfm_mlp_key)
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         # LFM2-VL mounts `Siglip2VisionModel` directly at `model.vision_tower`.
         # Runtime shell paths therefore expose `model.vision_tower.*`, while
         # original checkpoint tensors keep SigLIP2's base prefix under

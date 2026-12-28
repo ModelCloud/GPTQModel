@@ -4,7 +4,7 @@
 """Phi-3-small package-owned port exports."""
 
 from .checkpoint import (
-    HF_CONVERSION_MAP_REVERSED,
+    CHECKPOINT_MAP,
     conversion_map,
     phi3small_key_for_load,
     phi3small_key_for_save,
@@ -27,7 +27,7 @@ from .tokenization_phi3small import Phi3SmallTokenizer
 
 
 __all__ = [
-    "HF_CONVERSION_MAP_REVERSED",
+    "CHECKPOINT_MAP",
     "Phi3Small",
     "Phi3SmallConfig",
     "Phi3SmallForCausalLM",

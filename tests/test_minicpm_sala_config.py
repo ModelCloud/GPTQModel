@@ -494,5 +494,5 @@ def test_released_runtime_key_mapping_is_reversible_and_layer_aware():
         (mlp + "down.weight", mlp + "down_proj.weight"),
     ]
     for runtime, released in examples:
-        assert CheckpointTranslator.convert_hf_checkpoint_key(runtime, mapping) == released
+        assert CheckpointTranslator.convert_checkpoint_key(runtime, mapping) == released
         assert checkpoint_key_for_load(released) == runtime

@@ -62,7 +62,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
             src=str(tmp_path),
             config=local.config,
             target_model=shell,
-            hf_conversion_map_reversed=definition.resolve_hf_conversion_map_reversed(shell),
+            checkpoint_map=definition.resolve_checkpoint_map(shell),
         )
         for name, module in shell.named_modules():
             if not list(module.parameters(recurse=False)):
@@ -109,8 +109,8 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
         assert model.lm_head.weight is model.transformer.token_embedding.weight
         del physical["lm_head.weight"]
     else:
-        aliases = MODEL_MAP[family].HF_CONVERSION_MAP_REVERSED
-        physical = {CheckpointTranslator.convert_hf_checkpoint_key(k, aliases): shape for k, shape in physical.items()}
+        aliases = MODEL_MAP[family].CHECKPOINT_MAP
+        physical = {CheckpointTranslator.convert_checkpoint_key(k, aliases): shape for k, shape in physical.items()}
     # Compare against published tensor names. Vision q/k/v and the "down"
     # stage container must retain their original names.
     if family == "exaone":

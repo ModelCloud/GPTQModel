@@ -7,7 +7,7 @@ from ..awq_folds import AWQFoldDeclaration
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.phi3small.checkpoint import (
-    HF_CONVERSION_MAP_REVERSED,
+    CHECKPOINT_MAP,
     phi3small_key_for_load,
 )
 
@@ -24,7 +24,7 @@ class Phi3SmallQModel(BaseQModel):
     pre_lm_head_norm_module = "model.final_layernorm"
     rotary_embedding = "model.rotary_embeddings"
     checkpoint_key_for_load = staticmethod(phi3small_key_for_load)
-    HF_CONVERSION_MAP_REVERSED = HF_CONVERSION_MAP_REVERSED
+    CHECKPOINT_MAP = CHECKPOINT_MAP
 
     module_tree = [
         "model",

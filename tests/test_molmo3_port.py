@@ -140,7 +140,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     source = CheckpointSource.load(
         src=str(tmp_path), config=config, target_model=shell,
         module_tree=Molmo3QModel.module_tree,
-        hf_conversion_map_reversed=Molmo3QModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=Molmo3QModel.resolve_checkpoint_map(shell),
     )
     for path in ("model.language_model.token_embedding", "model.language_model.layers.0", "model.vision_tower.layers.0"):
         subtree = shell.get_submodule(path)

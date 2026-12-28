@@ -292,7 +292,7 @@ def test_lazy_checkpoint_aliases_map_released_moe_layout():
         session=SimpleNamespace(weight_map=checkpoint),
         config=None,
         target_model=None,
-        hf_conversion_map_reversed={},
+        checkpoint_map={},
         checkpoint_aliases=KIMI_CHECKPOINT_ALIASES,
     )
     for module, leaf, expected in (

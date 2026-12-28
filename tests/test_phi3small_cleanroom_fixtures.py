@@ -25,7 +25,7 @@ from gptqmodel.models.ports.phi3small import (
     runtime_checkpoint_name,
 )
 from gptqmodel.models.ports.phi3small.checkpoint import (
-    HF_CONVERSION_MAP_REVERSED,
+    CHECKPOINT_MAP,
     conversion_map,
     phi3small_key_for_save,
 )
@@ -566,7 +566,7 @@ def test_checkpoint_key_translation():
     assert released_checkpoint_name(unknown) is None
     assert phi3small_key_for_load(unknown) == unknown
     assert phi3small_key_for_save(unknown) == unknown
-    assert len(HF_CONVERSION_MAP_REVERSED) == len(conversion_map()) == 5
+    assert len(CHECKPOINT_MAP) == len(conversion_map()) == 5
 
 
 def test_public_package_exports_and_config_defaults():

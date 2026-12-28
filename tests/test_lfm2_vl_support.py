@@ -176,7 +176,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
         src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         module_tree=LFM2VLQModel.module_tree,
-        hf_conversion_map_reversed=LFM2VLQModel.resolve_hf_conversion_map_reversed(),
+        checkpoint_map=LFM2VLQModel.resolve_checkpoint_map(),
         target_model=shell,
     )
 

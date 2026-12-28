@@ -85,11 +85,11 @@ def conversion_map(layer_types=None):
     return tuple(entries)
 
 
-HF_CONVERSION_MAP_REVERSED = conversion_map()
+CHECKPOINT_MAP = conversion_map()
 
 
 __all__ = [
-    "HF_CONVERSION_MAP_REVERSED",
+    "CHECKPOINT_MAP",
     "checkpoint_key_for_load",
     "conversion_map",
 ]

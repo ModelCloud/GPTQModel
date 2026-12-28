@@ -256,7 +256,7 @@ def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_deco
         src=checkpoint,
         config=config,
         module_tree=DiffusionGemmaQModel.module_tree,
-        hf_conversion_map_reversed=DiffusionGemmaQModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=DiffusionGemmaQModel.resolve_checkpoint_map(shell),
         target_model=shell,
     )
 

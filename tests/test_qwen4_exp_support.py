@@ -127,7 +127,7 @@ def test_qwen4_exp_module_tree_quantizes_selected_attention_and_mlp_linears():
     assert Qwen4ExpQModel.extract_layers_node() == ["model.language_model.layers"]
     assert Qwen4ExpQModel.pre_lm_head_norm_module == "model.language_model.hyper_connection_mixer"
     assert Qwen4ExpQModel.out_of_model_tensors == {"prefixes": ["mtp"]}
-    assert Qwen4ExpQModel.hf_conversion_model_type_alias == "qwen4_exp_text"
+    assert Qwen4ExpQModel.checkpoint_map_type == "qwen4_exp_text"
 
     assert modules[:7] == [
         ["self_attn.q", "self_attn.k", "self_attn.v"],
@@ -243,7 +243,7 @@ def test_qwen4_exp_outer_model_reuses_text_checkpoint_conversion_map():
         pytest.skip("Installed Transformers does not provide Qwen4Exp")
 
     outer_model = SimpleNamespace(config=SimpleNamespace(model_type="qwen4_exp"))
-    reversed_map = Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=outer_model)
+    reversed_map = Qwen4ExpQModel.resolve_checkpoint_map(target_model=outer_model)
 
     assert reversed_map is not None
     assert any(
@@ -341,7 +341,7 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
         src=str(tmp_path),
         config=shell.config,
         module_tree=Qwen4ExpQModel.module_tree,
-        hf_conversion_map_reversed=Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=shell),
+        checkpoint_map=Qwen4ExpQModel.resolve_checkpoint_map(target_model=shell),
         target_model=shell,
         checkpoint_aliases=Qwen4ExpQModel.lazy_checkpoint_aliases,
         zero_pad_row_suffixes=Qwen4ExpQModel.lazy_zero_pad_row_suffixes,

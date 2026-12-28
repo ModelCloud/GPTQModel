@@ -76,7 +76,7 @@ class Apertus1p5QModel(BaseQModel):
     # checkpoint source and CheckpointSource silently left it on `meta`; the first
     # `resnet.input_layernorm` then failed with "Tensor on device meta is not on the
     # expected device" during input capture. Declare the 1:1 map explicitly.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[
                 r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.resnet\.(.+)$"

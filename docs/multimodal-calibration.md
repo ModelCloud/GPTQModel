@@ -88,14 +88,14 @@ flowchart TD
 
 Transformers 5.22 registers the Qwen2.5-Omni checkpoint renames under the nested
 `qwen2_5_omni_thinker` model type, not the top-level `qwen2_5_omni`.
-`CheckpointSource.infer_hf_conversion_map_reversed` looked up only the top-level type
+The original checkpoint loader looked up only the top-level type
 (`gptqmodel/utils/structure.py:1670`), so the runtime-to-checkpoint aliases were
 empty and the lazy loader could not find the towers or `embed_tokens`.
 
 ```mermaid
 flowchart LR
     subgraph OLD["BEFORE - top-level lookup only"]
-        A["CheckpointSource.__init__"] --> B["infer_hf_conversion_map_reversed<br/>model_type = qwen2_5_omni"]
+        A["CheckpointSource.__init__"] --> B["infer_checkpoint_map<br/>model_type = qwen2_5_omni"]
         B --> C["get_checkpoint_conversion_mapping<br/>returns None"]
         C --> D["no runtime-to-checkpoint aliases"]
         D --> E["thinker.model.visual not found<br/>stays on META"]
@@ -103,9 +103,9 @@ flowchart LR
         E --> G["Tensor.item cannot be called on meta tensors"]
         F --> G
     end
-    subgraph NEW["AFTER - explicit HF_CONVERSION_MAP_REVERSED"]
+    subgraph NEW["AFTER - explicit CHECKPOINT_MAP"]
         direction TB
-        H["BaseQwen2_5_OmniGPTQ.HF_CONVERSION_MAP_REVERSED"] --> I["thinker.model.visual maps to thinker.visual"]
+        H["BaseQwen2_5_OmniGPTQ.CHECKPOINT_MAP"] --> I["thinker.model.visual maps to thinker.visual"]
         H --> J["thinker.model.audio_tower maps to thinker.audio_tower"]
         H --> K["thinker.model.language_model maps to thinker.model"]
         I --> L["lazy loader materializes towers and embed_tokens"]

@@ -711,7 +711,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
             return None
 
         @staticmethod
-        def resolve_hf_conversion_map_reversed(*_args, **_kwargs):
+        def resolve_checkpoint_map(*_args, **_kwargs):
             return None
 
         def __init__(self, model, **kwargs):
@@ -806,7 +806,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        HF_CONVERSION_MAP_REVERSED = (
+        CHECKPOINT_MAP = (
             SimpleNamespace(source_patterns=["shell_model"], target_patterns=["model"]),
         )
         config_class = None
@@ -816,8 +816,8 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
             return None
 
         @classmethod
-        def resolve_hf_conversion_map_reversed(cls, *_args, **_kwargs):
-            return copy.deepcopy(cls.HF_CONVERSION_MAP_REVERSED)
+        def resolve_checkpoint_map(cls, *_args, **_kwargs):
+            return copy.deepcopy(cls.CHECKPOINT_MAP)
 
         def __init__(self, model, **kwargs):
             self.model = model
@@ -848,7 +848,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         for entry in instance.checkpoint_source.translator._runtime_to_checkpoint_renamings
     ] == [
         (entry.source_patterns[0], entry.target_patterns[0])
-        for entry in DummyQModel.HF_CONVERSION_MAP_REVERSED
+        for entry in DummyQModel.CHECKPOINT_MAP
     ]
     assert instance.checkpoint_source.config._experts_implementation == "linear_loop"
     assert instance.checkpoint_source.config is not instance.model.config
