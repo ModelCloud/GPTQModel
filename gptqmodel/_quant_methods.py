@@ -31,6 +31,7 @@ SINQ_EXPORT_QUANT_METHOD = "gptqmodel_sinq"
 EXPORTED_QUANT_METHOD_NAMES = {
     "admmq": "gptq",
     "ostquant": "gptq",
+    "tsgo": "gptq",
     "sinq": SINQ_EXPORT_QUANT_METHOD,
 }
 

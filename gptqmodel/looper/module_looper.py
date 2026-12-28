@@ -1391,13 +1391,18 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         implicit 8-bit/g32 head therefore produces a checkpoint those loaders
         cannot read (#6195), so AWQ leaves the head at the base contract.
         OSTQuant trains the head against the global grid and must pack it
-        with the same settings. Ordinary GPTQ keeps its 8-bit default.
+        with the same settings. Ordinary GPTQ keeps its 8-bit default; TSGO
+        keeps the 8-bit default without GPTQ's MSE shrink-grid option, which
+        TSGO does not apply.
         """
 
         if self.gptq_model.quantize_config.method in (METHOD.AWQ, METHOD.OSTQUANT):
             return None
 
-        return {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
+        override = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False}
+        if self.gptq_model.quantize_config.method != METHOD.TSGO:
+            override["mse"] = 2.4
+        return override
 
     def _prepare_layer_direct_state_for_forward(
         self,

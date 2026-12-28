@@ -74,6 +74,7 @@ from .config import (
                      TelemetryConfig,
                      TensorParallelPadderConfig,
                      TWLAConfig,
+                     TSGOConfig,
                      VPTQConfig,
                      TetraConfig,
                      LLVQConfig,
@@ -91,6 +92,7 @@ from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
 from .twla import TWLA
+from .tsgo import TSGO
 from .gsq_training_config import GSQTrainingConfig
 from .jointq import JointQ
 from .protocol import (

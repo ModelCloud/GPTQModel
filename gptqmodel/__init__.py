@@ -499,6 +499,7 @@ from .quantization import (
     SINQConfig,
     TelemetryConfig,
     TetraConfig,
+    TSGOConfig,
     TTBlockfloatConfig,
     TWLAConfig,
     VPTQConfig,

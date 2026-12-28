@@ -17,6 +17,7 @@ from ..looper.loop_processor import (
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..quantization.config import (
+    METHOD,
     CalibrationConfig,
     QuantizeConfig,
     native_correction_config_for_module,
@@ -250,6 +251,8 @@ class NativeProcessor(LoopProcessor):
                 gptaq_device = self.qcfg.gptaq.device
             elif self.qcfg.foem is not None:
                 gptaq_device = self.qcfg.foem.device
+            elif getattr(self.qcfg, "method", None) == METHOD.TSGO:
+                gptaq_device = getattr(self.qcfg, "drift_device", "cpu")
             else:
                 gptaq_device = "auto"
             gptaq_device = self._native_devices.get(name, gptaq_device)
