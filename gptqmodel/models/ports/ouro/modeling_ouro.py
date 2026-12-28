@@ -30,7 +30,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -101,7 +100,7 @@ class OuroAttention(nn.Module):
         hidden_states,
         position_embeddings,
         attention_mask=None,
-        past_key_values=None,
+        cache=None,
         current_ut=0,
         **kwargs,
     ):
@@ -111,8 +110,8 @@ class OuroAttention(nn.Module):
         k = self.k(hidden_states).view(shape).transpose(1, 2)
         v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, current_ut * self.config.layers_hidden + self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, current_ut * self.config.layers_hidden + self.layer_idx)
         # Masks are built for config._attn_implementation, so the kernel must match it.
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -176,7 +175,6 @@ class OuroModel(OuroModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -198,7 +196,7 @@ class OuroModel(OuroModelBase):
         ):
             raise ValueError("Ouro requires a full-history dynamic recurrent cache")
         if cache is not None and not use_cache:
-            raise ValueError("past_key_values requires use_cache=True")
+            raise ValueError("cache requires use_cache=True")
         if use_cache and not is_dispatch_cache(cache):
             depth = len(self.layers) * self.total_ut_steps
             if cache is None:
@@ -220,7 +218,7 @@ class OuroModel(OuroModelBase):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
                 "allow_is_causal_skip": False,
             }
@@ -237,7 +235,7 @@ class OuroModel(OuroModelBase):
                     attention_mask=masks[layer.attention_type],
                     position_ids=position_ids,
                     position_embeddings=position_embeddings,
-                    past_key_values=cache,
+                    cache=cache,
                     current_ut=current_ut,
                     **kwargs,
                 )
@@ -246,7 +244,7 @@ class OuroModel(OuroModelBase):
             gates.append(self.early_exit_gate(hidden_states))
         return OuroModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache,
+            cache=cache,
             step_hidden_states=tuple(step_hidden),
             gate_logits=tuple(gates),
         )
@@ -268,7 +266,6 @@ class OuroForCausalLM(OuroModelBase, GenerationMixin):
         return False
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -288,7 +285,7 @@ class OuroForCausalLM(OuroModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             return_dict=True,
@@ -329,7 +326,7 @@ class OuroForCausalLM(OuroModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=output.past_key_values,
+            cache=output.cache,
             hidden_states=output.hidden_states,
             attentions=output.attentions,
         )

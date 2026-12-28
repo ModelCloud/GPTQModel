@@ -135,8 +135,8 @@ def test_internlm_matches_upstream_computation_and_raw_key_cache(bias, rotary_ty
                 weights, model.config, tokens[:, start:end], positions[:, start:end], padding[:, :end], reference_cache,
             )
             actual = model(tokens[:, start:end], position_ids=positions[:, start:end],
-                           attention_mask=padding[:, :end], past_key_values=cache, use_cache=True)
-            cache = actual.past_key_values
+                           attention_mask=padding[:, :end], cache=cache, use_cache=True)
+            cache = actual.cache
             torch.testing.assert_close(actual.logits, expected, atol=tolerance, rtol=tolerance)
             assert cache.get_seq_length() == end
             for index, (raw_keys, _, key_positions) in enumerate(reference_cache):
@@ -155,7 +155,7 @@ def test_internlm_generation_cache_save_reload_and_causality(tmp_path, implement
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
         prefix = model(ids[:, :3])
-        continued = model(ids[:, 3:], past_key_values=prefix.past_key_values)
+        continued = model(ids[:, 3:], cache=prefix.cache)
         torch.testing.assert_close(continued.logits, expected[:, 3:], atol=2e-7, rtol=1e-5)
         perturbed = ids.clone()
         perturbed[:, -1] = 11
@@ -180,11 +180,11 @@ def test_internlm_cache_metadata_follows_reorder_crop_reset_and_read_only_use():
     ids = torch.tensor([[1, 5, 7], [2, 6, 8]])
     positions = torch.tensor([[2, 3, 4], [8, 9, 10]])
     with torch.no_grad():
-        cache = model(ids, position_ids=positions).past_key_values
+        cache = model(ids, position_ids=positions).cache
         assert isinstance(cache, InternLMCache)
         original = copy.deepcopy(cache)
         model(ids[:, :1], position_ids=positions[:, :1] + 3,
-              past_key_values=cache, use_cache=False)
+              cache=cache, use_cache=False)
         assert cache.get_seq_length() == 3
         for current, before in zip(cache.layers, original.layers):
             torch.testing.assert_close(current.keys, before.keys)
@@ -199,7 +199,7 @@ def test_internlm_cache_metadata_follows_reorder_crop_reset_and_read_only_use():
         cache.reset()
         assert cache.positions == {}
         assert cache.get_seq_length() == 0
-        fresh = model(ids[:, :1], past_key_values=cache)
+        fresh = model(ids[:, :1], cache=cache)
         torch.testing.assert_close(fresh.logits, model(ids[:, :1]).logits)
 
 
@@ -207,11 +207,11 @@ def test_internlm_invalid_mask_does_not_poison_cache_retry():
     model = _model()
     ids = torch.tensor([[1, 7, 9]])
     with torch.no_grad():
-        cache = model(ids[:, :2]).past_key_values
+        cache = model(ids[:, :2]).cache
         with pytest.raises(ValueError, match="complete key sequence"):
-            model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 2))
+            model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 2))
         assert cache.get_seq_length() == 2
-        actual = model(ids[:, 2:], past_key_values=cache).logits
+        actual = model(ids[:, 2:], cache=cache).logits
         torch.testing.assert_close(actual, model(ids, use_cache=False).logits[:, -1:], atol=2e-7, rtol=1e-5)
 
 

@@ -804,18 +804,6 @@ class CloverMoeModelBase(TypedModelBase):
         super()._init_weights(module)
 
 
-class CloverModelOutput(BaseModelOutputWithPast):
-    @property
-    def past_key_values(self):
-        return self.cache
-
-
-class CloverCausalLMOutput(CausalLMOutputWithPast):
-    @property
-    def past_key_values(self):
-        return self.cache
-
-
 def _stop_ids(value) -> list[int]:
     if value is None:
         return []
@@ -1100,12 +1088,7 @@ class CloverMoeModel(CloverMoeModelBase):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
-    ) -> CloverModelOutput:
-        if cache is not None and past_key_values is not None:
-            raise TypeError("Specify only one of cache and past_key_values")
-        if cache is None and past_key_values is not None:
-            cache = past_key_values
+    ) -> BaseModelOutputWithPast:
         if input_ids is None and inputs_embeds is None:
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         if input_ids is not None and inputs_embeds is not None:
@@ -1194,7 +1177,7 @@ class CloverMoeModel(CloverMoeModelBase):
         normalized = self.norm(hidden_states)
         if output_cache is not None and mode == "commit":
             output_cache.mask = full_mask
-        return CloverModelOutput(
+        return BaseModelOutputWithPast(
             last_hidden_state=normalized,
             cache=output_cache,
         )
@@ -1207,9 +1190,8 @@ class CloverMoeModel(CloverMoeModelBase):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
-    ) -> CloverModelOutput:
+    ) -> BaseModelOutputWithPast:
         if labels is not None:
             raise NotImplementedError("Clover does not expose loss computation")
         return self._forward(
@@ -1220,7 +1202,6 @@ class CloverMoeModel(CloverMoeModelBase):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
         )
 
     def commit(
@@ -1231,9 +1212,8 @@ class CloverMoeModel(CloverMoeModelBase):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
-    ) -> CloverModelOutput:
+    ) -> BaseModelOutputWithPast:
         if labels is not None:
             raise NotImplementedError("Clover does not expose loss computation")
         return self._forward(
@@ -1244,7 +1224,6 @@ class CloverMoeModel(CloverMoeModelBase):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
         )
 
     def preview(
@@ -1255,9 +1234,8 @@ class CloverMoeModel(CloverMoeModelBase):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
-    ) -> CloverModelOutput:
+    ) -> BaseModelOutputWithPast:
         if labels is not None:
             raise NotImplementedError("Clover does not expose loss computation")
         return self._forward(
@@ -1268,7 +1246,6 @@ class CloverMoeModel(CloverMoeModelBase):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
         )
 
 
@@ -1303,10 +1280,9 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
         logits_to_keep=None,
-    ) -> CloverCausalLMOutput:
+    ) -> CausalLMOutputWithPast:
         if labels is not None:
             raise NotImplementedError("Clover does not expose loss computation")
         output = self.model._forward(
@@ -1317,12 +1293,11 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
         )
         hidden = output.last_hidden_state
         if logits_to_keep is not None:
             hidden = slice_logits_to_keep(hidden, logits_to_keep)
-        return CloverCausalLMOutput(
+        return CausalLMOutputWithPast(
             logits=self.lm_head(hidden),
             cache=output.cache,
         )
@@ -1335,10 +1310,9 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
         logits_to_keep=None,
-    ) -> CloverCausalLMOutput:
+    ) -> CausalLMOutputWithPast:
         return self._lm_forward(
             "commit",
             input_ids=input_ids,
@@ -1347,7 +1321,6 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
             labels=labels,
             logits_to_keep=logits_to_keep,
         )
@@ -1360,10 +1333,9 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
         logits_to_keep=None,
-    ) -> CloverCausalLMOutput:
+    ) -> CausalLMOutputWithPast:
         return self._lm_forward(
             "commit",
             input_ids=input_ids,
@@ -1372,7 +1344,6 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
             labels=labels,
             logits_to_keep=logits_to_keep,
         )
@@ -1385,10 +1356,9 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
-        past_key_values=None,
         labels=None,
         logits_to_keep=None,
-    ) -> CloverCausalLMOutput:
+    ) -> CausalLMOutputWithPast:
         return self._lm_forward(
             "preview",
             input_ids=input_ids,
@@ -1397,7 +1367,6 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
             cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
-            past_key_values=past_key_values,
             labels=labels,
             logits_to_keep=logits_to_keep,
         )

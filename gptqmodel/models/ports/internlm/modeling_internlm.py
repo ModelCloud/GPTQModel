@@ -21,7 +21,6 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
-    deprecate_kwarg,
 )
 from ..runtime import initialization as init
 from .configuration_internlm import InternLMConfig
@@ -151,15 +150,15 @@ class InternLMAttention(nn.Module):
             setattr(self, name, nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias))
         self.rotary_emb = InternLMRotaryEmbedding(config)
 
-    def forward(self, hidden_states, attention_mask, position_ids, past_key_values=None,
+    def forward(self, hidden_states, attention_mask, position_ids, cache=None,
                 use_cache=False, output_attentions=False):
         batch, length, width = hidden_states.shape
         def project(layer):
             return layer(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
         query, key, value = project(self.q), project(self.k), project(self.v)
         key_positions = position_ids
-        if past_key_values is not None:
-            key, value, key_positions = past_key_values.append(
+        if cache is not None:
+            key, value, key_positions = cache.append(
                 key, value, position_ids, self.layer_idx, update=use_cache,
             )
         q_cos, q_sin = self.rotary_emb(query, position_ids, key.shape[-2])
@@ -189,12 +188,12 @@ class InternLMDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = InternLMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = InternLMRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    def forward(self, hidden_states, attention_mask, position_ids, past_key_values=None,
+    def forward(self, hidden_states, attention_mask, position_ids, cache=None,
                 use_cache=False, output_attentions=False):
         residual = hidden_states
         hidden_states, weights = self.self_attn(
             self.input_layernorm(hidden_states), attention_mask, position_ids,
-            past_key_values, use_cache, output_attentions,
+            cache, use_cache, output_attentions,
         )
         hidden_states = residual + hidden_states
         hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
@@ -233,7 +232,6 @@ class InternLMModel(InternLMModelBase):
         self.token_embedding = value
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None,
                 cache=None, inputs_embeds=None, use_cache=None,
                 output_attentions=None, output_hidden_states=None, **kwargs):
@@ -283,7 +281,7 @@ class InternLMModel(InternLMModelBase):
             if output_hidden_states:
                 all_hidden += (hidden_states,)
             hidden_states, weights = layer(hidden_states, attention_mask=mask, position_ids=position_ids,
-                                           past_key_values=layer_cache,
+                                           cache=layer_cache,
                                            use_cache=use_cache, output_attentions=output_attentions)
             if output_attentions:
                 all_attn += (weights,)
@@ -291,7 +289,7 @@ class InternLMModel(InternLMModelBase):
         if output_hidden_states:
             all_hidden += (hidden_states,)
         return BaseModelOutputWithPast(last_hidden_state=hidden_states,
-                                       past_key_values=cache if use_cache else None,
+                                       cache=cache if use_cache else None,
                                        hidden_states=all_hidden, attentions=all_attn)
 
 
@@ -305,12 +303,11 @@ class InternLMForCausalLM(InternLMModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None,
                 cache=None, inputs_embeds=None, labels=None, use_cache=None,
                 logits_to_keep=0, output_attentions=None, output_hidden_states=None, **kwargs):
         outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                             past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
+                             cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                              output_attentions=output_attentions, output_hidden_states=output_hidden_states,
                              return_dict=True)
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
@@ -318,5 +315,5 @@ class InternLMForCausalLM(InternLMModelBase, GenerationMixin):
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
-        return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                      hidden_states=outputs.hidden_states, attentions=outputs.attentions)

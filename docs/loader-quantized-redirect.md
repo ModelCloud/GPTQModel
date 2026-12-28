@@ -136,6 +136,14 @@ flowchart LR
     D -->|No| F[Skip source export]
 ```
 
+## Reuse a native model cache
+
+For Clover MoE, InternLM, LLaDA2, Ouro and Ovis, request a cache with
+`use_cache=True`. Read `output.cache` and pass it to the next forward call
+as `cache=output.cache`. Supply only the new tokens and an attention mask
+that covers both the cached prefix and the new tokens. For Ovis, count
+the expanded image tokens when sizing the mask.
+
 ## Generation settings during checkpoint loading
 
 The checkpoint loader passes a single `download_kwargs` mapping to

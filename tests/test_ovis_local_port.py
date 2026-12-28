@@ -196,10 +196,10 @@ def test_dtype_native_cache_beam_generation_and_two_safetensors_cycles(tmp_path,
     ids, pixels = inputs_for(model)
     with torch.no_grad():
         first = model(ids, pixel_values=pixels, use_cache=True)
-        assert first.past_key_values.get_seq_length() == first.logits.shape[1]
+        assert first.cache.get_seq_length() == first.logits.shape[1]
         continuation = torch.tensor([[7, 8, 9, 10]])
         mask = torch.ones(1, first.logits.shape[1] + 4, dtype=torch.long)
-        cached = model(continuation, attention_mask=mask, past_key_values=first.past_key_values, use_cache=True)
+        cached = model(continuation, attention_mask=mask, cache=first.cache, use_cache=True)
         full = model(torch.cat((ids, continuation), -1), pixel_values=pixels, use_cache=False)
         tolerance = 8e-3 if dtype == torch.bfloat16 else (8e-4 if dtype == torch.float16 else 2e-5)
         torch.testing.assert_close(cached.logits, full.logits[:, -4:], atol=tolerance, rtol=tolerance)

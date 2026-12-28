@@ -582,12 +582,12 @@ def test_causal_cache_continuation_invalid_mask_retry_and_diffusion_visibility(v
     with torch.no_grad():
         full = model(ids, attention_mask=torch.ones_like(ids)).logits
         prefill = model(ids[:, :2], attention_mask=torch.ones(1, 2), use_cache=True)
-        cache = prefill.past_key_values
+        cache = prefill.cache
         assert isinstance(cache, DynamicCache)
         with pytest.raises(ValueError, match="shape"):
-            model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 3), use_cache=True)
+            model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 3), use_cache=True)
         assert cache.get_seq_length() == 2
-        continued = model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 4), use_cache=True)
+        continued = model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 4), use_cache=True)
         torch.testing.assert_close(continued.logits, full[:, 2:], rtol=1e-5, atol=2e-7)
         assert cache.get_seq_length() == 4
         changed = ids.clone()
@@ -775,7 +775,7 @@ def test_invalid_generation_retry_cache_rejection_and_22_batch_boundary():
     with pytest.raises(ValueError, match="shape"):
         model.generate(ids.expand(2, -1))
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(ids, past_key_values=())
+        model(ids, cache=())
     assert model.generate(ids, gen_length=0).shape == (1, 0)
     result = model.generate(
         ids, gen_length=2, block_length=2, steps=2, mask_id=35, eos_id=None, max_post_steps=0, threshold=-1, top_k=1
