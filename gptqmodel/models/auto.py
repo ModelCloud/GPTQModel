@@ -882,6 +882,7 @@ def _unsupported_quantization_metadata(quantization_config: dict):
 _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.GPTQ,
     METHOD.ADMMQ,
+    METHOD.QUANTEASE,
     METHOD.OSTQUANT,
     METHOD.TSGO,
     METHOD.GGUF,
@@ -894,6 +895,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.TETRA,
     METHOD.LLVQ,
     METHOD.FITQ,
+    METHOD.CDQUANT,
     METHOD.FTQ,
     METHOD.MDBF,
     METHOD.MACAQ,

@@ -1066,6 +1066,37 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 expected[:, -1] = magr_thread.value - 2.0
                 torch.testing.assert_close(safe_move_to(actual, "cpu"), expected, rtol=0, atol=0)
 
+    quantease_thread = threading.local()
+    quantease_device_lock = threading.Lock()
+    quantease_worker_count = 0
+
+    def quantease_coordinate_sweep() -> None:
+        from gptqmodel.quantization.quantease import QuantEaseGrid, quantease_solve
+
+        nonlocal quantease_worker_count
+        if not hasattr(quantease_thread, "device"):
+            with quantease_device_lock:
+                device_index = quantease_worker_count % 2
+                quantease_worker_count += 1
+            quantease_thread.device = torch.device("cuda", device_index)
+            torch.cuda.set_device(quantease_thread.device)
+            quantease_thread.stream = torch.cuda.Stream(device=quantease_thread.device)
+
+        device = quantease_thread.device
+        scale = 2.0**26
+        expected = torch.tensor([[scale, 0.0, 1.0, 0.0]])
+        grids = [
+            QuantEaseGrid(0, 1, torch.tensor([[scale]]), torch.zeros(1, 1), 1),
+            QuantEaseGrid(1, 4, torch.ones(1, 1), torch.zeros(1, 1), 1),
+        ]
+        with torch.cuda.stream(quantease_thread.stream), torch.inference_mode():
+            # Build a correlated Gram with a dead channel. The correction from
+            # rounding the second weight pushes the third to the upper grid point.
+            x = torch.tensor([[1.0, 1.0, 1.0, 0.0]], device=device)
+            weight = torch.tensor([[scale, 0.3, 0.4, 0.4]], device=device)
+            result = quantease_solve(weight, x.T @ x, grids, rounds=1, relax_projection=False)
+            torch.testing.assert_close(result.cpu(), expected, rtol=0, atol=0)
+
     svd_thread = threading.local()
     svd_device_lock = threading.Lock()
     svd_worker_count = 0
@@ -1885,6 +1916,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Tensor.numpy strided visibility rows": strided_visibility_rows,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "MagR eigensolve and grouped prox": magr_eigensolve_and_prox,
+        "QuantEase coordinate sweep": quantease_coordinate_sweep,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
         "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
@@ -2022,6 +2054,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "MACaQ compiled flips ROCm",
                 "ADMM-Q eigensolve and rank update",
                 "MagR eigensolve and grouped prox",
+                "QuantEase coordinate sweep",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
                 "Native GPU SVD and pinv",
@@ -2071,6 +2104,7 @@ def run_child(name: str) -> int:
     if name in {
         "ADMM-Q eigensolve and rank update",
         "MagR eigensolve and grouped prox",
+        "QuantEase coordinate sweep",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VPTQ deterministic segment sum",
@@ -2087,6 +2121,8 @@ def run_child(name: str) -> int:
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
         return 0
     try:
+        if name == "QuantEase coordinate sweep":
+            torch.cuda.init()
         if name == "Native GPU eigh":
             from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
 

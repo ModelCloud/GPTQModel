@@ -31,6 +31,7 @@ class ProcessorStep(str, Enum):
     TETRA = "tetra"
     LLVQ = "llvq"
     FITQ = "fitq"
+    CDQUANT = "cdquant"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
     AWQ = "awq"
@@ -45,6 +46,8 @@ _CALIBRATED_PRIMARY = {
     # ADMM-Q shares the GPTQ calibration processor and swaps only the
     # per-module weight solver.
     METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # QuantEase likewise reuses GPTQ capture, packing and checkpoint layout.
+    METHOD.QUANTEASE: ProcessorStep.GPTQ,
     # OSTQuant fuses its transformations before the GPTQ calibration loop and
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
@@ -55,6 +58,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.TETRA: ProcessorStep.TETRA,
     METHOD.LLVQ: ProcessorStep.LLVQ,
     METHOD.FITQ: ProcessorStep.FITQ,
+    METHOD.CDQUANT: ProcessorStep.CDQUANT,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -73,6 +77,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.TETRA: "primary",
     ProcessorStep.LLVQ: "primary",
     ProcessorStep.FITQ: "primary",
+    ProcessorStep.CDQUANT: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
@@ -92,6 +97,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
     ProcessorStep.LLVQ: ("llvq_processor", "LLVQProcessor"),
     ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
+    ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
