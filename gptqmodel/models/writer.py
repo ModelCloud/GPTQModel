@@ -621,6 +621,7 @@ def _gptq_explicit_quantized_modules(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     if (
@@ -671,6 +672,7 @@ def _gptq_block_name_to_quantize(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     extract = getattr(owner, "extract_layers_node", None)

@@ -12,6 +12,7 @@ reference inventories, not a promise that every combination works on every devic
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
 | Paro                 | ✅          | x | x | x | ✅             |
 | GGUF                      | ✅          | x | x | x | x             |
@@ -56,6 +57,11 @@ OSTQuant also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 external runtimes consume it as GPTQ. It is a W4A16 calibration-time stage for
 Llama/Qwen2 and accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [OSTQuant weight quantization](ostquant.md).
+
+TSGO also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
+`method: tsgo` and the solver settings recorded under `meta`, so external
+runtimes consume it as GPTQ. It supports 2–8 bits; see
+[two-stage grid optimization](tsgo.md).
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
